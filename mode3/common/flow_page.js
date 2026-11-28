@@ -94,7 +94,10 @@
     const B = (t) => Object.assign(document.createElement('b'), { textContent: t });
     $('kIdpWho')?.replaceChildren('누가 로그인했는지 — Google 의 ', B('sub 와 이메일'), '을 받는다 (uid', $('zkUid'), ' — sub 의 해시)');
     $('kIdpSvc')?.replaceChildren('로그인 때는 ', B('어느 서비스'), '인지 모른다 — arid_s 는 로그인마다 다르다 (온체인 거래를 하면 공개 입력으로 이어질 수 있다)');
-    $('footOpen')?.append(' 다만 온체인 거래를 하면 공개 입력에 서비스 · PPID · auid_s 가 함께 남아 zkWrapper 가 두 기록을 이을 수 있습니다.');
+    // 개봉(2026-11-29): 추적 기록 등록부가 켜져 있으면(래퍼의 기본) 발급 기록으로 찾는 길은 없다 — 체인의 요청 → 감사자 둘 → 관리자. 꺼져 있으면(TRACE=0) 예전 설명 그대로.
+    const traceOn = Boolean((cfg ?? SVC)?.trace?.registry);
+    if (traceOn) $('footOpen')?.replaceChildren(B('문제가 생겼을 때만 (개봉):'), ' 서비스마다 첫 로그인 때 감사자 키로 잠근 추적 기록을 체인에 한 번 남깁니다. 서비스가 체인에 개봉 요청 거래를 내면(그 거래가 사용자에게 가는 알림입니다) 감사자 셋 중 둘이 응답한 뒤에만 zkWrapper 관리자가 엽니다. zkWrapper 는 로그인의 가명을 남기지 않습니다 — 다만 발급 때 Google 계정과 auid_s 를 함께 보므로, 남기지 않는 것은 규칙이지 암호가 아닙니다.');
+    else $('footOpen')?.append(' 다만 온체인 거래를 하면 공개 입력에 서비스 · PPID · auid_s 가 함께 남아 zkWrapper 가 두 기록을 이을 수 있습니다.');
     $('zkHint').textContent = SVC ? '화살표를 누르면 설명이 펴집니다' : '화살표를 누르면 그 단계의 세부와 걸린 시간이 펴집니다 — ③ Google 토큰 · ④ 세션 토큰은 실제 값도 보입니다';
     if (!SVC) { const a = $('flowCardLink'); if (a) { a.href = '/user#flowCard'; a.textContent = '사용자 페이지(/user)의 "로그인 전체 플로우" 카드'; } return; }   // 그 카드는 홈이 아니라 /user 에 있다(2026-11-24)
     // 서비스 오리진의 글자

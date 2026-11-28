@@ -325,7 +325,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const at = r?.status === 200 && typeof r.body?.at === 'string' ? Date.parse(r.body.at) : NaN;
     return { result: r?.status === 200 ? (clear ? 'cleared' : 'stored') : 'failed', at: Number.isFinite(at) ? at : null };
   }
-  /** 서버의 사본을 받아 연다. 상태를 바꾸지 않는다. 성공 { ok: true, d(사본의 본문), schema, normalized, attrs, auid, slot, at(사본의 서버 시각 — ISO), draft } — draft 는 저장만 해 둔 더 새 속성
+  /** 서버의 사본을 받아 연다. 상태를 바꾸지 않는다. 성공 { ok: true, d(사본의 본문), schema, normalized, attrs, auid, slot, at(사본의 서버 시각 ms | null), draft } — draft 는 저장만 해 둔 더 새 속성
    *  { normalized, attrs, at(서버가 받은 시각 ms) } 또는 null. 실패 { ok: false, reason }: cia_unavailable | vault_refused(이 패스키의 계정이 없다·폐기됐다) | vault_empty(맡겨 둔 사본이 없다) |
    *  vault_open_failed | vault_profile_mismatch. **vault_refused·vault_empty 만 "서버에 쓸 것이 없다" 는 확인이다** — 그 밖의 실패는 "모른다" 다(호출자가 사본을 덮지 않게 가른다 — vaultKnown).
    *  임시 사본은 사본보다 새것이고(서버가 붙인 시각) 속성이 사본과 다를 때만 돌려준다. 두 평문 안의 시각(만든 브라우저의 시계)으로 임시 사본이 사본보다 10분 넘게 앞서면 쓰지 않는다 —
@@ -345,11 +345,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const normalized = normalizeProfile(schema, d.profile ?? {});
     const attrs = await encodeProfile(schema, { ...blank, ...normalized }, { allowEmptyRequired: true });
     if (JSON.stringify(attrs.map(String)) !== JSON.stringify(d.attrs)) return { ok: false, reason: 'vault_profile_mismatch' };
-    const at = typeof r.body.at === 'string' ? r.body.at : null;
+    const atMs = typeof r.body.at === 'string' ? Date.parse(r.body.at) : NaN, at = Number.isFinite(atMs) ? atMs : null;   // 시각은 코어 안에서 ms 숫자 하나로(사본·임시 사본·기록 모두)
     let draft = null;
     try {
       const dr = r.body.draft;
-      if (dr && typeof dr.ct === 'string' && typeof dr.at === 'string' && (at === null || Date.parse(dr.at) > Date.parse(at))) {
+      if (dr && typeof dr.ct === 'string' && typeof dr.at === 'string' && (at === null || Date.parse(dr.at) > at)) {
         const dd = await openDraft({ s_u, auid, ct: dr.ct });
         if (dd && !(Number.isSafeInteger(dd.t) && Number.isSafeInteger(d.t) && dd.t + 10 * 60_000 < d.t)) {
           const n2 = normalizeProfile(schema, dd.profile), a2 = await encodeProfile(schema, { ...blank, ...n2 }, { allowEmptyRequired: true });
@@ -373,7 +373,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (sameAttrsOnly && JSON.stringify(((await getReg())?.attrs ?? []).map(String)) !== JSON.stringify(attrs.map(String))) return null;
       const cu = await userCommit({ uid: BigInt(d.uid), s_u: BigInt(s_u), blind_u: BigInt(d.blind_u), attrs: attrs.map(BigInt) });
       if (leaf !== null && (await registryLeaf(BigInt(auid), cu.Cf)).toString() !== String(leaf)) return null;
-      const issuedAt = v.at ?? new Date(now()).toISOString();
+      const issuedAt = new Date(v.at ?? now()).toISOString();
       const reg = await updateReg((x) => {
         x.uid = d.uid; x.profile = normalized; x.attrs = attrs;
         if (slot !== null && (x.slot === null || x.slot === undefined)) x.slot = slot;
@@ -1147,7 +1147,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** 래퍼 로그인 1단계(스펙 2026-11-20 zkwrapper §2.2) — Google 로 가기 전: 1회용 요청 키를 만들어(개인키는 꺼낼 수 없다 — CryptoKey 그대로 kv 에) Google 인가 요청의 nonce 를 낸다.
      *  패스키를 묻지 않는다(salt 가 필요 없다). 부를 때마다 새 키로 덮는다 — 앞선 키로 받은 토큰은 쓸 수 없게 된다. */
     async wrapperBegin() {
-      if (!PK || config.wrapper !== true) return R(409, { reason: 'not_wrapper_mode' });
+      if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       const k = await generateRequestKey();
       dropRecover();   // 앞선 요청 키의 복구 메모·제안은 새 키와 함께 쓰지 않는다
       await kv.set('wrapperKey', { privateKey: k.privateKey, pkE: k.pkE, at: now() });
@@ -1161,7 +1161,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  409 auid_pinned(이 Google 계정은 다른 salt 에 묶였다)이고 서버에 봉투가 있으면 recover.envelopes(id·kind·credentialId)를 싣고 요청 키를 남긴다 — 창이 wrapperLoginRecover 로 이어 간다.
      *  암호문·대조값은 코어 메모리(recoverOffer)에만 둔다 [m9]. */
     async wrapperLogin(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, googleMs = null, profile = null, recordAuid = null, recordAt = null, salt = null, envKey = null } = {}) {
-      if (!PK || config.wrapper !== true) return R(409, { reason: 'not_wrapper_mode' });
+      if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
       if (salt !== null && !isSalt(salt)) return R(400, { reason: 'passkey_bad_salt' });
       const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
@@ -1218,7 +1218,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
             const got = v.ok ? await applyVault(v, { s_u: s, leaf: r.body.registry.leaf }) : null;
             if (got) {
               // 맞춘 뒤에도 가장 최근에 저장한 값이 이긴다(등록된 값과 같아 위에서 바꾸지 않았던 경우): 더 새 임시 사본, 또는 그 사본(다른 기기의 로그인)보다 나중에 저장한 이 브라우저의 기록(검토 I-2)
-              const mineNewer = !adopt && profile !== null && Number.isFinite(recordAt) && v.at !== null && recordAt > Date.parse(v.at);
+              const mineNewer = !adopt && profile !== null && Number.isFinite(recordAt) && v.at !== null && recordAt > v.at;
               if (adopt || mineNewer) { const sy = await ops.syncProfileFromRecord({ recordAuid: adopt ? v.auid : recordAuid, profile: adopt ? adopt.normalized : profile }); if (sy.status !== 200) return sy; }
               if (!adopt) restored = mineNewer ? null : got;
               flowT0 = tick(); flowPre = [];   // 다시 하는 로그인의 시간은 여기서부터 센다(앞 시도는 합계에 넣지 않는다)
@@ -1226,7 +1226,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
             }
           }
           // 창이 속성 기록(내 속성 카드)을 맞춘다 — 서비스로는 넘기지 않는다. at: 그 값의 서버 시각(임시 사본을 받은 시각, 아니면 사본의 시각) — 기록의 시각으로 쓴다
-          if (r.status === 200 && restored) r.body.restoredAttr = { record: restored.record ?? null, at: adopt ? adopt.at : (v.ok && v.at !== null ? Date.parse(v.at) : null) };
+          if (r.status === 200 && restored) r.body.restoredAttr = { record: restored.record ?? null, at: adopt ? adopt.at : (v.ok ? v.at : null) };
           // 발급이 거절된 첫 로그인: 방금 만든 로컬 등록을 되돌린다(서버에 없는 계정을 가리키는 등록을 남기지 않는다). 발급이 된 뒤의 실패는 남긴다.
           if (r.status !== 200 && created && (await getReg())?.pendingIdp) { await kv.del('registration'); await putSessions({}); }
           if (r.status === 409 && r.body?.reason === 'auid_pinned') {
@@ -1529,7 +1529,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  Google 토큰과 그 키의 서명으로 /cia/revoke(scope=session, bound 0 — 래퍼는 세션 전체만)를 부른다. 패스키·salt 를 쓰지 않는다(π_IdP 가 없다).
      *  받아들여지면 이 지갑의 세션을 지우고 서비스에 알린다(revokeSession 과 같다). 요청 키는 결과와 관계없이 지운다(토큰은 1회용이다). */
     async wrapperRevokeSession({ r_s, idToken } = {}) {
-      if (!PK || config.wrapper !== true) return R(409, { reason: 'not_wrapper_mode' });
+      if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (!isDec(r_s) || typeof idToken !== 'string' || !idToken) return R(400, { error: 'r_s, idToken(문자열) 필요' });
       const rsKey = BigInt(r_s).toString();
       try {
@@ -1553,7 +1553,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  서버로 보내지 않는다(계정 고르기 창에서 다른 계정을 고르면 그 계정이 폐기되므로). 받아들여지면 이 브라우저의 세션을 모두 지우고 서비스에 로그아웃을 알린다(최선 노력, A4).
      *  등록은 남긴다(R11 — 폐기된 계정도 auid 를 쥔다). 요청 키는 결과와 관계없이 지운다(A5). */
     async wrapperRevokeAccount({ idToken } = {}) {
-      if (!PK || config.wrapper !== true) return R(409, { reason: 'not_wrapper_mode' });
+      if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
       try {
         const reg = await getReg();
@@ -1675,7 +1675,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const s = await saltNow(), auid = (await auidOf({ s_u: BigInt(s) })).toString();
         const v = await fetchVault({ s_u: s });
         if (!v.ok) return R(200, { auid, attr: null, ...(['vault_refused', 'vault_empty'].includes(v.reason) ? {} : { attrError: v.reason }) });
-        const use = v.draft ? { ...v.draft, pending: true } : (await getReg()) ? null : { normalized: v.normalized, attrs: v.attrs, at: v.at !== null ? Date.parse(v.at) : null, pending: false };
+        const use = v.draft ? { ...v.draft, pending: true } : (await getReg()) ? null : { normalized: v.normalized, attrs: v.attrs, at: v.at, pending: false };
         return R(200, { auid, attr: use ? { record: await attrRecordBody({ schema: v.schema, auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), pending: use.pending, at: use.at } : null });
       });
     },
@@ -1845,7 +1845,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** /user 의 "내 속성" 저장(스펙 2026-11-25 user-attr-card, 래퍼만): 속성 기록의 재료를 만든다 — 속성 도구와 같은 식(auidOf·attrCommit)이고 salt 는 돌려주지 않는다.
      *  형식은 패스키를 묻기 전에 본다. 등록·세션은 건드리지 않는다(반영은 다음 로그인의 syncProfileFromRecord·wrapperLocalRegister) — 즉시 세션을 지우는 saveProfile 과 다르다. */
     async wrapperAttrRecord({ profile } = {}) {
-      if (!WRAP) return R(409, { reason: 'wrapper_disabled' });
+      if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return R(400, { reason: 'bad_attr', detail: 'profile_required' });
       let schema;
       try { schema = (await schemaFor()).schema; } catch (e) { if (e.reason === 'schema_invalid') return R(503, { reason: 'schema_invalid', detail: e.message }); throw e; }

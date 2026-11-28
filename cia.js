@@ -2674,6 +2674,7 @@ app.post('/cia/openings/:id/approve', requireAdmin, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 app.post('/cia/openings/:id/deny', requireAdmin, (req, res) => {
+  if (TRACE_ONLY) return openingOff(res);   // 이 묶음(요청·승인·거절·조회)은 추적 기록 전용에서 모두 닫힌다
   const o = findOpening(req.params.id);
   if (!o) return res.status(404).json({ error: 'unknown opening' });
   if (o.status !== 'pending') return res.status(409).json({ error: `already ${o.status}` });

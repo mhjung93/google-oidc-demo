@@ -289,6 +289,8 @@
         pendingRps = r.status === 200 ? r.body.rps.filter((e) => e.status === 'pending').length : null;
         approvedRps = r.status === 200 ? r.body.rps.filter((e) => e.status === 'approved').length : null;
         pendingOpenings = o.status === 200 ? o.body.openings.filter((x) => x.status === 'pending').length : null;
+        // 발급 기록 방식이 꺼져 있으면(추적 기록 전용) 대기는 체인의 요청 가운데 아직 열지 않은 것이다 — 그 경로의 목록은 늘 비어 있다
+        if (o.status === 200 && o.body.disabled === true) { const t = await adminJson('GET', '/cia/admin/trace/requests'); pendingOpenings = t.status === 200 && t.body?.enabled === true ? t.body.requests.filter((x) => !x.opened).length : null; }
       } catch { pendingRps = approvedRps = pendingOpenings = null; }
       renderBadges();
       renderGuide();
@@ -567,8 +569,16 @@
           s.textContent = q.opened.resolved ? (Demo.t('admin_trace_opened', { who: q.opened.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') }) || '열림') : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원');
           s.title = q.opened.uid ? `uid ${q.opened.uid}` : ''; li.append(s);
         } else {
-          const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.textContent = Demo.t('admin_trace_open_btn') || '열기';
-          b.addEventListener('click', () => run('admin_open_failed', () => call('POST', `/cia/admin/trace/${q.id}/open`), async () => { await loadTrace(); }));
+          // 여는 것은 되돌릴 수 없다(그 계정이 누구인지 기록된다) — 발급 기록 방식의 "승인" 과 같은 규칙: 확인 창 · 빨간 버튼 · 결과를 말한다(2026-11-29)
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.textContent = Demo.t('admin_trace_open_btn') || '열기';
+          b.addEventListener('click', () => {
+            if (!Demo.confirmDanger('confirm_trace_open')) return;
+            run('admin_open_failed', () => call('POST', `/cia/admin/trace/${q.id}/open`), async ({ body }) => {
+              await loadTrace(); refreshBadges();
+              const who = body.resolved ? body.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') : null;
+              setVerdict($('adminVerdict'), true, 'admin_trace_open_done', () => ({ summary: who ? (Demo.t('admin_trace_opened', { who }) || `열림 — ${who}`) : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원') }));
+            });
+          });
           li.append(b);
         }
         ul.append(li);

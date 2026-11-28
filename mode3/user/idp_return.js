@@ -47,16 +47,23 @@ export const ATTR_RECORD_KEY = 'mode3_attr_tool_v1';
 export const ATTR_COPY_KEY = 'mode3_attr_copy_v1';
 /** 속성 기록 version 6 — 속성 도구(attr_page.js)와 같은 칸이다. salt 는 없다. body 는 코어 wrapperAttrRecord 의 응답. */
 export const attrRecordOf = (body, at) => ({ version: 6, schema: body.schema, auid: body.auid, profile: body.profile, attrs: body.attrs, commit: body.commit, createdAt: at });
+/** 속성 기록을 쓴다 — 쓰는 곳은 이 함수 하나다(저장·/user 열기·로그인이 맞춘 값, 2026-11-29). at: 그 값의 시각(ms — 서버에 올렸으면 서버가 붙인 시각), 없으면 지금.
+ *  copy: 그 값이 서버에도 있는가(ATTR_COPY_KEY). body 가 null 이면 기록과 표시를 지운다. 저장소 오류는 던진다(호출자가 화면에 말한다). */
+export function writeAttrRecord(storage, body, at, copy) {
+  if (!body) { storage.removeItem(ATTR_RECORD_KEY); storage.removeItem(ATTR_COPY_KEY); return; }
+  storage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(body, new Date(Number.isFinite(at) ? at : Date.now()).toISOString())));
+  storage.setItem(ATTR_COPY_KEY, copy);
+}
 export async function readAttrRecord({ fetch, localStorage }) {
   try {
     const r = await fetch('/attr/dist/reset.json', { cache: 'no-store' });
     if (r.ok) {
       const epoch = String((await r.json()).epoch ?? '');
-      if (epoch && localStorage.getItem('mode3_attr_tool_reset') !== epoch) { localStorage.removeItem('mode3_attr_tool_v1'); localStorage.setItem('mode3_attr_tool_reset', epoch); }
+      if (epoch && localStorage.getItem('mode3_attr_tool_reset') !== epoch) { localStorage.removeItem(ATTR_RECORD_KEY); localStorage.setItem('mode3_attr_tool_reset', epoch); }
     }
   } catch { /* 파일이 없으면(한 머신 데모·테스트) 그대로 */ }
   let v = null;
-  try { v = JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null'); } catch { v = null; }
+  try { v = JSON.parse(localStorage.getItem(ATTR_RECORD_KEY) ?? 'null'); } catch { v = null; }
   const profile = v?.profile && typeof v.profile === 'object' && !Array.isArray(v.profile) ? v.profile : null;
   // at(2026-11-28): 그 값의 시각(ms) — 서버에 올렸으면 서버가 붙인 시각이다(기기들의 시계가 달라도 한 시계로 견준다). 서버의 더 새 저장값과 견준다(없으면 null)
   const at = typeof v?.createdAt === 'string' && Number.isFinite(Date.parse(v.createdAt)) ? Date.parse(v.createdAt) : null;

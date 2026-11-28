@@ -3,7 +3,7 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, attrRecordOf, ATTR_COPY_KEY, ATTR_RECORD_KEY } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, ATTR_COPY_KEY } from './idp_return.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -234,8 +234,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const s = lastStatus, reg = s?.registered ? s.profile ?? {} : null, shown = attrRec?.profile ?? reg ?? {};
     if (!attrCardDirty) for (const slot of attrCardSlots()) { const el = $(`wa_${slot.name}`); if (el && document.activeElement !== el) el.value = shown[slot.name] ?? ''; }
     const filled = (p) => attrCardSlots().some((x) => String(p?.[x.name] ?? '') !== '');
+    // 상태 줄은 결과 문구와 같은 기준으로 말한다(2026-11-29 — 따로 정하면 "같은 자격증명으로 들어갑니다" 옆에 "다음 로그인부터 반영됩니다" 가 나왔다):
+    // 이 브라우저의 등록과 같으면 반영됨. 아니면 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed/unknown: 이 브라우저에만 있다.
+    const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
     const key = attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
-      : attrRec ? (reg && sameProfile(attrRec.profile, reg) ? 'user_attr_state_applied' : 'user_attr_state_pending') : filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none';
+      : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
+      : (reg && sameProfile(attrRec.profile, reg)) || flag === 'applied' ? 'user_attr_state_applied'
+      : flag === 'failed' || flag === 'unknown' ? 'user_attr_state_local' : 'user_attr_state_pending';
     $('attrState').textContent = tt(key) || '';
   }
   $('attrSaveBtn').addEventListener('click', async () => {
@@ -246,11 +251,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const r = await core.wrapperAttrRecord({ profile });
       if (r.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) }); return; }
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
-      // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
-      localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(r.body, new Date(Number.isFinite(r.body.at) ? r.body.at : Date.now()).toISOString())));
       // V10: 이 값이 서버에도 있는가 — 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
-      localStorage.setItem(ATTR_COPY_KEY, copy);
+      writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
       setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [tt(!r.body.registered ? 'user_attr_saved_first' : r.body.same ? 'user_attr_saved_same' : 'user_attr_saved_changed'), copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
@@ -465,8 +468,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   async function loadFlow() { try { const r = await core.loginFlow(); lastFlow = r.status === 200 ? r.body.flow : null; } catch { lastFlow = null; } }
   const fmtMs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : ms >= 10 ? `${Math.round(ms)}ms` : ms < 0.005 ? '<0.01ms' : `${Number(ms).toFixed(2)}ms`);   // 0.00ms 는 재지 못한 것처럼 보인다
   // [단계, 보내는 쪽, 받는 쪽, 왕복] — 받는 쪽이 같으면 혼자 하는 계산. request·respond 는 코어 밖(서비스와 승인 창 사이)이라 시간이 없다.
-  const FLOW_STEPS = [['request', 'rp', 'user'], ['check_service', 'user', 'user'], ['passkey', 'user', 'user'], ['sync', 'user', 'user'], ['random', 'user', 'user'], ['session_key', 'user', 'user'],
-    ['vault', 'user', 'idp', true], ['commit', 'user', 'user'], ['pseudonym', 'user', 'user'], ['prove_idp', 'user', 'user'], ['issue', 'user', 'idp', true], ['publish_wait', 'user', 'user'], ['trace', 'user', 'user'], ['prove_session', 'user', 'user'], ['sign', 'user', 'user'], ['respond', 'user', 'rp']];
+  const FLOW_STEPS = [['request', 'rp', 'user'], ['check_service', 'user', 'user'], ['google', 'user', 'user'], ['passkey', 'user', 'user'], ['vault', 'user', 'idp', true], ['sync', 'user', 'user'], ['random', 'user', 'user'], ['session_key', 'user', 'user'],
+    ['commit', 'user', 'user'], ['pseudonym', 'user', 'user'], ['prove_idp', 'user', 'user'], ['issue', 'user', 'idp', true], ['publish_wait', 'user', 'user'], ['trace', 'user', 'user'], ['prove_session', 'user', 'user'], ['sign', 'user', 'user'], ['respond', 'user', 'rp']];
   /** 플로우 카드의 π_IdP 줄 → 그 로그인의 증명(공개 입력에 그 auid_s 가 있는 π_IdP 기록)을 "영지식 증명" 카드의 창으로 연다. 기록이 밀려났으면 그 카드에 π_IdP 목록을 펴고 그리로 간다. */
   async function openFlowProof(auidS) {
     await loadProofs();
@@ -500,7 +503,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 왕복 단계(발급)는 보낸 것과 돌려받은 것을 나눠 적는다. 서명·증명은 값 대신 무엇인지만 적는다(값은 '영지식 증명' 카드에 있다).
     const GROUPS = {
       issue: [
-        { title: tt('user_flow_sent_idp') || 'zkIdP 에 보낸 것 →', items: [it('uid', v.uid), it('auid_s', v.auid_s), it('arid_s', v.arid_s), it('C_u', v.Cf_u), it('C_s', v.Cf_s), it('max_height', v.max_height), { name: 'π_IdP', action: { key: 'pi_idp', label: tt('user_flow_proof_open') || '증명 보기', run: () => openFlowProof(v.auid_s) } }] },
+        // 래퍼: uid·π_IdP 대신 Google ID 토큰(이 요청 하나에 묶인 1회용)이 간다 — 누구인지는 그 토큰이 말한다
+        { title: tt('user_flow_sent_idp') || 'zkIdP 에 보낸 것 →', items: WRAP
+          ? [{ name: tt('user_flow_item_google') || 'Google ID 토큰', value: tt('user_flow_google_value') || '이 요청에 묶인 1회용' }, it('auid_s', v.auid_s), it('arid_s', v.arid_s), it('C_u', v.Cf_u), it('C_s', v.Cf_s), it('max_height', v.max_height)]
+          : [it('uid', v.uid), it('auid_s', v.auid_s), it('arid_s', v.arid_s), it('C_u', v.Cf_u), it('C_s', v.Cf_s), it('max_height', v.max_height), { name: 'π_IdP', action: { key: 'pi_idp', label: tt('user_flow_proof_open') || '증명 보기', run: () => openFlowProof(v.auid_s) } }] },
         { title: tt('user_flow_back_idp') || '← zkIdP 가 돌려준 것', items: [{ name: tt('user_flow_item_sig') || '자격증명', value: tt('user_flow_sig_value') || '서명' }, { name: tt('user_flow_item_token') || 'ID token', value: tt(v.hasIdToken ? 'user_flow_token_yes' : 'user_flow_token_no') || String(v.hasIdToken) }] },
       ],
     };
@@ -508,9 +514,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const pkRec = ms.passkey ?? null;
     const pkSplit = WRAP && pkRec && Number.isFinite(pkRec.waitMs) && Number.isFinite(pkRec.calcMs) ? (tt('user_flow_passkey_split', { wait: fmtMs(pkRec.waitMs), calc: fmtMs(pkRec.calcMs) }) || null) : null;
     // trace(추적 기록 만들기, 2026-11-26)는 등록부가 켜진 래퍼 방식에서만 — 이미 기록이 있는 로그인에서는 "건너뜀" 으로 보인다
-    const steps = FLOW_STEPS.filter(([k]) => (PK || k !== 'passkey') && (k !== 'trace' || (WRAP && Boolean(config.trace?.registry))) && (k !== 'vault' || WRAP)).map(([k, from, to, both]) => {
+    // 래퍼 방식의 로그인에는 π_IdP·난수 n 이 없고(발급에 Google 토큰이 간다) Google 확인·사본 읽기가 있다 — 한 장 그림(/common/flow.html)과 같은 단계만 그린다(2026-11-29)
+    const WRAP_ONLY = ['google', 'vault'], NOT_WRAP = ['prove_idp', 'random'];
+    const steps = FLOW_STEPS.filter(([k]) => (PK || k !== 'passkey') && (k !== 'trace' || (WRAP && Boolean(config.trace?.registry))) && (WRAP ? !NOT_WRAP.includes(k) : !WRAP_ONLY.includes(k))).map(([k, from, to, both]) => {
       const rec = ms[k] ?? null, timed = k !== 'request' && k !== 'respond';
-      const note = !f ? null : !timed ? (k === 'respond' ? tt('user_flow_no_time') : null) : !rec ? tt('user_flow_skipped') : (k === 'passkey' && rec.before) ? tt('user_flow_before') : (k === 'passkey' && pkSplit) ? pkSplit : null;
+      const note = !f ? null : !timed ? (k === 'respond' ? tt('user_flow_no_time') : null) : !rec ? tt('user_flow_skipped') : (k === 'google' && rec.before) ? tt('user_flow_before_google') : (k === 'passkey' && rec.before) ? tt('user_flow_before') : (k === 'passkey' && pkSplit) ? pkSplit : null;
       return { key: k, from, to, both: Boolean(both), title: tt(`user_flow_s_${k}_t`) || k, meaning: tt(`user_flow_s_${k}_m`), time: rec ? fmtMs(rec.ms) : null,
         share: rec && !rec.before && f.totalMs > 0 ? rec.ms / f.totalMs : 0, note: note || null, dim: Boolean(f && timed && !rec), items: f ? (ITEMS[k] ?? []).filter(Boolean) : [],
         groups: f ? (GROUPS[k] ?? []).map((g) => ({ title: g.title, items: g.items.filter(Boolean) })) : [] };
@@ -858,7 +866,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     end: (el, r) => {
       progress.revoked = true;
       $('sessionLog').textContent = `세션 폐기 요청 완료 (H(C_s)=${String(r.Cf_s ?? '').slice(0, 12)}…): inserted=${r.inserted}, pending=${r.pending} — 다음 게시부터 효력`;
-      setVerdict(el, true, 'revoked_ok', () => ({ summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: `${String(r.Cf_s ?? '').slice(0, 12)}…` }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
+      setVerdict(el, true, 'wallet_session_ended', () => ({ summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: `${String(r.Cf_s ?? '').slice(0, 12)}…` }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
     },
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '모든 서비스의 로그인이 끝났습니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
@@ -899,7 +907,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const t = e.createdAt ? new Date(e.createdAt) : null;
       const when = t && !Number.isNaN(t.getTime()) ? t.toLocaleString(locale()) : (tt('user_backup_when_unknown') || '만든 시각 모름');
       li.append(document.createTextNode(`${backupKindLabel(e.kind)} · ${when} `));
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.textContent = tt('user_backup_remove_btn') || '지우기';
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.textContent = tt('user_backup_remove_btn') || '지우기';   // 되돌릴 수 없는 동작(확인 창이 뜬다) = 빨간 버튼
       b.addEventListener('click', () => googleTrip(b, 'backup', { type: 'mode3-envelope-remove', id: e.id, kind: e.kind }, tt('confirm_backup_remove', { kind: backupKindLabel(e.kind) }) || '이 백업을 지울까요?'));
       li.append(b); ul.append(li);
     }
@@ -926,7 +934,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       li.append(document.createTextNode(`${loginLabel(l)} `));
       if (l.primary) { const s = document.createElement('span'); s.className = 'badge muted'; s.textContent = tt('user_logins_primary') || '첫 계정'; li.append(s); }
       else {
-        const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.textContent = tt('user_logins_remove_btn') || '떼기';
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.textContent = tt('user_logins_remove_btn') || '떼기';   // 되돌릴 수 없는 동작(확인 창이 뜬다) = 빨간 버튼
         b.addEventListener('click', () => googleTrip(b, 'link', { type: 'mode3-link-remove', uid: l.uid }, tt('confirm_logins_remove', { who: loginLabel(l) }) || '이 Google 계정을 뗄까요?'));
         li.append(b);
       }
@@ -965,10 +973,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const mine = attrRec && String(attrRec.auid ?? '') === String(auid ?? '') ? attrRec : null;   // 다른 패스키의 기록은 없는 것으로 친다
     const newer = !mine || (attr.pending && Number.isFinite(attr.at) && Number.isFinite(mine.at) && attr.at > mine.at);
     if (!newer || (mine && sameProfile(mine.profile, attr.record.profile))) return;
-    try {
-      localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(attr.record, new Date(Number.isFinite(attr.at) ? attr.at : Date.now()).toISOString())));
-      localStorage.setItem(ATTR_COPY_KEY, attr.pending ? 'stored' : 'applied');
-    } catch (e) { setVerdict(el, false, 'user_attr_load_failed', { reason: 'storage_unavailable', detail: e?.message }); return; }
+    try { writeAttrRecord(localStorage, attr.record, attr.at, attr.pending ? 'stored' : 'applied'); }
+    catch (e) { setVerdict(el, false, 'user_attr_load_failed', { reason: 'storage_unavailable', detail: e?.message }); return; }
     await loadAttrRec();
     setVerdict(el, true, 'user_attr_loaded', () => ({ summary: tt(attr.pending ? 'user_attr_loaded_pending' : 'user_attr_loaded_applied') || '저장해 둔 속성을 불러왔습니다.' }));
   }
@@ -1269,10 +1275,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         if (typeof caches !== 'undefined') { try { await caches.delete(ZK_CACHE_NAME); } catch { /* 캐시 삭제 실패는 무시 — 다음 로드가 다시 받는다 */ } }
         Object.assign(progress, { txOk: false, disclosed: false, revoked: false });
         // 래퍼(2026-11-25): 속성 기록도 지운다 — 남기면 이름과 다르고, 다른 패스키로 바꿨을 때 attr_record_salt_mismatch 로 로그인이 막힌다
-        if (WRAP) { try { localStorage.removeItem(ATTR_RECORD_KEY); localStorage.removeItem(ATTR_COPY_KEY); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
+        if (WRAP) { try { writeAttrRecord(localStorage, null); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
         setVerdict(storageVerdict(), true, 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
         // 래퍼: 지운 뒤에는 다시 잠근다 — 패스키로 열면 서버에 저장해 둔 속성을 그 자리에서 불러온다(규칙 ③). 결과는 잠금 화면에도 보인다.
-        if (WRAP) lockWrapView(() => ({ summary: tt('user_wipe_done_wr') || '이 브라우저의 등록·비밀·세션을 지웠습니다. 패스키로 다시 열면 서버에 저장해 둔 속성을 불러옵니다.' }));
+        if (WRAP) lockWrapView(() => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
       } else setVerdict(storageVerdict(), false, 'error_title', { reason: r.body.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) });
     } catch (e) { setVerdict(storageVerdict(), false, 'error_title', { reason: 'storage_unavailable', detail: e.message }); }
     refresh(true);
@@ -1391,6 +1397,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('identityCard').hidden = true; $('attrCard').hidden = false;
     document.addEventListener('visibilitychange', () => { if (!document.hidden) loadAttrRec(); });   // 다른 탭에서 저장했거나 데모가 리셋됐으면
     for (const id of ['sessionsCard', 'storagePanel']) $(id).classList.add('span2');   // 짝이던 카드(내 신원·백업)가 빠져 반 폭이면 오른쪽이 빈다
+    // 카드 순서(2026-11-29 — 래퍼의 /user 만, 다른 방식의 화면은 문서 순서 그대로): 내 것(세션·속성·로그인 계정·개봉 알림) → 하는 일(보내기 → 보낸 것) → 들여다보기(플로우·증명) → 지우는 일(보관 상태).
+    // 기능을 더할 때마다 끝에 붙어, 계정에 관한 카드가 "모두 지우기" 아래에 가 있었고 "보낸 트랜잭션" 이 "트랜잭션 보내기" 위에 있었다. 문서의 순서를 옮긴다(탭 순서도 함께 간다).
+    { const main = $('mainView'); for (const id of ['sessionsCard', 'attrCard', 'loginsCard', 'traceCard', 'txCard', 'txsCard', 'flowCard', 'proofsCard', 'demoCard', 'storagePanel', 'backupCard']) { const el = $(id); if (el?.parentElement === main) main.append(el); } }
+    // 서비스의 "해시로 요청"(발급 기록으로 찾는 옛 개봉)은 추적 기록이 켜지면 없다 — 그 버튼을 가리키는 안내를 감춘다
+    { const h = $('txHashHint'); if (h) h.hidden = Boolean(config.trace?.registry); }
     let memUntil = 0;   // sessionStorage 가 막혀 있으면 이 화면을 연 동안만 기억한다
     const until = () => { let v = 0; try { v = Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0; } catch { v = memUntil; } return v; };
     const setUntil = (v) => { memUntil = v; try { if (v) sessionStorage.setItem(UNLOCK_KEY, String(v)); else sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 메모리로만 */ } };
@@ -1439,7 +1450,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     await loadAttrSchema();
     await refresh();
     // 데모 세대가 바뀌어 user.js 가 옛 등록·세션을 지웠으면(2026-10-21) 그 사실을 저장소 카드에 알린다.
-    if (demoReset) setVerdict(storageVerdict(), true, 'user_demo_reset_title', () => ({ summary: tt('user_demo_reset') || '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지웠습니다. 다시 등록하세요.' }));
+    if (demoReset) setVerdict(WRAP ? $('userLockVerdict') : storageVerdict(), true, 'user_demo_reset_title', () => ({ summary: tt('user_demo_reset') || '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지웠습니다. 다시 등록하세요.' }));
     // 등록부 확인 줄(V9 §8.2)은 다른 창(RP 로그인·승인 창·관리자)이 바꾼 상태를 반영해야 한다 — 탭이 보일 때 5초마다 다시 읽는다.
     // 2026-10-16: 5초 → 2초(사용자 요청). 앞 새로고침이 끝나기 전에는 다시 시작하지 않는다(체인·RP 응답이 느릴 때 겹치지 않게).
     let refreshing = false;

@@ -381,6 +381,13 @@ try {
       assert.ok(s.includes('attrCard'), j(s)); assert.equal(await page.$$eval('#storagePanel #pkAttrLink', (l) => l.length), 0); assert.ok(!(await visibleText(page)).includes('내 신원'));
       { const w = (id) => page.$eval(`#${id}`, (e) => e.getBoundingClientRect().width); const full = await w('flowCard'); for (const id of ['sessionsCard', 'storagePanel']) assert.ok(Math.abs((await w(id)) - full) < 2, `${id} 가 전체 폭이 아니다`); }
       await shot(page, 'user_open');
+    // "로그인 전체 플로우" 카드(2026-11-29): 래퍼의 로그인에 있는 단계만 그린다 — 한 장 그림(/common/flow.html)과 같다. π_IdP·난수 n·uid 전송은 없고, Google 확인과 사본 읽기가 있다
+    { await page.evaluate(() => { const d = document.getElementById('flowDetails'); if (d) d.open = true; });
+      await page.waitForFunction(() => (document.getElementById('flowFigure')?.textContent ?? '').length > 50, null, { timeout: 15_000 });
+      const ft = await text(page, '#flowFigure');
+      for (const w of ['Google 계정으로 본인 확인', '저장해 둔 속성 읽기', '영지식 증명 π_RP 만들기']) assert.ok(ft.includes(w), `플로우 카드에 "${w}" 단계가 없다`);
+      for (const w of ['π_IdP', '난수 뽑기']) assert.ok(!ft.includes(w), `플로우 카드에 래퍼에 없는 "${w}" 가 있다`);
+      await shot(page, 'user_flow_open'); }
       assert.ok(!s.includes('demoCard'), `시연 카드는 ?demo=1 일 때만: ${j(s)}`); }   // H3
     assert.equal(await page.title(), 'zkWrapper — 사용자');   // H5
     assert.equal(await page.evaluate(() => document.getElementById('attr4')?.checkVisibility() === true || document.getElementById('attr5')?.checkVisibility() === true), false, '"미사용" 칸이 보인다');   // H4
@@ -462,7 +469,7 @@ try {
     google.setNextSub('google-user-B'); google.setNextClaims({ email: 'other@example.com', email_verified: true });
     const { Cf_s } = await endSessionOnHome(page, info2.arid);
     await page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
-    await waitText(page, '#sessionVerdict', '실패', 30_000);
+    await waitText(page, '#sessionVerdict', '세션을 끝내지 못했습니다', 30_000);   // 버튼·확인 창·성공 문구와 같은 말("끝내기")로 실패도 말한다(2026-11-29)
     const rec = (await adminSessions()).find((x) => x.Cf_s === Cf_s); assert.ok(rec, '서버에 그 세션이 없다'); assert.equal(rec.revokedAt, null, '다른 계정으로 폐기됐다');
     assert.ok(Object.values((await idbDump(page)).sessions ?? {}).some((v) => String(v.arid) === String(info2.arid)), '실패했는데 지갑에서 세션이 지워졌다');
     await page.close();
@@ -820,7 +827,8 @@ try {
       const cf0 = (await acct()).activeCf_u, live0 = await liveNow(); assert.ok(live0.length >= 2, j(live0));
 
       // 모두 지우기 → 서비스에서 바로 로그인: 로그인이 사본을 읽어 값·C_u 를 맞춘다(/user 를 열지 않아도)
-      assert.equal(await wipe(F), '이 브라우저에 보관된 등록·비밀·세션을 모두 지웁니다. 되돌릴 수 없습니다.', '로그인에 반영된 값만 있는데 잃는다고 물었다');
+      // 확인 창은 무엇이 돌아오고 무엇이 사라지는지 말한다. 로그인에 반영된 값만 있을 때는 속성을 잃는다고 하지 않는다
+      { const d = await wipe(F); assert.ok(d.includes('계정 주소와 저장해 둔 속성은 돌아옵니다') && d.includes('세션과 기록'), d); assert.ok(!d.includes('되찾을 수 없습니다'), `로그인에 반영된 값만 있는데 잃는다고 물었다: ${d}`); }
       assert.equal(await login(F, rp2), ppid2, '모두 지운 뒤 다시 로그인한 PPID 가 다르다');
       assert.equal((await acct()).activeCf_u, cf0, '모두 지우고 다시 로그인했더니 C_u 가 바뀌었다');
       await stillLive(live0, '다시 로그인했더니 앞 세션이 폐기됐다');
