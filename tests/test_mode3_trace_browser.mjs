@@ -65,6 +65,7 @@ try {
   }
   const openUser = async (B) => {
     const page = await B.ctx.newPage(); await page.goto(`${wallet.base}/user`); await page.waitForSelector('#mainView:not([hidden])');
+    await page.waitForFunction(() => ['locked', 'open'].includes(document.body.dataset.wrapView), null, { timeout: 15_000 });   // 잠김·열림이 정해진 뒤에 본다(그 전에는 카드가 기본값으로 보인다)
     await page.waitForFunction(() => ['userLockCard', 'sessionsCard'].some((id) => document.getElementById(id)?.checkVisibility() === true), null, { timeout: 15_000 });
     if (await page.evaluate(() => document.getElementById('userLockCard')?.checkVisibility() === true)) await page.click('#userUnlockBtn');
     await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });

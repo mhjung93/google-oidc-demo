@@ -4,13 +4,9 @@
 export const PENDING_KEY = 'mode3.authorize.pending';
 export const PENDING_MAX_AGE_MS = 600_000;
 export const RECOVER_RESULT_KEY = 'mode3_recover_result';
-// 홈의 세션 끝내기(zkWrapper, 2026-11-23) 귀로의 결과 — popup.js 가 남기고 ui.js 가 한 번 보이고 지운다. 토큰은 없다(공개값·사유뿐).
-export const WRAP_END_RESULT_KEY = 'mode3_wrap_end_result';
-export const WRAP_ACCOUNT_RESULT_KEY = 'mode3_wrap_account_result';   // 2026-11-24: /user 의 "내 계정 폐기" 귀로가 남기는 결과(토큰 없음)
-// 2026-11-24(salt 봉투 Task 5): /user 의 백업 더하기·지우기 귀로가 남기는 결과 — 공개값(종류·개수)과 사유뿐이다. 복구 코드·salt·토큰은 없다.
-export const WRAP_BACKUP_RESULT_KEY = 'mode3_wrap_backup_result';
-export const WRAP_VAULT_RESULT_KEY = 'mode3_wrap_vault_result';   // 2026-11-27: /user "내 속성" 의 되찾기 귀로가 남기는 결과(토큰·속성 값 없음)
-export const WRAP_LINK_RESULT_KEY = 'mode3_wrap_link_result';   // 2026-11-26: /user "로그인 계정" 의 더하기·떼기 귀로가 남기는 결과(토큰 없음)
+/** /user 에서 Google 을 다녀온 동작(세션 끝내기·계정 폐기·백업·로그인 계정)의 귀로가 남기는 결과 — { trip: 'end' | 'account' | 'backup' | 'link', ok, … }. 공개값·사유뿐이다(토큰 없음).
+ *  /user 가 한 번 보이고 지운다(ui.js showWrapResult). 동작마다 키를 따로 두던 것을 하나로 합쳤다(2026-11-28). */
+export const WRAP_RESULT_KEY = 'mode3_wrap_result';
 
 /** zkIdP 인증 창 주소. 성공하면 zkIdP 가 `${walletOrigin}/?authorize=1&idp_nonce=…&idp_code=…` 로 돌려보낸다. purpose 'register' 는 첫 등록·계정 복구. */
 export function idpAuthUrl({ ciaUrl, walletOrigin, nonce, purpose = 'issue' }) {
@@ -46,7 +42,8 @@ export function takeIdpReturn({ search, storage, now }) {
  *  version 6(2026-11-20 — salt 없음): auid(10진 — 그 salt 의 공개 가명)만 있고 s_u 는 null 이다. 옛 version 4·5(속성 도구를 다시 열기 전의 기록): s_u 가 있고 auid 는 null —
  *  s_u 는 0 < s_u < 2^250 인 10진 문자열이어야 한다. 호출자는 둘 중 있는 쪽으로 "이 기록이 내 salt 의 것인가" 를 대조한다. */
 export const ATTR_RECORD_KEY = 'mode3_attr_tool_v1';
-/** 속성 기록의 값이 서버에도 있는가(2026-11-27 V10) — 'applied'(로그인에 반영된 값) | 'stored'(임시 사본으로 올렸다 — 그 뒤 사라졌을 수 있다) | 'failed' | 'unknown'. "모두 지우기" 확인 창의 문구를 고르는 데만 쓴다(공개값). */
+/** 속성 기록의 값이 서버에도 있는가 — 'applied'(로그인에 반영된 값) | 'stored'(저장만 한 값을 임시 사본으로 올렸다) | 'failed'(못 올렸다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다).
+ *  "모두 지우기" 가 잃을 값이 있는지 알리는 데만 쓴다(공개값). */
 export const ATTR_COPY_KEY = 'mode3_attr_copy_v1';
 /** 속성 기록 version 6 — 속성 도구(attr_page.js)와 같은 칸이다. salt 는 없다. body 는 코어 wrapperAttrRecord 의 응답. */
 export const attrRecordOf = (body, at) => ({ version: 6, schema: body.schema, auid: body.auid, profile: body.profile, attrs: body.attrs, commit: body.commit, createdAt: at });
@@ -61,7 +58,9 @@ export async function readAttrRecord({ fetch, localStorage }) {
   let v = null;
   try { v = JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null'); } catch { v = null; }
   const profile = v?.profile && typeof v.profile === 'object' && !Array.isArray(v.profile) ? v.profile : null;
-  if (v && v.version === 6 && typeof v.auid === 'string' && DEC.test(v.auid) && !('s_u' in v)) return { auid: BigInt(v.auid).toString(), s_u: null, profile };
+  // at(2026-11-28): 그 값의 시각(ms) — 서버에 올렸으면 서버가 붙인 시각이다(기기들의 시계가 달라도 한 시계로 견준다). 서버의 더 새 저장값과 견준다(없으면 null)
+  const at = typeof v?.createdAt === 'string' && Number.isFinite(Date.parse(v.createdAt)) ? Date.parse(v.createdAt) : null;
+  if (v && v.version === 6 && typeof v.auid === 'string' && DEC.test(v.auid) && !('s_u' in v)) return { auid: BigInt(v.auid).toString(), s_u: null, profile, at };
   const ok = v && (v.version === 5 || v.version === 4) && typeof v.s_u === 'string' && DEC.test(v.s_u) && BigInt(v.s_u) > 0n && BigInt(v.s_u) < (1n << 250n);
   return ok ? { auid: null, s_u: v.s_u, profile } : null;
 }

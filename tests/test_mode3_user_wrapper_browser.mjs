@@ -103,6 +103,8 @@ try {
   /** 2026-11-24(사용자 요청): 세션 관리는 /user — 처음에는 잠겨 있고 패스키로 연다(이 탭에서 10분 동안 아무 동작이 없으면 다시 잠긴다). 이미 열려 있으면 패스키를 묻지 않는다. */
   const openUser = async (page, q = '') => {
     await page.goto(`${wallet.base}/user${q}`); await page.waitForSelector('#mainView:not([hidden])');
+    // 화면이 잠김·열림을 정한 뒤에 본다(2026-11-28): 그 전에는 카드가 기본값으로 보여 "이미 열렸다" 고 잘못 보고 잠금 해제를 건너뛰었다 — 간헐 실패의 원인이었다
+    await page.waitForFunction(() => ['locked', 'open'].includes(document.body.dataset.wrapView), null, { timeout: 15_000 });
     await page.waitForFunction(() => ['userLockCard', 'sessionsCard'].some((id) => document.getElementById(id)?.checkVisibility() === true), null, { timeout: 15_000 });
     if (await page.evaluate(() => document.getElementById('userLockCard')?.checkVisibility() === true)) await page.click('#userUnlockBtn');
     await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
@@ -614,10 +616,10 @@ try {
     assert.equal(await page.$eval('#backupCard', (e) => e.checkVisibility()), false, '백업 카드가 보인다'); assert.ok(!/백업 패스키 더하기|복구 코드 만들기/.test(await visibleText(page)));
     assert.equal(await backupCount(page), 0);
     { const d = await text(page, '#backupCard'); for (const w of ['다른 기기', '보안 키', '동기화', '안전한 곳', '끊기지 않습니다']) assert.ok(d.includes(w), `안내에 "${w}" 가 없다: ${d.slice(0, 300)}`); }
-    asA(); const h0 = { ...A.hits };
+    asA(); const h0 = { ...A.hits }, d0 = A.dialogs.length;
     await page.$eval('#backupPasskeyBtn', (b) => b.click());
     await page.waitForSelector('#authBackupConfirmBtn', { timeout: 60_000 });
-    assert.ok(A.dialogs.at(-1)?.includes('보안 키'), `확인 창: ${A.dialogs.at(-1)}`);
+    assert.equal(A.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다(규칙: 되돌릴 수 없는 동작에만 묻는다 — 설명은 카드에 있다): ${A.dialogs.at(-1)}`);
     assert.ok(!page.url().includes('id_token'), '토큰이 주소창에 남았다');
     assert.equal(A.hits.get - h0.get, 0, 'Google 에서 돌아오자마자 패스키를 물었다(클릭 한 번에 한 번)');
     await page.click('#authBackupConfirmBtn');
@@ -771,11 +773,11 @@ try {
       { const v = await attrsOn(E2); assert.deepEqual([v.year, v.country], ['1991', 'JP'], '기기 2 의 속성이 맞춰지지 않았다'); }
     } finally { await E.ctx.close(); await E2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidE }).catch(() => {}); }
   });
-  // 2026-11-27(스펙 profile-vault V9): "모두 지우기" 뒤(또는 같은 패스키의 새 브라우저)에서 /user 로 바로 속성을 되찾는다 — Google 확인 + 패스키 한 번, 등록은 만들지 않는다.
-  // 불변식: 되찾은 뒤의 로그인은 등록부의 내 C_u 그대로다(교체가 없고 다른 기기의 세션이 산다).
-  await t('/user 속성 되찾기: 모두 지우기 → 다시 로그인(서비스 로그인 경로)·모두 지우기 → /user "Google 로 확인하고 속성 되찾기"(패스키 한 번) 둘 다 값이 돌아오고 C_u 가 그대로다 — 같은 패스키의 다른 기기도 같다; 다른 Google 계정·사본 없음은 사유를 보이고 비워 둔다', async () => {
-    const SEC = 'f6'.repeat(32), F = await newBrowserWith(SEC), F2 = await newBrowserWith(SEC);
-    const uidF = uidOf(google.provider, 'google-user-F');
+  // 스펙 profile-vault(2026-11-28 다시 씀) — 속성의 열쇠는 패스키다:
+  //  ② 저장은 이 브라우저의 기록과 서버의 임시 사본에 함께 쓴다 ③ /user 를 패스키로 열면 서버의 저장값이 보인다(Google 에 가지 않는다) ④ 로그인은 가장 최근에 저장한 속성을 반영한다.
+  await t('내 속성(규칙 ②③④): 모두 지우기 → 패스키로 열면 값이 돌아오고(Google 없음·등록 없음) 로그인은 같은 C_u — 같은 패스키의 다른 기기도 같다; 저장만 한 값은 다른 기기의 /user 에 보이고 그 기기의 로그인이 반영한다; 같은 값 저장은 올리지 않고 지운다; 못 올리면 말하고 지우기가 경고한다; 사본을 못 읽어도 열린다', async () => {
+    const SEC = 'f6'.repeat(32), F = await newBrowserWith(SEC), F2 = await newBrowserWith(SEC), G = await newBrowserWith('a9'.repeat(32));
+    const uidF = uidOf(google.provider, 'google-user-F'), VAULT = '/cia/wrapper/vault';
     try {
       const asF = () => { google.setNextSub('google-user-F'); google.setNextClaims({ email: 'fay@example.com', email_verified: true }); };
       const ppidAt = (rpPage) => rpPage.evaluate(() => fetch('/api/rp/me').then((r) => r.json())).then((me) => String(me.seen.PPID));
@@ -784,128 +786,135 @@ try {
       const login = async (B, svc, { first = false } = {}) => { asF(); const { rpPage, popup } = await startLogin(B.ctx, svc); if (first) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); } await waitText(rpPage, '#verdict', '로그인 성공', 120_000); const pp = await ppidAt(rpPage); await rpPage.close(); return pp; };
       const record = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null'));
       const shown = async (page) => [await page.inputValue('#wa_birthYear'), await page.inputValue('#wa_country')];
-      const toUser = (page) => page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
-      const wipe = async (B) => { const pg = await openUser(await B.ctx.newPage()); await pg.click('#wipeBtn'); await waitText(pg, '#storageVerdict', '속성 기록', 15_000); assert.equal(await record(pg), null); assert.equal((await idbDump(pg)).registration ?? null, null, '등록이 남았다'); await pg.close(); };
+      const vaultPosts = (B) => B.reqs.filter((r) => r.method === 'POST' && r.url.endsWith(VAULT)).map((r) => JSON.parse(r.body));
       const liveNow = async () => (await sessions()).filter((x) => !x.revokedAt).map((x) => x.Cf_s);
       const stillLive = async (list, why) => { const now = await sessions(); for (const c of list) assert.ok(!now.find((x) => x.Cf_s === c)?.revokedAt, why); };
-      /** /user 에서 되찾기를 눌러 귀로 화면의 버튼까지 간다(패스키는 아직 묻지 않는다). */
-      const startRestore = async (B, setGoogle) => {
-        const pg = await openUser(await B.ctx.newPage()); await pg.waitForSelector('#attrRestoreRow:not([hidden])', { timeout: 15_000 });
-        assert.deepEqual(await shown(pg), ['', ''], '되찾기 전에 값이 보인다');
-        const g0 = B.hits.get; setGoogle(); B.reqs.length = 0;
-        await pg.click('#attrRestoreBtn'); await pg.waitForSelector('#authVaultRestoreBtn', { timeout: 60_000 });
-        assert.equal(B.hits.get - g0, 0, `Google 에서 돌아오자마자 패스키를 물었다: ${j(B.hits)}`);
-        return { pg, g0 };
+      /** "모두 지우기": 기록·등록이 사라지고 화면이 다시 잠긴다(잠금 카드가 다시 열라고 말한다). 확인 창 문구를 돌려준다. */
+      const wipe = async (B) => {
+        const pg = await openUser(await B.ctx.newPage()); await pg.click('#wipeBtn'); await waitText(pg, '#storageVerdict', '속성 기록', 15_000);
+        assert.equal(await record(pg), null); assert.equal((await idbDump(pg)).registration ?? null, null, '등록이 남았다');
+        await pg.waitForSelector('#userLockCard', { state: 'visible', timeout: 10_000 }); await waitText(pg, '#userLockVerdict', '패스키로 다시 열면', 10_000);
+        await pg.close(); return B.dialogs.at(-1);
+      };
+      /** /user 를 새 탭에서 패스키로 연다 — 그 자리에서 서버의 저장값을 읽는다. 카드의 결과 문구(needle)와 값(want)을 기다린다. */
+      const openWith = async (B, needle, want) => {
+        const g0 = B.hits.get; B.reqs.length = 0;
+        const pg = await openUser(await B.ctx.newPage()); await pg.waitForSelector('#wa_country');
+        if (needle) { await waitText(pg, '#attrCardVerdict', needle, 30_000); await pg.waitForFunction((c) => document.getElementById('wa_country')?.value === c, want[1], { timeout: 15_000 }); }
+        assert.deepEqual(await shown(pg), want); assert.equal(B.hits.get - g0, 1, `여는 데 패스키는 한 번: ${j(B.hits)}`);
+        return pg;
+      };
+      const saveOnly = async (B, year, country) => {
+        const pg = await openUser(await B.ctx.newPage()); await pg.waitForSelector('#wa_country'); B.reqs.length = 0;
+        await pg.fill('#wa_birthYear', year); await pg.selectOption('#wa_country', country); await pg.click('#attrSaveBtn');
+        await pg.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 });
+        await waitText(pg, '#attrCardVerdict', '저장했습니다', 15_000);
+        const out = { verdict: await text(pg, '#attrCardVerdict'), copy: await pg.evaluate(() => localStorage.getItem('mode3_attr_copy_v1')), posts: vaultPosts(B).filter((b) => b.op !== 'get') };
+        await pg.close(); return out;
       };
       // 준비 — 기기 1: 첫 로그인(zkONE) → 속성 저장 → zkTWO(그 속성의 C_u, 사본이 올라간다) → zkONE
       const ppid1 = await login(F, rp, { first: true });
-      { const pg = await openUser(await F.ctx.newPage()); await pg.waitForSelector('#wa_country'); assert.equal(await pg.$eval('#attrRestoreRow', (e) => e.hidden), true, '등록이 있는데 되찾기 버튼이 보인다'); await pg.fill('#wa_birthYear', '1992'); await pg.selectOption('#wa_country', 'KR'); await pg.click('#attrSaveBtn'); await pg.waitForFunction(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === 'KR', null, { timeout: 20_000 }); await pg.close(); }
+      { const sv = await saveOnly(F, '1992', 'KR'); assert.equal(sv.copy, 'stored'); assert.equal(sv.posts.length, 1); assert.deepEqual(Object.keys(sv.posts[0]).sort(), ['auid', 'ct', 'link_sig', 'op', 'ts'], '저장 요청의 칸 — ID 토큰·속성 칸이 없다'); assert.equal(sv.posts[0].op, 'put'); }
       const ppid2 = await login(F, rp2);
       assert.equal(await login(F, rp), ppid1);
       const cf0 = (await acct()).activeCf_u, live0 = await liveNow(); assert.ok(live0.length >= 2, j(live0));
 
-      // (기존 경로) 모두 지우기 → 서비스에서 다시 로그인: 로그인 창이 사본을 받아 값·C_u 를 맞춘다
-      await wipe(F);
+      // 모두 지우기 → 서비스에서 바로 로그인: 로그인이 사본을 읽어 값·C_u 를 맞춘다(/user 를 열지 않아도)
+      assert.equal(await wipe(F), '이 브라우저에 보관된 등록·비밀·세션을 모두 지웁니다. 되돌릴 수 없습니다.', '로그인에 반영된 값만 있는데 잃는다고 물었다');
       assert.equal(await login(F, rp2), ppid2, '모두 지운 뒤 다시 로그인한 PPID 가 다르다');
       assert.equal((await acct()).activeCf_u, cf0, '모두 지우고 다시 로그인했더니 C_u 가 바뀌었다');
-      { const pg = await openUser(await F.ctx.newPage()); await pg.waitForFunction(() => document.getElementById('wa_birthYear')?.value !== '', null, { timeout: 15_000 }); assert.deepEqual(await shown(pg), ['1992', 'KR']); assert.equal((await record(pg))?.profile?.country, 'KR'); await pg.close(); }
       await stillLive(live0, '다시 로그인했더니 앞 세션이 폐기됐다');
 
-      // 1. 같은 브라우저: 모두 지우기 → /user 에서 되찾기 → 값이 보이고 등록은 없다 → zkTWO 로그인: 같은 PPID·같은 C_u
+      // ③ 같은 브라우저: 모두 지우기 → 패스키로 열면 값이 보인다 — Google 에 가지 않고(지갑 밖으로 가는 이동이 없다) 등록도 만들지 않는다
       await wipe(F);
       {
-        const { pg, g0 } = await startRestore(F, asF);
-        await pg.click('#authVaultRestoreBtn'); await toUser(pg);
-        await waitText(pg, '#attrCardVerdict', '속성을 되찾았습니다', 30_000);
-        await pg.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1992', null, { timeout: 15_000 });
-        assert.deepEqual(await shown(pg), ['1992', 'KR']); assert.equal(F.hits.get - g0, 1, `패스키는 한 번: ${j(F.hits)}`);
+        const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR']);
+        assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 로그인했을 때의 속성'), await text(pg, '#attrCardVerdict'));
+        assert.deepEqual(vaultPosts(F).map((b) => b.op), ['get']); assert.ok(!F.reqs.some((r) => r.nav && !r.url.startsWith(wallet.base)), 'Google 로 갔다');
+        assert.deepEqual(Object.keys(vaultPosts(F)[0]).sort(), ['auid', 'link_sig', 'op', 'ts'], '읽기 요청의 칸 — ID 토큰이 없다');
         const rec = await record(pg); assert.equal(rec.version, 6); assert.ok(!('s_u' in rec) && !('blind_u' in rec), '기록에 비밀이 있다'); assert.deepEqual(rec.profile, { birthYear: '1992', country: 'KR' });
-        const dump = await idbDump(pg); assert.equal(dump.registration ?? null, null, '되찾기가 등록을 만들었다'); assert.equal(dump.wrapperKey ?? null, null, '요청 키가 남았다');
-        assert.equal(F.reqs.filter((r) => r.url.includes('/cia/wrapper/vault')).length, 1); assert.equal(F.reqs.filter((r) => r.url.includes('/cia/issue')).length, 0, '되찾기가 발급을 요청했다');
-        const stores = await pg.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])); assert.ok(!/eyJ[A-Za-z0-9_-]{10,}\.eyJ/.test(stores) && !/eyJ[A-Za-z0-9_-]{10,}\.eyJ/.test(j(dump)), '저장소에 ID 토큰이 남았다');
-        await pg.waitForSelector('#attrRestoreRow:not([hidden])', { timeout: 15_000 });   // 등록이 없는 동안은 버튼이 남는다(상태를 읽은 뒤에 보인다)
-        assert.equal(await pg.evaluate(() => document.getElementById('attrCard').checkVisibility()), true, '돌아온 /user 가 잠겨 있어 결과가 보이지 않는다');
-        await shot(pg, 'vault-restore-user'); await pg.close();
+        const dump = await idbDump(pg); assert.equal(dump.registration ?? null, null, '여는 것이 등록을 만들었다');
+        assert.equal(await pg.$('#attrRestoreBtn'), null, '되찾기 버튼이 남아 있다');
+        await shot(pg, 'attr-open-loaded'); await pg.close();
       }
-      F.reqs.length = 0;
-      assert.equal(await login(F, rp2), ppid2, '되찾은 뒤 로그인한 PPID 가 다르다');
-      assert.equal((await acct()).activeCf_u, cf0, '되찾은 뒤 로그인이 C_u 를 바꿨다(교체)');
-      assert.equal(F.reqs.filter((r) => r.url.includes('/cia/wrapper/vault')).length, 1, '로그인이 사본을 받아 blind_u·C_u 를 맞춘다');
-      await stillLive(live0, '되찾은 뒤 로그인이 앞 세션을 폐기했다');
-      { const pg = await openUser(await F.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'KR' }); assert.equal(await pg.$eval('#attrRestoreRow', (e) => e.hidden), true); await pg.close(); }
+      // ④ 로그인: 같은 PPID·같은 C_u(교체 없음) — 앞 세션이 산다
+      assert.equal(await login(F, rp2), ppid2, '불러온 뒤 로그인한 PPID 가 다르다');
+      assert.equal((await acct()).activeCf_u, cf0, '불러온 뒤 로그인이 C_u 를 바꿨다(교체)');
+      await stillLive(live0, '불러온 뒤 로그인이 앞 세션을 폐기했다');
+      // 등록된 브라우저를 다시 열면: 서버에 더 새 저장값이 없으니 카드는 그대로이고 결과 문구도 없다
+      { const pg = await openWith(F, null, ['1992', 'KR']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); await pg.close(); }
 
-      // 2. 기기 둘(같은 패스키, 빈 저장소): 기기 2 가 /user 에서 패스키를 연결하고 되찾은 뒤 로그인 — 기기 1 의 세션이 폐기되지 않는다
+      // 기기 둘(같은 패스키, 빈 저장소): 기기 2 가 /user 에서 패스키를 연결하고 열면 값이 보이고, 로그인해도 기기 1 의 세션이 폐기되지 않는다
       const live1 = await liveNow();
-      {
-        const pg0 = await F2.ctx.newPage(); await pg0.goto(`${wallet.base}/user`); await pg0.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      { const pg0 = await F2.ctx.newPage(); await pg0.goto(`${wallet.base}/user`); await pg0.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
         await pg0.click('#lockPkExistingBtn'); await pg0.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 }); await pg0.close();
-        const { pg } = await startRestore(F2, asF);
-        await pg.click('#authVaultRestoreBtn'); await toUser(pg);
-        await waitText(pg, '#attrCardVerdict', '속성을 되찾았습니다', 30_000);
-        await pg.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1992', null, { timeout: 15_000 }); await pg.close();
-      }
+        await (await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR'])).close(); }
       assert.equal(await login(F2, rp2), ppid2, '기기 2 의 PPID 가 다르다'); assert.equal(F2.hits.create, 0, j(F2.hits));
       assert.equal((await acct()).activeCf_u, cf0, '기기 2 의 로그인이 C_u 를 바꿨다');
       await stillLive(live1, '기기 2 의 로그인이 기기 1 의 세션을 폐기했다');
 
-      // 3. 거절 — 사유가 화면에 보이고 속성 기록은 비어 있다
-      const refused = async (setGoogle, needle, prep = null) => {
-        await wipe(F);
-        if (prep) await prep();
-        const { pg } = await startRestore(F, setGoogle);
-        await pg.click('#authVaultRestoreBtn'); await toUser(pg);
-        await waitText(pg, '#attrCardVerdict', needle, 30_000); assert.ok((await text(pg, '#attrCardVerdict')).includes('속성을 되찾지 못했습니다'), await text(pg, '#attrCardVerdict'));
-        assert.equal(await record(pg), null, '거절됐는데 기록이 생겼다'); assert.deepEqual(await shown(pg), ['', '']); assert.equal((await idbDump(pg)).wrapperKey ?? null, null, '요청 키가 남았다');
-        await pg.close();
-      };
-      // 가입한 적 없는 Google 계정
-      await refused(() => { google.setNextSub('google-user-nobody'); google.setNextClaims({ email: 'nobody@example.com', email_verified: true }); }, '이 Google 계정으로 가입한 적이 없습니다');
-      // 다른 패스키에 묶인 Google 계정(A)
-      await refused(() => { google.setNextSub('google-user-A'); google.setNextClaims({ email: 'ann@example.com', email_verified: true }); }, '이 계정의 패스키가 아닙니다');
-      // 맡겨 둔 사본이 없다(서버가 ct null 을 준다 — 응답을 바꿔 그 경우를 만든다)
-      await refused(asF, '맡겨 둔 사본이 없습니다', () => F.ctx.route('**/cia/wrapper/vault', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"ct":null,"slot":0,"at":null}' })));
-      await F.ctx.unroute('**/cia/wrapper/vault');
-      // 사본은 그대로다 — 다시 되찾으면 값이 돌아온다
-      { const { pg } = await startRestore(F, asF); await pg.click('#authVaultRestoreBtn'); await toUser(pg); await waitText(pg, '#attrCardVerdict', '속성을 되찾았습니다', 30_000); assert.equal((await record(pg))?.profile?.birthYear, '1992'); await pg.close(); }
-      assert.equal((await acct()).activeCf_u, cf0, '거절·되찾기가 C_u 를 바꿨다');
+      // ②③④ 저장만 한 값은 기기를 넘는다: 기기 1 이 JP 로 저장만 한다 → 기기 2 의 /user 에 그 값이 "아직 반영되지 않은 값" 으로 보이고 → 기기 2 의 로그인이 반영한다(새 C_u)
+      assert.equal((await saveOnly(F, '1992', 'JP')).copy, 'stored');
+      { const pg = await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), await text(pg, '#attrCardVerdict')); await pg.close(); }
+      assert.equal(await login(F2, rp2), ppid2);
+      const cf1 = (await acct()).activeCf_u; assert.notEqual(cf1, cf0, '저장했던 속성이 다른 기기의 로그인에 반영되지 않았다');
+      { const pg = await openUser(await F2.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'JP' }); await pg.close(); }
+      // /user 를 열지 않은 기기의 로그인도 가장 최근에 저장한 값을 반영한다: 기기 2 가 KR 로 저장만 → 기기 1(등록·기록은 JP 저장 때의 것)이 바로 로그인 → KR
+      assert.equal((await saveOnly(F2, '1992', 'KR')).copy, 'stored');
+      assert.equal(await login(F, rp2), ppid2);
+      const cf2 = (await acct()).activeCf_u; assert.notEqual(cf2, cf1, '다른 기기에서 저장한 속성이 이 기기의 로그인에 반영되지 않았다');
+      { const pg = await openUser(await F.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'KR' }); assert.equal((await record(pg))?.profile?.country, 'KR', '로그인이 반영한 값으로 기록이 맞춰지지 않았다'); await pg.close(); }
 
-      // V10(2026-11-27) — 저장만 하고 로그인하지 않은 값도 되찾는다(임시 사본). 지금 F 는 등록이 없고 기록은 사본의 값(1992·KR)이다.
-      const saveOnly = async (year, country) => {
-        const pg = await openUser(await F.ctx.newPage()); await pg.waitForSelector('#wa_country'); F.reqs.length = 0;
-        await pg.fill('#wa_birthYear', year); await pg.selectOption('#wa_country', country); await pg.click('#attrSaveBtn');
-        await pg.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 });
-        await waitText(pg, '#attrCardVerdict', '저장했습니다', 15_000);
-        const out = { verdict: await text(pg, '#attrCardVerdict'), copy: await pg.evaluate(() => localStorage.getItem('mode3_attr_copy_v1')), posts: F.reqs.filter((r) => r.method === 'POST' && r.url.includes('/cia/wrapper/vault/draft')) };
-        await pg.close(); return out;
-      };
-      const restoreOk = async (needle, want) => { const { pg } = await startRestore(F, asF); await pg.click('#authVaultRestoreBtn'); await toUser(pg); await waitText(pg, '#attrCardVerdict', needle, 30_000); await pg.waitForFunction((c) => document.getElementById('wa_country')?.value === c, want[1], { timeout: 15_000 }); assert.deepEqual(await shown(pg), want); await pg.close(); };
-      // JP 로 바꿔 저장만 한다 → 임시 사본이 한 번 올라간다(Google 에 가지 않는다 — 요청에 ID 토큰이 없다)
-      { const sv = await saveOnly('1992', 'JP'); assert.equal(sv.posts.length, 1, j(sv.posts.map((r) => r.url))); assert.equal(sv.copy, 'stored'); assert.ok(!sv.verdict.includes('올리지 못했습니다'), sv.verdict);
-        const b = JSON.parse(sv.posts[0].body); assert.deepEqual(Object.keys(b).sort(), ['auid', 'ct', 'link_sig', 'ts'], '임시 사본 요청의 칸 — ID 토큰·속성 칸이 없다'); assert.ok(/^[A-Za-z0-9_-]{40,}$/.test(b.ct) && !sv.posts[0].body.includes('birthYear') && !sv.posts[0].body.includes('country'), '임시 사본이 암호문이 아니다'); }
-      // 확인 창: 올려 둔 값이라 "되찾을 수 없다" 고 하지 않지만, 다른 기기가 로그인·저장하면 사라진다는 것은 말한다(표시는 "올렸다" 일 뿐이다)
-      await wipe(F); assert.ok(F.dialogs.at(-1).includes('임시 사본을 올려 두었지만') && !F.dialogs.at(-1).includes('되찾을 수 없습니다'), `확인 창: ${F.dialogs.at(-1)}`);
-      await restoreOk('마지막으로 저장한 속성을 되찾았습니다', ['1992', 'JP']);
-      // 로그인하면 저장했던 값이 반영된다 — 같은 PPID, 새 C_u(교체)
+      // 저장만 하고 지워도 돌아온다: JP 로 저장만 → 모두 지우기(서버에 있는 값이라 경고가 없다) → 패스키로 열면 "마지막으로 저장한" JP
+      assert.equal((await saveOnly(F, '1992', 'JP')).copy, 'stored');
+      assert.ok(!(await wipe(F)).includes('되찾을 수 없습니다'), '서버에 올라간 값인데 잃는다고 물었다');
+      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), await text(pg, '#attrCardVerdict')); await pg.close(); }
       assert.equal(await login(F, rp2), ppid2);
-      const cf1 = (await acct()).activeCf_u; assert.notEqual(cf1, cf0, '저장했던 속성이 로그인에 반영되지 않았다');
-      // 반영된 뒤에는 "마지막으로 로그인했을 때" 의 값(JP)으로 되찾는다(서버가 임시 사본을 지우는 것은 서버 테스트가 본다 — 여기서는 사본과 같은 값이라 어느 쪽이든 이 문구다)
-      await wipe(F); await restoreOk('마지막으로 로그인했을 때의 속성을 되찾았습니다', ['1992', 'JP']);
-      // 서버에서 되찾은(로그인에 반영된) 값만 있을 때의 "모두 지우기" 는 속성을 잃는다고 하지 않는다
-      await wipe(F); assert.ok(!/임시 사본|되찾을 수 없습니다/.test(F.dialogs.at(-1)), `확인 창: ${F.dialogs.at(-1)}`);
-      // 되찾지 않고 바로 로그인하는 길: KR 로 저장만 → 모두 지우기 → zkTWO 로그인 — 저장했던 KR 이 반영된다(등록·기록 KR, C_u 가 또 바뀐다)
-      assert.equal((await saveOnly('1992', 'KR')).copy, 'stored');
-      await wipe(F);
+      const cf3 = (await acct()).activeCf_u; assert.notEqual(cf3, cf2, '되찾은 저장값이 로그인에 반영되지 않았다');
+      // 로그인이 사본을 읽지 못하면 서버의 값을 덮지 않는다(검토 I-1) — 등록된 브라우저: 이 브라우저의 기록대로 로그인하되 그 발급에 사본을 싣지 않아, 다른 기기가 저장만 해 둔 값이 남는다
+      assert.equal((await saveOnly(F2, '1992', 'KR')).copy, 'stored');
+      await F.ctx.route(`**${VAULT}`, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }));
+      F.reqs.length = 0;
+      assert.equal(await login(F, rp2), ppid2); assert.equal((await acct()).activeCf_u, cf3, '사본을 못 읽은 로그인이 C_u 를 바꿨다');
+      { const iss = F.reqs.filter((r) => r.method === 'POST' && r.url.endsWith('/cia/issue')).map((r) => JSON.parse(r.body)); assert.equal(iss.length, 1); assert.equal(iss[0].vault, undefined, '사본을 못 읽었는데 발급에 사본을 실었다(서버의 사본·임시 사본을 덮는다)'); }
+      await F.ctx.unroute(`**${VAULT}`);
+      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), '다른 기기가 저장만 해 둔 값이 그 로그인 뒤에 사라졌다'); await pg.close(); }
+      // 그 값(KR)으로 로그인해 반영한다 — 기기 2 의 등록(JP)은 이제 낡았다
       assert.equal(await login(F, rp2), ppid2);
-      assert.notEqual((await acct()).activeCf_u, cf1, '지운 뒤 바로 로그인했는데 저장했던 속성이 반영되지 않았다');
-      { const pg = await openUser(await F.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'KR' }); assert.equal((await record(pg))?.profile?.country, 'KR'); await pg.close(); }
-      // 등록된 값과 같은 값을 저장하면(반영할 것이 없다) 올리지 않고 서버의 임시 사본을 지운다 — 같은 값을 올리면 다른 기기가 그 뒤 로그인으로 바꾼 값을 새 브라우저가 되돌린다(검토 I-1)
-      { const sv = await saveOnly('1992', 'KR'); assert.equal(sv.copy, 'applied'); assert.equal(sv.posts.length, 1); assert.deepEqual(Object.keys(JSON.parse(sv.posts[0].body)).sort(), ['auid', 'clear', 'link_sig', 'ts']); }
+      const cf4 = (await acct()).activeCf_u; assert.notEqual(cf4, cf3);
+      // 가장 최근에 저장한 값이 이긴다(검토 I-2): 기기 2 가 자기 등록과 같은 값(JP)을 다시 저장한다 — 서버의 지금 값(KR)과 다르므로 지우기가 아니라 올리기이고, 기기 2 의 로그인은
+      // 등록부와 어긋나 사본(KR)으로 맞춘 뒤에도 방금 저장한 JP 를 반영한다
+      { const sv = await saveOnly(F2, '1992', 'JP'); assert.equal(sv.copy, 'stored'); assert.deepEqual(sv.posts.map((b) => b.op), ['put'], '낡은 등록과 같다고 임시 사본을 지웠다'); }
+      assert.equal(await login(F2, rp2), ppid2);
+      const cf5 = (await acct()).activeCf_u; assert.notEqual(cf5, cf4, '방금 저장한 값이 옛 로그인에 졌다');
+      { const pg = await openUser(await F2.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'JP' }); assert.equal((await record(pg))?.profile?.country, 'JP', '방금 저장한 기록이 덮였다'); await pg.close(); }
+      // 서버의 반영된 값과 같은 값을 저장하면 올리지 않는다 — 남은 임시 사본이 있으면 지우고(값을 바꿨다 되돌린 경우), 없으면 아무것도 보내지 않는다
+      { const sv = await saveOnly(F, '1992', 'KR'); assert.equal(sv.copy, 'stored'); assert.deepEqual(sv.posts.map((b) => b.op), ['put']); }
+      { const sv = await saveOnly(F, '1992', 'JP'); assert.equal(sv.copy, 'applied'); assert.deepEqual(sv.posts.map((b) => b.op), ['clear']); }
+      { const sv = await saveOnly(F, '1992', 'JP'); assert.equal(sv.copy, 'applied'); assert.deepEqual(sv.posts, [], '지울 것이 없는데 요청을 보냈다'); }
       // 올리지 못하면: 저장은 되지만 그렇다고 말하고, "모두 지우기" 확인 창이 그 값을 잃는다고 알린다
-      await F.ctx.route('**/cia/wrapper/vault/draft', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }));
-      { const sv = await saveOnly('1992', 'JP'); assert.equal(sv.copy, 'failed'); assert.ok(sv.verdict.includes('올리지 못했습니다'), sv.verdict); }
-      await F.ctx.unroute('**/cia/wrapper/vault/draft');
-      await wipe(F); assert.ok(F.dialogs.at(-1).includes('되찾을 수 없습니다'), `잃는 값이 있는데 확인 창이 말하지 않았다: ${F.dialogs.at(-1)}`);
-    } finally { await F.ctx.close(); await F2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidF }).catch(() => {}); }
+      await F.ctx.route(`**${VAULT}`, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }));
+      { const sv = await saveOnly(F, '1993', 'KR'); assert.equal(sv.copy, 'failed'); assert.ok(sv.verdict.includes('올리지 못했습니다'), sv.verdict); }
+      assert.ok((await wipe(F)).includes('되찾을 수 없습니다'), '잃는 값이 있는데 확인 창이 말하지 않았다');
+      // 등록이 없는 브라우저는 사본을 읽지 못하면 로그인하지 않는다(검토 I-1) — 빈 속성의 새 C_u 가 다른 기기의 세션을 끊고 그 발급이 저장해 둔 속성을 지우기 때문이다
+      { asF(); F.reqs.length = 0; const { rpPage } = await startLogin(F.ctx, rp2); await waitText(rpPage, '#verdict', '저장해 둔 속성을 읽지 못해 로그인하지 않았습니다', 120_000); await rpPage.close();
+        assert.equal(F.reqs.filter((r) => r.url.endsWith('/cia/issue')).length, 0, '사본을 못 읽었는데 발급을 요청했다'); assert.equal((await acct()).activeCf_u, cf5, '사본을 못 읽은 새 브라우저가 C_u 를 바꿨다'); }
+      // 사본을 읽지 못해도 /user 는 열린다 — 닿지 못했으면 그렇다고 말하고(조용히 빈 카드로 두지 않는다), 열리지 않는 사본도 사유로 보인다
+      { const pg = await openWith(F, '서버에 저장해 둔 속성을 불러오지 못했습니다', ['', '']); await pg.close(); }
+      await F.ctx.unroute(`**${VAULT}`);
+      await F.ctx.route(`**${VAULT}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: j({ ct: 'A'.repeat(120), slot: 0, at: new Date().toISOString(), draft: null }) }));
+      { const pg = await openWith(F, '맡겨 둔 사본을 열지 못했습니다', ['', '']); await pg.close(); }
+      await F.ctx.unroute(`**${VAULT}`);
+      // 계정이 없는 패스키(다른 패스키의 새 브라우저)·사본이 없는 계정은 빈 카드로 열린다 — 정상이라 오류로 말하지 않는다
+      { const pg0 = await G.ctx.newPage(); await pg0.goto(`${wallet.base}/user`); await pg0.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+        await pg0.click('#lockPkNewBtn'); await pg0.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 }); await pg0.close();
+        const pg = await openWith(G, null, ['', '']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); assert.deepEqual(vaultPosts(G).map((b) => b.op), ['get']); await pg.close(); }
+      await F.ctx.route(`**${VAULT}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"ct":null,"slot":0,"at":null,"draft":null}' }));
+      { const pg = await openWith(F, null, ['', '']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); await pg.close(); }
+      await F.ctx.unroute(`**${VAULT}`);
+      // 진짜 서버로 다시 열면 마지막으로 로그인했을 때의 값(JP)이 돌아온다
+      await (await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP'])).close();
+    } finally { await F.ctx.close(); await F2.ctx.close(); await G.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidF }).catch(() => {}); }
   });
   // 2026-11-26(스펙 identity-multi-login): 한 신원(패스키의 salt)에 Google 계정 여럿 — /user "로그인 계정" 카드
   await t('/user "로그인 계정": 더하기(Google 두 번 — 지금 계정 → 패스키 한 번 → 더할 계정) → 더한 계정으로 로그인해도 같은 PPID, 떼면 목록에서 빠진다', async () => {
@@ -924,10 +933,11 @@ try {
       await page.waitForFunction(() => !document.getElementById('loginsCard').hidden && document.querySelectorAll('#loginsList li').length === 1, null, { timeout: 15_000 });
       { const l = await list(); assert.equal(l[0].uid, uidD); assert.ok(l[0].text.includes('dee@example.com') && l[0].text.includes('첫 계정') && !l[0].removable, j(l)); }
       // 더하기: 지금 계정(D) → 돌아온 화면의 버튼(패스키 한 번) → 더할 계정(D2) → /user
-      const g0 = D.hits.get; asD(); D.reqs.length = 0;
+      const g0 = D.hits.get, d0 = D.dialogs.length; asD(); D.reqs.length = 0;
+      assert.ok((await text(page, '#loginsCard')).includes('더할 계정을 고릅니다'), '더하기의 순서 안내가 카드에 없다');
       await page.click('#loginsAddBtn');
       await page.waitForSelector('#authLinkBeginBtn', { timeout: 60_000 });
-      assert.ok(D.dialogs.at(-1)?.includes('더할 계정'), `확인 창: ${D.dialogs.at(-1)}`);
+      assert.equal(D.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다: ${D.dialogs.at(-1)}`);
       assert.equal(D.hits.get - g0, 0, `Google 에서 돌아오자마자 패스키를 물었다: ${j(D.hits)}`);
       asD2();
       await page.click('#authLinkBeginBtn');

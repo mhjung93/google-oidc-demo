@@ -51,7 +51,7 @@ import { createOidcVerifier, GOOGLE_DEFAULTS } from './lib/mode3_oidc.js';
 import { uidOf, regNonce, issueNonce, isRevokeNonce, REG_PREFIX, REVOKE_PREFIX, ISSUE_PREFIX } from './lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, wrapperNonce, verifyDigest, issueDigest, revokeDigest, envelopeDigest, linkDigest } from './lib/mode3_wrapper_auth.js';
 import { isLinkKey, linkProofOk, linkProofSigner } from './lib/mode3_link_key.js';
-import { isVaultCt, vaultDigest, draftHash } from './lib/mode3_profile_vault.js';
+import { isVaultCt, draftHash } from './lib/mode3_profile_vault.js';
 import { openFromParts, partFromJson, ptFromJson } from './lib/mode3_trace_record.js';
 import { traceRegistryAt, registryPk, listOpenRequests, traceCtx } from './lib/mode3_trace_chain.js';
 import { isEnvelope, auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from './lib/mode3_salt_envelope.js';
@@ -1567,7 +1567,8 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
   if (!TRACE_ONLY) acct.auidSLog = [...(acct.auidSLog ?? []), { value: auidS.toString(), at: issuedAt, ...(by !== null && by !== uid ? { by } : {}) }];
   if (!TRACE_ONLY) acct.lastIssue = { at: issuedAt, auid_s: auidS.toString(), arid_s: aridS.toString(), Cf_u: cfu, Cf_s: Cf_s.toString(), max_height: mh.toString(), chainid: chainStr, allowAgent: agent.toString() };
   // 보관 사본(스펙 2026-11-26 profile-vault): 이 발급이 받아들여졌으니 그 요청에 실린 암호문이 이 계정의 최신 사본이다(속성·blind_u — 서버는 열지 못한다). 아래 persist 가 함께 저장한다.
-  // 임시 사본(V10)은 이 발급으로 뜻을 잃는다 — 저장만 해 둔 값이 이 발급에 반영됐거나, 더 나중의 발급이 이겼다. 올리기의 시각 기준(draftTs)은 남긴다(옛 요청을 다시 보내지 못하게).
+  // 임시 사본은 이 발급으로 뜻을 잃는다 — 로그인하는 브라우저는 발급 전에 임시 사본을 읽어 더 새것이면 그 속성으로 온다(규칙: 로그인은 가장 최근에 저장한 속성을 반영한다).
+  // 올리기의 시각 기준(draftTs)은 남긴다(옛 요청을 다시 보내지 못하게).
   if (wrapper && vault !== null) { acct.vault = { ct: vault, at: issuedAt }; acct.draft = null; }
   // salt 봉투(계획 2026-11-24 salt-envelope [I2]): 복구 발급에 실린 기기 봉투는 서명(signPoseidon)이 끝난 뒤, 세션·발급 기록을 쓰는 이 마지막 동기 구간에서 함께 더한다
   // (바로 아래 persist 가 같이 저장한다) — 앞에서 실패했거나(cred_revoked 등) 토큰을 돌려준 요청은 봉투를 남기지 않는다. 같은 봉투가 다시 와도(새 토큰으로 재시도) 하나로 남는다.
@@ -1783,44 +1784,31 @@ async function linkWrapper(req, res) {
   persist();
   return res.json({ logins: loginsView(au.uid) });
 }
-/** 보관 사본 내려주기(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault): { id_token, pk_e, sig, auid }.
- *  새 브라우저가 첫 발급 **전에** 부른다 — 같은 요청 키·같은 토큰으로 이어서 발급하므로 토큰을 소비하지 않는다(이미 쓴 토큰이면 거절). 상태를 바꾸지 않는다.
- *  auid 가 계정의 것과 같을 때만 준다(다른 패스키면 어차피 열지 못하고, 발급이 auid_pinned 로 답한다). 암호문은 salt 에서 유도한 키로만 열린다 — 서버는 열지 못한다.
- *  응답 { ct | null, slot, at }. 계정이 없으면 404(첫 로그인). */
+/** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear', auid, ts, link_sig, ct(put 만) }.
+ *  **읽기·쓰기 모두 연결 열쇠(salt 에서 유도 — 등록 때 고정한 주소)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
+ *  · get   사본(발급 때 올라온 것 — 속성·blind_u)과 임시 사본(저장만 한 속성)을 준다: { ct | null, slot, at, draft: { ct, at } | null }. 상태를 바꾸지 않는다.
+ *  · put   임시 사본을 둔다(서명이 암호문의 해시까지 덮는다). 사본이 없는 계정에는 두지 않는다(브라우저가 쓰지 못한다).
+ *  · clear 임시 사본을 지운다(저장한 값이 이미 반영된 값과 같다).
+ *  계정은 **서명자로** 찾는다(auid 와 고정한 연결 열쇠가 모두 맞는 계정) — 없음·폐기·다른 열쇠는 모두 409 vault_refused 다(서명 없이는 계정이 있는지 알려 주지 않는다).
+ *  ts(ms)는 서버 시각의 ±10분 안이어야 하고, put·clear 는 그 계정이 받은 마지막 ts 보다 커야 한다(주운 요청으로 옛 값을 되살리지 못한다 — 기준 draftTs 는 지워도 남는다. 낡았으면 min_ts 와 서버 시각 now 를 알려 준다).
+ *  암호문은 salt 의 키로만 열린다 — 서버는 열지 못한다. 발급이 받아들여지면 임시 사본은 지운다(finishIssueInner — 로그인은 가장 최근에 저장한 속성을 반영한다). 계정·세션·등록부는 건드리지 않는다. */
+const VAULT_SKEW_MS = 10 * 60_000;
 async function vaultWrapper(req, res) {
-  const { auid } = req.body ?? {};
-  if (!isDec(auid)) return res.status(400).json({ error: 'auid required', reason: 'vault_bad' });
-  const au = await wrapperAuth(req.body, (b) => vaultDigest({ auid: b.auid }, PUBLIC_URL), { consume: false });
-  if (au.error) return res.status(au.error.status).json(au.error.body);
-  const acct = state.accounts[au.uid];
-  if (!acct?.auid) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
-  if (acct.disabled) return res.status(403).json({ error: 'account disabled', reason: 'account_disabled' });
-  if (BigInt(auid).toString() !== acct.auid) return res.status(409).json({ error: 'auid does not match this account', reason: 'vault_auid_mismatch' });
-  // draft(V10): 저장만 하고 아직 로그인하지 않은 속성의 임시 사본 — 브라우저가 사본보다 새것일 때만 쓴다
-  res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null, draft: acct.draft ? { ct: acct.draft.ct, at: acct.draft.at } : null });
-}
-/** 임시 사본 올리기·지우기(POST /cia/wrapper/vault/draft, 래퍼 방식만 — 스펙 2026-11-26 profile-vault V10, 2026-11-27): { auid, ct, ts, link_sig } 또는 { auid, ts, clear: true, link_sig }.
- *  /user 에서 속성을 "저장" 할 때 브라우저가 부른다 — 로그인(발급) 전이라 사본(vault)에는 아직 없는 값이다. **Google 토큰이 없다**: 저장은 Google 에 다녀오지 않는다.
- *  대신 연결 열쇠(salt 에서 유도 — 등록 때 고정한 주소)의 서명이 계정의 auid·암호문의 해시·시각을 덮는다 — 패스키를 가진 사람만 그 계정의 임시 사본을 바꾼다. 서버는 열지 못한다.
- *  clear: 저장한 값이 이미 등록된 값과 같다(반영할 것이 없다) — 남아 있는 임시 사본을 지운다(값을 바꿨다 되돌린 경우·다른 기기가 남긴 것 — 검토 I-1).
- *  계정은 **서명자로** 찾는다(auid 와 고정한 연결 열쇠가 모두 맞는 계정) — 서명 없이는 계정이 있는지·폐기됐는지 알려 주지 않는다(없음·폐기·다른 열쇠 모두 409 draft_refused, 검토 M-4).
- *  ts(ms)는 서버 시각의 ±10분 안이고 그 계정이 받은 마지막 ts 보다 커야 한다(주운 요청을 다시 보내 옛 값을 되살리지 못한다 — 기준 draftTs 는 지워도 남는다). 낡았으면 min_ts 를 알려 준다
- *  (시계가 빠른 다른 기기가 기준을 올려 뒀을 때 한 번 다시 보내게 — 검토 M-5). 사본이 없는 계정에는 두지 않는다(브라우저가 쓰지 못한다 — 검토 M-1). 발급이 받아들여지면 지운다(finishIssueInner).
- *  계정·세션·등록부는 건드리지 않는다. */
-const DRAFT_SKEW_MS = 10 * 60_000;
-async function vaultDraftWrapper(req, res) {
-  const { auid, ct, ts, link_sig, clear } = req.body ?? {};
-  const isClear = clear === true;
-  if (!isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof link_sig !== 'string' || (clear !== undefined && clear !== true) || (isClear ? ct !== undefined : !isVaultCt(ct))) {
-    return res.status(400).json({ error: 'auid, ts, link_sig and ct (or clear) required', reason: 'draft_bad' });
+  const { op, auid, ct, ts, link_sig } = req.body ?? {};
+  if (!['get', 'put', 'clear'].includes(op) || !isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof link_sig !== 'string' || (op === 'put' ? !isVaultCt(ct) : ct !== undefined)) {
+    return res.status(400).json({ error: 'op, auid, ts, link_sig (and ct for put) required', reason: 'vault_bad' });
   }
   const want = BigInt(auid).toString();
-  const signer = linkProofSigner(isClear ? { op: 'draft-clear', auid: want, ts } : { op: 'draft', auid: want, hash: await draftHash(ct), ts }, PUBLIC_URL, link_sig);
+  const signer = linkProofSigner(op === 'put' ? { op: 'vault-put', auid: want, hash: await draftHash(ct), ts } : { op: `vault-${op}`, auid: want, ts }, PUBLIC_URL, link_sig);
   const acct = signer === null ? null : Object.values(state.accounts).find((a) => a.auid === want && isLinkKey(a.linkKey) && a.linkKey.toLowerCase() === signer) ?? null;
-  if (!acct || acct.disabled) return res.status(409).json({ error: 'draft refused', reason: 'draft_refused' });
-  if (Math.abs(Date.now() - Number(ts)) > DRAFT_SKEW_MS || Number(ts) <= (acct.draftTs ?? 0)) return res.status(409).json({ error: 'stale draft', reason: 'draft_stale', min_ts: String(acct.draftTs ?? 0) });
-  if (!isClear && !acct.vault?.ct) return res.status(409).json({ error: 'no vault for this account yet', reason: 'vault_empty' });
-  acct.draft = isClear ? null : { ct, at: new Date().toISOString() }; acct.draftTs = Number(ts);
+  if (!acct || acct.disabled) return res.status(409).json({ error: 'vault request refused', reason: 'vault_refused' });
+  // now: 서버 시각 — 시계가 어긋난 기기가 그 시각으로 한 번 다시 보낸다(읽기도 시계 때문에 막히면 로그인이 사본 없이 가게 된다 — 검토 2026-11-28 I-1). 서명이 맞는 요청에만 준다
+  const stale = (min) => res.status(409).json({ error: 'stale vault request', reason: 'vault_stale', min_ts: String(min), now: String(Date.now()) });
+  if (Math.abs(Date.now() - Number(ts)) > VAULT_SKEW_MS) return stale(acct.draftTs ?? 0);
+  if (op === 'get') return res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null, draft: acct.draft ? { ct: acct.draft.ct, at: acct.draft.at } : null });
+  if (Number(ts) <= (acct.draftTs ?? 0)) return stale(acct.draftTs);
+  if (op === 'put' && !acct.vault?.ct) return res.status(409).json({ error: 'no vault for this account yet', reason: 'vault_empty' });
+  acct.draft = op === 'put' ? { ct, at: new Date().toISOString() } : null; acct.draftTs = Number(ts);
   persist();
   res.set('Cache-Control', 'no-store').json({ ok: true, at: acct.draft?.at ?? null });
 }
@@ -1871,9 +1859,6 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     persist();
     res.json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
-});
-if (WRAPPER) app.post('/cia/wrapper/vault/draft', async (req, res) => {
-  try { return await vaultDraftWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/vault', async (req, res) => {
   try { return await vaultWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }

@@ -30,7 +30,7 @@
 
   // ---- 단계 설명. zk 의 fine = 지갑 기록의 세부 단계 키(steps[].key) → 화면 이름 ----
   const FINE = {
-    check_service: '서비스 확인 (인증서 · 팩토리)', passkey: '패스키로 salt 다시 만들기', sync: '체인 읽기 (등록부 · 폐기 목록)', random: '난수 뽑기',
+    check_service: '서비스 확인 (인증서 · 팩토리)', passkey: '패스키로 salt 다시 만들기', vault: '저장해 둔 속성 읽기 (패스키 서명 — 값은 서버가 모른다)', sync: '체인 읽기 (등록부 · 폐기 목록)', random: '난수 뽑기',
     session_key: '임시 키 쌍 만들기 (pk_i)', issue: '가명 · 커밋먼트 · π_IdP 를 만들어 발급 요청 → zkIdP 의 서명', publish_wait: '등록부 게시 기다리기 (처음 등록한 로그인만)',
     prove_session: '영지식 증명 π_RP 만들기', sign: '세션키로 서명', trace: '추적 기록 만들기 (π_trace — 이 서비스에 처음일 때만)',
   };
@@ -57,7 +57,7 @@
   const W = (s) => (WRAP && typeof s === 'string' ? s.replace(/zk-?IdP/g, 'zkWrapper').replace(/zk 클라이언트\(사용자의 브라우저\)/g, '사용자의 브라우저').replace(/zk 클라이언트(?: 홈| 화면)/g, 'zkWrapper 홈')
     .replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkWrapper 로 로그인') : s);
   const WRAP_STEPS = {
-    2: { title: '② Google 계정 → 패스키 → salt', body: '서비스가 연 창이 Google 로 가서 계정을 고르고 돌아옵니다(본인 확인은 Google 이 합니다). 그다음 패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 어디에도 저장하지 않습니다.', fine: ['google', 'passkey'] },
+    2: { title: '② Google 계정 → 패스키 → salt', body: '서비스가 연 창이 Google 로 가서 계정을 고르고 돌아옵니다(본인 확인은 Google 이 합니다). 그다음 패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 어디에도 저장하지 않습니다.', fine: ['google', 'passkey', 'vault'] },
     3: { title: '③ 가명 + Google 토큰', body: 'zkWrapper 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과 Google ID 토큰을 보냅니다. 토큰은 이 요청 하나에 묶여 있어(1회용 요청 키의 서명) 다른 요청에 쓸 수 없습니다. 가명이 제대로 만들어졌는지는 ⑤ 의 증명 π_RP 가 서비스에 증명합니다. arid_s 는 로그인마다 달라 zkWrapper 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'session_key', 'commit', 'pseudonym', 'issue'] },   // 2026-11-24: 코어가 재는 커밋먼트·가명 시간도 보인다
     4: { title: '④ 세션 토큰(서명한 자격증명)', body: 'zkWrapper 가 Google 토큰과 요청 서명을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkWrapper 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 로그인이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
   };

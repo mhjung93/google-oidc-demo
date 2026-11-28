@@ -7,7 +7,7 @@
 // 증명 로그인(2026-11-19 스펙 passkey-proof-login): zkIdP 의 발급 정책이 key 면(public_keys.issueAuth) 등록된 지갑은 인증 창 없이 패스키 증명만으로 발급받고(L1·L2),
 // 로그인마다 패스키를 한 번 묻는다(L4). mode3-idp-login 은 zkIdP 페이지의 로그인 증명 요청이다 — zkIdP 오리진이 연 창에만 답한다(L8).
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
-import { RECOVER_RESULT_KEY, WRAP_END_RESULT_KEY, WRAP_ACCOUNT_RESULT_KEY, WRAP_BACKUP_RESULT_KEY, WRAP_LINK_RESULT_KEY, WRAP_VAULT_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, attrRecordOf, ATTR_RECORD_KEY, ATTR_COPY_KEY, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, attrRecordOf, ATTR_RECORD_KEY, ATTR_COPY_KEY, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
@@ -352,6 +352,10 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     say('user_wrap_to_google', 'Google 로 이동합니다 — 계정을 고르면 돌아와 패스키로 로그인합니다.');
     location.assign(url);
   }
+  // ---- /user 에서 Google 을 다녀온 동작의 귀로(래퍼 방식) — 종류마다 일을 끝내고 결과를 한 키에 { trip, … } 로 남긴 뒤 /user 로 돌아간다(2026-11-28 한 벌로 합침). ----
+  // 규칙: 끊는 일(세션 끝내기·계정 폐기)은 패스키를 묻지 않고, 붙이는 일(백업·로그인 계정)은 돌아온 화면의 버튼으로 패스키를 한 번 확인한다. 결과·주소에 토큰은 남지 않는다.
+  // 종류는 trip 칸에 싣는다(백업의 결과에는 kind — passkey·code — 가 따로 있다)
+  const finishTrip = (trip, out) => { try { sessionStorage.setItem(WRAP_RESULT_KEY, JSON.stringify({ ...out, trip })); } catch { /* 결과를 못 남기면 /user 가 지금 상태로만 보인다 */ } location.replace('/user'); };
   /** 홈의 세션 끝내기 귀로(2026-11-23 사용자 요청): 홈 탭이 Google 을 다녀왔다 — 그 토큰(1회용 요청 키에 묶였다)으로 그 세션의 폐기를 요청하고
    *  결과를 남긴 뒤 홈으로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperEnd({ pend, idToken, error }) {
@@ -365,8 +369,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           : { ok: false, reason: r.body?.reason ?? (r.status === 404 ? 'unknown_account' : 'internal'), detail: r.body?.error ?? r.body?.detail ?? `HTTP ${r.status}` };
       }
     } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
-    try { sessionStorage.setItem(WRAP_END_RESULT_KEY, JSON.stringify(out)); } catch { /* 결과를 못 남기면 화면이 상태로만 보인다 */ }
-    location.replace('/user');   // 2026-11-24: 세션 관리는 /user(홈은 쓰는 법만) — 세션 끝내기도 거기서 시작한다
+    finishTrip('end', out);
   }
   /** /user 의 "내 계정 폐기" 귀로(2026-11-24 스펙 home-and-account-recovery 2부): 세션 끝내기와 같다 — 그 토큰으로 계정 폐기를 요청하고 결과를 남긴 뒤 /user 로 돌아간다.
    *  패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
@@ -381,8 +384,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           : { ok: false, reason: r.body?.reason ?? (r.status === 404 ? 'unknown_account' : 'internal'), detail: r.body?.error ?? r.body?.detail ?? `HTTP ${r.status}` };
       }
     } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
-    try { sessionStorage.setItem(WRAP_ACCOUNT_RESULT_KEY, JSON.stringify(out)); } catch { /* 결과를 못 남기면 화면이 상태로만 보인다 */ }
-    location.replace('/user');
+    finishTrip('account', out);
   }
   // ---- salt 봉투(계획 2026-11-24 salt-envelope Task 5): /user 의 백업 더하기·지우기 귀로, 승인 창의 패스키 분실 복구 화면 ----
   // 패스키는 클릭 한 번에 한 번만 묻는다 — 사용자 동작이 있어야 WebAuthn 을 여는 브라우저 대비 [m11]. salt·PRF·복구 코드는 화면 메모리에만 있고 끝나면 지운다.
@@ -398,7 +400,6 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** 보내기 전에 멈춘 실패(패스키 창 취소·같은 인증기·코드 오타) — 코어가 요청 키를 남겼으니 같은 화면에서 다시 한다. */
   const keptKey = (r) => typeof r.body?.reason === 'string' && (r.body.reason.startsWith('passkey_') || r.body.reason.startsWith('recovery_code_'));
   const backupCountOf = (list) => (Array.isArray(list) ? list.filter((e) => e?.kind === 'passkey' || e?.kind === 'code').length : 0);
-  const saveBackupResult = (out) => { try { sessionStorage.setItem(WRAP_BACKUP_RESULT_KEY, JSON.stringify(out)); } catch { /* 결과를 못 남기면 /user 가 목록으로만 보인다 */ } };
   const failOut = (r) => ({ ok: false, reason: r.body?.reason ?? (r.status === 404 ? 'unknown_account' : 'internal'), detail: r.body?.detail ?? r.body?.error ?? null });
   /** 백업 더하기 귀로(/user 의 "백업 패스키 더하기"·"복구 코드 만들기"): /user 탭이 Google 을 다녀왔다(1회용 요청 키에 묶인 토큰).
    *  백업 패스키: ① 지금 패스키로 확인(salt — withSalt 범위의 메모) → ② 백업 패스키 만들기(코어가 지금 패스키·아는 백업을 빼고 만든다 [I7]).
@@ -408,7 +409,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const kind = pend.req.kind === 'code' ? 'code' : 'passkey';
     fixedTitle = kind === 'code' ? ['user_backup_code_title', '복구 코드 만들기'] : ['user_backup_passkey_title', '백업 패스키 더하기'];
     renderAuthTitle();
-    const finish = (out) => { saveBackupResult({ op: 'add', kind, ...out }); location.replace('/user'); };
+    const finish = (out) => finishTrip('backup', { op: 'add', kind, ...out });
     const done = (r) => finish(r.status === 200 ? { ok: true, n: backupCountOf(r.body?.envelopes) } : failOut(r));
     if (!idToken) return finish({ ok: false, reason: 'google_denied', detail: error ?? null });
     try {
@@ -467,7 +468,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const kind = pend.req.kind === 'passkey' || pend.req.kind === 'code' ? pend.req.kind : null;
     fixedTitle = ['user_backup_remove_title', '백업 지우기'];
     renderAuthTitle();
-    const finish = (out) => { saveBackupResult({ op: 'remove', kind, ...out }); location.replace('/user'); };
+    const finish = (out) => finishTrip('backup', { op: 'remove', kind, ...out });
     if (!idToken) return finish({ ok: false, reason: 'google_denied', detail: error ?? null });
     try {
       let note = null;
@@ -482,7 +483,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     } catch (e) { finish({ ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }); }
   }
   // ---- 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M3·M5): /user "로그인 계정" 의 더하기(Google 두 번)·떼기 귀로 ----
-  const finishLink = (out) => { try { sessionStorage.setItem(WRAP_LINK_RESULT_KEY, JSON.stringify(out)); } catch { /* 결과를 못 남기면 /user 가 목록으로만 보인다 */ } location.replace('/user'); };
+  const finishLink = (out) => finishTrip('link', out);
   /** 더하기 1/2 의 귀로: 지금 계정 확인이 끝났다 — 패스키 한 번(버튼) 뒤 서버에 알리고, 더할 계정을 고르러 Google 에 다시 간다. */
   async function finishWrapperLinkBegin({ idToken, error }) {
     fixedTitle = ['user_logins_add_title', 'Google 계정 더하기'];
@@ -536,32 +537,6 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         note = whyOf(r);
       }
     } catch (e) { finishLink({ op: 'remove', ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }); }
-  }
-  // ---- /user "내 속성" 되찾기의 귀로(스펙 2026-11-26 profile-vault V9, 2026-11-27): Google 확인이 끝났다 — 패스키 한 번(버튼) 뒤 보관 사본을 열어 속성 기록을 쓰고 /user 로 돌아간다 ----
-  // 등록·세션은 만들지 않는다(다음 로그인이 그 기록으로 만든다). 결과에는 성공 여부·사유만 남긴다 — 토큰도 속성 값도 없다.
-  const finishVault = (out) => { try { sessionStorage.setItem(WRAP_VAULT_RESULT_KEY, JSON.stringify(out)); } catch { /* 결과를 못 남기면 /user 가 카드의 값으로만 보인다 */ } location.replace('/user'); };
-  async function finishWrapperVaultRestore({ idToken, error }) {
-    fixedTitle = ['user_attr_restore_title', '속성 되찾기'];
-    renderAuthTitle();
-    if (!idToken) return finishVault({ ok: false, reason: 'google_denied', detail: error ?? null });
-    try {
-      let note = null;
-      for (;;) {
-        await clickOnce(mkBtn('authVaultRestoreBtn', tt('user_attr_restore_confirm_btn') || '패스키로 확인하고 되찾기'), tt('user_attr_restore_intro') || 'Google 확인이 끝났습니다. 패스키로 한 번 확인하면 맡겨 둔 속성을 되찾습니다.', note);
-        say('user_attr_restoring', '되찾는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-        const r = await core.wrapperVaultRestore({ idToken });
-        if (r.status === 200) {
-          if (r.body.record) {
-            await readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });   // 데모 리셋 표시를 먼저 맞춘다(쓴 뒤에 맞추면 방금 쓴 기록이 지워진다)
-            localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(r.body.record, new Date().toISOString())));
-            localStorage.setItem(ATTR_COPY_KEY, r.body.pending === true ? 'stored' : 'applied');   // 서버에서 받은 값이다 — 로그인에 반영된 값(applied)인지, 저장만 해 둔 값(stored)인지
-          }
-          return finishVault({ ok: true, empty: !r.body.record, pending: r.body.pending === true });
-        }
-        if (!keptKey(r)) return finishVault(failOut(r));
-        note = whyOf(r);
-      }
-    } catch (e) { finishVault({ ok: false, reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : (e?.reason ?? 'internal'), detail: e?.message ?? null }); }
   }
   // 복구 화면에서 다시 해 볼 수 있는 실패 — 코어가 요청 키를 남긴다(그 밖은 서비스에서 처음부터: 발급이 받아들여진 뒤의 실패·토큰을 썼다·계정 폐기·10분이 지났다).
   const RECOVER_AGAIN = new Set(['recovery_code_typo', 'recovery_code_format', 'envelope_open_failed', 'envelope_credential_mismatch', 'recover_auid_mismatch', 'envelope_unknown']);
@@ -653,13 +628,13 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const rec = await attrRecord();
       for (;;) {
         say('user_wrap_logging_in', '패스키를 확인하고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).');
-        const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null }));
+        const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null, recordAt: rec?.at ?? null }));
         if (lg.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (lg.status === 200) {
           const { userCredIssued, attrsChanged, restoredAttr, ...toRp } = lg.body;
           // 보관 사본으로 속성을 맞췄으면(스펙 2026-11-26 profile-vault) 이 브라우저의 속성 기록(/user "내 속성" 카드가 읽는다)도 그 값으로 — 속성이 비어 있는 사본이면 기록을 지운다.
           // 서비스로 가는 응답(toRp)에는 싣지 않는다.
-          if (restoredAttr) { try { if (restoredAttr.record) { localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(restoredAttr.record, new Date().toISOString()))); localStorage.setItem(ATTR_COPY_KEY, 'applied'); } else { localStorage.removeItem(ATTR_RECORD_KEY); localStorage.removeItem(ATTR_COPY_KEY); } } catch { /* 기록을 못 써도 로그인은 끝났다 */ } }
+          if (restoredAttr) { try { if (restoredAttr.record) { localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(restoredAttr.record, new Date(Number.isFinite(restoredAttr.at) ? restoredAttr.at : Date.now()).toISOString()))); localStorage.setItem(ATTR_COPY_KEY, 'applied'); } else { localStorage.removeItem(ATTR_RECORD_KEY); localStorage.removeItem(ATTR_COPY_KEY); } } catch { /* 기록을 못 써도 로그인은 끝났다 */ } }
           await postPresence(core);
           step('로그인 성공 — 창을 닫는다.');
           return reply({ ok: true, ...toRp });
@@ -687,7 +662,14 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   // 래퍼 로그인의 귀환 — 가입 귀환과 같은 조각(#google_back=1…)이라 방식에 따라 한쪽만 본다. 준비 신호(ready)를 다시 보내지 않는다.
   const wback = WRAP ? takeWrapperReturn({ hash: location.hash, storage: window.sessionStorage, now: Date.now() }) : null;
-  if (wback) { history.replaceState(null, '', `${location.pathname}?authorize=1`); const ty = wback.pend?.req?.type; if (ty === 'mode3-end-session') finishWrapperEnd(wback); else if (ty === 'mode3-revoke-account') finishWrapperAccount(wback); else if (ty === 'mode3-envelope-add') finishWrapperBackupAdd(wback); else if (ty === 'mode3-envelope-remove') finishWrapperBackupRemove(wback); else if (ty === 'mode3-link-begin') finishWrapperLinkBegin(wback); else if (ty === 'mode3-link-finish') finishWrapperLinkFinish(wback); else if (ty === 'mode3-link-remove') finishWrapperLinkRemove(wback); else if (ty === 'mode3-vault-restore') finishWrapperVaultRestore(wback); else finishWrapper(wback); return; }
+  if (wback) {
+    history.replaceState(null, '', `${location.pathname}?authorize=1`);
+    // 요청의 종류(req.type — /user 가 떠나기 전에 남긴 것)마다 귀로 하나. 없으면 서비스의 로그인이다.
+    const WRAP_RETURN = { 'mode3-end-session': finishWrapperEnd, 'mode3-revoke-account': finishWrapperAccount, 'mode3-envelope-add': finishWrapperBackupAdd, 'mode3-envelope-remove': finishWrapperBackupRemove,
+      'mode3-link-begin': finishWrapperLinkBegin, 'mode3-link-finish': finishWrapperLinkFinish, 'mode3-link-remove': finishWrapperLinkRemove };
+    (WRAP_RETURN[wback.pend?.req?.type] ?? finishWrapper)(wback);
+    return;
+  }
   const gback = PK && !WRAP ? takeGoogleReturn({ hash: location.hash, storage: window.sessionStorage, now: Date.now() }) : null;
   if (gback) { history.replaceState(null, '', `${location.pathname}?authorize=1`); finishSignup(gback); return; }
 

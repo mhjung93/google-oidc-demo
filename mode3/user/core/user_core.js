@@ -25,7 +25,7 @@ import { bounded } from '../../../lib/mode3_health.js';
 import { uidOf, regNonce, issueNonce } from '../../../lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest } from '../../../lib/mode3_wrapper_auth.js';
 import { signLinkProof } from '../../../lib/mode3_link_key.js';
-import { sealVault, openVault, vaultDigest, sealDraft, openDraft, draftHash } from '../../../lib/mode3_profile_vault.js';
+import { sealVault, openVault, sealDraft, openDraft, draftHash } from '../../../lib/mode3_profile_vault.js';
 import { traceWitness, samePublicSignals } from '../../../lib/mode3_trace_record.js';
 import { traceRegistryAt, listOpenRequests } from '../../../lib/mode3_trace_chain.js';
 import { envKeyFromCode, newEnvelopeId, sealSalt, openSalt, isEnvelope, auidCheckOf } from '../../../lib/mode3_salt_envelope.js';
@@ -290,55 +290,62 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     await putSessions({}); await kv.del('loginFlow');   // 앞 등록(예전 방식)의 세션·"가장 최근 로그인" 기록을 남기지 않는다
     return null;
   }
-  /** 임시 사본 올리기·지우기(스펙 profile-vault V10, 2026-11-27): /user 에서 저장한 속성을 salt 의 키로 잠가 서버에 둔다 — 로그인(발급) 전에 이 브라우저를 지워도, 같은 패스키의 다른 기기에서도
-   *  그 값을 되찾게. Google 에 가지 않는다: 연결 열쇠(salt 에서 유도 — 서버가 등록 때 고정한 주소)의 서명이 auid·암호문의 해시·시각을 덮는다. 서버는 열지 못한다.
-   *  clear: 저장한 값이 이미 등록된 값과 같다 — 올리지 않고 서버에 남은 임시 사본을 지운다(검토 I-1: 올리면 다른 기기가 그 뒤 로그인으로 바꾼 값을 새 브라우저가 되돌린다).
-   *  'stored'(올렸다) | 'cleared' | 'failed'(닿지 못함·거절·4초 안에 답이 없음). 던지지 않는다 — 저장 자체는 이 결과와 관계없이 끝난다.
-   *  서버가 "그 시각은 낡았다"(시계가 빠른 다른 기기가 기준을 올려 뒀다)며 min_ts 를 주면 그 바로 뒤 시각으로 한 번 다시 보낸다. */
-  const DRAFT_TIMEOUT_MS = 4000;
-  async function uploadDraft({ s_u, auid, profile, attrs, clear = false }) {
+  // ---- 보관 사본(스펙 2026-11-26 profile-vault — 2026-11-28 다시 씀) ----
+  // 규칙: ① 속성의 열쇠는 패스키다 — 서버의 사본은 연결 열쇠(salt 에서 유도)의 서명으로 읽고 쓴다(Google 에 가지 않는다).
+  //       ② "저장" 은 이 브라우저의 기록과 서버의 임시 사본에 함께 쓴다. ③ /user 를 패스키로 열면 서버에 더 새 저장값이 있을 때 그 값이 보인다.
+  //       ④ 로그인은 가장 최근에 저장한 속성을 반영한다(어느 기기에서 저장했든) — 그 값이 지금의 자격증명과 같으면 자격증명(C_u)은 그대로다.
+  const VAULT_TIMEOUT_MS = 4000;
+  /** 서버의 사본 경로를 한 번 부른다(op 'get' | 'put' | 'clear') → 응답, 닿지 못했거나 4초 안에 답이 없으면 null. 던지지 않는다.
+   *  seal(ts) 는 put 의 암호문을 만든다(평문 안에 그 시각이 든다). 서버가 "그 시각은 낡았다"(이 기기의 시계가 어긋났거나, 시계가 빠른 다른 기기가 기준을 올려 뒀다)며
+   *  서버 시각 now 와 기준 min_ts 를 주면 그에 맞춘 시각으로 한 번 다시 보낸다 — 읽기도 그렇다(시계 때문에 사본을 못 읽으면 로그인이 사본 없이 가게 된다). */
+  async function vaultCall({ s_u, auid, op, seal = null }) {
     const work = (async () => {
       const keys = await idp.publicKeys();
       const aud = keys.status === 200 && keys.body?.wrapper === true && typeof keys.body.wrapperAud === 'string' ? keys.body.wrapperAud : null;
-      if (!aud) return 'failed';
+      if (!aud) return null;
       const send = async (ts) => {
-        if (clear) return idp.post('/cia/wrapper/vault/draft', { auid, ts, clear: true, link_sig: await signLinkProof(s_u, { op: 'draft-clear', auid, ts }, aud) });
-        const ct = await sealDraft({ s_u, auid, data: { v: 1, profile, attrs: attrs.map(String), t: Number(ts) } });
-        return idp.post('/cia/wrapper/vault/draft', { auid, ct, ts, link_sig: await signLinkProof(s_u, { op: 'draft', auid, hash: await draftHash(ct), ts }, aud) });
+        if (op !== 'put') return idp.post('/cia/wrapper/vault', { op, auid, ts, link_sig: await signLinkProof(s_u, { op: `vault-${op}`, auid, ts }, aud) });
+        const ct = await seal(Number(ts));
+        return idp.post('/cia/wrapper/vault', { op, auid, ct, ts, link_sig: await signLinkProof(s_u, { op: 'vault-put', auid, hash: await draftHash(ct), ts }, aud) });
       };
-      const ts = String(Math.trunc(now()));
-      let r = await send(ts);
-      const min = r.status === 409 && r.body?.reason === 'draft_stale' && /^[0-9]{13}$/.test(String(r.body.min_ts ?? '')) ? Number(r.body.min_ts) : null;
-      if (min !== null && min >= Number(ts) && min - Number(ts) < 9 * 60_000) r = await send(String(min + 1));
-      return r.status === 200 ? (clear ? 'cleared' : 'stored') : 'failed';
-    })().catch(() => 'failed');
+      const r = await send(String(Math.trunc(now())));
+      if (!(r.status === 409 && r.body?.reason === 'vault_stale' && /^[0-9]{13}$/.test(String(r.body.now ?? '')))) return r;
+      const min = op !== 'get' && /^[0-9]{1,13}$/.test(String(r.body.min_ts ?? '')) ? Number(r.body.min_ts) : 0;
+      return send(String(Math.max(Number(r.body.now), min + 1)).padStart(13, '0'));
+    })().catch(() => null);
     let timer;
-    try { return await Promise.race([work, new Promise((res) => { timer = setTimeout(() => res('failed'), DRAFT_TIMEOUT_MS); })]); }
+    try { return await Promise.race([work, new Promise((res) => { timer = setTimeout(() => res(null), VAULT_TIMEOUT_MS); })]); }
     finally { clearTimeout(timer); }
   }
-  /** 보관 사본을 받아 연다(스펙 2026-11-26 profile-vault) — 같은 요청 키·같은 Google 토큰으로 서버에서 암호문을 받아(토큰은 쓰지 않는다) salt 로 열고, 사본의 프로필과 속성 값이 맞는지 본다.
-   *  상태를 바꾸지 않는다. 성공 { ok: true, d(연 본문), schema, normalized, attrs, auid, slot, at, draft(저장만 해 둔 더 새 속성 { normalized, attrs, at } 또는 null) }, 실패 { ok: false, status, reason }:
-   *  서버의 사유(vault_auid_mismatch·account_disabled·토큰 사유) | vault_no_account(그 Google 계정의 계정이 없다) | vault_empty(맡겨 둔 사본이 없다) | vault_open_failed(이 패스키로 열리지 않는다) | vault_profile_mismatch. */
-  async function fetchVault({ idToken, wk, aud, s_u }) {
+  /** 저장한 속성을 서버의 임시 사본으로 올린다(규칙 ②) — clear: 등록된 값과 같다(반영할 것이 없다) → 올리지 않고 남은 임시 사본을 지운다.
+   *  { result: 'stored' | 'cleared' | 'failed', at(올렸으면 서버가 붙인 시각 ms — 기록의 시각으로 쓴다: 기기들의 시계가 달라도 "어느 저장이 나중인가" 를 한 시계로 견준다) }.
+   *  저장 자체는 이 결과와 관계없이 끝난다. */
+  async function saveDraft({ s_u, auid, profile, attrs, clear = false }) {
+    const r = await vaultCall({ s_u, auid, op: clear ? 'clear' : 'put', seal: (t) => sealDraft({ s_u, auid, data: { v: 1, profile, attrs: attrs.map(String), t } }) });
+    const at = r?.status === 200 && typeof r.body?.at === 'string' ? Date.parse(r.body.at) : NaN;
+    return { result: r?.status === 200 ? (clear ? 'cleared' : 'stored') : 'failed', at: Number.isFinite(at) ? at : null };
+  }
+  /** 서버의 사본을 받아 연다. 상태를 바꾸지 않는다. 성공 { ok: true, d(사본의 본문), schema, normalized, attrs, auid, slot, at(사본의 서버 시각 — ISO), draft } — draft 는 저장만 해 둔 더 새 속성
+   *  { normalized, attrs, at(서버가 받은 시각 ms) } 또는 null. 실패 { ok: false, reason }: cia_unavailable | vault_refused(이 패스키의 계정이 없다·폐기됐다) | vault_empty(맡겨 둔 사본이 없다) |
+   *  vault_open_failed | vault_profile_mismatch. **vault_refused·vault_empty 만 "서버에 쓸 것이 없다" 는 확인이다** — 그 밖의 실패는 "모른다" 다(호출자가 사본을 덮지 않게 가른다 — vaultKnown).
+   *  임시 사본은 사본보다 새것이고(서버가 붙인 시각) 속성이 사본과 다를 때만 돌려준다. 두 평문 안의 시각(만든 브라우저의 시계)으로 임시 사본이 사본보다 10분 넘게 앞서면 쓰지 않는다 —
+   *  서버가 **지금의 사본과 함께** 오래전 저장값을 최신이라며 내미는 것을 막는다(옛 사본까지 함께 내미는 서버는 막지 못한다 — 서버는 원래 옛것을 줄 수 있다).
+   *  임시 사본을 읽다 난 오류는 사본을 막지 않는다. */
+  const vaultKnown = (v) => v.ok || v.reason === 'vault_refused' || v.reason === 'vault_empty';
+  async function fetchVault({ s_u }) {
     const auid = (await auidOf({ s_u: BigInt(s_u) })).toString();
-    let r;
-    try { r = await idp.post('/cia/wrapper/vault', { id_token: idToken, pk_e: wk.pkE, sig: await signDigest(wk.privateKey, vaultDigest({ auid }, aud)), auid }); }
-    catch (e) { return { ok: false, status: 502, reason: 'cia_unavailable', detail: e.message }; }
-    // 계정 없음(404)은 이 화면의 말로 바꾼다 — 다른 Google 계정을 골랐거나 데모를 다시 띄운 뒤다
-    if (r.status !== 200) return { ok: false, status: r.status, reason: r.status === 404 || r.body?.reason === 'unknown_account' ? 'vault_no_account' : (r.body?.reason ?? 'internal') };
-    if (typeof r.body?.ct !== 'string') return { ok: false, status: 404, reason: 'vault_empty' };
+    const r = await vaultCall({ s_u, auid, op: 'get' });
+    if (!r) return { ok: false, reason: 'cia_unavailable' };
+    if (r.status !== 200) return { ok: false, reason: typeof r.body?.reason === 'string' ? r.body.reason : 'cia_unavailable' };
+    if (typeof r.body?.ct !== 'string') return { ok: false, reason: 'vault_empty' };
     const d = await openVault({ s_u, auid, ct: r.body.ct });
-    if (!d) return { ok: false, status: 409, reason: 'vault_open_failed' };
+    if (!d) return { ok: false, reason: 'vault_open_failed' };
     const { schema } = await schemaFor();
     const blank = Object.fromEntries(schema.slots.filter((x) => x.type === 'int' || x.type === 'enum').map((x) => [x.name, '']));
     const normalized = normalizeProfile(schema, d.profile ?? {});
     const attrs = await encodeProfile(schema, { ...blank, ...normalized }, { allowEmptyRequired: true });
-    if (JSON.stringify(attrs.map(String)) !== JSON.stringify(d.attrs)) return { ok: false, status: 409, reason: 'vault_profile_mismatch' };   // 사본의 프로필과 속성 값이 어긋난다 — 쓰지 않는다
+    if (JSON.stringify(attrs.map(String)) !== JSON.stringify(d.attrs)) return { ok: false, reason: 'vault_profile_mismatch' };
     const at = typeof r.body.at === 'string' ? r.body.at : null;
-    // 임시 사본(V10): /user 에서 저장만 하고 아직 로그인하지 않은 속성. 사본보다 새것이고, 이 salt 로 열리고, 안이 맞고, 사본의 속성과 **다를 때만** 돌려준다(같으면 반영할 것이 없다).
-    // 열리지 않거나 어긋난 임시 사본은 없는 것으로 친다 — 사본만으로 간다.
-    // "새것" 은 서버가 붙인 시각만으로 정하지 않는다(검토 M-6): 두 평문 안의 시각(만든 브라우저의 시계)도 본다 — 임시 사본의 시각이 사본의 시각보다 10분 넘게 앞서면 쓰지 않는다
-    // (서버가 오래전 저장값을 "최신" 이라며 내미는 것을 좁힌다. 10분은 기기 사이의 시계 차를 봐준 것이다). 임시 사본을 읽다 난 오류는 사본 복원을 막지 않는다(검토 M-2).
     let draft = null;
     try {
       const dr = r.body.draft;
@@ -346,7 +353,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const dd = await openDraft({ s_u, auid, ct: dr.ct });
         if (dd && !(Number.isSafeInteger(dd.t) && Number.isSafeInteger(d.t) && dd.t + 10 * 60_000 < d.t)) {
           const n2 = normalizeProfile(schema, dd.profile), a2 = await encodeProfile(schema, { ...blank, ...n2 }, { allowEmptyRequired: true });
-          if (JSON.stringify(a2.map(String)) === JSON.stringify(dd.attrs) && JSON.stringify(a2.map(String)) !== JSON.stringify(attrs.map(String))) draft = { normalized: n2, attrs: a2, at: dr.at };
+          if (JSON.stringify(a2.map(String)) === JSON.stringify(dd.attrs) && JSON.stringify(a2.map(String)) !== JSON.stringify(attrs.map(String))) draft = { normalized: n2, attrs: a2, at: Date.parse(dr.at) };
         }
       }
     } catch { draft = null; }
@@ -356,25 +363,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   async function attrRecordBody({ schema, auid, normalized, attrs, s_u }) {
     return attrs.some((v) => String(v) !== '0') ? { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u, attrs }) } : null;
   }
-  /** 보관 사본으로 이 브라우저의 속성·사용자 자격증명 재료를 맞춘다(스펙 2026-11-26 profile-vault). 사본이 열리고 맞으면 등록의 uid(C_u 안의 값)·프로필·속성·슬롯·C_u·blind_u 를 그 값으로 바꾼다.
-   *  leaf: 이미 등록된 브라우저가 부를 때 — 등록부의 내 슬롯 리프. 사본의 C_u 가 그 리프일 때만 맞춘다(그리고 옛 C_u 의 세션을 지운다). 새 브라우저는 leaf 없이 부르고,
-   *  사본이 등록부보다 낡았으면 로그인이 새 C_u 를 받는다(속성은 사본의 것).
-   *  sameAttrsOnly(2026-11-27 V9): 방금 만든 로컬 등록이 속성 기록의 값으로 만들어졌을 때 — 사본의 속성이 **그 값과 같을 때만** 맞춘다(같으면 사본의 blind_u·C_u 를 써서 교체가 없다.
-   *  다르면 기록의 값이 이긴다 — 지금처럼 새 C_u).
-   *  임시 사본(V10 — 저장만 해 둔 더 새 속성)이 있으면: 기록이 없는 새 브라우저는 그 속성으로 등록만 하고(C_u 는 이 로그인이 새로 받는다), 그 밖에는 쓰지 않는다.
-   *  돌려주는 값: { record(속성 기록의 본문 — 속성이 하나라도 있을 때) } 또는 null(사본 없음·못 엶·어긋남). 던지지 않는다. */
-  async function restoreFromVault({ idToken, wk, aud, s_u, leaf = null, sameAttrsOnly = false }) {
+  /** 받은 사본(v — fetchVault 의 성공 결과)으로 이 브라우저의 등록을 맞춘다: uid(C_u 안의 값)·프로필·속성·슬롯·C_u·blind_u. 사본의 자격증명을 그대로 쓰므로 교체가 없다.
+   *  leaf: 이미 등록된 브라우저가 등록부와 어긋났을 때 — 사본의 C_u 가 등록부의 내 슬롯 리프일 때만 맞춘다(그리고 옛 C_u 의 세션을 지운다).
+   *  sameAttrsOnly: 방금 만든 로컬 등록이 다른 속성(이 브라우저의 기록·더 새 임시 사본)으로 만들어졌다 — 사본의 속성이 그 값과 같을 때만 맞춘다(다르면 새 C_u 를 받는다).
+   *  맞췄으면 속성 기록의 본문 { record }, 아니면 null. 던지지 않는다. */
+  async function applyVault(v, { s_u, leaf = null, sameAttrsOnly = false }) {
     try {
-      const v = await fetchVault({ idToken, wk, aud, s_u });
-      if (!v.ok) return null;
       const { d, schema, normalized, attrs, auid, slot } = v;
       if (sameAttrsOnly && JSON.stringify(((await getReg())?.attrs ?? []).map(String)) !== JSON.stringify(attrs.map(String))) return null;
-      // 임시 사본(V10): 속성 기록이 없는 새 브라우저인데, 다른 곳에서 저장만 해 둔 더 새 속성이 있다 — "저장한 값은 다음 로그인에 반영된다" 를 여기서도 지킨다.
-      // 그 속성으로 등록하고 자격증명은 맞추지 않는다(그 값의 C_u 는 아직 없다 — 이 로그인이 새로 받는다. 속성 기록이 있는 새 브라우저가 가는 길과 같다).
-      if (!sameAttrsOnly && leaf === null && v.draft) {
-        if (!(await updateReg((x) => { x.profile = v.draft.normalized; x.attrs = v.draft.attrs; }))) return null;
-        return { record: await attrRecordBody({ schema, auid, normalized: v.draft.normalized, attrs: v.draft.attrs, s_u }) };
-      }
       const cu = await userCommit({ uid: BigInt(d.uid), s_u: BigInt(s_u), blind_u: BigInt(d.blind_u), attrs: attrs.map(BigInt) });
       if (leaf !== null && (await registryLeaf(BigInt(auid), cu.Cf)).toString() !== String(leaf)) return null;
       const issuedAt = v.at ?? new Date(now()).toISOString();
@@ -418,44 +414,44 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return { trace: { ppid: PPID.toString(), c1x: w.c1.x.toString(), c1y: w.c1.y.toString(), c2: w.c2.toString(), a, b, c } };
     } catch (e) { return { err: R(503, { reason: e?.reason ?? 'chain_unavailable', detail: e?.message ?? null }) }; }
   }
-  /** salt 봉투 추가·삭제의 공통 왕복(계획 2026-11-24 salt-envelope Task 4) — 세션 끝내기와 같은 결속: wrapperBegin 의 1회용 요청 키에 묶인 Google 토큰 + envelopeDigest 서명.
-   *  build({ uid }) 가 요청({ op, envelope } 또는 { op, id })을 만든다(패스키·코드가 필요하면 그 안에서). 토큰의 계정이 이 브라우저의 등록 계정과 다르면 보내지 않는다.
-   *  패스키 창 취소·코드 오타처럼 보내기 전에 멈추면 요청 키를 남긴다(같은 화면에서 다시). 보낸 뒤에는 결과와 관계없이 지운다(토큰은 1회용이다).
-   *  200 이면 kv envelopes(목록 메타 — 암호문 없음)를 응답으로 바꾼다. */
-  /** 연결 요청의 공통 앞부분(wrapperLinkBegin·Finish·Remove): 등록·토큰 모양·요청 키(토큰이 이 키에 묶였는가·수명)·서버 공개 설정. 성공 { reg, wk, pub, uid(토큰의 계정) }, 실패 { err }. */
-  async function linkPre(idToken) {
-    if (!WRAP) return { err: R(409, { reason: 'not_wrapper_mode' }) };
+  /** 래퍼 요청의 공통 앞부분(로그인·복구·세션 끝내기·계정 폐기·백업·로그인 계정이 모두 이것을 쓴다): Google 토큰의 모양, 그 토큰이 **지금의 1회용 요청 키**에 묶였는가(아니면 서버가 어차피
+   *  거절한다 — 패스키를 묻기 전에 걸러 처음부터 다시 하게 한다)와 그 키의 수명, 서버의 공개 설정. 성공 { claims, wk, pub, uid(토큰의 계정) }, 실패 { err }.
+   *  dropStale(로그인 경로): 수명이 지난 키를 지운다 — 창을 버려 두면 키가 다음 로그인까지 남지 않게(최종 검토 M-8). 다른 경로는 호출자가 끝에서 지운다. */
+  async function wrapperPre(idToken, { dropStale = false } = {}) {
     if (typeof idToken !== 'string' || !idToken) return { err: R(400, { error: 'idToken(문자열) 필요' }) };
-    const reg = await getReg();
-    if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'not_registered' }) };
     let claims;
     try { claims = jwtPayload(idToken); } catch { return { err: R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }) }; }
     if (typeof claims?.sub !== 'string' || !claims.sub) return { err: R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' }) };
     const wk = (await kv.get('wrapperKey')) ?? null;
     if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return { err: R(409, { reason: 'wrapper_key_missing' }) };
-    if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return { err: R(409, { reason: 'wrapper_key_missing' }) };
+    if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) { if (dropStale) { await kv.del('wrapperKey'); dropRecover(); } return { err: R(409, { reason: 'wrapper_key_missing' }) }; }
     let keys;
     try { keys = await idp.publicKeys(); } catch (e) { return { err: R(502, { reason: 'cia_unavailable', detail: e.message }) }; }
     const pub = keys.status === 200 ? keys.body : null;
     if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return { err: R(503, { reason: 'wrapper_disabled' }) };
-    return { reg, wk, pub, uid: uidOf(pub.oidc.provider, claims.sub) };
+    return { claims, wk, pub, uid: uidOf(pub.oidc.provider, claims.sub) };
   }
+  /** 연결 요청의 앞부분(wrapperLinkBegin·Finish·Remove): 이 브라우저의 등록 + 공통 앞부분. 성공 { reg, wk, pub, uid(토큰의 계정) }, 실패 { err }. */
+  async function linkPre(idToken) {
+    if (!WRAP) return { err: R(409, { reason: 'not_wrapper_mode' }) };
+    if (typeof idToken !== 'string' || !idToken) return { err: R(400, { error: 'idToken(문자열) 필요' }) };
+    const reg = await getReg();
+    if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'not_registered' }) };
+    const p = await wrapperPre(idToken);
+    return p.err ? { err: p.err } : { reg, wk: p.wk, pub: p.pub, uid: p.uid };
+  }
+  /** salt 봉투 추가·삭제의 공통 왕복(계획 2026-11-24 salt-envelope Task 4) — 세션 끝내기와 같은 결속: wrapperBegin 의 1회용 요청 키에 묶인 Google 토큰 + envelopeDigest 서명.
+   *  build({ uid }) 가 요청({ op, envelope } 또는 { op, id })을 만든다(패스키·코드가 필요하면 그 안에서). 토큰의 계정이 이 브라우저의 등록 계정과 다르면 보내지 않는다.
+   *  패스키 창 취소·코드 오타처럼 보내기 전에 멈추면 요청 키를 남긴다(같은 화면에서 다시). 보낸 뒤에는 결과와 관계없이 지운다(토큰은 1회용이다).
+   *  200 이면 kv envelopes(목록 메타 — 암호문 없음)를 응답으로 바꾼다. */
   async function envelopeCall(idToken, build) {
     if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
     let keepKey = false;
     try {
       const reg = await getReg();
       if (!reg || reg.wrapper !== true || reg.pendingIdp) return R(409, { reason: 'not_registered' });
-      let claims;
-      try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-      if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });
-      const wk = (await kv.get('wrapperKey')) ?? null;
-      if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-      if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return R(409, { reason: 'wrapper_key_missing' });
-      let keys;
-      try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-      const pub = keys.status === 200 ? keys.body : null;
-      if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return R(503, { reason: 'wrapper_disabled' });
+      const p = await wrapperPre(idToken); if (p.err) return p.err;
+      const { claims, wk, pub } = p;
       if (uidOf(pub.oidc.provider, claims.sub) !== String(reg.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
       let req;
       try { req = await build({ uid: String(reg.uid) }); }
@@ -607,7 +603,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (wrapper.envelope) req.body.envelope = wrapper.envelope;
       // 보관 사본(스펙 2026-11-26 profile-vault): 이 발급이 쓰는 속성·blind_u·C_u 안의 uid 를 salt 에서 유도한 키로 잠가 싣는다 — 서버는 열지 못하고, 같은 패스키의 다른 브라우저가
       // 받아 연다. 시연(비밀 바꾸기)의 발급에는 싣지 않는다(가짜 값을 사본으로 남기지 않는다).
-      if (!ov) req.body.vault = await sealVault({ s_u: BigInt(reg.s_u), auid: req.body.auid, data: { v: 1, uid: String(reg.uid), profile: reg.profile ?? null, attrs: (reg.attrs ?? []).map(String), blind_u: blind_u.toString(), t: Math.trunc(now()) } });
+      // noVault: 이 로그인이 서버의 사본을 읽지 못했다 — 무엇이 있는지 모르고 덮지 않는다(서버는 사본 없는 발급에서 사본·임시 사본을 건드리지 않는다)
+      if (!ov && !wrapper.noVault) req.body.vault = await sealVault({ s_u: BigInt(reg.s_u), auid: req.body.auid, data: { v: 1, uid: String(reg.uid), profile: reg.profile ?? null, attrs: (reg.attrs ?? []).map(String), blind_u: blind_u.toString(), t: Math.trunc(now()) } });
       Object.assign(req.body, { id_token: wrapper.idToken, pk_e: wrapper.pkE, sig: await signIssue(wrapper.privateKey, req.body, wrapper.aud) });
     }
     // OIDC 래퍼(RP 로그인 흐름, 2026-10-16): Google 토큰을 발급 요청에 싣는다. IdP 에 계정이 아직 없으면(첫 로그인) 등록 재료도 함께 — IdP 가 그 자리에서 등록·발급.
@@ -1159,26 +1156,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** 래퍼 로그인 2단계 — Google 에서 돌아온 뒤: 패스키(한 번) → salt → 발급 요청(가명·커밋먼트 + Google 토큰 + 요청 키의 서명, π_IdP 없음) → 세션 토큰 → π_RP.
      *  응답은 login 과 같다. 이 브라우저에 등록이 없으면(또는 예전 방식의 등록이면) 토큰의 계정으로 로컬 등록을 만든다 — 발급이 거절되면 되돌린다.
      *  요청 키는 끝나면 지운다(패스키를 취소·실패한 경우만 남긴다 — 토큰을 아직 쓰지 않았으니 창이 다시 물을 수 있다).
-     *  salt: 창이 방금 만든 패스키의 값(있으면 그 로그인에 바로 쓴다 — 첫 등록에서만, 패스키를 다시 묻지 않는다). profile·recordAuid: 속성 도구 기록 — 그 기록이 이 패스키의 것일 때만 쓴다.
+     *  salt: 창이 방금 만든 패스키의 값(있으면 그 로그인에 바로 쓴다 — 첫 등록에서만, 패스키를 다시 묻지 않는다). profile·recordAuid·recordAt(저장한 시각 ms): 이 브라우저의 속성 기록 — 그 기록이 이 패스키의 것일 때만 쓴다.
      *  envKey(salt 봉투 [I5]): 방금 만든 패스키의 봉투 열쇠(createPasskey 가 준 추출 불가 CryptoKey) — 복구 메모에만 둔다.
      *  409 auid_pinned(이 Google 계정은 다른 salt 에 묶였다)이고 서버에 봉투가 있으면 recover.envelopes(id·kind·credentialId)를 싣고 요청 키를 남긴다 — 창이 wrapperLoginRecover 로 이어 간다.
      *  암호문·대조값은 코어 메모리(recoverOffer)에만 둔다 [m9]. */
-    async wrapperLogin(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, googleMs = null, profile = null, recordAuid = null, salt = null, envKey = null } = {}) {
+    async wrapperLogin(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, googleMs = null, profile = null, recordAuid = null, recordAt = null, salt = null, envKey = null } = {}) {
       if (!PK || config.wrapper !== true) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
       if (salt !== null && !isSalt(salt)) return R(400, { reason: 'passkey_bad_salt' });
-      let claims;
-      try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-      if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });
-      const wk = (await kv.get('wrapperKey')) ?? null;
-      // 토큰은 지금의 요청 키에 묶인 것이어야 한다 — 아니면 서버가 어차피 거절한다(wrapper_nonce_mismatch). 패스키를 묻기 전에 걸러 처음부터 다시 하게 한다.
-      if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-      // 요청 키의 수명(최종 검토 M-8): wrapperBegin 뒤 WRAPPER_KEY_MAX_MS 가 지난 키는 쓰지 않고 지운다 — 창을 버려 두면 키가 다음 로그인까지 남지 않게. Google 부터 다시 한다.
-      if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) { await kv.del('wrapperKey'); dropRecover(); return R(409, { reason: 'wrapper_key_missing' }); }
-      let keys;
-      try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-      const pub = keys.status === 200 ? keys.body : null;
-      if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return R(503, { reason: 'wrapper_disabled' });
+      const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
+      const { claims, wk, pub } = p;
       const uid = uidOf(pub.oidc.provider, claims.sub);
       const prev = await getReg();
       // 이 브라우저(이 패스키)는 한 Google 계정에 묶인다 — 다른 계정으로 오면 서버가 auid_taken 으로 거절할 일이라, 가기 전에 까닭을 말한다.
@@ -1190,33 +1177,56 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       try {
         return await core.withSalt(async () => {
           let created = false;
+          if (prev?.wrapper !== true && salt !== null) {   // 방금 만든 패스키: 연결된 패스키가 있을 때만 그 값을 이 범위의 메모로 둔다(저장하지 않는다)
+            const pkMade = (await kv.get('passkey')) ?? null;
+            if (!pkMade?.credentialId) return R(409, { reason: 'passkey_setup_required' });
+            saltMemo = BigInt(salt).toString();
+            if (WRAP && envKey) recoverMemo = { credentialId: pkMade.credentialId, envKey, at: now() };
+          }
+          // 보관 사본(스펙 profile-vault 규칙 ④): 로그인은 가장 최근에 저장한 속성을 반영한다. 패스키 뒤에 서버의 사본을 읽어 —
+          //  · 저장만 해 둔 더 새 속성(임시 사본)이 이 브라우저의 기록보다 새것이면 그 속성으로 간다(다른 기기에서 저장했어도). 서버에 닿지 못하면 이 브라우저의 기록대로 간다.
+          //  · 새 브라우저(방금 로컬 등록)는 사본의 자격증명(blind_u·C_u)까지 맞춘다 — 속성이 사본과 같으면 교체가 없어 같은 패스키의 다른 기기 세션이 산다.
+          //  · 사본을 읽지 못했으면(닿지 못함·4초·열리지 않음 — "없다" 는 확인이 아니다) 서버의 사본을 덮지 않는다(검토 2026-11-28 I-1): 새 브라우저는 로그인하지 않고(빈 속성의 새 C_u 가
+          //    다른 기기의 세션을 끊고 그 발급이 사본·임시 사본을 지운다), 등록된 브라우저는 이 브라우저의 기록대로 가되 그 발급에 사본을 싣지 않는다(서버가 사본·임시 사본을 그대로 둔다).
+          let flowT0 = prev?.wrapper === true ? tick() : null;   // 등록된 브라우저: 패스키를 여기서 묻는다 — 그 시간을 이 로그인의 것으로 센다
+          const s = await saltNow();
+          const tv = tick();
+          const v = await fetchVault({ s_u: s });
+          const vaultMs = tick() - tv;
+          if (!vaultKnown(v) && prev?.wrapper !== true) return R(503, { reason: 'vault_unavailable', detail: v.reason });
+          // "더 새것" 은 서버가 붙인 시각으로 견준다 — 이 브라우저의 기록 시각(recordAt)도 올릴 때 서버가 준 시각이다(기기들의 시계가 달라도 한 시계다)
+          const adopt = v.ok && v.draft && (profile === null || (Number.isFinite(recordAt) && v.draft.at > recordAt)) ? v.draft : null;
+          const useProfile = adopt ? adopt.normalized : profile, useAuid = adopt ? v.auid : recordAuid;
+          let restored = adopt ? { record: await attrRecordBody({ schema: v.schema, auid: v.auid, normalized: adopt.normalized, attrs: adopt.attrs, s_u: s }) } : null, vaultApplied = false;
           if (prev?.wrapper !== true) {
-            if (salt !== null) {   // 방금 만든 패스키: 연결된 패스키가 있을 때만 그 값을 이 범위의 메모로 둔다(저장하지 않는다)
-              const pkMade = (await kv.get('passkey')) ?? null;
-              if (!pkMade?.credentialId) return R(409, { reason: 'passkey_setup_required' });
-              saltMemo = BigInt(salt).toString();
-              if (WRAP && envKey) recoverMemo = { credentialId: pkMade.credentialId, envKey, at: now() };
-            }
-            const made = await wrapperLocalRegister({ uid, provider: pub.oidc.provider, s_u: await saltNow(), profileIn: profile, recordAuid });
+            const made = await wrapperLocalRegister({ uid, provider: pub.oidc.provider, s_u: s, profileIn: useProfile, recordAuid: useAuid });
             if (made) return made;
             created = true;
-          } else if (profile !== null) {
-            const sy = await ops.syncProfileFromRecord({ recordAuid, profile });   // 속성 변경(W5): 기록의 속성으로 맞춘다 — 이번 로그인이 새 속성의 C_u 를 받는다
+            const got = v.ok ? await applyVault(v, { s_u: s, sameAttrsOnly: useProfile !== null }) : null;
+            if (got) { vaultApplied = true; restored ??= got; }
+          } else if (useProfile !== null) {
+            const sy = await ops.syncProfileFromRecord({ recordAuid: useAuid, profile: useProfile });   // 속성 변경(W5): 그 속성으로 맞춘다 — 이번 로그인이 새 속성의 C_u 를 받는다
             if (sy.status !== 200) return sy;
           }
-          // 보관 사본(스펙 2026-11-26 profile-vault): 새 브라우저(방금 로컬 등록)는 서버의 사본으로 속성·C_u 를 맞춘 뒤 로그인한다 — 같은 패스키의 다른 기기와 같은 C_u 라
-          // 그 기기의 세션이 폐기되지 않고, 조건을 거는 서비스에도 바로 들어간다. 사본이 없거나 열리지 않으면 지금처럼 빈 속성으로 간다.
-          // 2026-11-27(V9): 속성 기록이 있어도 사본을 받는다 — 기록의 속성이 사본과 같으면(/user 에서 되찾은 기록이 그렇다) 사본의 blind_u·C_u 를 써서 교체가 없고, 다르면 기록의 속성으로 새 C_u(지금처럼).
-          let restored = created ? await restoreFromVault({ idToken, wk, aud: pub.wrapperAud, s_u: await saltNow(), sameAttrsOnly: profile !== null }) : null;
-          const wrapArg = () => ({ idToken, privateKey: wk.privateKey, pkE: wk.pkE, aud: pub.wrapperAud, googleMs, onPinned: (b) => { pinned = b; }, ...(restored && created ? { restored: 'fresh' } : {}) });
-          let r = await ops.login(body, { verifiedOrigin, serviceName, policy, wrapper: wrapArg() });
+          let flowPre = [['vault', vaultMs]];   // 사본 읽기 왕복 — 이 로그인의 단계로 남긴다(합계에 들어간다)
+          const loginOpts = () => ({ verifiedOrigin, serviceName, policy, flowPre, ...(flowT0 !== null ? { flowT0 } : {}),
+            wrapper: { idToken, privateKey: wk.privateKey, pkE: wk.pkE, aud: pub.wrapperAud, googleMs, onPinned: (b) => { pinned = b; }, ...(vaultApplied && created ? { restored: 'fresh' } : {}), ...(vaultKnown(v) ? {} : { noVault: true }) } });
+          let r = await ops.login(body, loginOpts());
           // 이미 등록된 브라우저인데 내 C_u 가 등록부의 것이 아니다 = 같은 패스키의 다른 기기가 속성을 바꿔 새 C_u 를 받았다. 사본의 C_u 가 그 리프와 같으면(사본은 salt 의 키로만 만든다 —
           // 서버가 꾸며 낼 수 없다) 그것으로 맞추고 한 번 더 한다. 같지 않으면 지금처럼 registry_mismatch 로 멈춘다(바꿔치기일 수 있다).
           if (!created && r.status === 403 && r.body?.reason === 'registry_mismatch' && typeof r.body.registry?.leaf === 'string') {
-            restored = await restoreFromVault({ idToken, wk, aud: pub.wrapperAud, s_u: await saltNow(), leaf: r.body.registry.leaf });
-            if (restored) r = await ops.login(body, { verifiedOrigin, serviceName, policy, wrapper: wrapArg() });
+            const got = v.ok ? await applyVault(v, { s_u: s, leaf: r.body.registry.leaf }) : null;
+            if (got) {
+              // 맞춘 뒤에도 가장 최근에 저장한 값이 이긴다(등록된 값과 같아 위에서 바꾸지 않았던 경우): 더 새 임시 사본, 또는 그 사본(다른 기기의 로그인)보다 나중에 저장한 이 브라우저의 기록(검토 I-2)
+              const mineNewer = !adopt && profile !== null && Number.isFinite(recordAt) && v.at !== null && recordAt > Date.parse(v.at);
+              if (adopt || mineNewer) { const sy = await ops.syncProfileFromRecord({ recordAuid: adopt ? v.auid : recordAuid, profile: adopt ? adopt.normalized : profile }); if (sy.status !== 200) return sy; }
+              if (!adopt) restored = mineNewer ? null : got;
+              flowT0 = tick(); flowPre = [];   // 다시 하는 로그인의 시간은 여기서부터 센다(앞 시도는 합계에 넣지 않는다)
+              r = await ops.login(body, loginOpts());
+            }
           }
-          if (r.status === 200 && restored) r.body.restoredAttr = { record: restored.record ?? null };   // 창이 속성 기록(내 속성 카드)을 맞춘다 — 서비스로는 넘기지 않는다
+          // 창이 속성 기록(내 속성 카드)을 맞춘다 — 서비스로는 넘기지 않는다. at: 그 값의 서버 시각(임시 사본을 받은 시각, 아니면 사본의 시각) — 기록의 시각으로 쓴다
+          if (r.status === 200 && restored) r.body.restoredAttr = { record: restored.record ?? null, at: adopt ? adopt.at : (v.ok && v.at !== null ? Date.parse(v.at) : null) };
           // 발급이 거절된 첫 로그인: 방금 만든 로컬 등록을 되돌린다(서버에 없는 계정을 가리키는 등록을 남기지 않는다). 발급이 된 뒤의 실패는 남긴다.
           if (r.status !== 200 && created && (await getReg())?.pendingIdp) { await kv.del('registration'); await putSessions({}); }
           if (r.status === 409 && r.body?.reason === 'auid_pinned') {
@@ -1241,16 +1251,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     async wrapperLoginRecover(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, envelopeId = null, code = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
-      let claims;
-      try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-      if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });
-      const wk = (await kv.get('wrapperKey')) ?? null;
-      if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-      if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) { await kv.del('wrapperKey'); dropRecover(); return R(409, { reason: 'wrapper_key_missing' }); }
-      let keys;
-      try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-      const pub = keys.status === 200 ? keys.body : null;
-      if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return R(503, { reason: 'wrapper_disabled' });
+      const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
+      const { claims, wk, pub } = p;
       const uid = uidOf(pub.oidc.provider, claims.sub);
       // 제안·메모는 이 토큰의 계정·이 기기의 연결된 패스키 것이어야 한다 — 아니면(창을 새로 열었다 등) 처음부터 다시 한다. 패스키를 묻기 전에 거른다.
       const offer = liveMemo(recoverOffer), memo = liveMemo(recoverMemo);
@@ -1533,15 +1535,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       try {
         const s = (await getSessions())[rsKey];
         if (!s?.credential?.Cf_s) return R(404, { reason: 'no_session' });
-        let claims;
-        try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-        const wk = (await kv.get('wrapperKey')) ?? null;
-        if (!wk?.privateKey || !wk.pkE || claims?.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-        if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return R(409, { reason: 'wrapper_key_missing' });
-        let keys;
-        try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-        const aud = keys.status === 200 && keys.body?.wrapper === true ? keys.body.wrapperAud : null;
-        if (typeof aud !== 'string') return R(503, { reason: 'wrapper_disabled' });
+        const p = await wrapperPre(idToken); if (p.err) return p.err;
+        const { wk } = p, aud = p.pub.wrapperAud;
         const Cf_s = BigInt(s.credential.Cf_s).toString();
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'session', Cf_s }, aud));
         let r;
@@ -1563,16 +1558,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       try {
         const reg = await getReg();
         if (!reg || reg.wrapper !== true) return R(409, { reason: 'not_registered' });
-        let claims;
-        try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-        if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });
-        const wk = (await kv.get('wrapperKey')) ?? null;
-        if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-        if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return R(409, { reason: 'wrapper_key_missing' });
-        let keys;
-        try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-        const pub = keys.status === 200 ? keys.body : null;
-        if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return R(503, { reason: 'wrapper_disabled' });
+        const p = await wrapperPre(idToken); if (p.err) return p.err;
+        const { claims, wk, pub } = p;
         if (!mineUid(reg, uidOf(pub.oidc.provider, claims.sub))) return R(409, { reason: 'wrapper_account_mismatch' });   // 연결한 계정의 토큰이어도 신원 전체가 폐기된다(M7)
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'account' }, pub.wrapperAud));
         let r;
@@ -1676,36 +1663,21 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         return R(200, { logins });
       } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
     },
-    /** /user 에서 속성 되찾기(스펙 2026-11-26 profile-vault V9, 2026-11-27) — 이 브라우저에 등록이 없을 때("모두 지우기" 뒤·같은 패스키의 새 브라우저): Google 확인 뒤 패스키(한 번)로
-     *  서버의 보관 사본을 받아 열고, 속성 기록의 본문을 돌려준다(화면이 "내 속성" 기록으로 쓴다). **등록·비밀은 만들지 않는다** — 다음 로그인이 그 기록으로 로컬 등록을 만들고,
-     *  사본의 속성과 같으므로 사본의 blind_u·C_u 를 쓴다(wrapperLogin 의 sameAttrsOnly — 교체가 없다). 토큰은 소비되지 않는다(발급에 쓰지 않고 버린다).
-     *  응답 200 { record | null(사본에 속성이 없다), at, pending(임시 사본의 값 — 아직 로그인에 반영되지 않았다) }. 실패는 사유: vault_restore_registered(이미 등록이 있다) | wrapper_key_missing | fetchVault 의 사유들. 패스키 취소는 요청 키를 남긴다. */
-    async wrapperVaultRestore({ idToken = null } = {}) {
+    /** /user 열기(래퍼, 스펙 profile-vault 규칙 ③): 패스키 한 번으로 이 브라우저의 auid 를 확인하고, 같은 자리에서 서버에 저장된 속성을 읽는다(Google 에 가지 않는다).
+     *  attr: 화면이 "내 속성" 기록으로 삼을 후보 { record(속성 기록의 본문 | null), pending, at(그 값의 서버 시각 ms | null) } 또는 null —
+     *   · 저장만 해 둔 더 새 속성(임시 사본)이 있으면 그 값(pending: 다음 로그인에 반영된다). 화면은 이 브라우저의 기록보다 새것일 때만 쓴다.
+     *   · 없고 이 브라우저에 등록이 없으면("모두 지우기" 뒤·같은 패스키의 새 브라우저) 마지막으로 로그인했을 때의 값.
+     *   · 등록이 있으면 null(카드는 등록된 값을 보인다 — 다른 기기가 로그인으로 바꾼 값은 다음 로그인이 맞춘다).
+     *  등록·비밀은 만들지 않는다. 사본을 읽지 못한 것은 여는 것을 막지 않는다 — attrError 로 사유만 싣는다(계정 없음·사본 없음은 정상이라 싣지 않는다). */
+    async wrapperOpen() {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
-      if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
-      let keepKey = false;
-      try {
-        if (await getReg()) return R(409, { reason: 'vault_restore_registered' });
-        let claims;
-        try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
-        const wk = (await kv.get('wrapperKey')) ?? null;
-        if (!wk?.privateKey || !wk.pkE || claims?.nonce !== await wrapperNonce(wk.pkE)) return R(409, { reason: 'wrapper_key_missing' });
-        if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return R(409, { reason: 'wrapper_key_missing' });
-        let keys;
-        try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
-        const pub = keys.status === 200 ? keys.body : null;
-        if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string') return R(503, { reason: 'wrapper_disabled' });
-        return await core.withSalt(async () => {
-          let s;
-          try { s = await saltNow(); }
-          catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); } throw e; }
-          const v = await fetchVault({ idToken, wk, aud: pub.wrapperAud, s_u: s });
-          if (!v.ok) return R(v.status, { reason: v.reason, ...(v.detail ? { detail: v.detail } : {}) });
-          // 저장만 해 둔 더 새 속성(임시 사본)이 있으면 그 값을 돌려준다(pending — 다음 로그인이 새 C_u 를 받는다). 없으면 마지막 로그인의 값.
-          const use = v.draft ?? v;
-          return R(200, { record: await attrRecordBody({ schema: v.schema, auid: v.auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), at: use.at, pending: Boolean(v.draft) });
-        });
-      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+      return core.withSalt(async () => {
+        const s = await saltNow(), auid = (await auidOf({ s_u: BigInt(s) })).toString();
+        const v = await fetchVault({ s_u: s });
+        if (!v.ok) return R(200, { auid, attr: null, ...(['vault_refused', 'vault_empty'].includes(v.reason) ? {} : { attrError: v.reason }) });
+        const use = v.draft ? { ...v.draft, pending: true } : (await getReg()) ? null : { normalized: v.normalized, attrs: v.attrs, at: v.at !== null ? Date.parse(v.at) : null, pending: false };
+        return R(200, { auid, attr: use ? { record: await attrRecordBody({ schema: v.schema, auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), pending: use.pending, at: use.at } : null });
+      });
     },
     /** 개봉 알림(스펙 2026-11-26 ppid-account-trace §5): 등록부의 개봉 요청 가운데 **이 브라우저의 PPID** 에 온 것. 체인을 직접 읽는다 — 요청 전체를 받아 여기서 거른다
      *  (어느 PPID 를 지켜보는지 노드에 알리지 않는다). 내 PPID 는 체인에서 기록을 확인하고 적어 둔 것(kv tracePpids)과 지금 세션의 것이다 — 이 브라우저로 로그인한 적 없는 서비스의 PPID 는 보지 못한다. 꺼져 있으면 { enabled: false }. */
@@ -1883,13 +1855,20 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       catch (e) { if (e.reason === 'bad_attr') return R(400, { reason: 'bad_attr', slot: e.slot, field: e.field, detail: e.detail, message: e.message }); throw e; }
       return core.withSalt(async () => {
         const s = await saltNow(), reg = await getReg(), auid = (await auidOf({ s_u: BigInt(s) })).toString();
-        // copy(V10): 이 값을 서버의 임시 사본으로도 올린다 — 로그인 전에 지워도 되찾을 수 있게. 올리지 못해도 저장은 끝난다(화면이 그 사실을 말한다).
-        // 등록된 값과 같으면(반영할 것이 없다) 올리지 않고 서버에 남은 임시 사본을 지운다 — 'applied'. 다르면 올린다: 'stored' | 'failed' | 'unknown'(이 브라우저에 등록이 없고 서버가 받지 않았다 —
-        // 한 번도 로그인하지 않았을 수 있다. 서버는 서명 없이 계정이 있는지 알려 주지 않는다).
-        const same = Boolean(reg) && JSON.stringify(attrs.map(String)) === JSON.stringify((reg.attrs ?? []).map(String));
-        const up = await uploadDraft({ s_u: s, auid, profile: normalized, attrs, clear: same });
-        const copy = same ? 'applied' : up === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
-        return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy });
+        // copy(규칙 ②): 저장한 값을 서버의 **지금 값**과 견준다(이 브라우저의 등록은 낡았을 수 있다 — 다른 기기가 그 뒤 로그인으로 바꿨으면 "같은 값" 이 아니다. 검토 2026-11-28 I-2).
+        //  · 서버의 반영된 값(사본)과 같다 → 올릴 것이 없다. 남은 임시 사본이 있으면 지운다(값을 바꿨다 되돌린 경우) — 'applied'
+        //  · 서버의 임시 사본과 같다 → 이미 올라가 있다 — 'stored'
+        //  · 다르거나 서버의 값을 모른다 → 올린다 — 'stored' | 'failed' | 'unknown'(이 브라우저에 등록이 없고 서버가 받지 않았다 — 한 번도 로그인하지 않았을 수 있다)
+        const eq = (a) => JSON.stringify((a ?? []).map(String)) === JSON.stringify(attrs.map(String));
+        const v = await fetchVault({ s_u: s });
+        const same = v.ok ? eq(v.attrs) : Boolean(reg) && eq(reg.attrs);
+        let up;
+        if (v.ok && eq(v.attrs)) up = v.draft ? await saveDraft({ s_u: s, auid, profile: normalized, attrs, clear: true }) : { result: 'cleared', at: null };
+        else if (v.ok && v.draft && eq(v.draft.attrs)) up = { result: 'stored', at: v.draft.at };
+        else up = await saveDraft({ s_u: s, auid, profile: normalized, attrs });
+        const copy = up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
+        // at: 그 값을 서버가 받은 시각(올렸을 때) — 화면이 기록의 시각으로 쓴다
+        return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy, at: up.at });
       });
     },
     /** zkIdP 페이지의 증명 로그인(스펙 2026-11-19 passkey-proof-login L8): IdP 가 그 브라우저 세션에 내준 nonce 로 "이 계정 auid 의 s_u 를 안다" 는 π_IdP 를 만든다
@@ -2017,9 +1996,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   // 로그인 전체 플로우(스펙 2026-11-19 login-flow F1·F2): login 을 감싸 단계 기록을 모으고, 성공했을 때만 남긴다. 값은 저장된 세션 레코드의 공개값이다.
   const loginRun = ops.login;
   ops.login = async (body, opts) => {
-    const flow = { t0: tick(), steps: [] };
+    const flow = { t0: Number.isFinite(opts?.flowT0) ? opts.flowT0 : tick(), steps: [] };   // flowT0: 래퍼 로그인이 패스키를 로그인 함수 앞에서 물었을 때 그 시작 시각
     flowRec = flow;
     if (saltDepth === 0) scopeDerive = null;   // 범위 밖의 로그인: 앞선 동작의 패스키 시간을 이 로그인의 것으로 세지 않는다
+    for (const [k, ms] of Array.isArray(opts?.flowPre) ? opts.flowPre : []) flowStep(k, ms);   // 로그인 함수 앞에서 잰 단계(래퍼의 사본 읽기)
     let r;
     try { r = await loginRun(body, opts); } finally { if (flowRec === flow) flowRec = null; }
     // 시연용 변조(fake_sig·fake_proof)를 건 로그인은 코어에서는 200 이지만 서비스가 거절한다 — "성공한 로그인" 으로 남기지 않는다(F1, 리뷰 M-6).
