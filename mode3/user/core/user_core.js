@@ -25,7 +25,7 @@ import { bounded } from '../../../lib/mode3_health.js';
 import { uidOf, regNonce, issueNonce } from '../../../lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest } from '../../../lib/mode3_wrapper_auth.js';
 import { signLinkProof } from '../../../lib/mode3_link_key.js';
-import { sealVault, openVault, vaultDigest } from '../../../lib/mode3_profile_vault.js';
+import { sealVault, openVault, vaultDigest, sealDraft, openDraft, draftHash } from '../../../lib/mode3_profile_vault.js';
 import { traceWitness, samePublicSignals } from '../../../lib/mode3_trace_record.js';
 import { traceRegistryAt, listOpenRequests } from '../../../lib/mode3_trace_chain.js';
 import { envKeyFromCode, newEnvelopeId, sealSalt, openSalt, isEnvelope, auidCheckOf } from '../../../lib/mode3_salt_envelope.js';
@@ -290,8 +290,34 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     await putSessions({}); await kv.del('loginFlow');   // 앞 등록(예전 방식)의 세션·"가장 최근 로그인" 기록을 남기지 않는다
     return null;
   }
+  /** 임시 사본 올리기·지우기(스펙 profile-vault V10, 2026-11-27): /user 에서 저장한 속성을 salt 의 키로 잠가 서버에 둔다 — 로그인(발급) 전에 이 브라우저를 지워도, 같은 패스키의 다른 기기에서도
+   *  그 값을 되찾게. Google 에 가지 않는다: 연결 열쇠(salt 에서 유도 — 서버가 등록 때 고정한 주소)의 서명이 auid·암호문의 해시·시각을 덮는다. 서버는 열지 못한다.
+   *  clear: 저장한 값이 이미 등록된 값과 같다 — 올리지 않고 서버에 남은 임시 사본을 지운다(검토 I-1: 올리면 다른 기기가 그 뒤 로그인으로 바꾼 값을 새 브라우저가 되돌린다).
+   *  'stored'(올렸다) | 'cleared' | 'failed'(닿지 못함·거절·4초 안에 답이 없음). 던지지 않는다 — 저장 자체는 이 결과와 관계없이 끝난다.
+   *  서버가 "그 시각은 낡았다"(시계가 빠른 다른 기기가 기준을 올려 뒀다)며 min_ts 를 주면 그 바로 뒤 시각으로 한 번 다시 보낸다. */
+  const DRAFT_TIMEOUT_MS = 4000;
+  async function uploadDraft({ s_u, auid, profile, attrs, clear = false }) {
+    const work = (async () => {
+      const keys = await idp.publicKeys();
+      const aud = keys.status === 200 && keys.body?.wrapper === true && typeof keys.body.wrapperAud === 'string' ? keys.body.wrapperAud : null;
+      if (!aud) return 'failed';
+      const send = async (ts) => {
+        if (clear) return idp.post('/cia/wrapper/vault/draft', { auid, ts, clear: true, link_sig: await signLinkProof(s_u, { op: 'draft-clear', auid, ts }, aud) });
+        const ct = await sealDraft({ s_u, auid, data: { v: 1, profile, attrs: attrs.map(String), t: Number(ts) } });
+        return idp.post('/cia/wrapper/vault/draft', { auid, ct, ts, link_sig: await signLinkProof(s_u, { op: 'draft', auid, hash: await draftHash(ct), ts }, aud) });
+      };
+      const ts = String(Math.trunc(now()));
+      let r = await send(ts);
+      const min = r.status === 409 && r.body?.reason === 'draft_stale' && /^[0-9]{13}$/.test(String(r.body.min_ts ?? '')) ? Number(r.body.min_ts) : null;
+      if (min !== null && min >= Number(ts) && min - Number(ts) < 9 * 60_000) r = await send(String(min + 1));
+      return r.status === 200 ? (clear ? 'cleared' : 'stored') : 'failed';
+    })().catch(() => 'failed');
+    let timer;
+    try { return await Promise.race([work, new Promise((res) => { timer = setTimeout(() => res('failed'), DRAFT_TIMEOUT_MS); })]); }
+    finally { clearTimeout(timer); }
+  }
   /** 보관 사본을 받아 연다(스펙 2026-11-26 profile-vault) — 같은 요청 키·같은 Google 토큰으로 서버에서 암호문을 받아(토큰은 쓰지 않는다) salt 로 열고, 사본의 프로필과 속성 값이 맞는지 본다.
-   *  상태를 바꾸지 않는다. 성공 { ok: true, d(연 본문), schema, normalized, attrs, auid, slot, at }, 실패 { ok: false, status, reason }:
+   *  상태를 바꾸지 않는다. 성공 { ok: true, d(연 본문), schema, normalized, attrs, auid, slot, at, draft(저장만 해 둔 더 새 속성 { normalized, attrs, at } 또는 null) }, 실패 { ok: false, status, reason }:
    *  서버의 사유(vault_auid_mismatch·account_disabled·토큰 사유) | vault_no_account(그 Google 계정의 계정이 없다) | vault_empty(맡겨 둔 사본이 없다) | vault_open_failed(이 패스키로 열리지 않는다) | vault_profile_mismatch. */
   async function fetchVault({ idToken, wk, aud, s_u }) {
     const auid = (await auidOf({ s_u: BigInt(s_u) })).toString();
@@ -308,7 +334,23 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const normalized = normalizeProfile(schema, d.profile ?? {});
     const attrs = await encodeProfile(schema, { ...blank, ...normalized }, { allowEmptyRequired: true });
     if (JSON.stringify(attrs.map(String)) !== JSON.stringify(d.attrs)) return { ok: false, status: 409, reason: 'vault_profile_mismatch' };   // 사본의 프로필과 속성 값이 어긋난다 — 쓰지 않는다
-    return { ok: true, d, schema, normalized, attrs, auid, slot: Number.isInteger(r.body.slot) && r.body.slot >= 0 ? r.body.slot : null, at: typeof r.body.at === 'string' ? r.body.at : null };
+    const at = typeof r.body.at === 'string' ? r.body.at : null;
+    // 임시 사본(V10): /user 에서 저장만 하고 아직 로그인하지 않은 속성. 사본보다 새것이고, 이 salt 로 열리고, 안이 맞고, 사본의 속성과 **다를 때만** 돌려준다(같으면 반영할 것이 없다).
+    // 열리지 않거나 어긋난 임시 사본은 없는 것으로 친다 — 사본만으로 간다.
+    // "새것" 은 서버가 붙인 시각만으로 정하지 않는다(검토 M-6): 두 평문 안의 시각(만든 브라우저의 시계)도 본다 — 임시 사본의 시각이 사본의 시각보다 10분 넘게 앞서면 쓰지 않는다
+    // (서버가 오래전 저장값을 "최신" 이라며 내미는 것을 좁힌다. 10분은 기기 사이의 시계 차를 봐준 것이다). 임시 사본을 읽다 난 오류는 사본 복원을 막지 않는다(검토 M-2).
+    let draft = null;
+    try {
+      const dr = r.body.draft;
+      if (dr && typeof dr.ct === 'string' && typeof dr.at === 'string' && (at === null || Date.parse(dr.at) > Date.parse(at))) {
+        const dd = await openDraft({ s_u, auid, ct: dr.ct });
+        if (dd && !(Number.isSafeInteger(dd.t) && Number.isSafeInteger(d.t) && dd.t + 10 * 60_000 < d.t)) {
+          const n2 = normalizeProfile(schema, dd.profile), a2 = await encodeProfile(schema, { ...blank, ...n2 }, { allowEmptyRequired: true });
+          if (JSON.stringify(a2.map(String)) === JSON.stringify(dd.attrs) && JSON.stringify(a2.map(String)) !== JSON.stringify(attrs.map(String))) draft = { normalized: n2, attrs: a2, at: dr.at };
+        }
+      }
+    } catch { draft = null; }
+    return { ok: true, d, schema, normalized, attrs, auid, slot: Number.isInteger(r.body.slot) && r.body.slot >= 0 ? r.body.slot : null, at, draft };
   }
   /** 속성 기록의 본문(내 속성 카드·속성 도구가 읽는 모양) — 속성이 하나도 없으면 null. */
   async function attrRecordBody({ schema, auid, normalized, attrs, s_u }) {
@@ -319,6 +361,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  사본이 등록부보다 낡았으면 로그인이 새 C_u 를 받는다(속성은 사본의 것).
    *  sameAttrsOnly(2026-11-27 V9): 방금 만든 로컬 등록이 속성 기록의 값으로 만들어졌을 때 — 사본의 속성이 **그 값과 같을 때만** 맞춘다(같으면 사본의 blind_u·C_u 를 써서 교체가 없다.
    *  다르면 기록의 값이 이긴다 — 지금처럼 새 C_u).
+   *  임시 사본(V10 — 저장만 해 둔 더 새 속성)이 있으면: 기록이 없는 새 브라우저는 그 속성으로 등록만 하고(C_u 는 이 로그인이 새로 받는다), 그 밖에는 쓰지 않는다.
    *  돌려주는 값: { record(속성 기록의 본문 — 속성이 하나라도 있을 때) } 또는 null(사본 없음·못 엶·어긋남). 던지지 않는다. */
   async function restoreFromVault({ idToken, wk, aud, s_u, leaf = null, sameAttrsOnly = false }) {
     try {
@@ -326,6 +369,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!v.ok) return null;
       const { d, schema, normalized, attrs, auid, slot } = v;
       if (sameAttrsOnly && JSON.stringify(((await getReg())?.attrs ?? []).map(String)) !== JSON.stringify(attrs.map(String))) return null;
+      // 임시 사본(V10): 속성 기록이 없는 새 브라우저인데, 다른 곳에서 저장만 해 둔 더 새 속성이 있다 — "저장한 값은 다음 로그인에 반영된다" 를 여기서도 지킨다.
+      // 그 속성으로 등록하고 자격증명은 맞추지 않는다(그 값의 C_u 는 아직 없다 — 이 로그인이 새로 받는다. 속성 기록이 있는 새 브라우저가 가는 길과 같다).
+      if (!sameAttrsOnly && leaf === null && v.draft) {
+        if (!(await updateReg((x) => { x.profile = v.draft.normalized; x.attrs = v.draft.attrs; }))) return null;
+        return { record: await attrRecordBody({ schema, auid, normalized: v.draft.normalized, attrs: v.draft.attrs, s_u }) };
+      }
       const cu = await userCommit({ uid: BigInt(d.uid), s_u: BigInt(s_u), blind_u: BigInt(d.blind_u), attrs: attrs.map(BigInt) });
       if (leaf !== null && (await registryLeaf(BigInt(auid), cu.Cf)).toString() !== String(leaf)) return null;
       const issuedAt = v.at ?? new Date(now()).toISOString();
@@ -558,7 +607,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (wrapper.envelope) req.body.envelope = wrapper.envelope;
       // 보관 사본(스펙 2026-11-26 profile-vault): 이 발급이 쓰는 속성·blind_u·C_u 안의 uid 를 salt 에서 유도한 키로 잠가 싣는다 — 서버는 열지 못하고, 같은 패스키의 다른 브라우저가
       // 받아 연다. 시연(비밀 바꾸기)의 발급에는 싣지 않는다(가짜 값을 사본으로 남기지 않는다).
-      if (!ov) req.body.vault = await sealVault({ s_u: BigInt(reg.s_u), auid: req.body.auid, data: { v: 1, uid: String(reg.uid), profile: reg.profile ?? null, attrs: (reg.attrs ?? []).map(String), blind_u: blind_u.toString() } });
+      if (!ov) req.body.vault = await sealVault({ s_u: BigInt(reg.s_u), auid: req.body.auid, data: { v: 1, uid: String(reg.uid), profile: reg.profile ?? null, attrs: (reg.attrs ?? []).map(String), blind_u: blind_u.toString(), t: Math.trunc(now()) } });
       Object.assign(req.body, { id_token: wrapper.idToken, pk_e: wrapper.pkE, sig: await signIssue(wrapper.privateKey, req.body, wrapper.aud) });
     }
     // OIDC 래퍼(RP 로그인 흐름, 2026-10-16): Google 토큰을 발급 요청에 싣는다. IdP 에 계정이 아직 없으면(첫 로그인) 등록 재료도 함께 — IdP 가 그 자리에서 등록·발급.
@@ -1630,7 +1679,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** /user 에서 속성 되찾기(스펙 2026-11-26 profile-vault V9, 2026-11-27) — 이 브라우저에 등록이 없을 때("모두 지우기" 뒤·같은 패스키의 새 브라우저): Google 확인 뒤 패스키(한 번)로
      *  서버의 보관 사본을 받아 열고, 속성 기록의 본문을 돌려준다(화면이 "내 속성" 기록으로 쓴다). **등록·비밀은 만들지 않는다** — 다음 로그인이 그 기록으로 로컬 등록을 만들고,
      *  사본의 속성과 같으므로 사본의 blind_u·C_u 를 쓴다(wrapperLogin 의 sameAttrsOnly — 교체가 없다). 토큰은 소비되지 않는다(발급에 쓰지 않고 버린다).
-     *  응답 200 { record | null(사본에 속성이 없다), at }. 실패는 사유: vault_restore_registered(이미 등록이 있다) | wrapper_key_missing | fetchVault 의 사유들. 패스키 취소는 요청 키를 남긴다. */
+     *  응답 200 { record | null(사본에 속성이 없다), at, pending(임시 사본의 값 — 아직 로그인에 반영되지 않았다) }. 실패는 사유: vault_restore_registered(이미 등록이 있다) | wrapper_key_missing | fetchVault 의 사유들. 패스키 취소는 요청 키를 남긴다. */
     async wrapperVaultRestore({ idToken = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { error: 'idToken(문자열) 필요' });
@@ -1652,7 +1701,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); } throw e; }
           const v = await fetchVault({ idToken, wk, aud: pub.wrapperAud, s_u: s });
           if (!v.ok) return R(v.status, { reason: v.reason, ...(v.detail ? { detail: v.detail } : {}) });
-          return R(200, { record: await attrRecordBody({ schema: v.schema, auid: v.auid, normalized: v.normalized, attrs: v.attrs, s_u: s }), at: v.at });
+          // 저장만 해 둔 더 새 속성(임시 사본)이 있으면 그 값을 돌려준다(pending — 다음 로그인이 새 C_u 를 받는다). 없으면 마지막 로그인의 값.
+          const use = v.draft ?? v;
+          return R(200, { record: await attrRecordBody({ schema: v.schema, auid: v.auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), at: use.at, pending: Boolean(v.draft) });
         });
       } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
     },
@@ -1831,9 +1882,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       try { normalized = normalizeProfile(schema, profile); attrs = await encodeProfile(schema, { ...blank, ...normalized }, { allowEmptyRequired: false }); }
       catch (e) { if (e.reason === 'bad_attr') return R(400, { reason: 'bad_attr', slot: e.slot, field: e.field, detail: e.detail, message: e.message }); throw e; }
       return core.withSalt(async () => {
-        const s = await saltNow(), reg = await getReg();
-        return R(200, { schema: { id: schema.id, version: schema.version }, auid: (await auidOf({ s_u: BigInt(s) })).toString(), profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }),
-          registered: Boolean(reg), same: Boolean(reg) && JSON.stringify(attrs.map(String)) === JSON.stringify((reg.attrs ?? []).map(String)) });
+        const s = await saltNow(), reg = await getReg(), auid = (await auidOf({ s_u: BigInt(s) })).toString();
+        // copy(V10): 이 값을 서버의 임시 사본으로도 올린다 — 로그인 전에 지워도 되찾을 수 있게. 올리지 못해도 저장은 끝난다(화면이 그 사실을 말한다).
+        // 등록된 값과 같으면(반영할 것이 없다) 올리지 않고 서버에 남은 임시 사본을 지운다 — 'applied'. 다르면 올린다: 'stored' | 'failed' | 'unknown'(이 브라우저에 등록이 없고 서버가 받지 않았다 —
+        // 한 번도 로그인하지 않았을 수 있다. 서버는 서명 없이 계정이 있는지 알려 주지 않는다).
+        const same = Boolean(reg) && JSON.stringify(attrs.map(String)) === JSON.stringify((reg.attrs ?? []).map(String));
+        const up = await uploadDraft({ s_u: s, auid, profile: normalized, attrs, clear: same });
+        const copy = same ? 'applied' : up === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
+        return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy });
       });
     },
     /** zkIdP 페이지의 증명 로그인(스펙 2026-11-19 passkey-proof-login L8): IdP 가 그 브라우저 세션에 내준 nonce 로 "이 계정 auid 의 s_u 를 안다" 는 π_IdP 를 만든다

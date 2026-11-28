@@ -50,8 +50,8 @@ import { buildAaHealth, applyHealthHeaders, bounded, originList } from './lib/mo
 import { createOidcVerifier, GOOGLE_DEFAULTS } from './lib/mode3_oidc.js';
 import { uidOf, regNonce, issueNonce, isRevokeNonce, REG_PREFIX, REVOKE_PREFIX, ISSUE_PREFIX } from './lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, wrapperNonce, verifyDigest, issueDigest, revokeDigest, envelopeDigest, linkDigest } from './lib/mode3_wrapper_auth.js';
-import { isLinkKey, linkProofOk } from './lib/mode3_link_key.js';
-import { isVaultCt, vaultDigest } from './lib/mode3_profile_vault.js';
+import { isLinkKey, linkProofOk, linkProofSigner } from './lib/mode3_link_key.js';
+import { isVaultCt, vaultDigest, draftHash } from './lib/mode3_profile_vault.js';
 import { openFromParts, partFromJson, ptFromJson } from './lib/mode3_trace_record.js';
 import { traceRegistryAt, registryPk, listOpenRequests, traceCtx } from './lib/mode3_trace_chain.js';
 import { isEnvelope, auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from './lib/mode3_salt_envelope.js';
@@ -1567,7 +1567,8 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
   if (!TRACE_ONLY) acct.auidSLog = [...(acct.auidSLog ?? []), { value: auidS.toString(), at: issuedAt, ...(by !== null && by !== uid ? { by } : {}) }];
   if (!TRACE_ONLY) acct.lastIssue = { at: issuedAt, auid_s: auidS.toString(), arid_s: aridS.toString(), Cf_u: cfu, Cf_s: Cf_s.toString(), max_height: mh.toString(), chainid: chainStr, allowAgent: agent.toString() };
   // 보관 사본(스펙 2026-11-26 profile-vault): 이 발급이 받아들여졌으니 그 요청에 실린 암호문이 이 계정의 최신 사본이다(속성·blind_u — 서버는 열지 못한다). 아래 persist 가 함께 저장한다.
-  if (wrapper && vault !== null) acct.vault = { ct: vault, at: issuedAt };
+  // 임시 사본(V10)은 이 발급으로 뜻을 잃는다 — 저장만 해 둔 값이 이 발급에 반영됐거나, 더 나중의 발급이 이겼다. 올리기의 시각 기준(draftTs)은 남긴다(옛 요청을 다시 보내지 못하게).
+  if (wrapper && vault !== null) { acct.vault = { ct: vault, at: issuedAt }; acct.draft = null; }
   // salt 봉투(계획 2026-11-24 salt-envelope [I2]): 복구 발급에 실린 기기 봉투는 서명(signPoseidon)이 끝난 뒤, 세션·발급 기록을 쓰는 이 마지막 동기 구간에서 함께 더한다
   // (바로 아래 persist 가 같이 저장한다) — 앞에서 실패했거나(cred_revoked 등) 토큰을 돌려준 요청은 봉투를 남기지 않는다. 같은 봉투가 다시 와도(새 토큰으로 재시도) 하나로 남는다.
   // 마지막 폐기 검사(acct.disabled)는 이보다 앞이고 그 뒤에도 await(credMessageV11)가 있다 — 그 사이에 계정이 폐기되면 이 발급의 세션 기록과 함께 봉투도 더해진다
@@ -1795,7 +1796,33 @@ async function vaultWrapper(req, res) {
   if (!acct?.auid) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
   if (acct.disabled) return res.status(403).json({ error: 'account disabled', reason: 'account_disabled' });
   if (BigInt(auid).toString() !== acct.auid) return res.status(409).json({ error: 'auid does not match this account', reason: 'vault_auid_mismatch' });
-  res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null });
+  // draft(V10): 저장만 하고 아직 로그인하지 않은 속성의 임시 사본 — 브라우저가 사본보다 새것일 때만 쓴다
+  res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null, draft: acct.draft ? { ct: acct.draft.ct, at: acct.draft.at } : null });
+}
+/** 임시 사본 올리기·지우기(POST /cia/wrapper/vault/draft, 래퍼 방식만 — 스펙 2026-11-26 profile-vault V10, 2026-11-27): { auid, ct, ts, link_sig } 또는 { auid, ts, clear: true, link_sig }.
+ *  /user 에서 속성을 "저장" 할 때 브라우저가 부른다 — 로그인(발급) 전이라 사본(vault)에는 아직 없는 값이다. **Google 토큰이 없다**: 저장은 Google 에 다녀오지 않는다.
+ *  대신 연결 열쇠(salt 에서 유도 — 등록 때 고정한 주소)의 서명이 계정의 auid·암호문의 해시·시각을 덮는다 — 패스키를 가진 사람만 그 계정의 임시 사본을 바꾼다. 서버는 열지 못한다.
+ *  clear: 저장한 값이 이미 등록된 값과 같다(반영할 것이 없다) — 남아 있는 임시 사본을 지운다(값을 바꿨다 되돌린 경우·다른 기기가 남긴 것 — 검토 I-1).
+ *  계정은 **서명자로** 찾는다(auid 와 고정한 연결 열쇠가 모두 맞는 계정) — 서명 없이는 계정이 있는지·폐기됐는지 알려 주지 않는다(없음·폐기·다른 열쇠 모두 409 draft_refused, 검토 M-4).
+ *  ts(ms)는 서버 시각의 ±10분 안이고 그 계정이 받은 마지막 ts 보다 커야 한다(주운 요청을 다시 보내 옛 값을 되살리지 못한다 — 기준 draftTs 는 지워도 남는다). 낡았으면 min_ts 를 알려 준다
+ *  (시계가 빠른 다른 기기가 기준을 올려 뒀을 때 한 번 다시 보내게 — 검토 M-5). 사본이 없는 계정에는 두지 않는다(브라우저가 쓰지 못한다 — 검토 M-1). 발급이 받아들여지면 지운다(finishIssueInner).
+ *  계정·세션·등록부는 건드리지 않는다. */
+const DRAFT_SKEW_MS = 10 * 60_000;
+async function vaultDraftWrapper(req, res) {
+  const { auid, ct, ts, link_sig, clear } = req.body ?? {};
+  const isClear = clear === true;
+  if (!isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof link_sig !== 'string' || (clear !== undefined && clear !== true) || (isClear ? ct !== undefined : !isVaultCt(ct))) {
+    return res.status(400).json({ error: 'auid, ts, link_sig and ct (or clear) required', reason: 'draft_bad' });
+  }
+  const want = BigInt(auid).toString();
+  const signer = linkProofSigner(isClear ? { op: 'draft-clear', auid: want, ts } : { op: 'draft', auid: want, hash: await draftHash(ct), ts }, PUBLIC_URL, link_sig);
+  const acct = signer === null ? null : Object.values(state.accounts).find((a) => a.auid === want && isLinkKey(a.linkKey) && a.linkKey.toLowerCase() === signer) ?? null;
+  if (!acct || acct.disabled) return res.status(409).json({ error: 'draft refused', reason: 'draft_refused' });
+  if (Math.abs(Date.now() - Number(ts)) > DRAFT_SKEW_MS || Number(ts) <= (acct.draftTs ?? 0)) return res.status(409).json({ error: 'stale draft', reason: 'draft_stale', min_ts: String(acct.draftTs ?? 0) });
+  if (!isClear && !acct.vault?.ct) return res.status(409).json({ error: 'no vault for this account yet', reason: 'vault_empty' });
+  acct.draft = isClear ? null : { ct, at: new Date().toISOString() }; acct.draftTs = Number(ts);
+  persist();
+  res.set('Cache-Control', 'no-store').json({ ok: true, at: acct.draft?.at ?? null });
 }
 // ---- 추적 기록의 개봉(스펙 2026-11-26 ppid-account-trace §5) — 래퍼 방식, MODE3_TRACE_REGISTRY 가 있을 때만 ----
 // 개봉 요청은 체인의 거래다(서비스가 TraceRegistry.requestOpen). 감사자들이 그 요청을 본 뒤 낸 부분 복호를 여기서(조합자) 확인해 합쳐 auid 를 얻고, 계정 표에서 그 신원을 찾는다.
@@ -1844,6 +1871,9 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     persist();
     res.json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+if (WRAPPER) app.post('/cia/wrapper/vault/draft', async (req, res) => {
+  try { return await vaultDraftWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/vault', async (req, res) => {
   try { return await vaultWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }

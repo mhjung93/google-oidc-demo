@@ -868,6 +868,43 @@ try {
       // 사본은 그대로다 — 다시 되찾으면 값이 돌아온다
       { const { pg } = await startRestore(F, asF); await pg.click('#authVaultRestoreBtn'); await toUser(pg); await waitText(pg, '#attrCardVerdict', '속성을 되찾았습니다', 30_000); assert.equal((await record(pg))?.profile?.birthYear, '1992'); await pg.close(); }
       assert.equal((await acct()).activeCf_u, cf0, '거절·되찾기가 C_u 를 바꿨다');
+
+      // V10(2026-11-27) — 저장만 하고 로그인하지 않은 값도 되찾는다(임시 사본). 지금 F 는 등록이 없고 기록은 사본의 값(1992·KR)이다.
+      const saveOnly = async (year, country) => {
+        const pg = await openUser(await F.ctx.newPage()); await pg.waitForSelector('#wa_country'); F.reqs.length = 0;
+        await pg.fill('#wa_birthYear', year); await pg.selectOption('#wa_country', country); await pg.click('#attrSaveBtn');
+        await pg.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 });
+        await waitText(pg, '#attrCardVerdict', '저장했습니다', 15_000);
+        const out = { verdict: await text(pg, '#attrCardVerdict'), copy: await pg.evaluate(() => localStorage.getItem('mode3_attr_copy_v1')), posts: F.reqs.filter((r) => r.method === 'POST' && r.url.includes('/cia/wrapper/vault/draft')) };
+        await pg.close(); return out;
+      };
+      const restoreOk = async (needle, want) => { const { pg } = await startRestore(F, asF); await pg.click('#authVaultRestoreBtn'); await toUser(pg); await waitText(pg, '#attrCardVerdict', needle, 30_000); await pg.waitForFunction((c) => document.getElementById('wa_country')?.value === c, want[1], { timeout: 15_000 }); assert.deepEqual(await shown(pg), want); await pg.close(); };
+      // JP 로 바꿔 저장만 한다 → 임시 사본이 한 번 올라간다(Google 에 가지 않는다 — 요청에 ID 토큰이 없다)
+      { const sv = await saveOnly('1992', 'JP'); assert.equal(sv.posts.length, 1, j(sv.posts.map((r) => r.url))); assert.equal(sv.copy, 'stored'); assert.ok(!sv.verdict.includes('올리지 못했습니다'), sv.verdict);
+        const b = JSON.parse(sv.posts[0].body); assert.deepEqual(Object.keys(b).sort(), ['auid', 'ct', 'link_sig', 'ts'], '임시 사본 요청의 칸 — ID 토큰·속성 칸이 없다'); assert.ok(/^[A-Za-z0-9_-]{40,}$/.test(b.ct) && !sv.posts[0].body.includes('birthYear') && !sv.posts[0].body.includes('country'), '임시 사본이 암호문이 아니다'); }
+      // 확인 창: 올려 둔 값이라 "되찾을 수 없다" 고 하지 않지만, 다른 기기가 로그인·저장하면 사라진다는 것은 말한다(표시는 "올렸다" 일 뿐이다)
+      await wipe(F); assert.ok(F.dialogs.at(-1).includes('임시 사본을 올려 두었지만') && !F.dialogs.at(-1).includes('되찾을 수 없습니다'), `확인 창: ${F.dialogs.at(-1)}`);
+      await restoreOk('마지막으로 저장한 속성을 되찾았습니다', ['1992', 'JP']);
+      // 로그인하면 저장했던 값이 반영된다 — 같은 PPID, 새 C_u(교체)
+      assert.equal(await login(F, rp2), ppid2);
+      const cf1 = (await acct()).activeCf_u; assert.notEqual(cf1, cf0, '저장했던 속성이 로그인에 반영되지 않았다');
+      // 반영된 뒤에는 "마지막으로 로그인했을 때" 의 값(JP)으로 되찾는다(서버가 임시 사본을 지우는 것은 서버 테스트가 본다 — 여기서는 사본과 같은 값이라 어느 쪽이든 이 문구다)
+      await wipe(F); await restoreOk('마지막으로 로그인했을 때의 속성을 되찾았습니다', ['1992', 'JP']);
+      // 서버에서 되찾은(로그인에 반영된) 값만 있을 때의 "모두 지우기" 는 속성을 잃는다고 하지 않는다
+      await wipe(F); assert.ok(!/임시 사본|되찾을 수 없습니다/.test(F.dialogs.at(-1)), `확인 창: ${F.dialogs.at(-1)}`);
+      // 되찾지 않고 바로 로그인하는 길: KR 로 저장만 → 모두 지우기 → zkTWO 로그인 — 저장했던 KR 이 반영된다(등록·기록 KR, C_u 가 또 바뀐다)
+      assert.equal((await saveOnly('1992', 'KR')).copy, 'stored');
+      await wipe(F);
+      assert.equal(await login(F, rp2), ppid2);
+      assert.notEqual((await acct()).activeCf_u, cf1, '지운 뒤 바로 로그인했는데 저장했던 속성이 반영되지 않았다');
+      { const pg = await openUser(await F.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'KR' }); assert.equal((await record(pg))?.profile?.country, 'KR'); await pg.close(); }
+      // 등록된 값과 같은 값을 저장하면(반영할 것이 없다) 올리지 않고 서버의 임시 사본을 지운다 — 같은 값을 올리면 다른 기기가 그 뒤 로그인으로 바꾼 값을 새 브라우저가 되돌린다(검토 I-1)
+      { const sv = await saveOnly('1992', 'KR'); assert.equal(sv.copy, 'applied'); assert.equal(sv.posts.length, 1); assert.deepEqual(Object.keys(JSON.parse(sv.posts[0].body)).sort(), ['auid', 'clear', 'link_sig', 'ts']); }
+      // 올리지 못하면: 저장은 되지만 그렇다고 말하고, "모두 지우기" 확인 창이 그 값을 잃는다고 알린다
+      await F.ctx.route('**/cia/wrapper/vault/draft', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }));
+      { const sv = await saveOnly('1992', 'JP'); assert.equal(sv.copy, 'failed'); assert.ok(sv.verdict.includes('올리지 못했습니다'), sv.verdict); }
+      await F.ctx.unroute('**/cia/wrapper/vault/draft');
+      await wipe(F); assert.ok(F.dialogs.at(-1).includes('되찾을 수 없습니다'), `잃는 값이 있는데 확인 창이 말하지 않았다: ${F.dialogs.at(-1)}`);
     } finally { await F.ctx.close(); await F2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidF }).catch(() => {}); }
   });
   // 2026-11-26(스펙 identity-multi-login): 한 신원(패스키의 salt)에 Google 계정 여럿 — /user "로그인 계정" 카드

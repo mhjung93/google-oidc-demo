@@ -3,7 +3,7 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
-import { RECOVER_RESULT_KEY, WRAP_END_RESULT_KEY, WRAP_ACCOUNT_RESULT_KEY, WRAP_BACKUP_RESULT_KEY, WRAP_LINK_RESULT_KEY, WRAP_VAULT_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, attrRecordOf, ATTR_RECORD_KEY } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_END_RESULT_KEY, WRAP_ACCOUNT_RESULT_KEY, WRAP_BACKUP_RESULT_KEY, WRAP_LINK_RESULT_KEY, WRAP_VAULT_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, attrRecordOf, ATTR_COPY_KEY, ATTR_RECORD_KEY } from './idp_return.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -249,8 +249,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (r.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) }); return; }
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
       localStorage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(r.body, new Date().toISOString())));
+      // V10: 이 값이 서버에도 있는가 — 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
+      const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
+      localStorage.setItem(ATTR_COPY_KEY, copy);
       attrCardDirty = false; await loadAttrRec();
-      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: tt(!r.body.registered ? 'user_attr_saved_first' : r.body.same ? 'user_attr_saved_same' : 'user_attr_saved_changed') }));
+      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [tt(!r.body.registered ? 'user_attr_saved_first' : r.body.same ? 'user_attr_saved_same' : 'user_attr_saved_changed'), copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
     finally { btn.disabled = false; }
   });
@@ -1027,7 +1030,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!r) return;
     const el = $('attrCardVerdict');
     attrCardDirty = false; loadAttrRec();
-    if (r.ok) setVerdict(el, true, 'user_attr_restored', () => ({ summary: tt(r.empty ? 'user_attr_restored_empty' : 'user_attr_restored_summary') || (r.empty ? '맡겨 둔 사본에 속성이 없습니다.' : '전에 넣은 속성을 되찾았습니다.') }));
+    if (r.ok) setVerdict(el, true, 'user_attr_restored', () => ({ summary: tt(r.empty ? 'user_attr_restored_empty' : r.pending ? 'user_attr_restored_pending' : 'user_attr_restored_summary') || (r.empty ? '맡겨 둔 사본에 속성이 없습니다.' : '전에 넣은 속성을 되찾았습니다.') }));
     else setVerdict(el, false, 'user_attr_restore_failed', { reason: r.reason ?? 'internal', ...(r.detail ? { detail: r.detail } : {}) });
   }
   /** 더하기·떼기 귀로가 남긴 결과(공개값·사유뿐)를 한 번 보이고 지운다. */
@@ -1331,7 +1334,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     refresh(true);
   });
   $('wipeBtn').addEventListener('click', async () => {
-    if (!Demo.confirmDanger('confirm_wipe')) return;
+    // V10: 로그인에 반영되지 않았고 서버에도 올라가지 않은 속성이 있으면 확인 창이 그것을 말한다(지우면 되찾을 수 없다)
+    // 표시(ATTR_COPY_KEY)는 "올렸다" 일 뿐 "지금도 있다" 가 아니다 — 올린 뒤 다른 기기가 로그인하거나 저장하면 서버의 임시 사본은 사라진다(검토 I-2). 그래서 반영되지 않은 기록이면 늘 알리고 문구만 가른다.
+    // 'applied'(서버에서 되찾은, 로그인에 이미 반영된 값)만 말하지 않는다.
+    const unapplied = WRAP && attrRec && !(lastStatus?.registered && sameProfile(attrRec.profile, lastStatus.profile ?? {}));
+    const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
+    const warn = !unapplied || flag === 'applied' ? '' : flag === 'stored'
+      ? (tt('confirm_wipe_attr_uploaded') || '저장만 하고 아직 로그인하지 않은 속성이 있습니다. 서버에 임시 사본을 올려 두었지만, 그 뒤 다른 기기에서 로그인하거나 속성을 저장했다면 그 값은 되찾지 못합니다.')
+      : (tt('confirm_wipe_attr_lost') || '저장만 하고 아직 로그인하지 않은 속성이 서버에 올라가 있지 않습니다 — 지우면 그 값은 되찾을 수 없습니다.');
+    if (!window.confirm([Demo.t('confirm_wipe'), warn].filter(Boolean).join('\n\n'))) return;
     pendingVerdict(storageVerdict(), 'working');
     try {
       const r = await core.wipe();
@@ -1340,7 +1351,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         if (typeof caches !== 'undefined') { try { await caches.delete(ZK_CACHE_NAME); } catch { /* 캐시 삭제 실패는 무시 — 다음 로드가 다시 받는다 */ } }
         Object.assign(progress, { txOk: false, disclosed: false, revoked: false });
         // 래퍼(2026-11-25): 속성 기록도 지운다 — 남기면 이름과 다르고, 다른 패스키로 바꿨을 때 attr_record_salt_mismatch 로 로그인이 막힌다
-        if (WRAP) { try { localStorage.removeItem(ATTR_RECORD_KEY); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
+        if (WRAP) { try { localStorage.removeItem(ATTR_RECORD_KEY); localStorage.removeItem(ATTR_COPY_KEY); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
         setVerdict(storageVerdict(), true, 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
       } else setVerdict(storageVerdict(), false, 'error_title', { reason: r.body.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) });
     } catch (e) { setVerdict(storageVerdict(), false, 'error_title', { reason: 'storage_unavailable', detail: e.message }); }

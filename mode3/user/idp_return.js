@@ -46,6 +46,8 @@ export function takeIdpReturn({ search, storage, now }) {
  *  version 6(2026-11-20 — salt 없음): auid(10진 — 그 salt 의 공개 가명)만 있고 s_u 는 null 이다. 옛 version 4·5(속성 도구를 다시 열기 전의 기록): s_u 가 있고 auid 는 null —
  *  s_u 는 0 < s_u < 2^250 인 10진 문자열이어야 한다. 호출자는 둘 중 있는 쪽으로 "이 기록이 내 salt 의 것인가" 를 대조한다. */
 export const ATTR_RECORD_KEY = 'mode3_attr_tool_v1';
+/** 속성 기록의 값이 서버에도 있는가(2026-11-27 V10) — 'applied'(로그인에 반영된 값) | 'stored'(임시 사본으로 올렸다 — 그 뒤 사라졌을 수 있다) | 'failed' | 'unknown'. "모두 지우기" 확인 창의 문구를 고르는 데만 쓴다(공개값). */
+export const ATTR_COPY_KEY = 'mode3_attr_copy_v1';
 /** 속성 기록 version 6 — 속성 도구(attr_page.js)와 같은 칸이다. salt 는 없다. body 는 코어 wrapperAttrRecord 의 응답. */
 export const attrRecordOf = (body, at) => ({ version: 6, schema: body.schema, auid: body.auid, profile: body.profile, attrs: body.attrs, commit: body.commit, createdAt: at });
 export async function readAttrRecord({ fetch, localStorage }) {
