@@ -593,7 +593,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const session = createSessionKey();
     flowStep('session_key', tick() - tk);
     const chainid = await chain.chainId();
-    const ov = await takeOverride('issue');   // 시연(설계 §8.3): 이번 발급의 s_u·uid 를 한 번만 덮어쓴다 — 가짜 auid 로 증명돼 IdP 가 bad_idp_proof 를 낸다
+    const ov = await takeOverride('issue');   // 시연(설계 §8.3): 이번 발급의 s_u·uid 를 한 번만 덮어쓴다 — 가짜 auid 로 증명돼 IdP 가 bad_idp_proof 를 낸다(래퍼: 가짜 salt 의 auid 라 auid_pinned)
     const material = {
       uid: BigInt(ov?.uid ?? reg.uid), s_u: BigInt(ov?.s_u ?? reg.s_u), blind_u, attrs: (reg.attrs ?? []).map(BigInt), arid: BigInt(arid), r_rp, r_s,
       session, chainid, allowAgent: BigInt(allowAgent), max_height: chooseMaxHeight(head, { ttlBlocks: TTL, grid: GRID }), onStep: flowStep,
@@ -621,7 +621,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const r = await idp.post('/cia/issue', req.body);
     flowStep('issue', tick() - ti);
     if (r.status !== 200) return { r, demo: ov ? 'override:issue' : undefined };
-    if (oidc?.registration || wrapper) await updateReg((x) => { x.pendingIdp = false; const l = wrapper ? cleanLogins(r.body?.logins) : null; if (l) x.logins = l; });   // IdP 가 등록을 받았다(래퍼 방식은 첫 발급이 곧 등록이다). logins: 이 신원의 Google 계정 목록(2026-11-26)
+    if (oidc?.registration || wrapper) await updateReg((x) => { x.pendingIdp = false; delete x.accountRevokedAt; const l = wrapper ? cleanLogins(r.body?.logins) : null; if (l) x.logins = l; });   // IdP 가 등록을 받았다(래퍼 방식은 첫 발급이 곧 등록이다). logins: 이 신원의 Google 계정 목록(2026-11-26)
     // V10(§4.5): 계정 폐기로 슬롯이 은퇴된 뒤 되살아난 계정의 재발급은 새 슬롯을 받는다 — 응답의 슬롯을 따른다.
     if (Number.isInteger(r.body?.slot) && r.body.slot >= 0 && r.body.slot !== reg.slot) await src.setSlot(r.body.slot);
     const uc = src.userCred();
@@ -852,7 +852,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 보낸 트랜잭션(2026-10-16): 최신순, 세션이 남아 있으면 그 이름·오리진을, 없으면 기록할 때 적어 둔 것을 쓴다(2026-11-25 — 전에는 세션이 끝나면 arid 만 남았다).
       const txs = (await getTxs()).slice().reverse().map((x) => ({ ...x, arid: sessions[x.r_s]?.arid ?? x.arid ?? null, serviceName: sessions[x.r_s]?.serviceName ?? x.serviceName ?? null, origin: sessions[x.r_s]?.origin ?? x.origin ?? null }));
       return R(200, {
-        txs, registered: Boolean(reg), uid: reg?.uid ?? null, provider: reg?.provider ?? null, auid: reg?.auid ?? null, slot: reg?.slot ?? null, attrs: reg?.attrs ?? null, userCred, sessions,
+        txs, registered: Boolean(reg), accountRevoked: Boolean(reg?.accountRevokedAt), uid: reg?.uid ?? null, provider: reg?.provider ?? null, auid: reg?.auid ?? null, slot: reg?.slot ?? null, attrs: reg?.attrs ?? null, userCred, sessions,
         profile: reg?.profile ?? null, attrSchema: sch ? schemaInfo(sch.schema, sch.hash) : null,
         attrsView: reg && sch ? decodeAttrs(sch.schema, reg.attrs, reg.profile ?? null) : null,
         registry: lastRegistry, demoOverride: ov ? { scope: ov.scope, fields: Object.keys(ov).filter((k) => k !== 'scope') } : null,
@@ -1095,7 +1095,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 래퍼 방식의 거절(wrapper_*·auid_pinned·auid_taken·auid_s_taken·cf_u_taken·account_disabled …)은 사유·상태 그대로 — 창이 사유별로 안내한다.
       if (wrapper && r.status !== 200 && typeof r.body?.reason === 'string') {
         // salt 봉투 [m9]: auid_pinned 의 대조값·봉투(암호문)는 응답(cia 칸)에 싣지 않는다 — 부른 쪽(wrapperLogin)이 onPinned 로 받아 메모리에만 둔다.
-        if (r.body.reason === 'auid_pinned') { wrapper.onPinned?.(r.body); return R(r.status, { reason: 'auid_pinned', timings }); }
+        if (r.body.reason === 'auid_pinned') { wrapper.onPinned?.(r.body); return R(r.status, { reason: 'auid_pinned', timings, ...(demo ? { demo } : {}) }); }
+        // 폐기된 계정으로 거절됐다 — 이 브라우저의 등록에 적어 둔다(/user 가 맨 위에서 그 상태를 말한다). 받아들여진 발급이 지운다(관리자가 계정을 복구한 뒤)
+        if (r.body.reason === 'account_disabled') await updateReg((x) => { x.accountRevokedAt ??= Math.trunc(now()); });
         return R(r.status, { reason: r.body.reason, cia: r.body, timings });
       }
       if (typeof r.body?.reason === 'string' && (r.body.reason.startsWith('oidc_') || r.body.reason === 'uid_mismatch')) return R(r.status, { reason: r.body.reason, cia: r.body, timings });   // 래퍼 사유는 그대로(2026-10-16)
@@ -1237,10 +1239,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           else if (r.status === 200 && vaultKnown(v)) r.body.attrApplied = true;
           // 발급이 거절된 첫 로그인: 방금 만든 로컬 등록을 되돌린다(서버에 없는 계정을 가리키는 등록을 남기지 않는다). 발급이 된 뒤의 실패는 남긴다.
           if (r.status !== 200 && created && (await getReg())?.pendingIdp) { await kv.del('registration'); await putSessions({}); }
+          // 시연(비밀 바꾸기 — 다음 발급의 salt): 가짜 salt 라 "다른 패스키" 로 거절된 것이다 — 복구를 권하지 않고 시연 표시를 붙여 그대로 보인다
+          if (r.status === 409 && r.body?.reason === 'auid_pinned' && r.body.demo) return R(409, { reason: 'auid_pinned', demo: r.body.demo });
           if (r.status === 409 && r.body?.reason === 'auid_pinned') {
-            // 복구 제안(salt 봉투): 봉투가 있으면 대조값·암호문은 메모리에, 응답에는 고를 수 있게 id·kind·credentialId 만. 봉투가 없으면 복구할 길이 없어 요청 키도 지운다.
+            // 복구 제안(salt 봉투): 봉투가 있으면 대조값·암호문은 메모리에, 응답에는 고를 수 있게 id·kind·credentialId 만. 봉투가 없고 등록된 브라우저면 다시 할 길이 없어 요청 키도 지운다.
             const envs = Array.isArray(pinned?.envelopes) ? pinned.envelopes.filter(isEnvelope) : [];
             if (envs.length && typeof pinned.auidCheck === 'string') { recoverOffer = { auidCheck: pinned.auidCheck, envelopes: envs, uid, at: now() }; keepKey = true; }
+            // 이 브라우저에 등록이 없었으면(방금 만든·고른 패스키) 요청 키를 남긴다 — 창이 그 패스키의 연결을 끊고 같은 토큰으로 다른 패스키를 다시 고를 수 있다(거절된 발급은 토큰을 쓰지 않았다)
+            if (prev?.wrapper !== true) keepKey = true;
             return R(409, { reason: 'auid_pinned', recover: { envelopes: envs.map(({ id, kind, credentialId }) => ({ id, kind, credentialId })) } });
           }
           return r;
@@ -1562,7 +1568,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const { wk } = p, aud = p.pub.wrapperAud;
         const Cf_s = BigInt(s.credential.Cf_s).toString();
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'session', Cf_s }, aud));
-        const q = await wrapperPost('/cia/revoke', { scope: 'session', Cf_s, bound: '0', id_token: idToken, pk_e: wk.pkE, sig }); if (q.err) return q.err;
+        // owner: 이 브라우저가 끝내려는 신원 — 서버가 토큰의 신원과 대조한다(계정 폐기와 같다)
+        const q = await wrapperPost('/cia/revoke', { scope: 'session', Cf_s, bound: '0', id_token: idToken, pk_e: wk.pkE, sig, ...(reg?.wrapper === true ? { owner: String(reg.uid) } : {}) }); if (q.err) return q.err;
         const r = q.r;
         await deleteSession(rsKey);
         const rpNotified = await notifyRpLogout(s, rsKey);
@@ -1588,6 +1595,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const sessions = Object.entries(await getSessions());
         let rpNotified = 0;
         for (const [k, s] of sessions) { await deleteSession(k); if (await notifyRpLogout(s, k)) rpNotified++; }
+        await updateReg((x) => { x.accountRevokedAt = Math.trunc(now()); });   // 등록은 남긴다(R11) — 폐기됐다는 것만 적어 /user 가 그렇게 보인다
         return R(200, { revoked: true, sessions: sessions.length, rpNotified });
       } finally { await kv.del('wrapperKey'); }
     },
@@ -1749,6 +1757,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (scope === 'fake_proof' || scope === 'fake_sig') { await kv.set('demo', { scope }); return R(200, { ok: true, override: { scope, fields: [] } }); }
       if ((s_u !== null && (!isDec(s_u) || BigInt(s_u) >= SCALAR_MAX)) || (uidIn !== null && (!isDec(uidIn) || BigInt(uidIn) >= SCALAR_MAX))) return R(400, { error: 's_u·uid 는 10진, 2^250 미만' });
       if (s_u === null && uidIn === null) return R(400, { error: 's_u 또는 uid 가 필요하다' });
+      // 래퍼의 발급에는 π_IdP 가 없어 서버가 C_u 안의 uid 를 볼 수 없다 — 가짜 uid 의 C_u 가 그대로 발급돼(자격증명 교체) 증명에서야 깨진다. 거절하는 장면이 아니라 받지 않는다
+      if (WRAP && scope === 'issue' && uidIn !== null) return R(400, { error: 'zkWrapper 의 발급에서는 uid 를 바꿔 보일 수 없습니다 — "다음 증명" 에서 바꾸세요(발급은 salt 만)' });
       const ov = { scope, ...(s_u !== null ? { s_u } : {}), ...(uidIn !== null ? { uid: uidIn } : {}) };
       await kv.set('demo', ov);
       return R(200, { ok: true, override: { scope, fields: Object.keys(ov).filter((k) => k !== 'scope') } });

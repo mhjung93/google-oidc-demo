@@ -72,8 +72,11 @@ async function main() {
       return window.Mode3Passkey;
     };
     // 패스키 이름(2026-11-25 사용자 요청): zkWrapper 는 계정 이름·표시 이름 모두 'zkWrapper', passkey-web 은 예전 그대로
-    const pkNames = config.wrapper === true ? { rpName: 'zkWrapper', userName: 'zkWrapper' } : { rpName: 'zk 지갑' };
-    passkey = { derive: (o) => P().derivePrf({ ...o, rpId }), create: (o) => P().createPasskey({ ...o, rpId, ...pkNames }) };
+    // 2026-11-29(사용자 결정): zkWrapper 의 계정 이름에 만든 날짜·시각을 붙인다("zkWrapper 11-29 22:40") — 리허설마다 같은 이름의 패스키가 쌓여 고르기 창에서 구분할 수 없었다.
+    // 표시 이름(rpName)은 그대로 'zkWrapper'. 값은 이 기기의 시계로 만들고 어디에도 보내지 않는다(패스키 창·비밀번호 관리자에만 보인다).
+    const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
+    const pkNames = () => (config.wrapper === true ? { rpName: 'zkWrapper', userName: `zkWrapper ${stamp()}` } : { rpName: 'zk 지갑' });
+    passkey = { derive: (o) => P().derivePrf({ ...o, rpId }), create: (o) => P().createPasskey({ ...o, rpId, ...pkNames() }) };
   }
   // 워커 진행률은 화면이 듣는 이벤트로 넘긴다(화면이 아직 없을 때 온 것은 버려진다 — 다음 청크가 다시 온다).
   const prover = createProver({ onProgress: (p) => window.dispatchEvent(new CustomEvent('mode3-zk-progress', { detail: p })) });

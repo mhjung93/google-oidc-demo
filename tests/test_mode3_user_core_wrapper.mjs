@@ -155,6 +155,15 @@ try {
     assert.equal(second.r.status, 200, j(second.r.body)); assert.equal(second.v.status, 200, j(second.v.body));
     assert.equal(A.calls - calls0, 1); assert.equal(second.PPID, first.PPID);
   });
+  await t('시연(비밀 바꾸기)의 래퍼 동작: 발급의 salt → 409 auid_pinned(시연 표시, 복구를 권하지 않는다) · 발급의 uid 는 받지 않는다(400) · 증명의 salt/uid → 409 demo_proof_failed · 가짜 증명·서명은 서비스가 거절 — 그 뒤 로그인은 그대로 된다', async () => {
+    const run = async (ov) => { const d = await A.core.demoOverride(ov); assert.equal(d.status, 200, j(d.body)); return wlogin(A, 'g-anna'); };
+    const s1 = await run({ scope: 'issue', s_u: '777' });
+    assert.equal(s1.r.status, 409, j(s1.r.body)); assert.equal(s1.r.body.reason, 'auid_pinned'); assert.equal(s1.r.body.demo, 'override:issue'); assert.equal(s1.r.body.recover, undefined, '시연의 거절에 복구를 권했다');
+    const u1 = await A.core.demoOverride({ scope: 'issue', uid: '4242' }); assert.equal(u1.status, 400, j(u1.body)); assert.equal(await A.kv.get('demo'), undefined, '거절한 덮어쓰기가 남았다');
+    for (const ov of [{ scope: 'prove', s_u: '777' }, { scope: 'prove', uid: '4242' }]) { const x = await run(ov); assert.equal(x.r.status, 409, j(x.r.body)); assert.equal(x.r.body.reason, 'demo_proof_failed'); assert.equal(x.r.body.demo, 'override:prove'); }
+    for (const [scope, reason] of [['fake_proof', 'bad_proof'], ['fake_sig', 'bad_signature']]) { const x = await run({ scope }); assert.equal(x.r.status, 200, j(x.r.body)); assert.equal(x.v.body.reason, reason, j(x.v.body)); }
+    const ok = await wlogin(A, 'g-anna'); assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.v.status, 200, j(ok.v.body)); assert.equal(ok.PPID, first.PPID);
+  });
   // 2026-11-25(스펙 user-attr-card): /user 의 "내 속성" 저장 재료 — 도구와 같은 식, 패스키 한 번, salt 는 응답에 없다. showSalt 는 래퍼에서 거절
   await t('wrapperAttrRecord: 형식은 패스키 전에, 저장은 패스키 한 번 — auid·commit 이 도구와 같고 salt 는 없다, 등록·세션을 바꾸지 않는다; showSalt 는 409', async () => {
     const c0 = A.calls, before = await A.dump();
@@ -200,11 +209,19 @@ try {
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'wrapper_key_missing'); assert.equal(C.calls, 0);
     assert.equal(await C.kv.get('wrapperKey'), undefined, '오래된 요청 키는 남기지 않는다');
   });
-  await t('다른 패스키(다른 salt)로 같은 Google 계정: 409 auid_pinned, 로컬 등록이 생기지 않는다', async () => {
+  // 2026-11-29(사용성 점검 H1): 등록이 없는 브라우저의 auid_pinned 는 요청 키를 남긴다 — 창이 그 패스키의 연결을 끊고 같은 토큰으로 그 계정의 패스키를 다시 고를 수 있다(거절된 발급은 토큰을 쓰지 않았다)
+  await t('다른 패스키(다른 salt)로 같은 Google 계정: 409 auid_pinned, 로컬 등록이 생기지 않는다 — 요청 키가 남아, 연결을 끊고 맞는 패스키로 같은 토큰을 다시 내면 로그인된다', async () => {
     const B = browser(undefined, 'Y2lkLWI'); await B.core.passkeyConnect({ credentialId: B.cid, s_u: B.salt });
     const out = await wlogin(B, 'g-anna');
     assert.equal(out.r.status, 409, j(out.r.body)); assert.equal(out.r.body.reason, 'auid_pinned');
-    assert.equal(await B.kv.get('registration'), undefined); assert.equal(await B.kv.get('wrapperKey'), undefined);
+    assert.equal(await B.kv.get('registration'), undefined); assert.ok(await B.kv.get('wrapperKey'), '다시 고를 수 있게 요청 키가 남아야 한다');
+    // 창이 하는 일: 연결 끊기 → 그 계정의 패스키(A 의 salt)를 고름 → 같은 토큰으로 다시
+    assert.equal((await B.core.passkeyDisconnect()).status, 200);
+    assert.equal((await B.core.passkeyConnect({ credentialId: A.cid, s_u: A.salt })).status, 200);
+    const ch = await challenge();
+    const r = await B.core.wrapperLogin(loginBody(ch), { idToken: out.idToken, verifiedOrigin: info.origin, googleMs: 1, salt: A.salt });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.publicSignals[PUB_INDEX.PPID], first.PPID, '맞는 패스키로 돌아왔는데 PPID 가 다르다');
+    assert.equal(await B.kv.get('wrapperKey'), undefined, '로그인이 끝났는데 요청 키가 남았다');
   });
   // 2026-11-25(사용자 결정): C_u 교체의 최소 간격을 없앴다 — 새 브라우저 둘이 잇달아 와도(교체 두 번) 둘 다 로그인된다
   await t('같은 패스키·같은 Google 계정을 새 브라우저에서(새 C_u): 첫 교체도 두 번째 교체도 바로 되고 로컬 등록이 남는다', async () => {

@@ -238,6 +238,15 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   /** 가입 창의 진행 줄(2026-11-20 화면 셀프 피드백 3·4): 보통 화면에도 보이는 한 줄 — 지금 무엇을 하는지 적는다. 경고 색의 안내(#authHint)와 다른 자리다. */
   const statusEl = () => { let e = $('authStatus'); if (!e) { e = document.createElement('p'); e.id = 'authStatus'; e.className = 'desc'; $('authHint').before(e); } return e; };
+  // 증명 키 내려받기 진행(2026-11-29): 첫 로그인·"모두 지우기" 뒤에는 증명 키를 새로 받는다(수 초~수십 초) — 그동안 창이 멈춘 것처럼 보이지 않게 진행 줄 아래에 보인다
+  window.addEventListener('mode3-zk-progress', ({ detail: p }) => {
+    const el = $('authZk'); if (!el || !p) return;
+    const pct = p.total ? Math.min(100, Math.floor((p.loaded * 100) / p.total)) : null;
+    if (pct === 100) { el.hidden = true; return; }
+    const text = tt('user_zk_loading', { name: p.name, pct: pct ?? '…' }) || `증명 키 받는 중 ${p.name} ${pct ?? '…'}%`;
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = false;
+  });
   const say = (key, fallback) => { const e = statusEl(); e.replaceChildren(document.createTextNode(tt(key) || fallback)); e.hidden = false; step(fallback); };
   /** 진행 줄에 설명과 버튼 하나를 그리고 눌릴 때까지 기다린다(패스키 만들기는 사람이 누른 뒤에 한다). */
   const waitClick = (id, label, key, fallback) => new Promise((resolve) => {
@@ -340,7 +349,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const ar = await core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
     if (ar.status !== 200) {
       step('속성 없음 — Google 로 가지 않는다.');
-      showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user`);
+      showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user#attr`);
       return reply(fail(ar, 'attrs_unset'), { closeMs: 15_000 });
     }
     if (config.popupConsent !== false) step('요청을 확인하고 승인하세요.');
@@ -395,7 +404,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   const noteEl = (note) => { if (!note) return null; const p = document.createElement('span'); const b = document.createElement('strong'); b.textContent = note; p.append(document.createElement('br'), b); return p; };
   const mkBtn = (id, label, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; if (id) b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; return b; };
   /** 설명·앞 시도의 실패·버튼 하나를 그리고 눌릴 때까지 기다린다. */
-  const clickOnce = (btn, intro, note = null) => new Promise((resolve) => { drawStatus(intro, noteEl(note), document.createElement('br'), btn); btn.addEventListener('click', () => resolve(), { once: true }); });
+  // 그만두는 길(2026-11-29): 이 화면은 /user 탭이 바뀐 것이라 상단 바가 없다 — 버튼 옆에 /user 로 돌아가는 링크를 둔다(아무것도 바뀌지 않는다, 요청 키는 10분 뒤 사라진다)
+  const backLink = () => { const a = document.createElement('a'); a.href = '/user'; a.id = 'authBackLink'; a.textContent = tt('user_trip_back') || '그만두고 사용자 페이지로'; a.style.marginLeft = '12px'; return a; };
+  const clickOnce = (btn, intro, note = null) => new Promise((resolve) => { drawStatus(intro, noteEl(note), document.createElement('br'), btn, backLink()); btn.addEventListener('click', () => resolve(), { once: true }); });
   /** 사유 한 줄(제목 — 조치). */
   const whyOf = (r) => { const x = Demo.reason(r.body?.reason); return x?.title ? [x.title, x.action].filter(Boolean).join(' — ') : (r.body?.reason ?? `HTTP ${r.status}`); };
   /** 보내기 전에 멈춘 실패(패스키 창 취소·같은 인증기·코드 오타) — 코어가 요청 키를 남겼으니 같은 화면에서 다시 한다. */
@@ -591,7 +602,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   /** 2단계(Google 에서 돌아온 길): (패스키가 없으면 버튼 한 번으로 만들고) 패스키 → 발급 → π_RP → 서비스에 결과. 결과는 가기 전에 대조를 통과한 서비스 오리진(pend.origin)에만 돌려준다. */
   async function finishWrapper({ pend, idToken, error }) {
-    if (!pend) { renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_failed', 'Google 확인 결과를 이어받지 못했습니다 — 서비스 페이지에서 다시 로그인하세요.', null); }
+    // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
+    if (!pend) { renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_lost', 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', `${location.origin}/user`); }
     const req = pend.req, t0 = pend.at;
     lastReq = req; renderAuthTitle(); renderAuthSummary(req);
     const reply = (result, { closeMs } = {}) => {
@@ -603,27 +615,40 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, reason: 'google_denied', detail: error ?? null }); }
       const googleMs = Date.now() - t0;
       let salt = null, envKey = null;
+      /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
+       *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
+      // 2026-11-26(피드백 "휴대폰 인증도 될 수 있게"): 길이 둘이다 — 처음이면 만들고, 이미 계정이 있으면(다른 기기·휴대폰·동기화된 패스키) 그 패스키를 고른다. 고르기 창은 브라우저의 것이다(다른 기기는 QR 로 잇는다).
+      const connectPasskey = async (note = null, { onlyExisting = false } = {}) => {
+        for (;;) {
+          const choice = await new Promise((resolve) => {
+            const e = statusEl();
+            const mk = (id, label, v, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
+            const existing = mk('authWrapExistingBtn', tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인', 'existing', !onlyExisting);
+            e.replaceChildren(document.createTextNode(note ?? (tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.')), document.createElement('br'),
+              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', existing]));
+            e.hidden = false;
+          });
+          const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
+          if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
+          else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+          let made;
+          try { made = useExisting ? await passkey.derive({}) : await passkey.create({}); }
+          catch (e) {
+            step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
+            if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'; continue; }
+            return { fail: { ok: false, reason: e.reason, detail: e?.message ?? null } };
+          }
+          const c = await core.passkeyConnect({ credentialId: made.credentialId, s_u: made.s_u, info: made.info ?? null });
+          if (c.status !== 200) { step('패스키 연결 실패'); log(errText(c.status, c.body)); return { fail: fail(c, 'passkey_setup_failed') }; }
+          salt = made.s_u;   // 방금 만든·고른 패스키의 값 — 이 로그인에 바로 쓴다(창의 메모리에만 있다)
+          envKey = made.envKey ?? null;   // 그 패스키의 봉투 열쇠(추출 불가 CryptoKey) — auid_pinned 뒤 복구가 이 기기 봉투를 만든다(다시 묻지 않는다 [I5])
+          return {};
+        }
+      };
       const ps = await core.passkeyState();
       if (ps.status !== 200 || !ps.body?.credentialId) {
         if (typeof passkey?.create !== 'function') { step('패스키 연결 없음'); return reply({ ok: false, reason: 'passkey_setup_required' }); }
-        // 2026-11-26(피드백 "휴대폰 인증도 될 수 있게"): 이 브라우저에 패스키가 없을 때의 길이 둘이다 — 처음이면 만들고, 이미 계정이 있으면(다른 기기·휴대폰·동기화된 패스키) 그 패스키를 고른다.
-        // 새로 만들면 다른 패스키라 다른 계정이 된다(이미 쓰던 Google 계정이면 발급이 auid_pinned 로 거절된다). 고르기 창은 브라우저의 것이다(다른 기기는 QR 로 잇는다).
-        const choice = await new Promise((resolve) => {
-          const e = statusEl();
-          const mk = (id, label, v, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
-          e.replaceChildren(document.createTextNode(tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.'), document.createElement('br'),
-            mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', mk('authWrapExistingBtn', tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인', 'existing', true));
-          e.hidden = false;
-        });
-        const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
-        if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
-        else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-        let made;
-        try { made = useExisting ? await passkey.derive({}) : await passkey.create({}); } catch (e) { step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e)); return reply({ ok: false, reason: e?.reason ?? 'passkey_cancelled', detail: e?.message ?? null }); }
-        const c = await core.passkeyConnect({ credentialId: made.credentialId, s_u: made.s_u, info: made.info ?? null });
-        if (c.status !== 200) { step('패스키 연결 실패'); log(errText(c.status, c.body)); return reply(fail(c, 'passkey_setup_failed')); }
-        salt = made.s_u;   // 방금 만든 패스키의 값 — 이 로그인에 바로 쓴다(창의 메모리에만 있다)
-        envKey = made.envKey ?? null;   // 그 패스키의 봉투 열쇠(추출 불가 CryptoKey) — auid_pinned 뒤 복구가 이 기기 봉투를 만든다(다시 묻지 않는다 [I5])
+        const cp = await connectPasskey(); if (cp.fail) return reply(cp.fail);
       }
       const rec = await attrRecord();
       for (;;) {
@@ -652,7 +677,17 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           showHint('user_recover_restart', '복구를 끝내지 못했습니다 — 서비스 페이지에서 다시 "zkWrapper 로 로그인" 을 누르세요.', null);
           return reply(fail(rr, 'login_failed'), { closeMs: 15_000 });
         }
+        // 이 Google 계정은 다른 패스키에 묶여 있고(백업 없음), 이 브라우저에는 등록이 없다 = 연결된 패스키가 그 계정의 것이 아니다(잘못 만들었거나 잘못 골랐다).
+        // 그대로 두면 다음에도 이 패스키로만 물어 같은 거절이 되풀이된다 — 그 연결을 끊고 같은 창에서 그 계정의 패스키를 다시 고르게 한다(발급이 거절돼 토큰·요청 키는 쓰이지 않았다).
+        if (lg.status === 409 && lg.body?.reason === 'auid_pinned' && !lg.body.demo && typeof passkey?.derive === 'function' && (await core.passkeyDisconnect()).status === 200) {
+          step('다른 패스키에 묶인 계정 — 패스키 연결을 끊고 다시 고른다.');
+          const cp = await connectPasskey(tt('user_wrap_pinned_pick') || '이 Google 계정은 이미 다른 패스키와 쓰고 있습니다 — 방금 패스키는 그 패스키가 아니어서 연결을 끊었습니다. 그 계정의 패스키(다른 기기·휴대폰·동기화된 패스키)를 고르세요.', { onlyExisting: true });
+          if (cp.fail) return reply(cp.fail);
+          continue;
+        }
         step('로그인 실패'); log(errText(lg.status, lg.body));
+        // 새 브라우저는 Google·패스키를 지난 뒤에야 속성이 없는 것을 안다(등록이 없으면 미리 막지 못한다) — 가기 전에 멈춘 때와 같은 안내·같은 링크를 보이고 읽을 시간을 준다
+        if (lg.body?.reason === 'attrs_unset') { showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user#attr`); return reply(fail(lg, 'login_failed'), { closeMs: 15_000 }); }
         return reply(fail(lg, 'login_failed'));
       }
     } catch (e) { step('오류'); log(e?.message ?? String(e)); reply({ ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }); }
@@ -772,7 +807,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (!s || (s.origin && s.origin !== evOrigin)) { step('이 RP 의 세션이 아니다.'); return reply({ ok: false, reason: 'no_session' }); }
         const value = String(req.value ?? '0');
         if (typeof req.to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(req.to) || !/^[0-9]+$/.test(value) || (req.data !== undefined && !/^0x([0-9a-fA-F]{2})*$/.test(String(req.data)))) { step('요청 형식 오류'); return reply({ ok: false, reason: 'malformed' }); }
-        row('wallet_auth_tx_to', req.to); row('wallet_auth_tx_value', `${value} wei`);
+        // 금액은 서비스 화면에 넣은 단위(ETH)로 보인다(2026-11-29 — wei 로 보이면 0.01 ETH 가 10000000000000000 이었다). 이 줄이 사용자가 확인할 수 있는 전부다
+        const eth = (() => { const w = BigInt(value), i = w / 10n ** 18n, f = (w % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, ''); return f ? `${i}.${f}` : `${i}`; })();
+        row('wallet_auth_tx_to', req.to); row('wallet_auth_tx_value', `${eth} ETH`);
         if (config.popupConsent !== false) step('보낼 트랜잭션을 확인하고 승인하세요.');
         if (!(await waitDecision())) { step('거절'); return reply({ ok: false, reason: 'user_denied' }); }
         step('증명·세션키 서명 중… (수 초 걸린다)');

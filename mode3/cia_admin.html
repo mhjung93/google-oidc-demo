@@ -424,7 +424,8 @@
       loadSessions(uid);
     }
     function revokeSession(uid, Cf_s) {
-      const bound = window.prompt(Demo.t('admin_revoke_bound_prompt'), '0');
+      // zkWrapper 의 세션 폐기는 늘 전부 차단(0)이다(사용자 쪽도 그렇다) — 허용 거래 수를 묻는 창을 띄우지 않는다. 확인 창 하나만(2026-11-29: 대화상자가 둘이었다)
+      const bound = document.documentElement.dataset.wrapper === '1' ? '0' : window.prompt(Demo.t('admin_revoke_bound_prompt'), '0');
       if (bound === null) return;
       if (!Demo.confirmDanger('confirm_revoke')) return;
       run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'session', Cf_s, bound }), ({ body }) => {
@@ -903,7 +904,8 @@
 
     // 2026-11-15(화면의 폐기 목록 점검): 탭으로 돌아오면 상태를 다시 읽는다 — 다른 탭(스냅·사용자 페이지)에서 폐기한 뒤 이 탭으로 와도
     // "게시 대기 리프 0"·"폐기된 세션이 없습니다" 가 그대로여서, 무엇을 게시하는지 보이지 않았다.
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && hasSecret()) { loadState(); loadAccounts(); } });
+    // 다른 탭에서 한 일(운영자의 인증서 요청·서비스의 개봉 요청·로그인)이 이 탭으로 돌아오면 보이게 — 목록·대기 배지도 다시 읽는다(2026-11-29: 상태·계정만 읽어 "목록 불러오기" 를 눌러야 했다)
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && hasSecret()) { loadState(); loadAccounts(); loadRps(); loadOpenings(); refreshBadges(); } });
 
     // ---- 기동 ----
     function reloadAll() {

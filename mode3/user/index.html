@@ -64,6 +64,7 @@
       <p id="authTitle">RP 페이지의 요청을 기다리는 중…</p>
       <dl class="kv" id="authSummary"></dl>
       <!-- 미등록 안내(스펙 2026-10-16 §3.2) — 사용자 페이지 링크와 함께. 팝업은 안내를 읽을 수 있게 15초 뒤 닫힌다. -->
+      <p id="authZk" class="muted" hidden></p>
       <p id="authHint" class="auth-hint" hidden></p>
       <!-- Google 본인 확인(RP 의 "Google 로 로그인", 2026-10-16): 승인 뒤 이 로그인에 묶인 nonce 로 GIS 버튼을 그린다. -->
       <p id="authGoogle" hidden><span data-i18n="user_auth_google_hint">Google 로 본인 확인:</span> <span id="authGoogleSlot" class="gsi-slot"></span></p>
@@ -110,7 +111,20 @@
         <p><button id="lockPkNewBtn" type="button" data-i18n="user_pk_new_btn">패스키 만들기</button> <button id="lockPkExistingBtn" type="button" class="btn-ghost" data-i18n="user_pk_existing_btn">이미 있는 패스키 쓰기</button></p>
         <p id="lockPkOriginRow" hidden><a id="lockPkOriginLink" href="#">-</a></p>
       </div>
+      <!-- 2026-11-29(R1 — 끊는 일은 Google 만: 패스키를 잃어도 끊을 수 있어야 한다): 패스키로 열 수 없을 때의 길. 등록이 있으면 "내 계정 폐기"(Google 확인만),
+           등록이 없으면 "패스키 연결 끊기"(맞지 않는 패스키를 떼고 다른 패스키로 다시 시작). 그전에는 둘 다 잠금 뒤에만 있어 패스키를 잃으면 닿지 못했다. -->
+      <details id="userLockLost" hidden>
+        <summary data-i18n="user_lock_lost_title">패스키로 열 수 없나요?</summary>
+        <p class="muted" id="userLockLostNote"></p>
+        <p><button id="lockRevokeBtn" type="button" class="danger" data-i18n="wallet_wrap_revoke_account_btn" hidden>내 계정 폐기</button>
+           <button id="lockPkDisconnectBtn" type="button" class="btn-ghost" data-i18n="user_pk_disconnect_btn" hidden>패스키 연결 끊기</button></p>
+      </details>
       <div id="userLockVerdict"></div>
+    </section>
+    <!-- 2026-11-29: 이 브라우저에서 계정을 폐기했거나 로그인이 "폐기된 계정" 으로 거절된 뒤 — 맨 위에서 그 상태를 말한다(그전에는 폐기 결과가 맨 아래 카드에 한 번 뜨고, 새로 고치면 평소 화면이었다) -->
+    <section class="card span2" id="accountRevokedCard" hidden>
+      <h3 data-i18n="user_account_revoked_title">이 계정은 폐기됐습니다</h3>
+      <p class="desc" data-i18n="user_account_revoked_desc">이 Google 계정과 패스키로는 더 로그인할 수 없습니다.</p>
     </section>
     <section class="card span2" id="userBar" hidden>
       <p class="user-bar"><span class="muted" data-i18n="user_bar_note">열림 — 이 탭에서 10분 동안 아무 동작이 없으면 잠깁니다.</span> <button id="userLockBtn" type="button" class="btn-ghost" data-i18n="user_page_lock_btn">잠그기</button></p>
@@ -224,7 +238,7 @@
       <dl class="kv">
         <dt data-i18n="wallet_tx_session">보낼 세션</dt><dd><select id="txSession"></select></dd>
         <dt data-i18n="wallet_tx_to">받는 주소</dt><dd><input id="txTo" value="0x000000000000000000000000000000000000dEaD" size="44" /></dd>
-        <dt data-i18n="wallet_tx_value">보낼 금액(wei)</dt><dd><input id="txValue" value="0" size="10" /></dd>
+        <dt data-i18n="wallet_tx_value">보낼 금액(ETH)</dt><dd><input id="txValue" value="0" size="10" inputmode="decimal" /></dd>
         <dt data-i18n="wallet_tx_data">데이터</dt><dd><input id="txData" value="0x" size="20" /></dd>
       </dl>
       <!-- open: 접어 두면 안에 든 입력칸이 보이지 않아 tests/test_mode3_browser.mjs 의 fill·check·selectOption 이

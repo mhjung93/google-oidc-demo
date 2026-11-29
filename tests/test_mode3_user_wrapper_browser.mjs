@@ -171,7 +171,7 @@ try {
     const g0 = A.hits.get;
     const { rpPage, popup, visited } = await startLogin(A.ctx, rp2);
     await popup.waitForSelector('#authHint a', { timeout: 30_000 });
-    assert.equal(await popup.$eval('#authHint a', (a) => a.href), `${new URL(wallet.base).origin}/user`); assert.ok((await text(popup, '#authHint')).includes('내 속성'));
+    assert.equal(await popup.$eval('#authHint a', (a) => a.href), `${new URL(wallet.base).origin}/user#attr`, '안내 링크는 "내 속성" 카드로 간다'); assert.ok((await text(popup, '#authHint')).includes('내 속성'));
     await waitText(rpPage, '#verdict', '속성이 없습니다', 30_000);
     assert.ok(!went(visited, google.authorizeUrl), `Google 로 갔다: ${j(visited.map((u) => u.slice(0, 70)))}`);
     assert.equal(A.hits.get, g0, `패스키를 물었다: ${j(A.hits)}`);
@@ -988,13 +988,49 @@ try {
       await page.close();
     } finally { await D.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-D') }).catch(() => {}); }
   });
+  // 2026-11-29(사용성 점검 H1): 이미 쓰던 Google 계정인데 새 브라우저에서 "패스키 만들고 로그인" 을 누르면 발급이 auid_pinned 로 거절된다. 그전에는 방금 만든 패스키가 연결된 채 남아
+  // 다시 해도 같은 거절이 되풀이됐다 — 이제 그 연결을 끊고 같은 창에서 그 계정의 패스키를 다시 고른다(Google 을 다시 다녀오지 않는다)
+  await t('새 브라우저에서 패스키를 잘못 만들어도 막히지 않는다: auid_pinned → 연결을 끊고 같은 창에서 "이미 있는 패스키로 로그인" 만 다시 권한다 → 같은 PPID 로 로그인', async () => {
+    const SECRET = '9d'.repeat(32), P1 = await newBrowserWith(SECRET), P2 = await newBrowserWith(SECRET, ['8e'.repeat(32)]);
+    try {
+      const asP = () => { google.setNextSub('google-user-P'); google.setNextClaims({ email: 'pia@example.com', email_verified: true }); };
+      const ppidAt = (rpPage) => rpPage.evaluate(() => fetch('/api/rp/me').then((r) => r.json())).then((me) => String(me.seen.PPID));
+      asP(); let ppid1;
+      { const { rpPage, popup } = await startLogin(P1.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); ppid1 = await ppidAt(rpPage); await rpPage.close(); }
+      // 새 브라우저: 다른 패스키(스텁의 1번 secret)를 만든다 → 거절 → 같은 창에 다시 고르기(만들기 버튼은 없다)
+      asP();
+      const { rpPage, popup, visited } = await startLogin(P2.ctx, rp);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
+      await popup.evaluate(() => { window.__webauthnCreateIndex = 1; }); await popup.click('#authWrapPasskeyBtn');
+      await popup.waitForFunction(() => (document.getElementById('authStatus')?.textContent ?? '').includes('다른 패스키와 쓰고 있습니다'), null, { timeout: 60_000 });
+      assert.deepEqual(await popup.evaluate(() => ({ make: Boolean(document.getElementById('authWrapPasskeyBtn')), existing: document.getElementById('authWrapExistingBtn')?.checkVisibility() === true })), { make: false, existing: true });
+      const googleTrips = visited.filter((u) => u.startsWith(google.authorizeUrl)).length;
+      await popup.click('#authWrapExistingBtn');
+      await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      assert.equal(await ppidAt(rpPage), ppid1, '같은 패스키로 돌아왔는데 PPID 가 다르다');
+      assert.equal(visited.filter((u) => u.startsWith(google.authorizeUrl)).length, googleTrips, '다시 고르는 데 Google 을 한 번 더 다녀왔다');
+      assert.equal(P2.hits.create, 1); await rpPage.close();
+    } finally { await P1.ctx.close(); await P2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-P') }).catch(() => {}); }   // 뒤 사례는 계정이 A 하나뿐이라고 본다
+  });
   await t('/user 의 "내 계정 폐기": 다른 Google 계정으로 돌아오면 서버로 보내지 않고, 같은 계정이면 폐기된다 — 패스키는 묻지 않고, 그 뒤 로그인은 폐기된 계정으로 거절된다', async () => {
     const C = await newBrowserWith('c3'.repeat(32));
     try {
       google.setNextSub('google-user-C'); google.setNextClaims({ email: 'cee@example.com', email_verified: true });
       { const { rpPage, popup } = await startLogin(C.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
-      const page = await openUser(await C.ctx.newPage()); const g0 = C.hits.get;
+      // 잠긴 화면(패스키를 잃었다고 치고 열지 않는다, 2026-11-29): 끊는 일은 Google 만 — "패스키로 열 수 없나요?" 에 "내 계정 폐기" 가 있고, 결과는 잠금 카드에 뜬다. 패스키는 묻지 않는다
+      const g0 = C.hits.get;
+      { const lp = await C.ctx.newPage(); await lp.goto(`${wallet.base}/user`); await lp.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 15_000 });
+        await lp.waitForSelector('#userLockLost:not([hidden])', { timeout: 15_000 }); await lp.click('#userLockLost summary');
+        assert.deepEqual(await lp.evaluate(() => ['lockRevokeBtn', 'lockPkDisconnectBtn'].map((id) => document.getElementById(id).checkVisibility())), [true, false], '등록된 브라우저의 잠금 카드: 계정 폐기만');
+        google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
+        C.reqs.length = 0;
+        await lp.click('#lockRevokeBtn'); await lp.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+        await waitText(lp, '#userLockVerdict', '폐기하지 못했습니다', 30_000);   // 다른 Google 계정으로 돌아왔다 — 잠긴 채로 그 자리에 결과가 뜬다
+        assert.equal(await lp.evaluate(() => document.body.dataset.wrapView), 'locked'); assert.ok(!C.reqs.some((r) => r.url.includes('/cia/account/self_revoke')), '다른 계정의 토큰을 서버로 보냈다');
+        assert.equal(C.hits.get - g0, 0, `잠금 카드의 계정 폐기가 패스키를 물었다: ${j(C.hits)}`); await lp.close(); }
+      const page = await openUser(await C.ctx.newPage()); const g1 = C.hits.get;
       const toUser = () => page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+      assert.equal(await page.$eval('#accountRevokedCard', (e) => e.checkVisibility()), false, '폐기 전인데 폐기 안내가 보인다');
       // 다른 Google 계정으로 돌아오면: 서버로 보내지 않는다(그 계정을 폐기하지 않는다)
       google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
       C.reqs.length = 0;
@@ -1006,7 +1042,11 @@ try {
       google.setNextSub('google-user-C'); google.setNextClaims({ email: 'cee@example.com', email_verified: true });
       await page.click('#wrapRevokeAccountBtn'); await toUser();
       await waitText(page, '#storageVerdict', '계정을 폐기했습니다', 30_000);
-      assert.equal(C.hits.get - g0, 0, `패스키를 물었다: ${j(C.hits)}`);
+      assert.equal(C.hits.get - g1, 0, `패스키를 물었다: ${j(C.hits)}`);
+      // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말하고, 해도 거절될 동작은 누르지 못한다 — 새로 고쳐도 그대로다
+      await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
+      assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: false, save: true, add: true });
+      await page.reload(); await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
       assert.deepEqual(Object.keys((await idbDump(page)).sessions ?? {}), [], '이 브라우저의 세션이 남았다');
       await page.close();
       // 그 뒤 로그인은 폐기된 계정으로 거절된다

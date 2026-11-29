@@ -1615,7 +1615,7 @@ function auidSOwners(auidS) {
 }
 
 // ---- 래퍼 방식의 인증(스펙 2026-11-20 zkwrapper §2.2·§10) ----
-// Google ID 토큰(nonce = "wrap:" + H(pk_e)) + 요청 본문에 대한 pk_e 의 서명. 토큰은 한 번만 쓴다 — 발급·백업·로그인 계정·계정 폐기는 검사를 다 지난 뒤 상태를 바꾸기 바로 앞에서, 세션 끝내기(/cia/revoke)만 인증 직후에 소비한다.
+// Google ID 토큰(nonce = "wrap:" + H(pk_e)) + 요청 본문에 대한 pk_e 의 서명. 토큰은 한 번만 쓴다 — 발급·백업·로그인 계정·계정 폐기는 검사를 다 지난 뒤 상태를 바꾸기 바로 앞에서, 세션 끝내기(/cia/revoke)·계정 폐기도 같다(2026-11-29 — 그전에는 세션 끝내기만 인증 직후에 소비했다).
 // 쓴 nonce → 잊어도 되는 시각(ms). Google 토큰 수명(약 1시간)보다 길게 둔다. 상태 파일에 둔다(최종 검토 M-1 — 메모리에만 두면 재기동 뒤 같은 요청을 다시 받는다).
 const WRAPPER_NONCE_KEEP_MS = 2 * 3600_000;
 const wrapperNonceUsed = (n) => { const e = state.wrapperNonces[n]; return e !== undefined && e >= Date.now(); };
@@ -2004,10 +2004,14 @@ app.post('/cia/revoke', userCors, async (req, res) => {
     // 래퍼 방식의 사용자 세션 폐기(스펙 zkwrapper §2.3·§10 I3): 본인 확인은 Google 토큰 + 그 Cf_s 에 대한 요청 키의 서명이다(π_IdP 없음). 계정은 토큰에서 정한다. 세션 전부 차단(bound 0)만 받는다.
     let wrapAuth = null;
     if (WRAPPER && scope === 'session' && !isAdmin) {
-      wrapAuth = await wrapperAuth(req.body, (b) => revokeDigest({ scope: 'session', Cf_s: b.Cf_s }, PUBLIC_URL), { consume: true });
+      // 계정 폐기(self_revoke)와 같은 모양(2026-11-29): 토큰은 검사를 다 지난 뒤 — 그 세션이 이 신원의 것으로 확인된 다음 — 아래에서 소비한다(거절된 요청의 토큰은 남는다).
+      // owner: 브라우저가 끝내려는 신원(자기 등록의 uid) — 싣고 왔으면 토큰의 신원과 같아야 한다(로그인 계정 목록이 낡아 다른 신원이 된 계정을 고른 경우, 같은 사유로 답한다).
+      wrapAuth = await wrapperAuth(req.body, (b) => revokeDigest({ scope: 'session', Cf_s: b.Cf_s }, PUBLIC_URL), { consume: false });
       if (wrapAuth.error) return res.status(wrapAuth.error.status).json(wrapAuth.error.body);
-      if (uid !== undefined && uid !== wrapAuth.uid) return res.status(403).json({ error: 'uid_mismatch', reason: 'uid_mismatch' });
-      if ((boundIn ?? '0') !== '0') return res.status(400).json({ error: 'wrapper mode revokes the whole session (bound 0)' });
+      const want = req.body?.owner;
+      if (want !== undefined && (!isDec(want) || ownerOf(BigInt(want).toString()) !== wrapAuth.uid)) return res.status(409).json({ error: 'identity mismatch', reason: 'wrapper_account_mismatch' });
+      if (uid !== undefined && uid !== wrapAuth.uid) return res.status(409).json({ error: 'identity mismatch', reason: 'wrapper_account_mismatch' });
+      if ((boundIn ?? '0') !== '0') return res.status(400).json({ error: 'wrapper mode revokes the whole session (bound 0)', reason: 'wrapper_bad_request' });
       uid = wrapAuth.uid;
     }
     if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
@@ -2056,6 +2060,8 @@ app.post('/cia/revoke', userCors, async (req, res) => {
       boundKey = BigInt(pkIn).toString();
     }
     if (!rec) return res.status(404).json({ error: 'unknown session', reason: 'unknown_session' });
+    // 래퍼: 여기까지 왔으면 그 세션은 이 신원의 것이다 — 토큰을 쓴다(wrapperAuth 뒤로 await 가 없어 그 사이에 같은 토큰의 다른 요청이 끼지 못한다)
+    if (wrapAuth && !consumeWrapperNonce(wrapAuth.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);
     // 이미 폐기된 세션의 재폐기: bound 를 기존보다 낮추는 요청만 새 리프를 넣는다(낮추기, 설계 §3) — 같거나 올리는 요청은 멱등 응답.
     if (rec.revokedAt && BigInt(bound) >= BigInt(rec.bound ?? '0')) {
       // 2026-10-25 최종 검토 I1: 관리자가 먼저 폐기한(pk_i 없음) 세션을 사용자가 pk_i 를 실어 재폐기하면 거울 counter 를 붙인다 —

@@ -331,7 +331,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (WRAP) {
       if (attrSchema) attrSchema.slots.forEach((slot, k) => { if (slot.type !== 'unused') return; const dd = $('attr' + k)?.closest('dd'); if (dd) { dd.hidden = true; if (dd.previousElementSibling?.tagName === 'DT') dd.previousElementSibling.hidden = true; } });
       $('attrEmptyNote').hidden = !(s?.registered && Array.isArray(lastAttrs) && lastAttrs.every((a) => String(a) === '0'));
-      const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered;
+      const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered || Boolean(s?.accountRevoked);
+      // 폐기된 계정: 맨 위에서 그렇게 말하고, 해도 거절될 동작(속성 저장·Google 계정 더하기)은 누르지 못하게 한다
+      $('accountRevokedCard').hidden = !s?.accountRevoked; $('attrSaveBtn').disabled = Boolean(s?.accountRevoked);
     }
     // 래퍼 방식(2026-11-24): 속성 기본값이 없다 — 빈 칸은 "넣지 않음" 으로 보인다
     if (WRAP && attrSchema) attrSchema.slots.forEach((slot, k) => {
@@ -842,12 +844,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     backup: { el: () => $('backupVerdict'), fail: 'user_backup_failed' },
     link: { el: () => $('loginsVerdict'), fail: 'user_logins_failed' },
   };
+  /** 그 종류의 결과를 보일 자리 — 화면이 잠겨 있으면(그 카드가 안 보인다) 잠금 카드의 결과 칸. */
+  const tripEl = (kind) => (WRAP && document.body.dataset.wrapView === 'locked' ? $('userLockVerdict') : TRIPS[kind].el());
   /** req 는 공개값뿐이다({ type, … }). confirmText 를 주면 떠나기 전에 묻는다. 떠나지 못했으면 그 종류의 자리에 사유를 보인다. */
   async function googleTrip(btn, kind, req, confirmText = null) {
     if (btn.dataset.busy === '1') return;
     if (confirmText !== null && !window.confirm(confirmText)) return;
     btn.dataset.busy = '1';
-    const el = TRIPS[kind].el(), fail = TRIPS[kind].fail;
+    const el = tripEl(kind), fail = TRIPS[kind].fail;
     pendingVerdict(el, 'working');
     try {
       const o = await wrapperOidc(core);
@@ -877,8 +881,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     try { r = JSON.parse(sessionStorage.getItem(WRAP_RESULT_KEY) ?? 'null'); sessionStorage.removeItem(WRAP_RESULT_KEY); } catch { r = null; }
     const trip = r ? TRIPS[r.trip] : null;
     if (!trip) return;
-    if (r.ok) TRIP_OK[r.trip](trip.el(), r);
-    else setVerdict(trip.el(), false, trip.fail, { reason: r.reason ?? 'internal', ...(r.detail ? { detail: r.detail } : {}) });
+    const el = tripEl(r.trip);
+    if (r.ok) TRIP_OK[r.trip](el, r);
+    else setVerdict(el, false, trip.fail, { reason: r.reason ?? 'internal', ...(r.detail ? { detail: r.detail } : {}) });
+    // 돌아온 화면은 맨 위다 — 결과가 뜬 카드(로그인 계정은 세 번째, 계정 폐기는 맨 아래)로 간다
+    requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
   }
   /** 세션 끝내기(2026-11-23): 그 세션 하나를 끊는다 — 패스키는 묻지 않는다. 확인 창이 서비스 이름을 말한다. */
   function wrapperEndSession(r_s, c, btn) {
@@ -940,7 +947,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       ul.append(li);
     }
     const full = lastLogins.length >= LOGIN_MAX;
-    $('loginsAddBtn').disabled = full; $('loginsLimitNote').hidden = !full;
+    $('loginsAddBtn').disabled = full || Boolean(lastStatus?.accountRevoked); $('loginsLimitNote').hidden = !full;
   }
   // ---- 개봉 알림(2026-11-26 스펙 ppid-account-trace §5): 이 브라우저의 PPID 에 온 개봉 요청 — 코어가 체인에서 읽어 거른 것 ----
   let lastTrace = null, traceAt = 0, traceDrawn = null;
@@ -1067,7 +1074,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   });
   // 집합 소속(V7): 슬롯이 "없음" 이면 null — 코어가 members 로 root 를 계산해 증명에 넣는다(normalizeSet).
   const readSet = () => { const s = $('setSlot').value; if (s === '') return null; return { slot: Number(s), members: $('setMembers').value.split(',').map((x) => x.trim()).filter(Boolean).map((x) => encodeMember(Number(s), x)) }; };
-  const txForm = () => { sanitizeDisclose(); return { r_s: $('txSession').value, to: $('txTo').value.trim(), value: $('txValue').value.trim() || '0', data: $('txData').value.trim() || '0x', disclose: readDisclose(), set: readSet() }; };
+  // 금액 단위는 ETH 다(칸 이름·서비스 화면과 같다 — 2026-11-29: 그전에는 칸 이름은 ETH 인데 값을 wei 로 보냈다). 형식이 아니면 그대로 넘겨 코어가 거절한다
+  const ethToWei = (str) => { const m = /^([0-9]+)(?:\.([0-9]{1,18}))?$/.exec(str); return m ? (BigInt(m[1]) * 10n ** 18n + BigInt(((m[2] ?? '') + '0'.repeat(18)).slice(0, 18))).toString() : str; };
+  const txForm = () => { sanitizeDisclose(); return { r_s: $('txSession').value, to: $('txTo').value.trim(), value: ethToWei($('txValue').value.trim() || '0'), data: $('txData').value.trim() || '0x', disclose: readDisclose(), set: readSet() }; };
   const txLog = (s) => { $('txLog').textContent += `${s}\n`; };
   // demo(시연 덮어쓰기)가 실린 실패는 "[시연 모드]" 를 앞에 붙인다(wallet.html 과 같은 규칙).
   const txFailed = (summaryKey, reason, detail) => setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: detail?.demo ? `[시연 모드] ${Demo.reason(reason)?.title ?? ''}` : (summaryKey ? (tt(summaryKey) || undefined) : undefined), reason, detail }));
@@ -1177,6 +1186,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
 
   // ---- 시연 카드(V9 §8.3, 전문가 보기 전용): 다음 발급/증명의 salt·uid 를 한 번만 덮어쓴다(코어의 kv `demo`) ----
   $('demoNewSalt').addEventListener('click', () => { const b = new Uint8Array(32); crypto.getRandomValues(b); b[0] &= 0x03; $('demoSalt').value = BigInt('0x' + [...b].map((x) => x.toString(16).padStart(2, '0')).join('')).toString(); });   // 2^250 미만
+  // 래퍼: "다음 발급" 에서는 salt 만 바꿀 수 있다(서버가 C_u 안의 uid 를 보지 않는다 — 코어가 거절한다). 쓸 수 없는 칸은 보이지 않게
+  if (WRAP) { const sync = () => { const off = $('demoScope').value === 'issue'; $('demoUid').parentElement.hidden = off; if (off) $('demoUid').value = ''; }; $('demoScope').addEventListener('change', sync); sync(); }
   $('demoApplyBtn').addEventListener('click', async () => {
     try {
       const body = { scope: $('demoScope').value };
@@ -1411,6 +1422,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-25(사용자 요청): 패스키가 없으면 여기서 만든다. 등록이 없어도 패스키가 있으면 연다(빈 신원·세션이 보인다). 상태를 못 읽었으면(pkState null) 버튼을 둔다.
       const noPk = Boolean(pkState) && !pkState.credentialId;
       $('userUnlockBtn').hidden = noPk; $('userNoPk').hidden = !noPk;
+      // 패스키로 열 수 없을 때(R1 — 끊는 일은 Google 만): 등록이 있으면 계정 폐기, 없으면 패스키 연결 끊기. 상태를 아직 못 읽었으면 보이지 않는다
+      const reg = Boolean(lastStatus?.registered), revoked = Boolean(lastStatus?.accountRevoked);
+      $('userLockLost').hidden = noPk || !pkState || !lastStatus || (reg && revoked);
+      $('lockRevokeBtn').hidden = !reg; $('lockPkDisconnectBtn').hidden = reg;
+      const key = reg ? 'user_lock_lost_reg' : 'user_lock_lost_noreg', note = $('userLockLostNote');
+      if (note.dataset.i18n !== key) { note.dataset.i18n = key; note.textContent = tt(key) || ''; }
     };
     applyWrapView = apply;
     lockWrapView = (body) => { setUntil(0); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_btn', body); };
@@ -1430,10 +1447,21 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
         setUntil(Date.now() + UNLOCK_MS); apply();
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);
+        if (location.hash === '#attr') { $('attrCard').scrollIntoView({ block: 'start' }); $('attrCard').querySelector('input, select')?.focus(); }
       } catch (e) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
       finally { btn.disabled = false; }
     });
     $('userLockBtn').addEventListener('click', () => { setUntil(0); apply(); });
+    $('lockRevokeBtn').addEventListener('click', () => googleTrip($('lockRevokeBtn'), 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
+    $('lockPkDisconnectBtn').addEventListener('click', async () => {
+      const btn = $('lockPkDisconnectBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
+      try {
+        const r = await core.passkeyDisconnect();
+        if (r.status !== 200) setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
+        else setVerdict($('userLockVerdict'), true, 'user_pk_disconnect_btn', () => ({ summary: tt('user_lock_disconnected') || '패스키 연결을 끊었습니다 — 아래에서 다른 패스키를 고르거나 새로 만드세요.' }));
+      } catch (e) { setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
+      finally { btn.disabled = false; await refresh(); apply(); }
+    });
     apply();
   }
 

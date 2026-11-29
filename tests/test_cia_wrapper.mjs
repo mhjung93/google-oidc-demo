@@ -231,7 +231,12 @@ try {
     r = await revoke({ sigFor: { scope: 'session', Cf_s: (BigInt(Cf_s) + 1n).toString() } }); assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, 'wrapper_bad_signature');
     r = await revoke({ sigFor: { scope: 'account' } }); assert.equal(r.status, 400, j(r.body));
     const root0 = (await cia.get('/mode3/health')).body.root;
-    r = await revoke(); assert.equal(r.status, 200, j(r.body));
+    // 계정 폐기와 같은 모양(2026-11-29): owner 가 토큰의 신원과 다르면 409 wrapper_account_mismatch, 거절은 토큰을 쓰지 않는다 — 같은 토큰으로 제대로 하면 된다
+    { const k = await generateRequestKey(); const id_token = await stub.mint({ sub: gina.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
+      const body = { scope: 'session', Cf_s, bound: '0', id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, revokeDigest({ scope: 'session', Cf_s }, AUD)) };
+      const wrong = await cia.post('/cia/revoke', { ...body, owner: '12345' }); assert.equal(wrong.status, 409, j(wrong.body)); assert.equal(wrong.body.reason, 'wrapper_account_mismatch');
+      r = await cia.post('/cia/revoke', { ...body, owner: gina.uid.toString() }); assert.equal(r.status, 200, j(r.body));
+      assert.equal((await cia.post('/cia/revoke', { ...body, owner: gina.uid.toString() })).body.reason, 'wrapper_token_used', '끝낸 뒤에는 그 토큰을 다시 쓰지 못한다'); }
     // 2026-11-24(구조 점검 4번): 래퍼 방식은 세션 폐기를 바로 게시한다 — 관리자 게시·하트비트를 기다리지 않는다
     assert.equal(r.body.published, true, j(r.body)); assert.equal(r.body.pending, 0, j(r.body));
     assert.notEqual((await cia.get('/mode3/health')).body.root, root0, '폐기했는데 root 가 바로 바뀌지 않았다');
