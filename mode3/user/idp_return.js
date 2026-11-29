@@ -47,6 +47,14 @@ export const ATTR_RECORD_KEY = 'mode3_attr_tool_v1';
 export const ATTR_COPY_KEY = 'mode3_attr_copy_v1';
 /** 속성 기록 version 6 — 속성 도구(attr_page.js)와 같은 칸이다. salt 는 없다. body 는 코어 wrapperAttrRecord 의 응답. */
 export const attrRecordOf = (body, at) => ({ version: 6, schema: body.schema, auid: body.auid, profile: body.profile, attrs: body.attrs, commit: body.commit, createdAt: at });
+/** 발급 서버의 래퍼용 Google 설정(public_keys 의 oidc: clientId·authorizeUrl·redirectUri) — 없거나 3초 안에 답이 없으면 null. Google 로 떠나는 곳이 모두 이것을 쓴다(2026-11-29: 세 벌이던 것). */
+export async function wrapperOidc(core) {
+  try {
+    const k = await Promise.race([core.idp.publicKeys(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))]);
+    const o = k?.status === 200 && k.body?.wrapper === true ? k.body.oidc : null;
+    return o?.enabled && typeof o.clientId === 'string' && typeof o.authorizeUrl === 'string' && typeof o.redirectUri === 'string' ? o : null;
+  } catch { return null; }
+}
 /** 속성 기록을 쓴다 — 쓰는 곳은 이 함수 하나다(저장·/user 열기·로그인이 맞춘 값, 2026-11-29). at: 그 값의 시각(ms — 서버에 올렸으면 서버가 붙인 시각), 없으면 지금.
  *  copy: 그 값이 서버에도 있는가(ATTR_COPY_KEY). body 가 null 이면 기록과 표시를 지운다. 저장소 오류는 던진다(호출자가 화면에 말한다). */
 export function writeAttrRecord(storage, body, at, copy) {

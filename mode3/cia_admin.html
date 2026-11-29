@@ -170,6 +170,7 @@
 
     // ---- 화면 상태(세션 중 메모리) ----
     let accounts = null;             // /cia/accounts 의 마지막 응답
+    let traceOnly = false;           // 추적 기록 전용 구성(/cia/openings 가 disabled) — 서버가 로그인의 가명(auid_s·arid_s·최근 발급)을 남기지 않는다
     let rps = null;                  // /cia/rps
     let openings = null;             // /cia/openings
     let ciaState = null;             // /cia/state
@@ -443,7 +444,7 @@
         loadAccounts(); loadState();
       });
     });
-    // 2026-11-06: 계정 삭제 — 등록된 계정이면 서버가 먼저 폐기(게시)한 뒤 레코드를 지운다. 지갑 쪽 Snap 비밀은 사용자가 "Snap 초기화" 로.
+    // 2026-11-06: 계정 삭제 — 등록된 계정이면 서버가 먼저 폐기(게시)한 뒤 레코드를 지운다. 브라우저에 남은 것: 스냅 방식은 사용자가 스냅을 다시 설치해야 하고, zkWrapper 는 따로 지울 것이 없다(다시 로그인하면 새로 등록된다).
     $('deleteBtn').addEventListener('click', () => {
       const uid = $('uid').value.trim();
       if (!uid) return setVerdict($('adminVerdict'), false, 'admin_delete_failed', { reason: 'admin_uid_required' });
@@ -593,6 +594,7 @@
         loadTrace();
         // 추적 기록 전용(2026-11-26): 발급 기록 방식의 개봉이 꺼져 있다 — 옛 목록 대신 그 사실을 말하고, 아래 "추적 기록 개봉" 만 쓴다
         if (r.body.disabled === true) {
+          if (!traceOnly) { traceOnly = true; renderAuidMap(); }
           const d = document.querySelector('#secOpenings .desc'); d.dataset.i18n = 'admin_openings_off'; d.textContent = Demo.t('admin_openings_off') || d.textContent;
           const n = document.querySelector('#secOpenings [data-i18n="admin_openings_note"]'); if (n) n.hidden = true;
           $('openings').replaceChildren(); return;
@@ -761,24 +763,31 @@
       $('issueFigure').hidden = false; $('issueFigure').dataset.uid = a.uid;
       $('issueFigureTitle').textContent = `${T('flow_idp_title')} — ${a.id ?? `uid ${a.uid}`}`;
       if (!li) { $('issueFigureBody').replaceChildren(); const p = document.createElement('p'); p.className = 'muted'; p.textContent = T('flow_idp_none'); $('issueFigureBody').append(p); return; }
+      // zkWrapper 판(2026-11-29): 래퍼 발급에는 π_IdP 가 없다 — 받는 것은 Google ID 토큰·요청 키의 서명·패스키의 서명(연결 열쇠)·auid 이고, 검증하는 것도 다르다(cia.js issueWrapper). 화면에 TRACE=0 일 때만 나온다
+      const wr = document.documentElement.dataset.wrapper === '1';
       FlowFigure.render($('issueFigureBody'), {
-        from: { name: T('flow_user'), sub: T('flow_user_sub') }, to: { name: 'zkIdP' },
+        from: { name: T('flow_user'), sub: T('flow_user_sub') }, to: { name: wr ? 'zkWrapper' : 'zkIdP' },
         sent: { title: T('flow_idp_sent'), items: [
-          { key: 'uid', name: 'uid', value: a.uid, note: T('flow_idp_uid') },
+          ...(wr ? [
+            { key: 'token', name: T('flow_wr_token'), value: T('flow_wr_token_value').replace('{uid}', a.uid), note: T('flow_wr_token_note') },
+            { key: 'reqkey', name: T('flow_wr_key'), value: T('flow_wr_key_value'), note: T('flow_wr_key_note') },
+            { key: 'linksig', name: T('flow_wr_link'), value: T('flow_wr_link_value'), note: T('flow_wr_link_note') },
+            { key: 'auid', name: 'auid', value: a.auid ?? '-', note: T('flow_wr_auid_note') },
+          ] : [{ key: 'uid', name: 'uid', value: a.uid, note: T('flow_idp_uid') }]),
           { key: 'auid_s', name: 'auid_s', value: li.auid_s, note: T('flow_idp_auid_s') },
           { key: 'arid_s', name: 'arid_s', value: li.arid_s, note: T('flow_idp_arid_s') },
           { key: 'C_u', name: 'C_u', value: li.Cf_u, note: T('flow_idp_cu') },
           { key: 'C_s', name: 'C_s', value: li.Cf_s, note: T('flow_idp_cs') },
           { key: 'max_height', name: 'max_height', value: li.max_height, note: T('flow_idp_height') },
-          { key: 'proof', name: 'π_IdP', value: T('flow_proof_value'), note: T('flow_idp_proof') },
+          ...(wr ? [] : [{ key: 'proof', name: 'π_IdP', value: T('flow_proof_value'), note: T('flow_idp_proof') }]),
         ] },
         back: { title: T('flow_idp_back'), items: [
           { name: T('flow_idp_sig'), value: 'σ', note: T('flow_idp_sig_note') },
           { name: T('flow_idp_idtoken'), value: T('flow_idp_idtoken_value') },
         ] },
         lists: [
-          { kind: 'check', title: T('flow_checks'), rows: ['flow_idp_c1', 'flow_idp_c2', 'flow_idp_c3', 'flow_idp_c4', 'flow_idp_c5', 'flow_idp_c6'].map(T) },
-          { kind: 'unknown', title: T('flow_unknown'), rows: ['flow_idp_u1', 'flow_idp_u2', 'flow_idp_u3', 'flow_idp_u4'].map(T) },
+          { kind: 'check', title: T('flow_checks'), rows: (wr ? ['flow_wr_c1', 'flow_wr_c2', 'flow_wr_c3', 'flow_wr_c3b', 'flow_wr_c4', 'flow_wr_c5', 'flow_wr_c6'] : ['flow_idp_c1', 'flow_idp_c2', 'flow_idp_c3', 'flow_idp_c4', 'flow_idp_c5', 'flow_idp_c6']).map(T) },
+          { kind: 'unknown', title: T('flow_unknown'), rows: ['flow_idp_u1', 'flow_idp_u2', 'flow_idp_u3', 'flow_idp_u4', ...(wr ? ['flow_wr_u5'] : [])].map(T) },
         ],
       });
       $('issueFigure').scrollIntoView({ block: 'nearest' });
@@ -787,7 +796,9 @@
       const host = $('auidMap');
       if (!accounts) { placeholder(host, 'admin_need_secret'); return; }
       if (!accounts.length) { placeholder(host, 'admin_auidmap_empty'); return; }
-      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk'], ['admin_col_slot']]);
+      // 추적 기록 구성(2026-11-29 점검 M6): 서버가 남기지 않는 세 칸(최신 auid_s·본 서비스 둘)은 그리지 않고, 설명도 그렇게 말한다 — 늘 빈 칸을 값이 있는 듯 두지 않는다
+      { const d = document.querySelector('[data-i18n^="admin_auidmap_desc"]'); if (d && traceOnly) { d.dataset.i18n = 'admin_auidmap_desc_trace'; d.textContent = Demo.t('admin_auidmap_desc_trace') || d.textContent; } }
+      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ['admin_col_slot']]);
       const body = t.tBodies[0];
       for (const a of accounts) {
         const row = body.insertRow();
@@ -796,6 +807,7 @@
         // 2026-11-13: 같은 auid 가 두 줄에 보일 수 있다(2026-11-21 부터는 폐기된 계정도 스냅을 쥐어 새로 생기지 않지만, 그 전 상태 파일에는 있을 수 있다) — 어느 쪽이 폐기인지 여기서 가린다.
         cell(row, badge(a.disabled ? 'admin_state_disabled' : 'admin_state_active', a.disabled ? 'bad' : 'ok'));
         if (a.auid) cell(row, midVal(a.auid)); else { const c = cell(row, ''); c.className = 'muted'; tte(c, 'admin_auid_none'); }
+        if (traceOnly) { cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot)); continue; }
         // 2026-11-12(사용자 결정): zkIdP 가 계정마다 덮어써 두는 가장 최신 auid_s 하나와 그 발급 시각 — 기록은 없다.
         if (a.lastAuidS?.value) {
           // 2026-11-19(화면 셀프 리뷰): 값과 시각을 한 줄에 두면 표가 카드 밖으로 넘친다 — 시각은 아랫줄(.cell-lines)
@@ -903,7 +915,7 @@
       loadAccounts(); loadRps(); loadOpenings(); loadState(); refreshBadges();
     }
     $('reloadBtn').addEventListener('click', reloadAll);
-    // 2026-11-23(사용자 요청): zkWrapper 에서는 사용자 화면에 세션 폐기 버튼이 없어(관리자에게 요청) 이 카드가 유일한 폐기 자리다 — 그 모드에서만 계정 카드와
+    // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정·세션을 폐기하는 자리가 이 카드다(사용자는 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
     // 메뉴 항목을 다시 보인다. 다른 모드는 11-11 결정대로 숨긴 채 둔다. /mode3/health 는 시크릿 없이 읽힌다.
     fetch('/mode3/health').then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;

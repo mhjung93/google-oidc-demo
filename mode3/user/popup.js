@@ -7,7 +7,7 @@
 // 증명 로그인(2026-11-19 스펙 passkey-proof-login): zkIdP 의 발급 정책이 key 면(public_keys.issueAuth) 등록된 지갑은 인증 창 없이 패스키 증명만으로 발급받고(L1·L2),
 // 로그인마다 패스키를 한 번 묻는다(L4). mode3-idp-login 은 zkIdP 페이지의 로그인 증명 요청이다 — zkIdP 오리진이 연 창에만 답한다(L8).
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, wrapperOidc, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
@@ -315,14 +315,14 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   // Google 에서 돌아온 길(/?authorize=1#google_back=1&state=…&id_token=…) — 중계 화면이 이 창으로 넘겼다. 토큰이 주소창·히스토리에 남지 않게 조각부터 지운다.
   // 준비 신호(ready)를 다시 보내지 않는다 — 보내면 zkIdP 페이지가 같은 요청을 한 번 더 보낸다.
   // ---- 래퍼 로그인(스펙 2026-11-20 zkwrapper §2.2): 서비스 확인 → 요청 키 → Google(계정 선택) → 돌아옴 → 패스키 한 번 → 발급·π_RP → 서비스에 결과 ----
-  /** 발급 서버의 래퍼 설정(public_keys: wrapper·oidc.clientId·authorizeUrl·redirectUri), 없으면 null. */
-  async function wrapperConfig() {
-    try {
-      const k = await Promise.race([core.idp.publicKeys(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))]);
-      const o = k?.status === 200 && k.body?.wrapper === true ? k.body.oidc : null;
-      return o?.enabled && typeof o.clientId === 'string' && typeof o.authorizeUrl === 'string' && typeof o.redirectUri === 'string' ? o : null;
-    } catch { return null; }
-  }
+  const wrapperConfig = () => wrapperOidc(core);   // 발급 서버의 래퍼용 Google 설정, 없으면 null(idp_return.js — /user 의 출발도 같은 것을 쓴다)
+  /** 로그인·복구 로그인의 성공 본문에서 서비스로 갈 것만 남긴다 — 창 안에서만 쓰는 값(userCredIssued·attrsChanged·restoredAttr)은 뺀다.
+   *  보관 사본으로 속성을 맞췄으면(스펙 profile-vault R4) 이 브라우저의 속성 기록(/user "내 속성" 카드가 읽는다)도 그 값으로 — 속성이 빈 사본이면 기록을 지운다. */
+  const toService = (body) => {
+    const { userCredIssued, attrsChanged, restoredAttr, ...toRp } = body;
+    if (restoredAttr) { try { writeAttrRecord(localStorage, restoredAttr.record ?? null, restoredAttr.at, 'applied'); } catch { /* 기록을 못 써도 로그인은 끝났다 */ } }
+    return toRp;
+  };
   const loginBodyOf = (req) => ({
     arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s, r_rp: req.r_rp,
     allowAgent: req.allowAgent === '1' || req.allowAgent === true ? '1' : '0',
@@ -462,7 +462,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       }
     } catch (e) { finish({ ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }); }
   }
-  /** 백업 지우기 귀로: 그 토큰과 지금 패스키로 봉투 하나를 지우고 결과를 남긴 뒤 /user 로. 최종 검토 I-1(2026-11-24): 지우기도 계정의 auid 를 실어야 해서(Google 계정만으로는
+  /** 백업 지우기 귀로: 그 토큰과 지금 패스키로 봉투 하나를 지우고 결과를 남긴 뒤 /user 로. 지우기도 붙이는 일의 규칙(R1 — Google + 패스키)을 따른다: 그 salt 의 연결 열쇠로 요청에 서명해야 해서(Google 계정만으로는
    *  지우지 못하게) 지금 패스키를 한 번 묻는다 — 버튼을 누를 때(클릭 한 번에 WebAuthn 한 번). 창을 취소하면 그 자리에서 다시. 이미 그 백업으로 복구한 기기는 자기 사본으로 계속 된다 [m6]. */
   async function finishWrapperBackupRemove({ pend, idToken, error }) {
     const kind = pend.req.kind === 'passkey' || pend.req.kind === 'code' ? pend.req.kind : null;
@@ -496,9 +496,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         say('user_logins_adding', '확인 중입니다 — 브라우저의 패스키 창을 확인하세요.');
         const r = await core.wrapperLinkBegin({ idToken });
         if (r.status === 200) {
-          let o = null;
-          try { const k = await core.idp.publicKeys(); o = k?.status === 200 && k.body?.wrapper === true ? k.body.oidc : null; } catch { o = null; }
-          if (!o?.enabled || typeof o.clientId !== 'string' || typeof o.authorizeUrl !== 'string' || typeof o.redirectUri !== 'string') return finishLink({ op: 'add', ok: false, reason: 'wrapper_disabled' });
+          const o = await wrapperConfig();
+          if (!o) return finishLink({ op: 'add', ok: false, reason: 'wrapper_disabled' });
           const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: r.body.googleNonce, walletOrigin: location.origin });
           saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req: { type: 'mode3-link-finish' }, origin: location.origin });
           say('user_logins_add_next', '이제 더할 Google 계정을 고릅니다 — Google 로 이동합니다.');
@@ -631,10 +630,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null, recordAt: rec?.at ?? null }));
         if (lg.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (lg.status === 200) {
-          const { userCredIssued, attrsChanged, restoredAttr, ...toRp } = lg.body;
-          // 보관 사본으로 속성을 맞췄으면(스펙 2026-11-26 profile-vault) 이 브라우저의 속성 기록(/user "내 속성" 카드가 읽는다)도 그 값으로 — 속성이 비어 있는 사본이면 기록을 지운다.
-          // 서비스로 가는 응답(toRp)에는 싣지 않는다.
-          if (restoredAttr) { try { writeAttrRecord(localStorage, restoredAttr.record ?? null, restoredAttr.at, 'applied'); } catch { /* 기록을 못 써도 로그인은 끝났다 */ } }
+          const toRp = toService(lg.body);
           await postPresence(core);
           step('로그인 성공 — 창을 닫는다.');
           return reply({ ok: true, ...toRp });
@@ -646,7 +642,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (envs.length) {
           const rr = await recoverWrapper({ req, pend, idToken, envelopes: envs });
           if (rr.status === 200) {
-            const { userCredIssued, attrsChanged, ...toRp } = rr.body;
+            const toRp = toService(rr.body);
             await postPresence(core);
             step('복구·로그인 성공 — 창을 닫는다.');
             return reply({ ok: true, ...toRp });

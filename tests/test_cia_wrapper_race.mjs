@@ -9,6 +9,7 @@ import { createRegistration, createSessionKey, buildWrapperIssueBody } from '../
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { randomScalar } from '../lib/mode3_credential.js';
 import { generateRequestKey, wrapperNonce, signIssue } from '../lib/mode3_wrapper_auth.js';
+import { signLinkProof } from '../lib/mode3_link_key.js';
 import { TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -59,7 +60,9 @@ async function makeIssue(who, { key = null, id_token = null, blind_u = who.blind
   const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, blind_u, attrs: who.attrs, arid: 33333333333333333333n, r_rp, r_s: randomScalar(), session: createSessionKey(), chainid: 31337n, allowAgent: 0n, max_height });
   // mutate: 서명 전에 본문을 바꾼다(악의적인 클라이언트 — 남의 auid_s·C_u 를 낸다). 서명은 바뀐 본문 위에 한다.
   if (mutate) built.body = mutate({ ...built.body });
-  return { key: k, id_token: tok, body: { id_token: tok, pk_e: k.pkE, sig: await signIssue(k.privateKey, built.body, AUD), ...built.body }, built };
+  // link_sig(2026-11-29): 발급도 연결 열쇠(salt 에서 유도)의 서명을 싣는다 — 본문의 auid 와 이 요청 키에 묶인다
+  const link_sig = await signLinkProof(who.s_u, { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice('wrap:'.length) }, AUD);
+  return { key: k, id_token: tok, body: { id_token: tok, pk_e: k.pkE, sig: await signIssue(k.privateKey, built.body, AUD), link_sig, ...built.body }, built };
 }
 const credCount = async () => (await cia.get('/cia/state')).body.credCount;
 

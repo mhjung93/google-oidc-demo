@@ -315,6 +315,9 @@ try {
     assert.equal(C.calls - calls0, 1); assert.deepEqual(C.deriveIds, [credB.cid]); assert.equal(rc.PPID, PPID_BAK);
     const last = C.issues().at(-1).body; assert.equal(last.envelope.kind, 'device'); assert.equal(last.envelope.credentialId, C.cid);
     const pk = await C.kv.get('passkey'); assert.equal(pk.via, 'envelope'); assert.equal(pk.credentialId, C.cid); assert.equal(pk.envelope.id, last.envelope.id); assert.equal(pk.envelope.ct, last.envelope.ct);
+    // 보관 사본(스펙 profile-vault R4 — 2026-11-29 점검 M1): 복구한 기기도 새 브라우저처럼 서버의 사본을 읽어 맞춘다 — 발급의 C_u 가 그 계정의 지금 C_u 와 같아 자격증명이 바뀌지 않는다(다른 기기의 세션이 산다)
+    assert.ok(C.sent.some((x) => x.url.endsWith('/cia/wrapper/vault') && x.body.op === 'get'), '복구 로그인이 사본을 읽지 않았다');
+    assert.equal(j(last.C_u_pt), j(BA.issues().at(-1).body.C_u_pt), '복구 로그인이 사용자 자격증명(C_u)을 바꿨다');
     assert.equal(await C.kv.get('wrapperKey'), undefined); assert.ok(!(await C.dump()).includes(BA.salt), 'salt 가 남았다');
   });
   await t('C 의 다음 로그인: derive 1회(cC — 로컬 봉투), 같은 PPID', async () => {
@@ -429,6 +432,9 @@ try {
   await t('발급이 받아들여진 뒤 실패해도(체인이 끊겨 503) 로컬 봉투 사본을 남긴다 — 요청 키는 지우고, 다음 로그인은 패스키 한 번으로 같은 PPID', async () => {
     const CODE_H = newRecoveryCode();
     const own = await owner('g-rec-h', { cid: 'Y2lkLUhB', backups: [{ kind: 'code', code: CODE_H }] });
+    // 2026-11-29: 복구 로그인은 서버의 사본으로 자격증명을 맞추므로 그대로면 게시를 기다리지 않는다(발급 뒤 체인을 읽지 않아 끊겨도 끝난다). 발급 뒤 실패를 만들려고
+    // 주인이 속성을 저장만 해 둔다(임시 사본) — 복구 로그인이 그 속성으로 가 새 C_u 를 받고, 그 게시를 기다리다 체인이 끊긴다
+    { const sv = await own.b.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'stored', j(sv.body)); }
     const H = browser(undefined, 'Y2lkLUg', Date.now, { chainDownAfterIssue: true });
     await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
     const h1 = await wlogin(H, 'g-rec-h'); assert.equal(h1.r.status, 409, j(h1.r.body)); assert.equal(H.chainDown, false);

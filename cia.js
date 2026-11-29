@@ -1654,11 +1654,12 @@ async function wrapperAuth(body, digestOf, { consume = false } = {}) {
   // 2026-11-26(스펙 identity-multi-login M2): uid 는 그 토큰의 계정이 속한 신원(주인 계정), loginUid 는 토큰의 계정 자신이다 — 연결하지 않았으면 둘이 같다.
   return { uid: ownerOf(o.uid), loginUid: o.uid, o, nonce: o.nonce };
 }
-/** 래퍼 방식의 발급(POST /cia/issue): { id_token, pk_e, sig, auid, auid_s, arid_s, C_u_pt, C_s_pt, chainid, allowAgent, max_height }. 계정은 토큰의 sub 에서 정한다(uid = H(provider|sub)).
+/** 래퍼 방식의 발급(POST /cia/issue): { id_token, pk_e, sig, link_key, link_sig, auid, auid_s, arid_s, C_u_pt, C_s_pt, chainid, allowAgent, max_height }. 계정은 토큰의 sub 에서 정한다(uid = H(provider|sub)).
+ *  본인 확인은 셋이다: Google 토큰(어느 계정인가) + 요청 키의 서명(이 본문) + 연결 열쇠의 서명 link_sig(패스키를 지금 갖고 있다 — 2026-11-29).
  *  π_IdP 가 없다 — 가명·커밋먼트가 제대로 만들어졌는지는 서비스에 내는 π_RP 가 증명한다(pi_cred ②⑤⑦·등록부 리프 H(auid, Cf_u)). 발급자가 지키는 것은 발급의 부수효과다:
  *  계정당 auid 고정(첫 발급), 한 auid 는 한 계정(R11 — registerAccount), auid_s 전역 유일·남의 C_u 거절(finishIssue), 토큰 1회 소비. */
 async function issueWrapper(req, res) {
-  const { auid, auid_s, arid_s, C_u_pt, C_s_pt, chainid, allowAgent, max_height, envelope, link_key, vault } = req.body ?? {};
+  const { auid, auid_s, arid_s, C_u_pt, C_s_pt, chainid, allowAgent, max_height, envelope, link_key, link_sig, vault } = req.body ?? {};
   if (vault !== undefined && !isVaultCt(vault)) return res.status(400).json({ error: 'vault must be a base64url ciphertext', reason: 'vault_bad' });
   if (link_key !== undefined && !isLinkKey(link_key)) return res.status(400).json({ error: 'link_key must be an address', reason: 'link_bad' });
   // 복구 발급의 기기 봉투(선택) — 모양은 토큰을 보기 전에 본다(형식이 틀린 요청이 토큰을 쓰지 않게). 백업 봉투는 /cia/wrapper/envelope 로만 더한다.
@@ -1676,6 +1677,12 @@ async function issueWrapper(req, res) {
   if (acct?.disabled) return res.status(403).json({ error: 'account disabled', reason: 'account_disabled' });
   // 계정당 auid 는 첫 발급 때 고정한다 — 다른 auid(다른 salt)로는 발급하지 않는다. "Google 계정 하나 = salt 하나 = 서비스마다 PPID 하나".
   if (acct?.auid && acct.auid !== auidStr) return await auidPinned(res, uid);
+  // 패스키(R1 "로그인 = Google + 패스키", 2026-11-29 점검 M2): auid 는 바뀌지 않는 공개값이라 Google 계정과 auid 만으로 발급을 낼 수 있었다 — 서비스에는 못 들어가도(π_RP 를 못 만든다)
+  // 그 발급이 속성 사본을 덮고 C_u 를 바꿔 다른 기기의 세션을 끊었다. 다른 길과 같게 연결 열쇠(salt 에서 유도)의 서명을 본다: 등록된 계정은 고정한 열쇠로, 첫 발급은 지금 고정할 열쇠로.
+  // 서명은 이 발급의 1회용 요청 키에 묶인다(그 키의 서명이 본문 전체를 덮는다). 토큰을 쓰기 전에 본다 — 거절된 요청의 토큰은 남는다.
+  const lk = acct?.auid ? acct.linkKey : link_key;
+  if (!isLinkKey(lk)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
+  if (!linkProofOk(lk, { op: 'issue', auid: auidStr, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return res.status(409).json({ error: 'passkey proof does not match this account', reason: 'link_salt_proof' });
   const chainStr = BigInt(chainid).toString();
   if (CHAIN_RPCS.size === 0) return res.status(503).json({ error: 'chain id unknown: CIA_CHAIN_RPCS not configured and RPC unreachable at startup' });
   if (!CHAIN_RPCS.has(chainStr)) return res.status(400).json({ error: `bad chainid ${chainStr}: allowed ${[...CHAIN_RPCS.keys()].join(',')}` });
@@ -1698,7 +1705,8 @@ async function issueWrapper(req, res) {
     consume: () => consumeWrapperNonce(au.nonce), unconsume: () => releaseWrapperNonce(au.nonce), consumeFail: TOKEN_USED, wrapper: true, by: au.loginUid, vault: vault ?? null, extra: { uid, email: acct.loginId ?? null, logins: loginsView(uid).map(({ uid: u, email, primary }) => ({ uid: u, email, ...(primary ? { primary: true } : {}) })) }, envelope: envelope ?? null });
 }
 /** 백업 봉투 추가·삭제(POST /cia/wrapper/envelope, 래퍼 방식만): { id_token, pk_e, sig, op:'add'|'remove', auid, envelope?, id? }. 본인 확인은 발급과 같다(요청 키에 묶인 Google 토큰 + envelopeDigest 서명).
- *  auid(최종 검토 2026-11-24 I-1): salt 를 안다는 증거 — 계정에 고정된 auid 와 같아야 한다. Google 계정만으로는 백업을 지우거나 한도를 채우지 못한다(409 auid_pinned 는 auid 를 주지 않는다).
+ *  auid: 계정에 고정된 auid 와 같아야 한다. link_sig(2026-11-29): 패스키를 지금 갖고 있다는 증거 — 등록 때 고정한 연결 열쇠가 이 요청(무엇을·auid·이 요청 키)에 한 서명.
+ *  Google 계정만으로는(auid 를 알아도) 백업을 지우거나 한도를 채우지 못한다.
  *  토큰은 검사(모양·계정·폐기·auid·한도·중복·없는 id)를 다 지난 뒤 상태를 바꾸기 바로 앞에서 동기로 소비한다[m1] — 거절된 요청의 토큰은 그대로 남아 같은 토큰으로 다시 할 수 있다.
  *  응답은 계정의 봉투 목록(암호문 빼고). auid 는 싣지 않는다. 목록만 읽는 op 는 두지 않는다 — 화면의 목록은 이 응답과 브라우저의 기록으로 만든다. */
 async function envelopeWrapper(req, res) {
@@ -1767,9 +1775,9 @@ async function linkWrapper(req, res) {
   // salt 를 아는가 — Google 계정만 가진 사람이 로그인 수단을 붙이거나 떼지 못하게(봉투 경로의 I-1 과 같다). 응답에 계정의 auid 를 싣지 않는다.
   if (BigInt(auid).toString() !== acct.auid) return bad(409, 'link_auid_mismatch', 'auid does not match this account');
   // salt 를 **지금** 갖고 있는가(보안 검토 I-1): auid 는 바뀌지 않는 값이라 한 번 읽히면 패스키 없이 되풀이해 낼 수 있다. 등록 때 고정한 연결 열쇠(salt 에서 유도)로
-  // 이 요청의 내용(begin: next, remove: 뗄 uid)에 한 서명을 본다 — lib/mode3_link_key.js. 열쇠가 없는 계정(이 기능 전에 등록)은 연결을 쓰지 못한다.
+  // 이 요청의 내용(begin: next, remove: 뗄 uid 와 이 요청의 1회용 요청 키 — 한 번 본 서명을 다른 요청에 다시 쓰지 못한다)에 한 서명을 본다 — lib/mode3_link_key.js. 열쇠가 없는 계정(이 기능 전에 등록)은 연결을 쓰지 못한다.
   if (!isLinkKey(acct.linkKey)) return bad(409, 'link_key_missing', 'this account has no link key');
-  if (!linkProofOk(acct.linkKey, op === 'begin' ? { op, next } : { op, uid: target }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
+  if (!linkProofOk(acct.linkKey, op === 'begin' ? { op, next } : { op, uid: target, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
   if (op === 'begin') {
     if ((acct.logins ?? []).length >= LOGIN_LIMIT) return bad(409, 'link_limit', `at most ${LOGIN_LIMIT} extra logins`);
     const now = Date.now();
@@ -1997,12 +2005,12 @@ app.post('/cia/revoke', userCors, async (req, res) => {
       if ((boundIn ?? '0') !== '0') return res.status(400).json({ error: 'wrapper mode revokes the whole session (bound 0)' });
       uid = wrapAuth.uid;
     }
-    if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account' });
+    if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     // 수정 라운드 1: scope=account 는 가입만 하고 등록 전인 계정(auid:null)도 404 — 아니면 등록된 적 없는 자리에 disabled·
     // slotRetired 플래그를 박아 버린다(self_revoke 와 같은 기준). credential·session 은 그대로(등록 전 계정엔 자격증명·세션이
     // 없어 각자의 로직이 이미 안전하게 아무것도 하지 않는다 — retired:0 또는 unknown_session).
     if (scope === 'account') {
-      if (!state.accounts[uid]?.auid) return res.status(404).json({ error: 'unknown account' });
+      if (!state.accounts[uid]?.auid) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
       return res.json(await revokeAccount(uid));
     }
     if (scope === 'credential') {
@@ -2586,7 +2594,7 @@ app.post('/cia/account/self_revoke', userCors, async (req, res) => {
     }
     // Task 10(B1): 가입만 하고 등록 전인 계정(auid:null)도 "미등록" — self_revoke 는 등록된 자격증명이 있어야 뜻이 있다
     // (registerAccount 의 "이미 등록됨" 판정과 같은 기준).
-    if (!state.accounts[uid]?.auid) return res.status(404).json({ error: 'unknown account' });
+    if (!state.accounts[uid]?.auid) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     // revokeAccount 안에서 disabled 가 동기적으로(await 전에) 걸린다(설계 §6.5.1) — 재발급 차단은 트리·게시와 분리된
     // 별개의 효력이다. 슬롯은 체인을 읽지 않고 활성 사용자 자격증명 하나에서 나오므로(2026-09-21 §3.6) 체인이 죽어 있어도 걸린다.
     const r = await revokeAccount(uid);

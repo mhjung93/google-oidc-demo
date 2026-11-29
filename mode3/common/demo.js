@@ -23,6 +23,8 @@
       if (wrap) document.documentElement.dataset.wrapper = '1'; else delete document.documentElement.dataset.wrapper;
       const on = k === 'passkey-web'; if (S.noSnap === on && Boolean(S.wrapper) === wrap) return;
       S.noSnap = on; S.wrapper = wrap; D.applyI18n(); D.rerenderVerdicts();
+      // 탭 제목도 같은 규칙으로(2026-11-29 — 관리자·운영자 화면의 탭이 zkWrapper 에서도 "zkIdP" 였다)
+      if (wrap && /zk-?IdP/.test(document.title)) document.title = document.title.replace(/zk-?IdP/g, 'zkWrapper');
     },
     setLang(l) { if (!S.langs.includes(l)) return; D.lang = l; store.set('mode3.lang', l); document.documentElement.lang = l; D.applyI18n(); D.rerenderVerdicts(); D.tour.syncSwitch(); if (D.tour.enabled && D.tour.lastEval) D.tour.evaluate(D.tour.lastEval); else if (D.lastGuide) D.guide(D.lastGuide); if (D.stack.state) D.stack.renderDots(); },
     // 토글을 페이지가 직접 부를 수도 있으므로(안내 바의 체크박스만이 아니다) 체크 상태를 여기서 맞춘다.

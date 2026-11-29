@@ -281,6 +281,13 @@ try {
     await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
     await p.waitForFunction(() => document.getElementById('secAccounts')?.offsetParent !== null, null, { timeout: 15_000 });
     assert.equal(await p.$$eval('.section-menu a[href="#secAccounts"]', (l) => l.length), 1, '메뉴에 계정 항목이 없다');
+    // 발급자 그림의 zkWrapper 판(2026-11-29, 등록부 없이 띄운 구성에서만 보인다): 받은 것은 Google ID 토큰·요청 키의 서명이고 π_IdP 가 없다 — 검증 목록도 래퍼가 실제로 보는 것이다
+    { await p.waitForSelector('#auidMap button[data-figure-uid]', { timeout: 15_000 });
+      await p.evaluate(() => document.querySelector('#auidMap button[data-figure-uid]').click()); await p.waitForSelector('#issueFigure:not([hidden]) .flow-fig', { timeout: 10_000 });
+      const fig = (await text(p, '#issueFigure')).replace(/\s+/g, ' ');
+      for (const w of ['Google ID 토큰', '요청 키의 서명', '패스키의 서명', 'zkWrapper', '서비스에 내는 π_RP 가 증명한다']) assert.ok(fig.includes(w), `발급자 그림에 "${w}" 가 없다: ${fig.slice(0, 300)}`);
+      for (const w of ['π_IdP', 'zkIdP']) assert.ok(!fig.includes(w), `발급자 그림에 래퍼에 없는 "${w}" 가 있다`);
+      await shot(p, 'admin_issue_figure'); }
     await p.waitForFunction((head) => [...document.querySelectorAll('#accounts tr')].some((tr) => tr.textContent.includes(head)), UID_A.slice(0, 12), { timeout: 15_000 });
     await p.evaluate((head) => [...document.querySelectorAll('#accounts tr')].find((tr) => tr.textContent.includes(head)).querySelector('button').click(), UID_A.slice(0, 12));
     await p.waitForFunction(() => [...document.querySelectorAll('#accounts button')].some((b) => b.textContent.trim() === '폐기'), null, { timeout: 15_000 })

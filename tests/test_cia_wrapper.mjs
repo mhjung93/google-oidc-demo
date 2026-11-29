@@ -34,9 +34,11 @@ async function person(sub, seed = null) {
   const reg = seed === null ? await createRegistration(BigInt(uid)) : await createRegistration(BigInt(uid), Buffer.from(seed, 'hex'));
   return { sub, uid: BigInt(uid), s_u: reg.s_u, auid: reg.auid, seed: reg.seed, attrs: [...TESTUSER_ATTRS], blind_u: randomScalar(), slot: null };
 }
+/** 발급의 link_sig(2026-11-29): 그 salt 의 연결 열쇠가 (auid, 이 요청 키)에 한 서명 — 본문을 손으로 만드는 사례가 쓴다. */
+const issueLink = async (s_u, auid, k) => signLinkProof(s_u, { op: 'issue', auid, key: (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
 /** 브라우저가 하는 일: 요청 키 → 그 키의 nonce 로 Google 토큰 → 본문 → 서명 → /cia/issue. opts 로 한 부분씩 어긋나게 만든다. */
 // envelope(2026-11-24 salt 봉투 Task 2): 발급 본문에 실을 기기 봉투 — 서명하는 글(issueDigest)에 들어간다.
-async function wrapIssue(who, svc, { key = null, tokenKey = null, token = null, mutate = null, sign = true, blind_u = who.blind_u, email = `${who.sub}@example.com`, r_s = randomScalar(), r_rp = randomScalar(), envelope = null, vault = null } = {}) {
+async function wrapIssue(who, svc, { key = null, tokenKey = null, token = null, mutate = null, sign = true, blind_u = who.blind_u, email = `${who.sub}@example.com`, r_s = randomScalar(), r_rp = randomScalar(), envelope = null, vault = null, linkS = who.s_u, noLink = false } = {}) {
   const k = key ?? await generateRequestKey();
   const id_token = token ?? await stub.mint({ sub: who.sub, nonce: await wrapperNonce((tokenKey ?? k).pkE), extra: { email, email_verified: true } });
   const session = createSessionKey();
@@ -44,7 +46,9 @@ async function wrapIssue(who, svc, { key = null, tokenKey = null, token = null, 
   const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, blind_u, attrs: who.attrs, arid: BigInt(svc.arid), r_rp, r_s, session, chainid: 31337n, allowAgent: 0n, max_height });
   const signed = { ...built.body, ...(vault ? { vault } : {}), ...(envelope ? { envelope } : {}) };   // vault(2026-11-26 보관 사본): 서명하는 글에 들어간다
   const sig = sign ? await signIssue(k.privateKey, signed, AUD) : undefined;
-  const body = { id_token, pk_e: k.pkE, ...(sig ? { sig } : {}), ...signed };
+  // link_sig(2026-11-29): 그 사람의 salt 에서 유도한 연결 열쇠가 이 발급(auid·이 요청 키)에 한 서명 — linkS 로 다른 salt 를, noLink 로 빼고 보낸다
+  const link_sig = noLink ? undefined : await signLinkProof(linkS, { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
+  const body = { id_token, pk_e: k.pkE, ...(sig ? { sig } : {}), ...(link_sig ? { link_sig } : {}), ...signed };
   if (mutate) mutate(body);
   const r = await cia.post('/cia/issue', body);
   return { r, cred: r.body, req: built, session, r_s, r_rp, blind_u, user: who, key: k, id_token };
@@ -125,7 +129,7 @@ try {
     const k = await generateRequestKey(); const session = createSessionKey();
     const built = await buildWrapperIssueBody({ uid: mallory.uid, s_u: mallory.s_u, blind_u: mallory.blind_u, attrs: mallory.attrs, arid: BigInt(S1.arid), r_rp: randomScalar(), r_s: randomScalar(), session, chainid: 31337n, allowAgent: 0n, max_height: BigInt(await provider.getBlockNumber()) + 300n });
     const forged = { ...built.body, auid_s: X };   // 주운 남의 세션 가명을 자기 요청에 넣는다
-    const bad = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: mallory.sub, nonce: await wrapperNonce(k.pkE), extra: { email: 'm@example.com', email_verified: true } }), pk_e: k.pkE, sig: await signIssue(k.privateKey, forged, AUD), ...forged });
+    const bad = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: mallory.sub, nonce: await wrapperNonce(k.pkE), extra: { email: 'm@example.com', email_verified: true } }), pk_e: k.pkE, sig: await signIssue(k.privateKey, forged, AUD), link_sig: await issueLink(mallory.s_u, forged.auid, k), ...forged });
     assert.equal(bad.status, 409, j(bad.body)); assert.equal(bad.body.reason, 'auid_s_taken');
     assert.notEqual((await acctOf(mallory.uid)).lastAuidS.value, X, '공격자의 기록에 남의 auid_s 가 남으면 안 된다');
   });
@@ -160,7 +164,7 @@ try {
     const k = await generateRequestKey(); const session = createSessionKey();
     const built = await buildWrapperIssueBody({ uid: mallory.uid, s_u: mallory.s_u, blind_u: mallory.blind_u, attrs: mallory.attrs, arid: BigInt(S1.arid), r_rp: randomScalar(), r_s: randomScalar(), session, chainid: 31337n, allowAgent: 0n, max_height: BigInt(await provider.getBlockNumber()) + 300n });
     const body = { ...built.body, C_u_pt: { ...first.req.body.C_u_pt } };   // 남(alice)의 사용자 커밋먼트를 자기 요청에 넣는다
-    const r = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: mallory.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), ...body });
+    const r = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: mallory.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), link_sig: await issueLink(mallory.s_u, body.auid, k), ...body });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'cf_u_taken');
     assert.equal((await cia.get('/cia/state')).body.regRoot, regRoot0);
   });
@@ -184,7 +188,7 @@ try {
     const k = await generateRequestKey(); const session = createSessionKey(); const r_s = randomScalar(), r_rp = randomScalar();
     const built = await buildWrapperIssueBody({ uid: erin.uid, s_u: erin.s_u, blind_u: erin.blind_u, attrs: erin.attrs, arid: BigInt(S1.arid), r_rp, r_s, session, chainid: 31337n, allowAgent: 0n, max_height: BigInt(await provider.getBlockNumber()) + 300n });
     const body = { ...built.body, auid: bogus.auid.toString() };
-    const r = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: erin.sub, nonce: await wrapperNonce(k.pkE), extra: { email: 'e@example.com', email_verified: true } }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), ...body });
+    const r = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: erin.sub, nonce: await wrapperNonce(k.pkE), extra: { email: 'e@example.com', email_verified: true } }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), link_sig: await issueLink(erin.s_u, body.auid, k), ...body });
     assert.equal(r.status, 200, j(r.body));
     await assert.rejects(proveV11({ cred: r.body, user: { ...erin, slot: r.body.slot }, blind_u: erin.blind_u, r_rp, r_s, session }, { arid: S1.arid, pk_CIA, provider, logAddress: cia.logAddress }));
   });
@@ -192,8 +196,28 @@ try {
     const frank = await person('g-frank');
     const r = (await wrapIssue(frank, S1, { sign: true, mutate: null, blind_u: frank.blind_u, key: null })).r; assert.equal(r.status, 200, j(r.body));
     const k = await generateRequestKey(); const built = first.req.body; const bad = { ...built, auid: frank.auid.toString(), C_u_pt: { x: '1', y: '1' } };
-    const x = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: frank.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, bad, AUD), ...bad });
+    const x = await cia.post('/cia/issue', { id_token: await stub.mint({ sub: frank.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, bad, AUD), link_sig: await issueLink(frank.s_u, bad.auid, k), ...bad });
     assert.equal(x.status, 400, j(x.body));
+  });
+  await t('발급도 패스키의 서명이 있어야 한다(로그인 = Google + 패스키): 등록된 계정에 link_sig 가 없거나 다른 salt 의 것이면 409 link_salt_proof — 자격증명·사본은 그대로이고 토큰은 남아 같은 토큰으로 제대로 다시 하면 된다; 첫 발급도 본문의 link_key 로 서명을 본다', async () => {
+    const gina = await person('g-issue-sig'); const f = await wrapIssue(gina, S1, { vault: 'QUJD' + 'A'.repeat(60) }); assert.equal(f.r.status, 200, j(f.r.body));
+    const vaultOf = async (who) => { const auid = who.auid.toString(), ts = String(Date.now()); return (await cia.post('/cia/wrapper/vault', { op: 'get', auid, ts, link_sig: await signLinkProof(who.s_u, { op: 'vault-get', auid, ts }, AUD) })).body.ct; };
+    const before = await acctOf(gina.uid), ct0 = await vaultOf(gina); assert.equal(ct0, 'QUJD' + 'A'.repeat(60));
+    // Google 계정과 auid(공개값)만 가진 사람: 새 C_u·새 사본을 실은 발급 — 서명이 없다 / 다른 salt 의 열쇠로 했다
+    const no = await wrapIssue(gina, S1, { blind_u: randomScalar(), vault: 'WFla' + 'B'.repeat(60), noLink: true });
+    assert.equal(no.r.status, 409, j(no.r.body)); assert.equal(no.r.body.reason, 'link_salt_proof');
+    const other = await wrapIssue(gina, S1, { blind_u: randomScalar(), vault: 'WFla' + 'B'.repeat(60), linkS: gina.s_u + 1n });
+    assert.equal(other.r.body.reason, 'link_salt_proof', j(other.r.body));
+    const after = await acctOf(gina.uid);
+    assert.equal(after.activeCf_u, before.activeCf_u, '거절된 발급이 자격증명을 바꿨다'); assert.equal(await vaultOf(gina), ct0, '거절된 발급이 사본을 바꿨다');
+    // 거절은 토큰을 쓰지 않는다 — 같은 요청 키·토큰으로 서명을 붙이면 된다(같은 C_u)
+    const ok = await wrapIssue(gina, S1, { key: no.key, token: no.id_token }); assert.equal(ok.r.status, 200, j(ok.r.body));
+    // 다른 요청 키의 발급에 한 서명은 통하지 않는다
+    { const k1 = await generateRequestKey(); const stolen = await issueLink(gina.s_u, gina.auid.toString(), k1);
+      const x = await wrapIssue(gina, S1, { mutate: (b) => { b.link_sig = stolen; } }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body)); }
+    // 첫 발급: 본문의 link_key 와 다른 열쇠의 서명이면 등록하지 않는다
+    const hal = await person('g-issue-first'); const bad = await wrapIssue(hal, S1, { linkS: hal.s_u + 1n });
+    assert.equal(bad.r.status, 409, j(bad.r.body)); assert.equal(bad.r.body.reason, 'link_salt_proof'); assert.equal(await acctOf(hal.uid), null, '거절된 첫 발급이 계정을 만들었다');
   });
   await t('세션 폐기: 그 계정의 토큰 + 그 Cf_s 에 대한 서명이면 폐기된다 — 다른 계정의 토큰·다른 Cf_s 의 서명·발급용 서명은 거절', async () => {
     const gina = await person('g-gina'); const iss = await wrapIssue(gina, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
@@ -219,7 +243,7 @@ try {
       const k = await generateRequestKey();
       const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, blind_u: who.blind_u, attrs: who.attrs, arid: BigInt(S1.arid), r_rp, r_s: randomScalar(), session, chainid: 31337n, allowAgent: 0n, max_height: mh });
       const body = { ...built.body, ...(auid_s ? { auid_s } : {}) };
-      return { body: { id_token: await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), ...body }, auid_s: body.auid_s };
+      return { body: { id_token: await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} }), pk_e: k.pkE, sig: await signIssue(k.privateKey, body, AUD), link_sig: await issueLink(who.s_u, body.auid, k), ...body }, auid_s: body.auid_s };
     };
     const a = await make(p1); const b = await make(p2, a.auid_s);
     const [ra, rb] = await Promise.all([cia.post('/cia/issue', a.body), cia.post('/cia/issue', b.body)]);
@@ -474,13 +498,16 @@ try {
     assert.deepEqual((await acctOf(rita.uid)).logins, []); assert.ok((await acctOf(pat.uid)) !== null);
   });
   await t('떼기: 첫 계정은 409 link_primary, 모르는 uid 는 404, auid 가 틀리면 409 — 뗀 계정은 그 패스키로 다시 발급받지 못한다(409 auid_taken)', async () => {
-    const rm = async (sub, uid, auid = oscar.auid.toString(), salt = oscar.s_u) => linkCall(sub, { op: 'remove', auid, uid, ...(salt === null ? {} : { link_sig: await signLinkProof(salt, { op: 'remove', uid }, AUD) }) });
+    // 떼기의 link_sig 는 뗄 uid 와 그 요청의 요청 키(해시)에 묶인다(2026-11-29 M3)
+    const rm = async (sub, uid, auid = oscar.auid.toString(), salt = oscar.s_u) => { const k = await generateRequestKey(); return linkCall(sub, { op: 'remove', auid, uid, ...(salt === null ? {} : { link_sig: await signLinkProof(salt, { op: 'remove', uid, key: await nextOf(k) }, AUD) }) }, { key: k }); };
     let x = await rm('g-oscar-2', oscar.uid.toString()); assert.equal(x.r.status, 409, j(x.r.body)); assert.equal(x.r.body.reason, 'link_primary');
     x = await rm('g-oscar', '12345'); assert.equal(x.r.status, 404, j(x.r.body)); assert.equal(x.r.body.reason, 'link_unknown');
     x = await rm('g-oscar', uid2, (oscar.auid + 1n).toString()); assert.equal(x.r.body.reason, 'link_auid_mismatch', j(x.r.body));
     x = await linkCall('g-oscar', { op: 'remove', auid: oscar.auid.toString(), uid: uid2 }, { digest: linkDigest({ op: 'remove', auid: oscar.auid.toString(), uid: '12345' }, AUD) }); assert.equal(x.r.body.reason, 'wrapper_bad_signature', j(x.r.body));
     x = await rm('g-oscar', uid2, oscar.auid.toString(), null); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
-    x = await linkCall('g-oscar', { op: 'remove', auid: oscar.auid.toString(), uid: uid2, link_sig: await signLinkProof(oscar.s_u, { op: 'remove', uid: '12345' }, AUD) }); assert.equal(x.r.body.reason, 'link_salt_proof', '다른 uid 에 한 서명');
+    { const k = await generateRequestKey(); x = await linkCall('g-oscar', { op: 'remove', auid: oscar.auid.toString(), uid: uid2, link_sig: await signLinkProof(oscar.s_u, { op: 'remove', uid: '12345', key: await nextOf(k) }, AUD) }, { key: k }); assert.equal(x.r.body.reason, 'link_salt_proof', '다른 uid 에 한 서명'); }
+    // 다른 요청(다른 요청 키)에 한 서명은 통하지 않는다 — 한 번 본 떼기 서명을 Google 토큰만으로 다시 쓰지 못한다
+    { const k1 = await generateRequestKey(), k2 = await generateRequestKey(); x = await linkCall('g-oscar', { op: 'remove', auid: oscar.auid.toString(), uid: uid2, link_sig: await signLinkProof(oscar.s_u, { op: 'remove', uid: uid2, key: await nextOf(k1) }, AUD) }, { key: k2 }); assert.equal(x.r.body.reason, 'link_salt_proof', '다른 요청 키에 한 서명'); }
     // I-3: 뗄 계정(g-oscar-2)이 해 둔 begin 은 떼는 순간 없어진다 — 그 뒤의 finish 는 409 link_not_started
     const kPend = await generateRequestKey(); { const b = await linkCall('g-oscar-2', await beginReq(oscar, await nextOf(kPend))); assert.equal(b.r.status, 200, j(b.r.body)); }
     assert.deepEqual((await acctOf(oscar.uid)).logins.map((l) => l.uid), [uid2]);
@@ -544,7 +571,7 @@ try {
     // 거절: 다른 salt 의 열쇠 · 서명한 뒤 auid·시각을 바꿈 · 다른 목적(지우기·계정 연결)의 서명 — 모두 같은 답. 시각이 10분 넘게 어긋나면 낡았다. 모양이 틀리면 400
     for (const body of [(await vreq(sam, 'get', { s_u: sam.s_u + 1n })).body, (await vreq(sam, 'get', { mut: (b) => { b.auid = (sam.auid + 1n).toString(); } })).body,
       (await vreq(sam, 'get', { mut: (b) => { b.ts = String(Number(b.ts) + 1); } })).body, { ...(await vreq(sam, 'clear')).body, op: 'get' },
-      { ...(await vreq(sam, 'get')).body, link_sig: await signLinkProof(sam.s_u, { op: 'remove', uid: '1' }, AUD) }]) assert.ok(!j(await vrefuse(body, 409, 'vault_refused')).includes(ct));
+      { ...(await vreq(sam, 'get')).body, link_sig: await signLinkProof(sam.s_u, { op: 'remove', uid: '1', key: 'a'.repeat(64) }, AUD) }]) assert.ok(!j(await vrefuse(body, 409, 'vault_refused')).includes(ct));
     for (const off of [-11 * 60_000, 11 * 60_000]) await vrefuse((await vreq(sam, 'get', { ts: String(Date.now() + off) })).body, 409, 'vault_stale');
     for (const mut of [(b) => { b.op = 'read'; }, (b) => { delete b.op; }, (b) => { b.ts = 'soon'; }, (b) => { b.ts = Number(b.ts); }, (b) => { delete b.link_sig; }, (b) => { b.auid = 'x'; }, (b) => { b.ct = ct; }]) await vrefuse((await vreq(sam, 'get', { mut })).body, 400, 'vault_bad');
     // 사본 없이 발급하면 앞의 사본이 남고, 새 사본을 실으면 바뀐다

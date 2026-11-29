@@ -3,7 +3,7 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, ATTR_COPY_KEY } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, ATTR_COPY_KEY } from './idp_return.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -235,12 +235,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!attrCardDirty) for (const slot of attrCardSlots()) { const el = $(`wa_${slot.name}`); if (el && document.activeElement !== el) el.value = shown[slot.name] ?? ''; }
     const filled = (p) => attrCardSlots().some((x) => String(p?.[x.name] ?? '') !== '');
     // 상태 줄은 결과 문구와 같은 기준으로 말한다(2026-11-29 — 따로 정하면 "같은 자격증명으로 들어갑니다" 옆에 "다음 로그인부터 반영됩니다" 가 나왔다):
-    // 이 브라우저의 등록과 같으면 반영됨. 아니면 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed/unknown: 이 브라우저에만 있다.
+    // 이 브라우저의 등록과 같으면 반영됨. 아니면 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed: 이 브라우저에만 있다(올리지 못했다) · unknown: 서버에 계정이 아직 없다.
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
     const key = attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
       : (reg && sameProfile(attrRec.profile, reg)) || flag === 'applied' ? 'user_attr_state_applied'
-      : flag === 'failed' || flag === 'unknown' ? 'user_attr_state_local' : 'user_attr_state_pending';
+      : flag === 'failed' ? 'user_attr_state_local' : 'user_attr_state_pending';   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)은 결과 문구처럼 "다음 로그인부터" 라고만 말한다
     $('attrState').textContent = tt(key) || '';
   }
   $('attrSaveBtn').addEventListener('click', async () => {
@@ -255,7 +255,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
       writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
-      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [tt(!r.body.registered ? 'user_attr_saved_first' : r.body.same ? 'user_attr_saved_same' : 'user_attr_saved_changed'), copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
+      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [tt(copy === 'applied' || (r.body.registered && r.body.same) ? 'user_attr_saved_same' : !r.body.registered ? 'user_attr_saved_first' : 'user_attr_saved_changed'), copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
     finally { btn.disabled = false; }
   });
@@ -832,7 +832,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   }
   // ---- /user 에서 Google 을 다녀오는 동작(래퍼 방식) — 한 벌(2026-11-28: 동작마다 따로 있던 출발·결과 표시를 합쳤다) ----
   // 규칙 1: 끊는 일(세션 끝내기·계정 폐기)은 Google 만(패스키를 잃어도 끊을 수 있어야 한다), 붙이는 일(로그인 계정·백업)은 Google + 패스키. 보기와 내 속성은 패스키만(Google 에 가지 않는다).
-  // 규칙 3: 떠나기 전 확인 창은 되돌릴 수 없는 동작(끝내기·폐기·떼기·지우기)에만 둔다 — 더하는 동작은 바로 떠난다(설명은 카드에 있다).
+  // R5(스펙 profile-vault): 떠나기 전 확인 창은 되돌릴 수 없는 동작(끝내기·폐기·떼기·지우기)에만 둔다 — 더하는 동작은 바로 떠난다(설명은 카드에 있다).
   // 출발은 googleTrip 하나: 요청 키 → Google(계정 고르기). 돌아오면 popup.js 의 귀로(WRAP_RETURN[req.type])가 일을 끝내고 결과를 { trip, … } 로 남긴 뒤 /user 로 돌려보낸다.
   // 결과는 showWrapResult 가 한 번 보이고 지운다 — 종류마다 보일 자리(TRIPS)와 성공 문구(TRIP_OK)만 다르다.
   const TRIPS = {
@@ -849,9 +849,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const el = TRIPS[kind].el(), fail = TRIPS[kind].fail;
     pendingVerdict(el, 'working');
     try {
-      let o = null;
-      try { const k = await core.idp.publicKeys(); o = k?.status === 200 && k.body?.wrapper === true ? k.body.oidc : null; } catch { o = null; }
-      if (!o?.enabled || typeof o.clientId !== 'string' || typeof o.authorizeUrl !== 'string' || typeof o.redirectUri !== 'string') { setVerdict(el, false, fail, { reason: 'wrapper_disabled' }); return; }
+      const o = await wrapperOidc(core);
+      if (!o) { setVerdict(el, false, fail, { reason: 'wrapper_disabled' }); return; }
       const b = await core.wrapperBegin();
       if (b.status !== 200) { setVerdict(el, false, fail, { reason: b.body?.reason ?? `HTTP ${b.status}`, detail: safeDetail(b.body) }); return; }
       const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin });
@@ -1276,7 +1275,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         // 래퍼(2026-11-25): 속성 기록도 지운다 — 남기면 이름과 다르고, 다른 패스키로 바꿨을 때 attr_record_salt_mismatch 로 로그인이 막힌다
         if (WRAP) { try { writeAttrRecord(localStorage, null); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
         setVerdict(storageVerdict(), true, 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
-        // 래퍼: 지운 뒤에는 다시 잠근다 — 패스키로 열면 서버에 저장해 둔 속성을 그 자리에서 불러온다(규칙 ③). 결과는 잠금 화면에도 보인다.
+        // 래퍼: 지운 뒤에는 다시 잠근다 — 패스키로 열면 서버에 저장해 둔 속성을 그 자리에서 불러온다(R3). 결과는 잠금 화면에도 보인다.
         if (WRAP) lockWrapView(() => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
       } else setVerdict(storageVerdict(), false, 'error_title', { reason: r.body.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) });
     } catch (e) { setVerdict(storageVerdict(), false, 'error_title', { reason: 'storage_unavailable', detail: e.message }); }
@@ -1388,7 +1387,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // H3: "시연: 비밀 바꾸기" 는 시연자의 장면이다 — /user?demo=1 일 때만(전문가 보기 토글은 2026-11-05 에 없어졌다)
     if (new URLSearchParams(location.search).get('demo') !== '1') $('demoCard').hidden = true;
     const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => googleTrip(rb, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
-    // 백업 카드(salt 봉투, 2026-11-24 Task 5): 더하는 동작이라 묻지 않고 바로 떠난다(규칙 3 — 설명은 카드에 있다). 돌아온 화면에서 패스키(클릭마다 한 번)
+    // 백업 카드(salt 봉투, 2026-11-24 Task 5): 더하는 동작이라 묻지 않고 바로 떠난다(R5 — 설명은 카드에 있다). 돌아온 화면에서 패스키(클릭마다 한 번)
     for (const [id, kind] of [['backupPasskeyBtn', 'passkey'], ['backupCodeBtn', 'code']]) { const b = $(id); b.addEventListener('click', () => googleTrip(b, 'backup', { type: 'mode3-envelope-add', kind })); }
     { const b = $('loginsAddBtn'); if (b) b.addEventListener('click', () => googleTrip(b, 'link', { type: 'mode3-link-begin' })); }   // 더하는 동작 — 묻지 않는다(순서는 버튼 옆 안내에 있다)
     $('userLockCard').hidden = false; $('userBar').hidden = false;
@@ -1425,7 +1424,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('userUnlockBtn').addEventListener('click', async () => {
       const btn = $('userUnlockBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
       try {
-        // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(규칙 ③ — Google 에 가지 않는다). 읽지 못해도 열린다.
+        // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
         const r = await core.wrapperOpen();
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
         setUntil(Date.now() + UNLOCK_MS); apply();
