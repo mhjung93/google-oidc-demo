@@ -10,7 +10,7 @@ import { randomScalar } from '../lib/mode3_credential.js';
 import { createRpVerifier } from '../lib/mode3_rp.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { signOpenRequest } from '../lib/mode3_opening.js';
-import { generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest } from '../lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest } from '../lib/mode3_wrapper_auth.js';
 import { auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from '../lib/mode3_salt_envelope.js';
 import { signLinkProof, linkKeyOf } from '../lib/mode3_link_key.js';
 import { sealVault, openVault, sealDraft, openDraft, draftHash } from '../lib/mode3_profile_vault.js';
@@ -244,12 +244,14 @@ try {
   // ---- salt 봉투(계획 2026-11-24 zkwrapper salt-envelope Task 2) ----
   /** POST /cia/wrapper/envelope — 요청 키·그 키에 묶인 토큰·envelopeDigest 서명. key·token 을 주면 같은 요청 키·토큰을 다시 쓴다.
    *  auid(최종 검토 I-1): 기본은 그 사람의 auid(salt 를 안다). 다른 값을 주면 그 값을 서명해 보낸다, null 이면 싣지 않는다(서명 없이 — 모양 검사가 먼저다). */
-  const envCall = async (who, req0, { key = null, token = null, signFor = null, auid = who.auid.toString() } = {}) => {
+  // link_sig(2026-11-29): 그 사람의 salt 에서 유도한 연결 열쇠가 이 요청(무엇을·auid·이 요청 키)에 한 서명 — linkS 로 다른 salt 를, noLink 로 빼고 보낼 수 있다
+  const envCall = async (who, req0, { key = null, token = null, signFor = null, auid = who.auid.toString(), linkS = who.s_u, noLink = false } = {}) => {
     const req = auid === null ? req0 : { ...req0, auid };
     const k = key ?? await generateRequestKey();
     const id_token = token ?? await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
     const sig = auid === null ? 'A'.repeat(86) : await signDigest(k.privateKey, envelopeDigest(signFor ? { auid, ...signFor } : req, AUD));
-    return { r: await cia.post('/cia/wrapper/envelope', { id_token, pk_e: k.pkE, sig, ...req }), k, id_token };
+    const link_sig = noLink || auid === null ? undefined : await signLinkProof(linkS, { op: 'envelope', what: req.op, auid, key: (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
+    return { r: await cia.post('/cia/wrapper/envelope', { id_token, pk_e: k.pkE, sig, ...(link_sig ? { link_sig } : {}), ...req }), k, id_token };
   };
   /** 계정의 봉투(암호문 포함) — 같은 Google 계정의 다른 패스키로 발급을 청해 409 auid_pinned 본문에서 읽는다(상태를 바꾸지 않는다). */
   const envelopesOf = async (who) => { const r = (await wrapIssue(await person(who.sub), S1)).r; assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'auid_pinned'); return r.body.envelopes; };
@@ -264,6 +266,28 @@ try {
     const notReg = await envCall(await person('g-env-nobody'), { op: 'add', envelope: mkEnv('passkey') }); assert.equal(notReg.r.status, 404, j(notReg.r.body));
   });
   // 2026-11-24 최종 검토 I-1: Google 계정만 가진 사람은 409 auid_pinned 로 봉투 id 를 알아도 백업을 지우거나 한도를 채우지 못한다 — 추가·삭제는 계정의 auid(salt 를 아는 사람만 안다)를 서명해 싣는다.
+  await t('봉투 추가·삭제는 패스키의 서명이 있어야 한다(붙이는 일 = Google + 패스키): 연결 열쇠의 서명이 없거나 다른 salt 의 것이면 409 link_salt_proof — 토큰을 쓰지 않아 같은 토큰으로 제대로 다시 하면 된다; 다른 요청 키에 한 서명은 통하지 않는다', async () => {
+    const kim = await person('g-env-sig'); assert.equal((await wrapIssue(kim, S1)).r.status, 200);   // 다른 사례의 계정과 겹치지 않는 이름(같은 이름이면 그 사례의 새 salt 가 auid_pinned 로 막힌다)
+    const before = (await envelopesOf(kim)).length;
+    const no = await envCall(kim, { op: 'add', envelope: mkEnv('passkey') }, { noLink: true });
+    assert.equal(no.r.status, 409, j(no.r.body)); assert.equal(no.r.body.reason, 'link_salt_proof');
+    const other = await envCall(kim, { op: 'add', envelope: mkEnv('passkey') }, { linkS: kim.s_u + 1n });
+    assert.equal(other.r.body.reason, 'link_salt_proof', j(other.r.body));
+    assert.equal((await envelopesOf(kim)).length, before, '거절된 요청이 백업을 바꿨다');
+    // 거절은 토큰을 쓰지 않는다 — 같은 요청 키·토큰으로 서명을 붙여 다시 하면 된다
+    const ok = await envCall(kim, { op: 'add', envelope: mkEnv('passkey') }, { key: no.k, token: no.id_token });
+    assert.equal(ok.r.status, 200, j(ok.r.body)); const idNew = ok.r.body.envelopes.at(-1).id;
+    // 그 요청에 한 서명을 다른 요청 키의 요청에 붙이면 통하지 않는다(요청 키의 해시가 서명에 들어 있다)
+    { const k2 = await generateRequestKey(); const t2 = await stub.mint({ sub: kim.sub, nonce: await wrapperNonce(k2.pkE), extra: {} }), auid = kim.auid.toString();
+      const stolen = await signLinkProof(kim.s_u, { op: 'envelope', what: 'remove', auid, key: (await wrapperNonce(no.k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
+      const x = await cia.post('/cia/wrapper/envelope', { id_token: t2, pk_e: k2.pkE, sig: await signDigest(k2.privateKey, envelopeDigest({ op: 'remove', auid, id: idNew }, AUD)), link_sig: stolen, op: 'remove', auid, id: idNew });
+      assert.equal(x.status, 409, j(x.body)); assert.equal(x.body.reason, 'link_salt_proof'); }
+    // 더하기의 서명으로 지우지 못한다
+    { const k3 = await generateRequestKey(); const t3 = await stub.mint({ sub: kim.sub, nonce: await wrapperNonce(k3.pkE), extra: {} }), auid = kim.auid.toString(), key = (await wrapperNonce(k3.pkE)).slice(WRAPPER_PREFIX.length);
+      const x = await cia.post('/cia/wrapper/envelope', { id_token: t3, pk_e: k3.pkE, sig: await signDigest(k3.privateKey, envelopeDigest({ op: 'remove', auid, id: idNew }, AUD)), link_sig: await signLinkProof(kim.s_u, { op: 'envelope', what: 'add', auid, key }, AUD), op: 'remove', auid, id: idNew });
+      assert.equal(x.body.reason, 'link_salt_proof', j(x.body)); }
+    assert.equal((await envCall(kim, { op: 'remove', id: idNew })).r.status, 200);
+  });
   await t('봉투 추가·삭제의 auid 증명(I-1): auid 가 없으면 400 envelope_bad, 다른 auid 면 409 envelope_auid_mismatch — 둘 다 토큰을 쓰지 않아 같은 토큰으로 맞는 auid 면 된다; 응답에 auid 가 없다', async () => {
     const ola = await person('g-env-ola'); assert.equal((await wrapIssue(ola, S1)).r.status, 200);
     const thief = await person(ola.sub);   // 같은 Google 계정, 다른 패스키(다른 salt) — 봉투 id 는 409 에서 안다

@@ -825,7 +825,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       setVerdict($('sessionVerdict'), false, 'wallet_session_revoke_failed', { reason: 'internal', detail: e.message });
     } finally { delete btn.dataset.busy; refresh(); }
   }
-  /** 래퍼 방식의 세션 끝내기 1단계(2026-11-23): 요청 키를 만들고 이 탭이 Google 로 간다. 돌아오면 popup.js finishWrapperEnd 가 폐기를 요청하고 홈으로 돌려보낸다. */
   /** 사람이 알아보는 서비스 이름 — 세션 끝내기 확인 창·결과 문구에 쓴다(2026-11-23 화면 점검). */
   function serviceNameOf(c) {
     if (c?.serviceName) return String(c.serviceName);

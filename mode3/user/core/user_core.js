@@ -453,16 +453,19 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const p = await wrapperPre(idToken); if (p.err) return p.err;
       const { claims, wk, pub } = p;
       if (uidOf(pub.oidc.provider, claims.sub) !== String(reg.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
-      let req;
-      try { req = await build({ uid: String(reg.uid) }); }
+      // build 는 { req(서버로 가는 본문), s_u(방금 패스키로 얻은 salt — 연결 열쇠의 서명에 쓴다) } 를 돌려준다
+      let req, s_u;
+      try { ({ req, s_u } = await build({ uid: String(reg.uid) })); }
       catch (e) {
         if (typeof e?.reason === 'string' && e.reason.startsWith('recovery_code_')) { keepKey = true; return R(400, { reason: e.reason }); }
         if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); }
         throw e;
       }
       const sig = await signDigest(wk.privateKey, envelopeDigest(req, pub.wrapperAud));
+      // 붙이는 일은 Google + 패스키(규칙 R1) — 패스키의 몫: salt 에서 유도한 연결 열쇠가 이 요청(무엇을·어느 계정에·이 1회용 요청 키로)에 서명한다. auid 만으로는 패스키를 지금 갖고 있다는 증거가 못 된다
+      const link_sig = await signLinkProof(s_u, { op: 'envelope', what: req.op, auid: req.auid, key: claims.nonce.slice(WRAPPER_PREFIX.length) }, pub.wrapperAud);
       let r;
-      try { r = await idp.post('/cia/wrapper/envelope', { id_token: idToken, pk_e: wk.pkE, sig, ...req }); }
+      try { r = await idp.post('/cia/wrapper/envelope', { id_token: idToken, pk_e: wk.pkE, sig, link_sig, ...req }); }
       catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
       if (r.status !== 200) return R(r.status, r.body ?? {});
       const list = (Array.isArray(r.body?.envelopes) ? r.body.envelopes : []).map(({ id, kind, credentialId, createdAt }) => ({ id, kind, credentialId: credentialId ?? null, createdAt: createdAt ?? null }));
@@ -1525,7 +1528,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const rpNotified = await notifyRpLogout(s, rsKey);   // 2026-10-21: RP 에도 알린다(최선 노력)
       return R(200, { revoked: true, inserted: r.body.inserted, pending: r.body.pending, rpNotified });
     },
-    /** 래퍼 방식의 세션 끝내기(2026-11-23 사용자 요청, 스펙 zkwrapper §2.3·§10 I3) — 홈 탭이 Google 을 다녀온 뒤: wrapperBegin 의 1회용 요청 키에 묶인
+    /** 래퍼 방식의 세션 끝내기(2026-11-23 사용자 요청, 스펙 zkwrapper §2.3·§10 I3) — /user 탭이 Google 을 다녀온 뒤: wrapperBegin 의 1회용 요청 키에 묶인
      *  Google 토큰과 그 키의 서명으로 /cia/revoke(scope=session, bound 0 — 래퍼는 세션 전체만)를 부른다. 패스키·salt 를 쓰지 않는다(π_IdP 가 없다).
      *  받아들여지면 이 지갑의 세션을 지우고 서비스에 알린다(revokeSession 과 같다). 요청 키는 결과와 관계없이 지운다(토큰은 1회용이다). */
     async wrapperRevokeSession({ r_s, idToken } = {}) {
@@ -1593,7 +1596,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         } else key = await envKeyFromCode(code);
         const s_u = await saltNow();
         // auid(최종 검토 I-1): salt 를 안다는 증거로 계정의 auid 를 싣는다 — 서버가 계정의 auid 와 맞춰 본다(응답에는 없다)
-        return { op: 'add', auid: (await auidOf({ s_u: BigInt(s_u) })).toString(), envelope: { id, kind, credentialId, ct: await sealSalt({ key, s_u, uid, id, kind, credentialId }) } };
+        return { s_u, req: { op: 'add', auid: (await auidOf({ s_u: BigInt(s_u) })).toString(), envelope: { id, kind, credentialId, ct: await sealSalt({ key, s_u, uid, id, kind, credentialId }) } } };
       });
     },
     /** salt 봉투 — 지우기(백업이든 복구한 기기의 봉투든, id 로). 패스키를 한 번 묻는다(최종 검토 I-1 — Google 계정만으로는 지우지 못하게 계정의 auid 를 싣는다;
@@ -1601,7 +1604,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     async wrapperEnvelopeRemove({ idToken = null, id = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) return R(400, { reason: 'envelope_bad' });
-      return envelopeCall(idToken, async () => ({ op: 'remove', auid: (await auidOf({ s_u: BigInt(await saltNow()) })).toString(), id }));
+      return envelopeCall(idToken, async () => { const s_u = await saltNow(); return { s_u, req: { op: 'remove', auid: (await auidOf({ s_u: BigInt(s_u) })).toString(), id } }; });
     },
     // ---- 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M3·M5): /user "로그인 계정" 카드의 더하기·떼기 ----
     /** 더하기 1/2 — 지금 계정을 Google 로 확인하고 돌아온 뒤: 패스키(한 번)로 auid 를 만들고, **다음 요청 키**를 만들어 그 해시와 함께 서명해 서버에 알린다.

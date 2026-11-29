@@ -1702,7 +1702,7 @@ async function issueWrapper(req, res) {
  *  토큰은 검사(모양·계정·폐기·auid·한도·중복·없는 id)를 다 지난 뒤 상태를 바꾸기 바로 앞에서 동기로 소비한다[m1] — 거절된 요청의 토큰은 그대로 남아 같은 토큰으로 다시 할 수 있다.
  *  응답은 계정의 봉투 목록(암호문 빼고). auid 는 싣지 않는다. 목록만 읽는 op 는 두지 않는다 — 화면의 목록은 이 응답과 브라우저의 기록으로 만든다. */
 async function envelopeWrapper(req, res) {
-  const { op, envelope, id, auid } = req.body ?? {};
+  const { op, envelope, id, auid, link_sig } = req.body ?? {};
   const shapeOk = op === 'add' ? isEnvelope(envelope) && isBackupEnv(envelope) : op === 'remove' && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
   if (!shapeOk || !isDec(auid)) return res.status(400).json({ error: "op 'add' needs a passkey|code envelope, 'remove' needs id; both need auid", reason: 'envelope_bad' });
   const au = await wrapperAuth(req.body, (b) => envelopeDigest({ op: b.op, auid: b.auid, envelope: b.envelope, id: b.id }, PUBLIC_URL), { consume: false });
@@ -1713,6 +1713,10 @@ async function envelopeWrapper(req, res) {
   if (acct.disabled) return res.status(403).json({ error: 'account disabled', reason: 'account_disabled' });
   // salt 를 아는가 — 봉투 id·한도를 보기 전에 본다(Google 계정만 가진 사람이 목록을 바꾸지 못하게). 응답에 계정의 auid 를 싣지 않는다.
   if (BigInt(auid).toString() !== acct.auid) return res.status(409).json({ error: 'auid does not match this account', reason: 'envelope_auid_mismatch' });
+  // salt 를 **지금** 갖고 있는가(2026-11-29 — 로그인 계정 더하기·떼기와 같은 규칙: 붙이는 일은 Google + 패스키): auid 는 바뀌지 않는 공개값이라 한 번 읽히면 Google 계정만으로
+  // 백업을 지우거나 끼울 수 있었다. 등록 때 고정한 연결 열쇠(salt 에서 유도)가 이 요청(무엇을·어느 계정에·이 1회용 요청 키로)에 한 서명을 본다. 토큰을 쓰기 전에 본다.
+  if (!isLinkKey(acct.linkKey)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
+  if (!linkProofOk(acct.linkKey, { op: 'envelope', what: op, auid: acct.auid, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return res.status(409).json({ error: 'passkey proof does not match this account', reason: 'link_salt_proof' });
   const list = acct.envelopes ?? [];
   if (op === 'add') {
     if (list.some((e) => e.id === envelope.id || (envelope.credentialId !== null && e.credentialId === envelope.credentialId))) return res.status(409).json({ error: 'envelope already exists', reason: 'envelope_exists' });

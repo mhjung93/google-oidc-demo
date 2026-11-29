@@ -356,8 +356,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   // 규칙: 끊는 일(세션 끝내기·계정 폐기)은 패스키를 묻지 않고, 붙이는 일(백업·로그인 계정)은 돌아온 화면의 버튼으로 패스키를 한 번 확인한다. 결과·주소에 토큰은 남지 않는다.
   // 종류는 trip 칸에 싣는다(백업의 결과에는 kind — passkey·code — 가 따로 있다)
   const finishTrip = (trip, out) => { try { sessionStorage.setItem(WRAP_RESULT_KEY, JSON.stringify({ ...out, trip })); } catch { /* 결과를 못 남기면 /user 가 지금 상태로만 보인다 */ } location.replace('/user'); };
-  /** 홈의 세션 끝내기 귀로(2026-11-23 사용자 요청): 홈 탭이 Google 을 다녀왔다 — 그 토큰(1회용 요청 키에 묶였다)으로 그 세션의 폐기를 요청하고
-   *  결과를 남긴 뒤 홈으로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
+  /** 세션 끝내기의 귀로(2026-11-23 사용자 요청): /user 탭이 Google 을 다녀왔다 — 그 토큰(1회용 요청 키에 묶였다)으로 그 세션의 폐기를 요청하고
+   *  결과를 남긴 뒤 /user 로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperEnd({ pend, idToken, error }) {
     let out;
     step('세션 폐기 요청 중…');
