@@ -235,12 +235,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!attrCardDirty) for (const slot of attrCardSlots()) { const el = $(`wa_${slot.name}`); if (el && document.activeElement !== el) el.value = shown[slot.name] ?? ''; }
     const filled = (p) => attrCardSlots().some((x) => String(p?.[x.name] ?? '') !== '');
     // 상태 줄은 결과 문구와 같은 기준으로 말한다(2026-11-29 — 따로 정하면 "같은 자격증명으로 들어갑니다" 옆에 "다음 로그인부터 반영됩니다" 가 나왔다):
-    // 이 브라우저의 등록과 같으면 반영됨. 아니면 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed: 이 브라우저에만 있다(올리지 못했다) · unknown: 서버에 계정이 아직 없다.
+    // 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY — 저장 때 서버의 지금 값과 견준 결과이고, 로그인이 반영하면 applied 가 된다)를 먼저 본다. 이 브라우저의 등록은 낡았을 수 있어(다른 기기가 그 뒤 속성을
+    // 바꿨다) 그것과 같다고 "반영됨" 이라 하지 않는다(2026-11-29 3차 점검 M1) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed: 이 브라우저에만 있다(올리지 못했다) · unknown: 서버에 계정이 아직 없다.
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
     const key = attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
-      : (reg && sameProfile(attrRec.profile, reg)) || flag === 'applied' ? 'user_attr_state_applied'
-      : flag === 'failed' ? 'user_attr_state_local' : 'user_attr_state_pending';   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)은 결과 문구처럼 "다음 로그인부터" 라고만 말한다
+      : flag === 'applied' ? 'user_attr_state_applied' : flag === 'failed' ? 'user_attr_state_local' : flag === 'stored' || flag === 'unknown' ? 'user_attr_state_pending'   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)은 결과 문구처럼 "다음 로그인부터" 라고만 말한다
+      : reg && sameProfile(attrRec.profile, reg) ? 'user_attr_state_applied' : 'user_attr_state_pending';   // 표시가 없는 옛 기록만 이 브라우저의 등록과 견준다
     $('attrState').textContent = tt(key) || '';
   }
   $('attrSaveBtn').addEventListener('click', async () => {
@@ -863,7 +864,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const TRIP_OK = {
     end: (el, r) => {
       progress.revoked = true;
-      $('sessionLog').textContent = `세션 폐기 요청 완료 (H(C_s)=${String(r.Cf_s ?? '').slice(0, 12)}…): inserted=${r.inserted}, pending=${r.pending} — 다음 게시부터 효력`;
+      $('sessionLog').textContent = `세션 폐기 요청 완료 (H(C_s)=${String(r.Cf_s ?? '').slice(0, 12)}…): inserted=${r.inserted}, pending=${r.pending} — ${r.published ? '바로 게시됨' : '다음 게시부터 효력'}`;
       setVerdict(el, true, 'wallet_session_ended', () => ({ summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: `${String(r.Cf_s ?? '').slice(0, 12)}…` }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
     },
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '모든 서비스의 로그인이 끝났습니다.' })),

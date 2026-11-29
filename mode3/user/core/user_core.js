@@ -455,7 +455,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     try {
       const p = await linkPre(idToken); if (p.err) return p.err;
       const { reg, claims, wk, pub } = p;
-      if (p.uid !== String(reg.uid)) return R(409, { reason: 'wrapper_account_mismatch' });   // 백업은 첫 계정으로만 다룬다(연결한 계정으로는 안 된다 — 봉투의 암호문이 첫 계정의 uid 에 묶여 있다)
+      if (p.uid !== String(reg.uid)) return R(409, { reason: mineUid(reg, p.uid) ? 'envelope_primary_only' : 'wrapper_account_mismatch' });   // 백업은 첫 계정으로만 다룬다(연결한 계정으로는 안 된다 — 봉투의 암호문이 첫 계정의 uid 에 묶여 있다)
       // build 는 { req(서버로 가는 본문), s_u(방금 패스키로 얻은 salt — 연결 열쇠의 서명에 쓴다) } 를 돌려준다
       let req, s_u;
       try { ({ req, s_u } = await build({ uid: String(reg.uid) })); }
@@ -1233,6 +1233,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           }
           // 창이 속성 기록(내 속성 카드)을 맞춘다 — 서비스로는 넘기지 않는다. at: 그 값의 서버 시각(임시 사본을 받은 시각, 아니면 사본의 시각) — 기록의 시각으로 쓴다
           if (r.status === 200 && restored) r.body.restoredAttr = { record: restored.record ?? null, at: adopt ? adopt.at : (v.ok ? v.at : null) };
+          // 이 브라우저의 기록대로 간 로그인: 그 값이 서버의 사본에 실렸으면(사본을 읽은 로그인만 싣는다) 창이 기록의 표시를 '반영됨' 으로 바꾼다
+          else if (r.status === 200 && vaultKnown(v)) r.body.attrApplied = true;
           // 발급이 거절된 첫 로그인: 방금 만든 로컬 등록을 되돌린다(서버에 없는 계정을 가리키는 등록을 남기지 않는다). 발급이 된 뒤의 실패는 남긴다.
           if (r.status !== 200 && created && (await getReg())?.pendingIdp) { await kv.del('registration'); await putSessions({}); }
           if (r.status === 409 && r.body?.reason === 'auid_pinned') {
@@ -1312,7 +1314,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           // 보관 사본(스펙 profile-vault R4 — 2026-11-29 점검 M1): 복구한 기기도 새 브라우저다. wrapperLogin 의 새 브라우저와 같게 간다 — 사본을 읽어 속성·자격증명(blind_u·C_u)을 맞추고,
           // 저장만 해 둔 임시 사본이 있으면 그 속성으로. 읽지 못했으면 로그인하지 않는다(빈 속성의 새 C_u 가 다른 기기의 세션을 끊고, 그 발급이 사본·임시 사본을 덮는다).
           // 이때도 위에서 쓴 로컬 사본은 남아, 다음 로그인은 이 기기 패스키 하나로 된다.
+          const tv = tick();
           const v = await fetchVault({ s_u });
+          const vaultMs = tick() - tv;
           if (!vaultKnown(v)) return R(503, { reason: 'vault_unavailable', detail: v.reason });
           const adopt = v.ok && v.draft ? v.draft : null;
           const made = await wrapperLocalRegister({ uid, provider: pub.oidc.provider, s_u, ...(adopt ? { profileIn: adopt.normalized, recordAuid: v.auid } : {}) });
@@ -1322,7 +1326,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           if (derived) scopeDerive = derived;   // 로그인 기록의 passkey 단계 = 백업 패스키를 물은 시간
           const got = v.ok ? await applyVault(v, { s_u, sameAttrsOnly: adopt !== null }) : null;
           const restored = adopt ? { record: await attrRecordBody({ schema: v.schema, auid: v.auid, normalized: adopt.normalized, attrs: adopt.attrs, s_u }) } : got;
-          const lr = await ops.login(body, { verifiedOrigin, serviceName, policy, wrapper: { idToken, privateKey: wk.privateKey, pkE: wk.pkE, aud: pub.wrapperAud, ...(envelope ? { envelope } : {}), ...(got ? { restored: 'fresh' } : {}) } });
+          const lr = await ops.login(body, { verifiedOrigin, serviceName, policy, flowPre: [['vault', vaultMs]], wrapper: { idToken, privateKey: wk.privateKey, pkE: wk.pkE, aud: pub.wrapperAud, ...(envelope ? { envelope } : {}), ...(got ? { restored: 'fresh' } : {}) } });
           if (lr.status === 200 && restored) lr.body.restoredAttr = { record: restored.record ?? null, at: adopt ? adopt.at : (v.ok ? v.at : null) };
           return lr;
         });
@@ -1629,7 +1633,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const k2 = await generateRequestKey(), nonce2 = await wrapperNonce(k2.pkE), next = nonce2.slice(WRAPPER_PREFIX.length);
         // 패스키(한 번) → salt: auid 와, salt 에서 유도한 연결 열쇠로 이 요청(next)에 한 서명(link_sig — 서버가 등록 때 고정한 주소로 확인한다). salt 는 이 범위 밖으로 나가지 않는다.
         let auid, link_sig;
-        try { const s_u = await saltNow(); auid = (await auidOf({ s_u: BigInt(s_u) })).toString(); link_sig = await signLinkProof(s_u, { op: 'begin', next }, p.pub.wrapperAud); }
+        try { const s_u = await saltNow(); auid = (await auidOf({ s_u: BigInt(s_u) })).toString(); link_sig = await signLinkProof(s_u, { op: 'begin', next, key: p.claims.nonce.slice(WRAPPER_PREFIX.length) }, p.pub.wrapperAud); }
         catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); } throw e; }
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'begin', auid, next }, p.pub.wrapperAud));
         const q = await wrapperPost('/cia/wrapper/link', { op: 'begin', auid, next, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;

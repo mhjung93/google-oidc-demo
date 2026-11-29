@@ -412,15 +412,17 @@ try {
   });
   // ---- 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login) ----
   /** POST /cia/wrapper/link — 요청 키·그 키에 묶인 토큰(sub)·linkDigest 서명. key·token 을 주면 다시 쓰고, digest 를 주면 그 글에 서명한다(목적 바꿔 쓰기). */
-  const linkCall = async (sub, req, { key = null, token = null, digest = null } = {}) => {
+  // _sign(2026-11-29): begin 의 link_sig 는 이 요청의 요청 키(해시)에도 묶인다 — 요청 키를 여기서 만들므로 서명도 여기서 붙인다
+  const linkCall = async (sub, req0, { key = null, token = null, digest = null } = {}) => {
     const k = key ?? await generateRequestKey();
+    const { _sign, ...req } = req0; if (_sign) req.link_sig = await _sign(await nextOf(k));
     const id_token = token ?? await stub.mint({ sub, nonce: await wrapperNonce(k.pkE), extra: { email: `${sub}@example.com`, email_verified: true } });
     return { r: await cia.post('/cia/wrapper/link', { id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, digest ?? linkDigest(req, AUD)), ...req }), k, id_token };
   };
   const nextOf = async (k) => (await wrapperNonce(k.pkE)).slice('wrap:'.length);
   /** begin(owner 의 계정 bySub·auid) → finish(sub2). begin 이 실패하면 그 응답을 돌려준다. */
   // salt: 연결 열쇠(salt 에서 유도)로 next 에 서명한다 — 기본은 그 신원의 salt. null 이면 서명을 싣지 않는다.
-  const beginReq = async (owner, next, { auid = owner.auid.toString(), salt = owner.s_u } = {}) => ({ op: 'begin', auid, next, ...(salt === null ? {} : { link_sig: await signLinkProof(salt, { op: 'begin', next }, AUD) }) });
+  const beginReq = async (owner, next, { auid = owner.auid.toString(), salt = owner.s_u } = {}) => ({ op: 'begin', auid, next, ...(salt === null ? {} : { _sign: (key) => signLinkProof(salt, { op: 'begin', next, key }, AUD) }) });
   const link = async (owner, sub2, { bySub = owner.sub, auid = owner.auid.toString(), salt = owner.s_u } = {}) => {
     const k2 = await generateRequestKey();
     const b = await linkCall(bySub, await beginReq(owner, await nextOf(k2), { auid, salt }));
@@ -473,8 +475,10 @@ try {
     // 보안 검토 I-1: auid 를 알아도(브라우저 저장소·서버에 있는 값) 패스키(salt)가 없으면 안 된다 — 연결 열쇠의 서명이 없거나, 다른 salt 의 것이거나, 다른 next 에 한 것이면 409 link_salt_proof
     x = await linkCall('g-oscar', await beginReq(oscar, next, { salt: null })); assert.equal(x.r.status, 409, j(x.r.body)); assert.equal(x.r.body.reason, 'link_salt_proof');
     x = await linkCall('g-oscar', await beginReq(oscar, next, { salt: pat.s_u })); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
-    x = await linkCall('g-oscar', { op: 'begin', auid: oscar.auid.toString(), next, link_sig: await signLinkProof(oscar.s_u, { op: 'begin', next: 'cd'.repeat(32) }, AUD) }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
-    x = await linkCall('g-oscar', { op: 'begin', auid: oscar.auid.toString(), next, link_sig: await signLinkProof(oscar.s_u, { op: 'begin', next }, 'https://other.example') }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
+    x = await linkCall('g-oscar', { op: 'begin', auid: oscar.auid.toString(), next, _sign: (key) => signLinkProof(oscar.s_u, { op: 'begin', next: 'cd'.repeat(32), key }, AUD) }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
+    // 다른 요청 키의 begin 에 한 서명은 통하지 않는다(서명은 그 요청에만 쓴다)
+    x = await linkCall('g-oscar', { op: 'begin', auid: oscar.auid.toString(), next, _sign: async () => signLinkProof(oscar.s_u, { op: 'begin', next, key: await nextOf(await generateRequestKey()) }, AUD) }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
+    x = await linkCall('g-oscar', { op: 'begin', auid: oscar.auid.toString(), next, _sign: (key) => signLinkProof(oscar.s_u, { op: 'begin', next, key }, 'https://other.example') }); assert.equal(x.r.body.reason, 'link_salt_proof', j(x.r.body));
     x = await linkCall('g-new-1', { op: 'finish' }, { key: k2 }); assert.equal(x.r.body.reason, 'link_not_started', 'begin 이 거절됐는데 finish 가 됐다');
     for (const req of [{ op: 'begin', auid: oscar.auid.toString(), next: 'xyz' }, { op: 'begin', next }, { op: 'remove', auid: oscar.auid.toString() }, { op: 'merge' }]) {
       const r = await cia.post('/cia/wrapper/link', { id_token: 'x', pk_e: k2.pkE, sig: 'A'.repeat(86), ...req }); assert.equal(r.status, 400, j(req)); assert.equal(r.body.reason, 'link_bad', j(r.body));

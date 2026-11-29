@@ -105,7 +105,7 @@
     STEPS.zk[2] = { ...STEPS.zk[2], body: `${STEPS.zk[2].body} 서비스는 이 구간을 보지 못합니다 — 여기 적힌 auid_s · arid_s 는 서비스가 ⑤ 로 받은 같은 값입니다.` };
     const w2 = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let n = w2.nextNode(); n; n = w2.nextNode()) if (/zkTWO (도|의)/.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/zkTWO (도|의)/g, '다른 서비스$1');   // zkTWO 에서 열면 자기 이름이라 틀린다
-    $('mockNote').textContent = 'zk 로그인 상태면 이 서비스가 실제로 받은 값으로 채웁니다(앞부분만 — 전체는 마우스를 올리면 보입니다). 아니면 값의 이름만 보입니다. 이 그림은 값을 저장하지 않습니다. 단계별 걸린 시간은 사용자의 브라우저만 압니다.';
+    $('mockNote').textContent = (WRAP ? 'zkWrapper 로 로그인한 상태면' : 'zk 로그인 상태면') + ' 이 서비스가 실제로 받은 값으로 채웁니다(앞부분만 — 전체는 마우스를 올리면 보입니다). 아니면 값의 이름만 보입니다. 이 그림은 값을 저장하지 않습니다. 단계별 걸린 시간은 사용자의 브라우저만 압니다.';
   }
 
   let flow = null, seen = null;   // seen: 서비스 오리진에서만 — /api/rp/me 의 seen

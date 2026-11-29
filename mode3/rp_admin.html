@@ -166,7 +166,7 @@
         const act = row.insertCell();
         if (!l.PPID) { act.textContent = '-'; continue; }   // 소셜 로그인 줄 — 개봉할 트랜스크립트가 없다
         const btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'btn-ghost'; tte(btn, info?.trace?.registry ? 'rp_trace_open_btn' : 'rp_open_req');   // 줄의 버튼은 아래 카드의 버튼과 같은 일을 한다 — 같은 이름
+        btn.type = 'button'; btn.className = info?.trace?.registry ? 'danger' : 'btn-ghost'; tte(btn, info?.trace?.registry ? 'rp_trace_open_btn' : 'rp_open_req');   // 줄의 버튼은 아래 카드의 버튼과 같은 일을 한다 — 같은 이름
         btn.addEventListener('click', () => { $('openPpid').value = l.account ?? l.PPID; (info?.trace?.registry ? $('traceOpenBtn') : $('openBtn')).click(); });
         act.appendChild(btn);
       }
@@ -317,7 +317,7 @@
         info = await (await fetch('/api/mode3/rp_info')).json();
         // 추적 기록 등록부가 켜져 있으면(2026-11-26) 개봉은 체인의 요청으로만 한다 — 발급 기록 방식의 버튼·해시 칸·안내를 감추고 설명을 바꾼다
         const traceOnly = Boolean(info?.trace?.registry);
-        $('traceOpenBtn').hidden = !traceOnly; $('traceOpenBtn').classList.toggle('btn-ghost', !traceOnly);   // 이 카드의 주된 동작 하나는 채운 버튼
+        $('traceOpenBtn').hidden = !traceOnly; $('traceOpenBtn').classList.toggle('btn-ghost', !traceOnly); $('traceOpenBtn').classList.toggle('danger', traceOnly);   // 체인에 남는 요청(사용자에게 알림이 간다) — 되돌릴 수 없고 사유를 묻는 창이 뜬다 → 빨강(버튼 규칙)
         for (const id of ['openBtn', 'openPollBtn']) $(id).hidden = traceOnly;
         $('openTx').closest('p').hidden = traceOnly;
         if (traceOnly) {

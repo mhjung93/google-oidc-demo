@@ -1509,6 +1509,7 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
   // 발급 기록이 찼다 — 기록 없이 서명하면 그 로그인(과 그 뒤의 거래)을 개봉할 수 없다. 1회용 코드·자격증명 교체보다 먼저 막는다(아무것도 바꾸지 않는다).
   // 진행 중인 그 계정의 발급도 센다(재검토 2026-11-21) — 기록은 아래 await(게시·서명) 뒤에 쓰므로, 세지 않으면 동시 요청이 함께 지나가 상한을 넘는다.
   if (!TRACE_ONLY && (acct.auidSLog?.length ?? 0) + (inflightIssues.get(uid) ?? 0) >= AUID_S_LOG_MAX) return res.status(409).json({ error: 'issuance record is full for this account', reason: 'auid_log_full' });
+  // (추적 기록 전용 구성 TRACE_ONLY 에서는 발급 기록을 남기지 않아 아래 검사는 **진행 중인 발급끼리만** 본다 — 개봉이 이 기록에 기대지 않으므로 해는 없다.)
   // 세션 가명은 전체에서 한 번만(스펙 zkwrapper §3·§10 C1) — 다른 계정의 발급 기록에 있는(또는 다른 계정이 지금 발급받는 중인) auid_s 로는 발급하지 않는다.
   // 래퍼 방식은 π_IdP 가 없어 주운 남의 auid_s 를 자기 기록에 심을 수 있다. 2026-11-21(사용자 결정, 재검토 M-7 (가))부터 모든 모드에 적용한다 — 기존 모드도 연결을 푼
   // 계정의 스냅을 다른 계정이 등록하면 같은 auid 가 두 계정에 있어, r_rp 를 일부러 같게 내면 같은 auid_s 가 두 기록에 남아 개봉이 답을 못 한다(uidOfAuidS).
@@ -1614,7 +1615,7 @@ function auidSOwners(auidS) {
 }
 
 // ---- 래퍼 방식의 인증(스펙 2026-11-20 zkwrapper §2.2·§10) ----
-// Google ID 토큰(nonce = "wrap:" + H(pk_e)) + 요청 본문에 대한 pk_e 의 서명. 토큰은 한 번만 쓴다 — 발급은 상태를 바꾸기 바로 앞에서(finishIssue 의 consume), 폐기는 인증 직후에 소비한다.
+// Google ID 토큰(nonce = "wrap:" + H(pk_e)) + 요청 본문에 대한 pk_e 의 서명. 토큰은 한 번만 쓴다 — 발급·백업·로그인 계정·계정 폐기는 검사를 다 지난 뒤 상태를 바꾸기 바로 앞에서, 세션 끝내기(/cia/revoke)만 인증 직후에 소비한다.
 // 쓴 nonce → 잊어도 되는 시각(ms). Google 토큰 수명(약 1시간)보다 길게 둔다. 상태 파일에 둔다(최종 검토 M-1 — 메모리에만 두면 재기동 뒤 같은 요청을 다시 받는다).
 const WRAPPER_NONCE_KEEP_MS = 2 * 3600_000;
 const wrapperNonceUsed = (n) => { const e = state.wrapperNonces[n]; return e !== undefined && e >= Date.now(); };
@@ -1640,6 +1641,10 @@ function linkOwner(uid) { for (const [k, a] of Object.entries(state.accounts)) i
 const ownerOf = (uid) => (Object.hasOwn(state.accounts, uid) ? uid : linkOwner(uid) ?? uid);
 /** 이 신원의 로그인 계정 목록(첫 계정이 맨 앞). 값은 uid 와 Google 이 확인한 이메일뿐이다. */
 const loginsView = (uid) => { const a = state.accounts[uid]; return a ? [{ uid, email: a.loginId ?? null, primary: true }, ...(a.logins ?? []).map((l) => ({ uid: l.uid, email: l.email ?? null, at: l.at ?? null }))] : []; };
+/** 래퍼 응답(발급·로그인 계정 더하기/떼기·추적 기록 열기)에 싣는 로그인 계정 목록 — 모양은 하나다: { uid, email, primary? }. 연결 시각(at)은 싣지 않는다. */
+const loginsPublic = (uid) => loginsView(uid).map(({ uid: u, email, primary }) => ({ uid: u, email, ...(primary ? { primary: true } : {}) }));
+/** Google 이 확인한 이메일(아이디로 보일 수 있는 모양일 때만), 아니면 null — 계정의 아이디·연결한 계정의 표시에 같은 기준을 쓴다. */
+const verifiedEmail = (o) => (o?.emailVerified && typeof o.email === 'string' && SIGNUP_EMAIL_RE.test(o.email) ? o.email : null);
 /** 토큰·요청 키·서명을 확인한다. digestOf(body) 는 서명하는 글(틀린 본문이면 던진다). 성공 { uid, o(토큰 클레임), nonce }, 실패 { error: { status, body } }. consume:true 면 여기서 nonce 를 소비한다. */
 async function wrapperAuth(body, digestOf, { consume = false } = {}) {
   const fail = (status, b) => ({ error: { status, body: b } });
@@ -1700,9 +1705,9 @@ async function issueWrapper(req, res) {
     acct = state.accounts[uid];
   }
   // 아이디 = Google 이 확인한 이메일(있을 때만 — 관리자 화면에 보이는 값). 저장은 finishIssue 의 persist 가 함께 한다.
-  if (!acct.loginId && au.loginUid === uid && au.o.emailVerified && typeof au.o.email === 'string' && SIGNUP_EMAIL_RE.test(au.o.email)) acct.loginId = au.o.email;
+  if (!acct.loginId && au.loginUid === uid && verifiedEmail(au.o)) acct.loginId = au.o.email;
   return await finishIssue(res, { uid, acct, cupt, cspt, auidS: BigInt(auid_s), aridS: BigInt(arid_s), mh, chainStr, agent: BigInt(allowAgent),
-    consume: () => consumeWrapperNonce(au.nonce), unconsume: () => releaseWrapperNonce(au.nonce), consumeFail: TOKEN_USED, wrapper: true, by: au.loginUid, vault: vault ?? null, extra: { uid, email: acct.loginId ?? null, logins: loginsView(uid).map(({ uid: u, email, primary }) => ({ uid: u, email, ...(primary ? { primary: true } : {}) })) }, envelope: envelope ?? null });
+    consume: () => consumeWrapperNonce(au.nonce), unconsume: () => releaseWrapperNonce(au.nonce), consumeFail: TOKEN_USED, wrapper: true, by: au.loginUid, vault: vault ?? null, extra: { uid, email: acct.loginId ?? null, logins: loginsPublic(uid) }, envelope: envelope ?? null });
 }
 /** 백업 봉투 추가·삭제(POST /cia/wrapper/envelope, 래퍼 방식만): { id_token, pk_e, sig, op:'add'|'remove', auid, envelope?, id? }. 본인 확인은 발급과 같다(요청 키에 묶인 Google 토큰 + envelopeDigest 서명).
  *  auid: 계정에 고정된 auid 와 같아야 한다. link_sig(2026-11-29): 패스키를 지금 갖고 있다는 증거 — 등록 때 고정한 연결 열쇠가 이 요청(무엇을·auid·이 요청 키)에 한 서명.
@@ -1736,9 +1741,9 @@ async function envelopeWrapper(req, res) {
   res.json({ envelopes: acct.envelopes.map(({ id: i, kind, credentialId, createdAt }) => ({ id: i, kind, credentialId, createdAt })) });
 }
 /** 로그인 계정 연결·떼기(POST /cia/wrapper/link, 래퍼 방식만 — 스펙 2026-11-26 identity-multi-login M3~M5).
- *  begin  { op, auid, next, id_token, pk_e, sig }: 지금 계정(이 신원의 아무 계정)의 토큰 + auid(salt 를 안다는 증거) + 다음 요청 키의 해시(next)에 대한 서명. next → 주인 을 10분 기억한다.
+ *  begin  { op, auid, next, id_token, pk_e, sig }: 지금 계정(이 신원의 아무 계정)의 토큰 + auid + 다음 요청 키의 해시(next)에 대한 서명 + link_sig(패스키를 지금 갖고 있다는 증거 — 연결 열쇠가 next·이 요청 키에 한 서명). next → 주인 을 10분 기억한다.
  *  finish { op, id_token, pk_e, sig }: next 의 요청 키에 묶인 **더할 계정의 토큰**. 그 계정이 자기 계정을 갖고 있거나 다른 신원에 붙어 있으면 거절한다(합치지 않는다).
- *  remove { op, auid, uid, id_token, pk_e, sig }: 이 신원의 아무 계정 토큰 + auid + 뗄 uid. 첫 계정은 떼지 못한다.
+ *  remove { op, auid, uid, link_sig, id_token, pk_e, sig }: 이 신원의 아무 계정 토큰 + auid + 뗄 uid + link_sig(연결 열쇠가 뗄 uid·이 요청 키에 한 서명). 첫 계정은 떼지 못한다.
  *  토큰은 검사를 다 지난 뒤 상태를 바꾸기 바로 앞의 동기 구간에서 소비한다(봉투 경로와 같다). 응답의 logins 는 uid 와 이메일뿐이다. */
 async function linkWrapper(req, res) {
   const { op, auid, next, uid: target, link_sig } = req.body ?? {};
@@ -1759,10 +1764,10 @@ async function linkWrapper(req, res) {
     if ((acct.logins ?? []).length >= LOGIN_LIMIT) return bad(409, 'link_limit', `at most ${LOGIN_LIMIT} extra logins`);
     if (!consumeWrapperNonce(au.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);
     pendingLinks.delete(au.nonce);
-    const email = au.o.emailVerified && typeof au.o.email === 'string' && SIGNUP_EMAIL_RE.test(au.o.email) ? au.o.email : null;
+    const email = verifiedEmail(au.o);
     acct.logins = [...(acct.logins ?? []), { uid: uid2, email, at: new Date().toISOString() }];
     persist();
-    return res.json({ logins: loginsView(p.owner) });
+    return res.json({ logins: loginsPublic(p.owner) });
   }
   if (op !== 'begin' && op !== 'remove') return bad(400, 'link_bad', "op must be 'begin', 'finish' or 'remove'");
   if (!isDec(auid) || (op === 'begin' ? typeof next !== 'string' || !/^[0-9a-f]{64}$/.test(next) : !isDec(target))) return bad(400, 'link_bad', "begin needs auid and next(hex64); remove needs auid and uid");
@@ -1775,9 +1780,9 @@ async function linkWrapper(req, res) {
   // salt 를 아는가 — Google 계정만 가진 사람이 로그인 수단을 붙이거나 떼지 못하게(봉투 경로의 I-1 과 같다). 응답에 계정의 auid 를 싣지 않는다.
   if (BigInt(auid).toString() !== acct.auid) return bad(409, 'link_auid_mismatch', 'auid does not match this account');
   // salt 를 **지금** 갖고 있는가(보안 검토 I-1): auid 는 바뀌지 않는 값이라 한 번 읽히면 패스키 없이 되풀이해 낼 수 있다. 등록 때 고정한 연결 열쇠(salt 에서 유도)로
-  // 이 요청의 내용(begin: next, remove: 뗄 uid 와 이 요청의 1회용 요청 키 — 한 번 본 서명을 다른 요청에 다시 쓰지 못한다)에 한 서명을 본다 — lib/mode3_link_key.js. 열쇠가 없는 계정(이 기능 전에 등록)은 연결을 쓰지 못한다.
+  // 이 요청의 내용(begin: next, remove: 뗄 uid — 둘 다 이 요청의 1회용 요청 키와 함께라 한 번 본 서명을 다른 요청에 다시 쓰지 못한다)에 한 서명을 본다 — lib/mode3_link_key.js. 열쇠가 없는 계정(이 기능 전에 등록)은 연결을 쓰지 못한다.
   if (!isLinkKey(acct.linkKey)) return bad(409, 'link_key_missing', 'this account has no link key');
-  if (!linkProofOk(acct.linkKey, op === 'begin' ? { op, next } : { op, uid: target, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
+  if (!linkProofOk(acct.linkKey, { op, ...(op === 'begin' ? { next } : { uid: target }), key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
   if (op === 'begin') {
     if ((acct.logins ?? []).length >= LOGIN_LIMIT) return bad(409, 'link_limit', `at most ${LOGIN_LIMIT} extra logins`);
     const now = Date.now();
@@ -1794,7 +1799,7 @@ async function linkWrapper(req, res) {
   acct.logins = acct.logins.filter((l) => l.uid !== target);
   for (const [k, v] of pendingLinks) if (v.by === target) pendingLinks.delete(k);   // 뗀 계정이 해 둔 begin 은 함께 없앤다(I-3)
   persist();
-  return res.json({ logins: loginsView(au.uid) });
+  return res.json({ logins: loginsPublic(au.uid) });
 }
 /** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear', auid, ts, link_sig, ct(put 만) }.
  *  **읽기·쓰기 모두 연결 열쇠(salt 에서 유도 — 등록 때 고정한 주소)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
@@ -1866,7 +1871,7 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     const auid = opened.auid.toString();
     const hit = Object.entries(state.accounts).find(([, a]) => a.auid === auid);
     const out = { id, ppid: q.ppid.toString(), arid: rec.arid.toString(), requester: q.requester, used: opened.used, resolved: Boolean(hit), uid: hit ? hit[0] : null,
-      logins: hit ? loginsView(hit[0]).map(({ uid, email, primary }) => ({ uid, email, ...(primary ? { primary: true } : {}) })) : [], disabled: hit ? Boolean(hit[1].disabled) : null, openedAt: new Date().toISOString() };
+      logins: hit ? loginsPublic(hit[0]) : [], disabled: hit ? Boolean(hit[1].disabled) : null, openedAt: new Date().toISOString() };
     (state.traceOpenings ??= {})[id] = out;
     persist();
     res.json(out);

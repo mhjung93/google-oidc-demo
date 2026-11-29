@@ -284,10 +284,11 @@
       <p><label>salt <input id="demoSalt" size="24" /></label> <button id="demoNewSalt" type="button" class="btn-ghost" data-i18n="wallet_demo_new_salt">새 난수</button>
          <label>uid <input id="demoUid" size="8" /></label>
          <select id="demoScope"><option value="issue" data-i18n="wallet_demo_scope_issue">다음 발급</option><option value="prove" data-i18n="wallet_demo_scope_prove">다음 증명</option></select>
-         <button id="demoApplyBtn" class="danger" data-i18n="wallet_demo_apply">적용</button> <button id="demoClearBtn" class="btn-ghost" data-i18n="wallet_demo_clear">원래대로</button></p>
+         <button id="demoApplyBtn" data-i18n="wallet_demo_apply">적용</button> <button id="demoClearBtn" class="btn-ghost" data-i18n="wallet_demo_clear">원래대로</button></p>
+      <!-- 버튼 규칙(2026-11-29): 시연용 바꿔치기는 "원래대로" 로 되돌릴 수 있어 빨갛지 않다(빨강 = 되돌릴 수 없는 동작·확인 창). -->
       <!-- 가짜 증명·가짜 서명(2026-10-14): 발급·증명은 정상으로 끝내고 보내는 복사본만 바꿔쳐 RP·체인이 거절하는 장면을 보인다. -->
-      <p><button id="demoFakeProofBtn" class="danger" data-i18n="wallet_demo_fake_proof_btn">가짜 증명으로 보내기(다음 로그인·트랜잭션)</button>
-         <button id="demoFakeSigBtn" class="danger" data-i18n="wallet_demo_fake_sig_btn">가짜 서명으로 보내기(다음 로그인·트랜잭션)</button></p>
+      <p><button id="demoFakeProofBtn" class="btn-ghost" data-i18n="wallet_demo_fake_proof_btn">가짜 증명으로 보내기(다음 로그인·트랜잭션)</button>
+         <button id="demoFakeSigBtn" class="btn-ghost" data-i18n="wallet_demo_fake_sig_btn">가짜 서명으로 보내기(다음 로그인·트랜잭션)</button></p>
       <div id="demoVerdict"></div>
     </section>
 

@@ -7,7 +7,7 @@
 // 증명 로그인(2026-11-19 스펙 passkey-proof-login): zkIdP 의 발급 정책이 key 면(public_keys.issueAuth) 등록된 지갑은 인증 창 없이 패스키 증명만으로 발급받고(L1·L2),
 // 로그인마다 패스키를 한 번 묻는다(L4). mode3-idp-login 은 zkIdP 페이지의 로그인 증명 요청이다 — zkIdP 오리진이 연 창에만 답한다(L8).
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, wrapperOidc, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
@@ -319,8 +319,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** 로그인·복구 로그인의 성공 본문에서 서비스로 갈 것만 남긴다 — 창 안에서만 쓰는 값(userCredIssued·attrsChanged·restoredAttr)은 뺀다.
    *  보관 사본으로 속성을 맞췄으면(스펙 profile-vault R4) 이 브라우저의 속성 기록(/user "내 속성" 카드가 읽는다)도 그 값으로 — 속성이 빈 사본이면 기록을 지운다. */
   const toService = (body) => {
-    const { userCredIssued, attrsChanged, restoredAttr, ...toRp } = body;
-    if (restoredAttr) { try { writeAttrRecord(localStorage, restoredAttr.record ?? null, restoredAttr.at, 'applied'); } catch { /* 기록을 못 써도 로그인은 끝났다 */ } }
+    const { userCredIssued, attrsChanged, restoredAttr, attrApplied, ...toRp } = body;
+    // attrApplied: 이 로그인이 이 브라우저의 속성 기록대로 갔고 그 값이 서버의 사본에 실렸다 — "내 속성" 의 상태 줄이 "반영됨" 이 된다
+    try { if (restoredAttr) writeAttrRecord(localStorage, restoredAttr.record ?? null, restoredAttr.at, 'applied'); else if (attrApplied) markAttrApplied(localStorage); } catch { /* 기록을 못 써도 로그인은 끝났다 */ }
     return toRp;
   };
   const loginBodyOf = (req) => ({
@@ -338,7 +339,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // 2026-11-24(사용자 결정): 속성 기본값이 없다 — 서비스가 조건을 거는 칸이 비어 있으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(2026-11-25 — 전에는 속성 도구. 패스키도 묻지 않는다)
     const ar = await core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
     if (ar.status !== 200) {
-      step('속성 커밋먼트 없음 — Google 로 가지 않는다.');
+      step('속성 없음 — Google 로 가지 않는다.');
       showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user`);
       return reply(fail(ar, 'attrs_unset'), { closeMs: 15_000 });
     }

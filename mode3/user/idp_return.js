@@ -62,6 +62,8 @@ export function writeAttrRecord(storage, body, at, copy) {
   storage.setItem(ATTR_RECORD_KEY, JSON.stringify(attrRecordOf(body, new Date(Number.isFinite(at) ? at : Date.now()).toISOString())));
   storage.setItem(ATTR_COPY_KEY, copy);
 }
+/** 로그인이 이 브라우저의 속성 기록을 반영했다(그 값이 서버의 사본에도 실렸다) — 표시만 applied 로 바꾼다. 기록이 없으면 아무것도 하지 않는다. */
+export function markAttrApplied(storage) { if (storage.getItem(ATTR_RECORD_KEY) !== null) storage.setItem(ATTR_COPY_KEY, 'applied'); }
 export async function readAttrRecord({ fetch, localStorage }) {
   try {
     const r = await fetch('/attr/dist/reset.json', { cache: 'no-store' });
