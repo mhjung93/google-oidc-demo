@@ -841,6 +841,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     backup: { el: () => $('backupVerdict'), fail: 'user_backup_failed' },
     link: { el: () => $('loginsVerdict'), fail: 'user_logins_failed' },
   };
+  const PRESIGN = { 'mode3-link-begin': 'begin', 'mode3-link-remove': 'remove' };
   /** 그 종류의 결과를 보일 자리 — 화면이 잠겨 있으면(그 카드가 안 보인다) 잠금 카드의 결과 칸. */
   const tripEl = (kind) => (WRAP && document.body.dataset.wrapView === 'locked' ? $('userLockVerdict') : TRIPS[kind].el());
   /** req 는 공개값뿐이다({ type, … }). confirmText 를 주면 떠나기 전에 묻는다. 떠나지 못했으면 그 종류의 자리에 사유를 보인다. */
@@ -855,8 +856,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (!o) { setVerdict(el, false, fail, { reason: 'wrapper_disabled' }); return; }
       const b = await core.wrapperBegin();
       if (b.status !== 200) { setVerdict(el, false, fail, { reason: b.body?.reason ?? `HTTP ${b.status}`, detail: safeDetail(b.body) }); return; }
+      // 붙이는 일(로그인 계정 더하기·떼기)의 패스키 몫은 누른 이 자리에서 끝낸다 — 방금 패스키로 연 화면이면 묻지 않고, 아니면 여기서 한 번. 돌아온 화면은 버튼 없이 이어 간다(2026-11-30)
+      const pre = PRESIGN[req.type] ?? null;
+      if (pre) {
+        const q = await core.wrapperPresign({ kind: pre, ...(req.uid ? { uid: req.uid } : {}) });
+        if (q.status !== 200) { setVerdict(el, false, fail, { reason: q.body?.reason ?? `HTTP ${q.status}`, detail: safeDetail(q.body) }); return; }
+        req = { ...req, pre: true };
+      }
       const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
       saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: location.origin });
+      keepWrapOpen();   // Google 에 있는 동안 잠금 시계가 흘러, 돌아오니 잠겨 있는 일이 없게
       location.assign(url);
     } catch (e) {
       setVerdict(el, false, fail, { reason: 'internal', detail: e.message });
@@ -1169,6 +1178,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const mine = lastAttrs && String(lastAttrs[1]) !== '0' ? String(lastAttrs[1]) : '';
       if (mine) $('setMembers').value = mine;
     }
+    // 래퍼 방식(2026-11-30): 이름이 "보내기" 인 버튼이 칸만 채우고 "트랜잭션 보내기" 를 한 번 더 누르게 하지 않는다 — 채우고 바로 보낸다(패스키 확인이 승인이다)
+    if (WRAP) $('txBtn').click();
   });
 
   $('txBtn').addEventListener('click', async () => {
@@ -1297,6 +1308,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // ---- passkey-web 동작: 패스키 연결(만들기·이미 있는 것)·salt 보기·연결 끊기·계정 복구 ----
   /** get() → { credentialId, s_u }(passkey_store — PRF 로 만든 salt). 코어가 금고를 만들고 credential 을 둔다(salt 는 저장하지 않는다 — 등록이 있으면 대조에만 쓴다). s_u 는 코어에만 넘긴다. */
   let lockWrapView = () => {};    // 래퍼의 /user 를 잠그고 잠금 카드에 한 줄을 보인다(setupWrapView 가 채운다)
+  let openWrapView = null;        // 래퍼의 /user 를 연다(setupWrapView 가 채운다) — salt 를 주면 방금 얻은 그 값으로(패스키를 다시 묻지 않는다)
+  let keepWrapOpen = () => {};    // 열려 있으면 잠금 시계를 다시 센다 — Google 을 다녀오는 동안 잠기지 않게
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
   async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
     if (!pkOriginOk) return;
@@ -1308,7 +1321,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-20(사용자 결정): "휴대폰 (QR)" 선택지를 화면에서 뺐다 — 힌트 없이 Chrome 의 기본 창으로 만든다(hint 는 늘 null). 인증기가 알려 준 공개 정보(붙는 방식·transports·동기화)는 그대로 연결에 둔다.
       const { credentialId, s_u, info = null } = await get({});
       const r = await core.passkeyConnect({ credentialId, s_u, info: { ...(info ?? {}), hint: null } });
-      if (r.status === 200) setVerdict(out, true, 'user_pk_connected');
+      // 잠금 화면에서 만들거나 고른 패스키면 그 값으로 바로 연다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다)
+      if (r.status === 200 && openWrapView && document.body.dataset.wrapView === 'locked') { await refresh(); await openWrapView(s_u); }
+      else if (r.status === 200) setVerdict(out, true, 'user_pk_connected');
       else setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
     } catch (e) {
       // 브라우저(WebAuthn) 오류는 passkey_store 가 이미 사유를 붙인다 — 사유 없는 오류는 예상하지 못한 것이다(passkey_unsupported 로 뭉뚱그리지 않는다).
@@ -1418,8 +1433,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const until = () => { let v = 0; try { v = Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0; } catch { v = memUntil; } return v; };
     const setUntil = (v) => { memUntil = v; try { if (v) sessionStorage.setItem(UNLOCK_KEY, String(v)); else sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 메모리로만 */ } };
     const isOpen = () => until() > Date.now();
+    let wasOpen = false;
     const apply = () => {
       const open = isOpen();
+      // 열린 동안만 코어가 패스키에서 얻은 salt 를 메모리에 든다(연 뒤의 속성 저장·로그인 계정 더하기/떼기가 패스키를 또 묻지 않게). 잠기면(10분 무동작·"잠그기"·모두 지우기) 버린다
+      if (wasOpen !== open) core.wrapperHold({ on: open }).catch(() => {});
+      wasOpen = open;
       document.body.dataset.wrapView = open ? 'open' : 'locked';
       // 2026-11-25(사용자 요청): 패스키가 없으면 여기서 만든다. 등록이 없어도 패스키가 있으면 연다(빈 신원·세션이 보인다). 상태를 못 읽었으면(pkState null) 버튼을 둔다.
       const noPk = Boolean(pkState) && !pkState.credentialId;
@@ -1441,18 +1460,20 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     let lastExt = 0;
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (!isOpen()) return; const n = Date.now(); if (n - lastExt > 5000) { lastExt = n; setUntil(n + UNLOCK_MS); } }, { capture: true });
     setInterval(apply, 1000);
-    $('userUnlockBtn').addEventListener('click', async () => {
+    keepWrapOpen = () => { if (isOpen()) setUntil(Date.now() + UNLOCK_MS); };
+    openWrapView = async (salt = null) => {
       const btn = $('userUnlockBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
       try {
         // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
-        const r = await core.wrapperOpen();
+        const r = await core.wrapperOpen(salt === null ? {} : { salt });
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
         setUntil(Date.now() + UNLOCK_MS); apply();
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);
         if (location.hash === '#attr') { $('attrCard').scrollIntoView({ block: 'start' }); $('attrCard').querySelector('input, select')?.focus(); }
       } catch (e) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
       finally { btn.disabled = false; }
-    });
+    };
+    $('userUnlockBtn').addEventListener('click', () => openWrapView());
     $('userLockBtn').addEventListener('click', () => { setUntil(0); apply(); });
     $('lockRevokeBtn').addEventListener('click', () => googleTrip($('lockRevokeBtn'), 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
     $('lockPkDisconnectBtn').addEventListener('click', async () => {

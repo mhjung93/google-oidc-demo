@@ -176,6 +176,28 @@ try {
     const fresh = browser(A.salt, A.cid); const no = await fresh.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(no.status, 409); assert.equal(no.body.reason, 'passkey_setup_required');
     await fresh.core.passkeyConnect({ credentialId: fresh.cid, s_u: fresh.salt }); const un = await fresh.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(un.status, 200, j(un.body)); assert.equal(un.body.registered, false); assert.equal(un.body.auid, ok.body.auid);
   });
+  // 2026-11-30(사용자 지시 — 여러 번 입력시키는 불편함을 없앤다): 열린 /user 가 드는 salt(메모리만, 잠그면 버린다)와 방금 연결한 패스키의 값으로 열기
+  await t('열린 /user 가 드는 salt: 연 뒤의 속성 저장은 패스키를 묻지 않는다 — 열지 않았으면 저장마다 묻고, 잠그면(wrapperHold off) 버린다; wrapperOpen({ salt }) 는 방금 연결한 패스키의 값으로 묻지 않고 연다(등록과 다른 값은 쓰지 않는다)', async () => {
+    const H = browser(); await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
+    const P = { birthYear: '1990', country: 'KR' }, save = async (B) => { const x = await B.core.wrapperAttrRecord({ profile: P }); assert.equal(x.status, 200, j(x.body)); };
+    let c = H.calls; await save(H); await save(H); assert.equal(H.calls - c, 2, '열지 않은 브라우저가 salt 를 들었다');
+    c = H.calls; assert.equal((await H.core.wrapperOpen()).status, 200); assert.equal(H.calls - c, 1, '여는 데 패스키 한 번');
+    await save(H); await save(H); assert.equal(H.calls - c, 1, '연 뒤의 저장이 패스키를 또 물었다');
+    assert.deepEqual((await H.core.wrapperHold({ on: true })).body, { held: true });
+    assert.deepEqual((await H.core.wrapperHold({ on: false })).body, { held: false });
+    await save(H); assert.equal(H.calls - c, 2, '잠근 뒤에도 들고 있었다');
+    // 방금 연결한 패스키의 값으로 연다 — 묻지 않는다. 저장소에는 salt 가 없다
+    c = H.calls; { const o = await H.core.wrapperOpen({ salt: H.salt }); assert.equal(o.status, 200, j(o.body)); assert.equal(H.calls - c, 0, '방금 얻은 값으로 여는데 패스키를 물었다'); }
+    { const all = []; for (const k of await H.kv.keys()) all.push(await H.kv.get(k)); assert.ok(all.length > 0 && !j(all).includes(H.salt), 'salt 가 저장소에 있다'); }
+    assert.equal((await H.core.wrapperOpen({ salt: 'x' })).status, 400);
+    // 등록이 있는 브라우저: 등록의 auid 와 다른 값은 쓰지 않고 패스키를 묻는다(그 패스키의 값으로 열린다)
+    await A.core.wrapperHold({ on: false }); c = A.calls;
+    { const o = await A.core.wrapperOpen({ salt: H.salt }); assert.equal(o.status, 200, j(o.body)); assert.equal(A.calls - c, 1, '다른 salt 를 그대로 썼다'); }
+    await A.core.wrapperHold({ on: false });
+    // 미리 서명(wrapperPresign): 요청 키가 없으면 패스키를 묻기 전에 거절한다
+    c = H.calls; { const q = await H.core.wrapperPresign({ kind: 'begin' }); assert.equal(q.status, 409); assert.equal(q.body.reason, 'wrapper_key_missing'); assert.equal(H.calls - c, 0); }
+    { const q = await H.core.wrapperPresign({ kind: 'nope' }); assert.equal(q.status, 400); }
+  });
   // 2026-11-25(스펙 rp-custody-address): 구매는 KRW 를 먼저 빼고 보낸다 — zk 세션(서명 채널)은 전처럼 PPID 계정으로 들어가고 보관 주소는 쓰지 않는다. 동시에 눌러도 KRW 를 넘지 않는다
   await t('zk 세션의 구매(서명 채널): ETH 는 PPID 계정으로, KRW 는 한 번만 — 동시 구매 둘 중 하나만, 보관 주소는 보이지 않는다', async () => {
     const lg = await wlogin(A, 'g-anna'); assert.equal(lg.v.status, 200, j(lg.v.body)); const rs = String(lg.ch.r_s);

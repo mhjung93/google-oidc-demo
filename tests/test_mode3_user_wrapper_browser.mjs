@@ -190,11 +190,17 @@ try {
     await page.fill('#wa_birthYear', '12'); await page.selectOption('#wa_country', 'KR'); await page.click('#attrSaveBtn'); await page.waitForFunction(() => document.getElementById('attrCardVerdict').classList.contains('bad'), null, { timeout: 10_000 });
     await page.fill('#wa_birthYear', ''); await page.click('#attrSaveBtn'); await page.waitForFunction(() => document.getElementById('attrCardVerdict').classList.contains('bad'), null, { timeout: 10_000 });
     assert.equal(A.hits.get, g0, '형식 오류에 패스키를 물었다'); assert.equal(await rec(), null);
-    // 고치는 중인 칸을 2초 새로고침이 덮지 않는다. 패스키를 취소하면 기록이 없다
-    await page.fill('#wa_birthYear', '1990'); await new Promise((res) => setTimeout(res, 3000)); assert.equal(await page.inputValue('#wa_birthYear'), '1990');
+    // 고치는 중인 칸을 2초 새로고침이 덮지 않는다. 패스키를 취소하면 기록이 없다.
+    // 화면을 새로 고치면 연 것은 남지만(탭의 잠금 표시) 코어가 메모리에 들던 salt 는 없다 — 그때의 저장은 패스키를 한 번 묻는다
+    await page.reload(); await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await page.waitForSelector('#wa_country');
+    await page.fill('#wa_birthYear', '1990'); await page.selectOption('#wa_country', 'KR'); await new Promise((res) => setTimeout(res, 3000)); assert.equal(await page.inputValue('#wa_birthYear'), '1990');
     await page.evaluate(() => { const c = navigator.credentials, orig = c.get; Object.defineProperty(c, 'get', { configurable: true, value: () => { Object.defineProperty(c, 'get', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
     await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장하지 못했습니다', 10_000); assert.equal(await rec(), null); assert.equal(A.hits.get, g0);
     await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '지금 열린 서비스 세션은 끝납니다', 20_000); assert.equal(A.hits.get - g0, 1, `패스키는 한 번: ${j(A.hits)}`);
+    // 방금 패스키를 확인한 열린 화면이다 — 이어서 고쳐 저장해도 패스키를 또 묻지 않는다(2026-11-30: 코어가 연 동안 salt 를 메모리에만 든다)
+    await page.fill('#wa_birthYear', '1991'); await page.click('#attrSaveBtn'); await page.waitForFunction(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.birthYear === '1991', null, { timeout: 20_000 });
+    await page.fill('#wa_birthYear', '1990'); await page.click('#attrSaveBtn'); await page.waitForFunction(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.birthYear === '1990', null, { timeout: 20_000 });
+    assert.equal(A.hits.get - g0, 1, `열린 화면의 이어진 저장이 패스키를 또 물었다: ${j(A.hits)}`);
     const v = await rec(); assert.deepEqual(Object.keys(v).sort(), ['attrs', 'auid', 'commit', 'createdAt', 'profile', 'schema', 'version']); assert.equal(v.version, 6); assert.equal(v.auid, String(reg.auid)); assert.deepEqual(v.profile, { birthYear: '1990', country: 'KR' });
     assert.equal(v.commit, await attrCommit({ s_u: SALT_A, attrs: v.attrs }), '속성 도구와 같은 커밋먼트');
     assert.ok((await text(page, '#attrState')).includes('다음 로그인부터')); await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); await page.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1990' && document.getElementById('wa_country')?.value === 'KR', null, { timeout: 10_000 });
@@ -297,6 +303,8 @@ try {
     // 가장 먼저 발급된(첫 로그인) 세션을 폐기한다 — 지금 시연 중인 zkONE 세션은 남긴다. bound 는 기본값 0 그대로.
     await p.evaluate(() => { window.prompt = (_m, d) => d; [...document.querySelectorAll('#accounts button')].find((b) => b.textContent.trim() === '폐기').click(); });
     await waitText(p, '#adminVerdict', '폐기', 15_000);
+    // 이 방식의 폐기는 그 자리에서 게시된다 — 결과가 그렇게 말한다(그전에는 "게시해야 …" 라고 해 헛도는 "게시" 를 누르게 했다, 2026-11-30)
+    await waitText(p, '#adminVerdict', '바로 게시했습니다', 15_000);
     await p.click('#publishBtn');
     await p.waitForFunction(() => (document.getElementById('publishVerdict')?.textContent ?? '').length > 0, null, { timeout: 30_000 });
     const root1 = (await cia.get('/mode3/health')).body.root;
@@ -549,6 +557,8 @@ try {
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
     const u = new URL(visited.find((x) => x.startsWith(google.authorizeUrl)));
     assert.equal(u.searchParams.get('prompt'), null); assert.equal(u.searchParams.get('login_hint'), 'jihoo@example.com');
+    // 로그인하면 잔액·시세가 저절로 보인다 — "잔액 새로고침" 을 누르지 않는다(2026-11-30: 래퍼의 장부 요청은 쿠키 세션이라 창이 없다)
+    await rpPage.waitForFunction(() => /[0-9]/.test(document.getElementById('buyPrice')?.textContent ?? ''), null, { timeout: 15_000 });
     await popup.close().catch(() => {}); await rpPage.close();
   });
   await t('서비스의 로그인 버튼은 "zkIdP 로 로그인" 이다', async () => {
@@ -850,11 +860,15 @@ try {
         await pg.close(); return B.dialogs.at(-1);
       };
       /** /user 를 새 탭에서 패스키로 연다 — 그 자리에서 서버의 저장값을 읽는다. 카드의 결과 문구(needle)와 값(want)을 기다린다. */
-      const openWith = async (B, needle, want) => {
-        const g0 = B.hits.get; B.reqs.length = 0;
-        const pg = await openUser(await B.ctx.newPage()); await pg.waitForSelector('#wa_country');
+      // connect: 패스키 연결이 없는 브라우저 — 잠금 카드의 그 버튼(만들기·고르기)이 연결하고 그 패스키로 바로 연다(패스키 창 한 번, 2026-11-30)
+      const openWith = async (B, needle, want, connect = null) => {
+        const g0 = B.hits.get + B.hits.create; B.reqs.length = 0;
+        let pg;
+        if (connect) { pg = await B.ctx.newPage(); await pg.goto(`${wallet.base}/user`); await pg.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 }); await pg.click(connect); await pg.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); }
+        else pg = await openUser(await B.ctx.newPage());
+        await pg.waitForSelector('#wa_country');
         if (needle) { await waitText(pg, '#attrCardVerdict', needle, 30_000); await pg.waitForFunction((c) => document.getElementById('wa_country')?.value === c, want[1], { timeout: 15_000 }); }
-        assert.deepEqual(await shown(pg), want); assert.equal(B.hits.get - g0, 1, `여는 데 패스키는 한 번: ${j(B.hits)}`);
+        assert.deepEqual(await shown(pg), want); assert.equal(B.hits.get + B.hits.create - g0, 1, `여는 데 패스키 창은 한 번: ${j(B.hits)}`);
         return pg;
       };
       const saveOnly = async (B, year, country) => {
@@ -900,9 +914,7 @@ try {
 
       // 기기 둘(같은 패스키, 빈 저장소): 기기 2 가 /user 에서 패스키를 연결하고 열면 값이 보이고, 로그인해도 기기 1 의 세션이 폐기되지 않는다
       const live1 = await liveNow();
-      { const pg0 = await F2.ctx.newPage(); await pg0.goto(`${wallet.base}/user`); await pg0.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-        await pg0.click('#lockPkExistingBtn'); await pg0.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 }); await pg0.close();
-        await (await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR'])).close(); }
+      await (await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR'], '#lockPkExistingBtn')).close();
       assert.equal(await login(F2, rp2), ppid2, '기기 2 의 PPID 가 다르다'); assert.equal(F2.hits.create, 0, j(F2.hits));
       assert.equal((await acct()).activeCf_u, cf0, '기기 2 의 로그인이 C_u 를 바꿨다');
       await stillLive(live1, '기기 2 의 로그인이 기기 1 의 세션을 폐기했다');
@@ -960,9 +972,7 @@ try {
       { const pg = await openWith(F, '맡겨 둔 사본을 열지 못했습니다', ['', '']); await pg.close(); }
       await F.ctx.unroute(`**${VAULT}`);
       // 계정이 없는 패스키(다른 패스키의 새 브라우저)·사본이 없는 계정은 빈 카드로 열린다 — 정상이라 오류로 말하지 않는다
-      { const pg0 = await G.ctx.newPage(); await pg0.goto(`${wallet.base}/user`); await pg0.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-        await pg0.click('#lockPkNewBtn'); await pg0.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 }); await pg0.close();
-        const pg = await openWith(G, null, ['', '']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); assert.deepEqual(vaultPosts(G).map((b) => b.op), ['get']); await pg.close(); }
+      { const pg = await openWith(G, null, ['', ''], '#lockPkNewBtn'); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); assert.deepEqual(vaultPosts(G).map((b) => b.op), ['get']); await pg.close(); }
       await F.ctx.route(`**${VAULT}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"ct":null,"slot":0,"at":null,"draft":null}' }));
       { const pg = await openWith(F, null, ['', '']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); await pg.close(); }
       await F.ctx.unroute(`**${VAULT}`);
@@ -986,20 +996,22 @@ try {
       const list = () => page.$$eval('#loginsList li', (l) => l.map((li) => ({ uid: li.dataset.uid, text: li.textContent.trim(), removable: Boolean(li.querySelector('button')) })));
       await page.waitForFunction(() => !document.getElementById('loginsCard').hidden && document.querySelectorAll('#loginsList li').length === 1, null, { timeout: 15_000 });
       { const l = await list(); assert.equal(l[0].uid, uidD); assert.ok(l[0].text.includes('dee@example.com') && l[0].text.includes('첫 계정') && !l[0].removable, j(l)); }
-      // 더하기: 지금 계정(D) → 돌아온 화면의 버튼(패스키 한 번) → 더할 계정(D2) → /user
-      const g0 = D.hits.get, d0 = D.dialogs.length; asD(); D.reqs.length = 0;
+      // 더하기(2026-11-30 — 누른 뒤 더 누르는 것이 없다): 지금 계정(D)의 Google 확인 → 버튼·패스키 없이 이어서 → 더할 계정(D2) 고르기 → /user.
+      // 방금 패스키로 연 화면이라 패스키를 다시 묻지 않는다(코어가 연 동안 든 salt 로, 떠나기 전에 서명한다).
+      const pickD2 = () => google.setNextPick({ sub: 'google-user-D2', claims: { email: 'dee2@example.com', email_verified: true } });
+      const g0 = D.hits.get, d0 = D.dialogs.length; asD(); pickD2(); D.reqs.length = 0;
       assert.ok((await text(page, '#loginsCard')).includes('더할 계정을 고릅니다'), '더하기의 순서 안내가 카드에 없다');
+      let midBtn = false; const seeMid = () => page.evaluate(() => Boolean(document.getElementById('authLinkBeginBtn'))).then((v) => { midBtn = midBtn || v; }).catch(() => {});
+      page.on('framenavigated', seeMid);
       await page.click('#loginsAddBtn');
-      await page.waitForSelector('#authLinkBeginBtn', { timeout: 60_000 });
-      assert.equal(D.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다: ${D.dialogs.at(-1)}`);
-      assert.equal(D.hits.get - g0, 0, `Google 에서 돌아오자마자 패스키를 물었다: ${j(D.hits)}`);
-      asD2();
-      await page.click('#authLinkBeginBtn');
       await toUser();
+      page.off('framenavigated', seeMid);
+      assert.equal(midBtn, false, '돌아온 화면이 "패스키로 확인하고 계속" 을 다시 누르게 했다');
+      assert.equal(D.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다: ${D.dialogs.at(-1)}`);
       await waitText(page, '#loginsVerdict', 'Google 계정을 더했습니다', 30_000);
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 2, null, { timeout: 15_000 });
       { const l = await list(); assert.deepEqual(l.map((x) => [x.uid, x.removable]), [[uidD, false], [uidD2, true]], j(l)); assert.ok(l[1].text.includes('dee2@example.com'), j(l)); }
-      assert.equal(D.hits.get - g0, 1, `더하기는 패스키 한 번: ${j(D.hits)}`);
+      assert.equal(D.hits.get - g0, 0, `방금 패스키로 연 화면의 더하기가 패스키를 또 물었다: ${j(D.hits)}`);
       // Google 왕복 둘: ① 지금 계정 확인 — 고르기 화면을 요청하지 않는다(아는 계정을 login_hint 로) ② 더할 계정 고르기 — 여기만 select_account 다(2026-11-30)
       { const trips = D.reqs.filter((r) => r.nav && r.url.startsWith(google.authorizeUrl)).slice(-2).map((r) => new URL(r.url).searchParams);
         assert.equal(trips.length, 2, '더하기의 Google 왕복은 둘이다'); assert.equal(trips[0].get('prompt'), null); assert.ok(trips[0].get('login_hint'), '① 에 login_hint 가 없다');
@@ -1014,19 +1026,18 @@ try {
       assert.equal(D.hits.get - g1, 1, j(D.hits));
       // 같은 계정을 다시 더하려 하면(둘째 Google 에서 이미 있는 계정을 고름) 서버로 보내지 않고 말한다
       asD(); await page.bringToFront();
-      await page.click('#loginsAddBtn'); await page.waitForSelector('#authLinkBeginBtn', { timeout: 60_000 }); asD2(); await page.click('#authLinkBeginBtn'); await toUser();
+      google.setNextPick({ sub: 'google-user-D', claims: { email: 'dee@example.com', email_verified: true } }); await page.click('#loginsAddBtn'); await toUser();
       await waitText(page, '#loginsVerdict', '이미 연결된 계정입니다', 30_000);
-      // 떼기: 더한 계정으로 확인해도 된다(이 신원의 아무 계정) → 돌아온 화면의 버튼(패스키 한 번)
+      // 떼기: 더한 계정으로 확인해도 된다(이 신원의 아무 계정) → 확인 창 하나, 그 뒤에는 더 누르는 것도 패스키도 없다
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li button').length === 1, null, { timeout: 15_000 });   // /user 로 돌아와 목록을 다시 그린 뒤
       asD2(); const g2 = D.hits.get;
       await page.$eval('#loginsList li:nth-child(2) button', (b) => b.click());
-      await page.waitForSelector('#authLinkRemoveBtn', { timeout: 60_000 });
-      assert.ok(D.dialogs.at(-1)?.includes('dee2@example.com'), `확인 창: ${D.dialogs.at(-1)}`);
-      await page.click('#authLinkRemoveBtn');
       await toUser();
+      assert.ok(D.dialogs.at(-1)?.includes('dee2@example.com'), `확인 창: ${D.dialogs.at(-1)}`);
       await waitText(page, '#loginsVerdict', 'Google 계정을 뗐습니다', 30_000);
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 1, null, { timeout: 15_000 });
-      assert.equal(D.hits.get - g2, 1, `떼기는 패스키 한 번: ${j(D.hits)}`);
+      // Google 을 다녀오면 화면이 새로 실려 코어가 메모리에 들던 salt 는 없다 — 그때는 누른 자리에서 한 번 묻고(떠나기 전), 돌아와서는 묻지 않는다
+      assert.equal(D.hits.get - g2, 1, `떼기는 누른 자리에서 패스키 한 번: ${j(D.hits)}`);
       assert.deepEqual((await accounts()).find((x) => String(x.uid) === uidD).logins, []);
       await page.close();
     } finally { await D.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-D') }).catch(() => {}); }
@@ -1228,7 +1239,7 @@ try {
     await page.close();
   });
   // 2026-11-25(사용자 요청): /user 잠금 화면 — 이 브라우저에 패스키가 없으면 서비스에 로그인하라고 하지 않고 여기서 만든다(Google 을 거치지 않고 연결만). 등록이 없어도 패스키로 열린다.
-  await t('/user 잠금: 패스키 없음 → 안내·버튼 둘, 취소하면 사유가 잠금 카드에 → "패스키 만들기" → "패스키로 열기" 로 열린다(등록 없음) → 그 패스키로 서비스 첫 로그인', async () => {
+  await t('/user 잠금: 패스키 없음 → 안내·버튼 둘, 취소하면 사유가 잠금 카드에 → "패스키 만들기" 한 번으로 열린다(등록 없음) → 그 패스키로 서비스 첫 로그인', async () => {
     const before = (await accounts()).length; let rpPage2 = null;
     const B = await newBrowserWith('d4'.repeat(32));
     try {
@@ -1243,17 +1254,16 @@ try {
       await page.evaluate(() => { const c = navigator.credentials, orig = c.create; Object.defineProperty(c, 'create', { configurable: true, value: () => { Object.defineProperty(c, 'create', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
       await page.click('#lockPkNewBtn'); await page.waitForFunction(() => document.getElementById('userLockVerdict').classList.contains('bad'), null, { timeout: 10_000 });
       assert.equal(await vis('#userLockVerdict'), true); assert.equal((await idbDump(page)).passkey, undefined); assert.equal(await vis('#lockPkNewBtn'), true);
-      // 만들기 → 연결 → "패스키로 열기"
+      // 만들기 → 연결 → 그 패스키로 바로 열린다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다: 패스키 창 한 번)
       await page.reload(); await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-      await page.click('#lockPkNewBtn'); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 });
-      await waitText(page, '#userLockVerdict', '패스키를 연결했습니다'); assert.equal(await vis('#userLockVerdict'), true); assert.equal(await vis('#userNoPk'), false); assert.equal(B.hits.create, 1, j(B.hits));
-      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#mainView > section')].filter((e) => e.checkVisibility()).map((e) => e.id)), ['userLockCard'], '연결만으로 열리지 않는다');
-      const g0 = B.hits.get; await page.click('#userUnlockBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); assert.equal(B.hits.get - g0, 1, j(B.hits));
+      const g0 = B.hits.get; await page.click('#lockPkNewBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      assert.equal(B.hits.create, 1, j(B.hits)); assert.equal(B.hits.get - g0, 0, `만든 패스키를 열 때 또 물었다: ${j(B.hits)}`);
+      assert.equal(await page.evaluate(() => document.body.dataset.wrapView), 'open');
       assert.equal((await idbDump(page)).registration, undefined, '등록 없이 열렸다');
       await new Promise((res) => setTimeout(res, 2500)); assert.equal(await vis('#pkRecoverCard'), false, '래퍼에 없는 "계정 복구(zkIdP 인증 창)" 카드가 보인다'); assert.deepEqual(bannedIn(await visibleText(page)).filter((x) => !x.startsWith('비밀번호')), []); assert.equal((await accounts()).length, before, '서버 계정이 생겼다');
       assert.ok(!B.reqs.some((r) => r.url.startsWith(google.issuer)), 'Google 로 갔다');
       // 등록 전에도 속성을 저장할 수 있다 — 첫 로그인이 그 속성으로 등록한다
-      const g1 = B.hits.get; await page.fill('#wa_birthYear', '1985'); await page.selectOption('#wa_country', 'JP'); await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '다음 로그인부터 반영됩니다', 20_000); assert.equal(B.hits.get - g1, 1, j(B.hits));
+      const g1 = B.hits.get; await page.fill('#wa_birthYear', '1985'); await page.selectOption('#wa_country', 'JP'); await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '다음 로그인부터 반영됩니다', 20_000); assert.equal(B.hits.get - g1, 0, `방금 패스키로 연 화면의 저장이 패스키를 또 물었다: ${j(B.hits)}`);
       assert.ok(!(await text(page, '#attrCardVerdict')).includes('세션은 끝납니다'), '등록 전인데 세션이 끝난다고 말한다');
       await page.click('#userLockBtn'); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 5_000 }); assert.equal(await vis('#userNoPk'), false);
       await page.close();
@@ -1271,7 +1281,7 @@ try {
     const C = await newBrowserWith('e5'.repeat(32));
     try {
       const page = await C.ctx.newPage(); await page.goto(`${wallet.base}/user`); await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-      await page.click('#lockPkNewBtn'); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 });
+      await page.click('#lockPkNewBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
       const X = '8674111122223333', Y = '5555666677778888', H = (n) => '0x' + String(n).repeat(64);
       await page.evaluate(async ({ X, Y, h1, h2 }) => {
         const db = await new Promise((ok, no) => { const q = indexedDB.open('mode3-user'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
@@ -1280,7 +1290,7 @@ try {
         kv.put([{ id: 'a-1', at: Date.now(), kind: 'pi_cred', ms: 1, purpose: 'login', arid: X, serviceName: 'zkONE', r_s: '1', proof: {}, publicSignals: pub }, { id: 'a-2', at: Date.now(), kind: 'pi_cred', ms: 1, purpose: 'tx', arid: X, r_s: '1', proof: {}, publicSignals: pub }, { id: 'a-3', at: Date.now(), kind: 'pi_cred', ms: 1, purpose: 'tx', arid: Y, r_s: '2', proof: {}, publicSignals: pub }], 'proofs');
         await new Promise((ok, no) => { tx.oncomplete = ok; tx.onerror = () => no(tx.error); }); db.close();
       }, { X, Y, h1: H(1), h2: H(2) });
-      await page.reload(); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 }); await page.click('#userUnlockBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
       const col = (sel, i) => page.$$eval(`${sel} tbody tr`, (l, k) => l.map((tr) => [tr.cells[k].textContent, tr.cells[k].title]), i);
       await page.waitForFunction(() => document.querySelectorAll('#txsList tbody tr').length === 2 && [...document.querySelectorAll('#txsList tbody tr')].some((tr) => tr.cells[1].textContent.startsWith('zkONE')), null, { timeout: 15_000 });
       assert.deepEqual((await col('#txsList', 1)).sort(), [['55556666…', Y], ['zkONE(8674…)', X]]);
@@ -1314,13 +1324,13 @@ try {
       assert.equal(await rpPage.$eval('#sessionBar', (e) => e.checkVisibility()), false, '열어 둔 탭: 초기화인데 배너가 뜬다'); assert.equal(await rpPage.evaluate((k) => localStorage.getItem(k), SK), null); await rpPage.close();
     } finally { await B.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-reset') }).catch(() => {}); }
   });
-  await t('/user 잠금: "이미 있는 패스키 쓰기" → 만들지 않고 연결된다', async () => {
+  await t('/user 잠금: "이미 있는 패스키 쓰기" → 만들지 않고 연결돼 바로 열린다(패스키 한 번)', async () => {
     const C = await newBrowserWith(SECRET_A);
     try {
       const page = await C.ctx.newPage(); await page.goto(`${wallet.base}/user`); await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-      await page.click('#lockPkExistingBtn'); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 15_000 });
-      assert.equal(C.hits.create, 0, j(C.hits)); assert.ok(C.hits.get >= 1, j(C.hits));
-      await page.click('#userUnlockBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      // 고른 패스키로 바로 열린다 — 패스키 창 한 번(2026-11-30)
+      const g0 = C.hits.get; await page.click('#lockPkExistingBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      assert.equal(C.hits.create, 0, j(C.hits)); assert.equal(C.hits.get - g0, 1, `고른 패스키를 열 때 또 물었다: ${j(C.hits)}`);
     } finally { await C.ctx.close(); }
   });
   await A.ctx.close();

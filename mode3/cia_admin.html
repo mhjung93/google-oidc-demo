@@ -430,7 +430,7 @@
       if (!Demo.confirmDanger('confirm_revoke')) return;
       run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'session', Cf_s, bound }), ({ body }) => {
         progress.revoked = true;
-        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t('admin_session_revoke_summary'), detail: safeDetail(body) }));
+        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t(body?.published ? 'admin_session_revoke_summary_published' : 'admin_session_revoke_summary'), detail: safeDetail(body) }));
         loadSessions(uid); loadState();
       });
     }
@@ -441,7 +441,7 @@
       if (!Demo.confirmDanger('confirm_revoke')) return;
       run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'account' }), ({ body }) => {
         progress.revoked = true;
-        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t('admin_revoke_summary', { uid }), detail: safeDetail(body) }));
+        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t(body?.published ? 'admin_revoke_summary_published' : 'admin_revoke_summary', { uid }), detail: safeDetail(body) }));
         loadAccounts(); loadState();
       });
     });
@@ -556,12 +556,19 @@
       host.replaceChildren(t);
     }
     // 추적 기록의 개봉 요청(체인) — 목록과 "열기"(감사자 둘의 부분 복호를 서버가 확인·조합한다)
+    let traceWaiting = false, traceSig = null;
+    setInterval(() => { if (traceWaiting && !document.hidden && hasSecret()) loadTrace(); }, 4000);
     async function loadTrace() {
       const box = $('traceBox'); if (!hasSecret()) { box.hidden = true; return; }
       let r; try { r = await adminJson('GET', '/cia/admin/trace/requests'); } catch { box.hidden = true; return; }
       if (r.status !== 200 || r.body?.enabled !== true) { box.hidden = true; return; }
       box.hidden = false;
-      const ul = $('traceReqs'); ul.replaceChildren();
+      // 열리지 않은 요청이 있는 동안은 스스로 다시 읽는다(traceWaiting — 감사자 응답이 모이는 것이 "모두 새로고침" 없이 보인다). 바뀐 것이 없으면 다시 그리지 않는다(누르려는 버튼이 바뀌지 않게)
+      traceWaiting = r.body.requests.some((q) => !q.opened);
+      const sig = JSON.stringify(r.body.requests.map((q) => [q.id, q.shares.length, q.ready.length, q.opened ? 1 : 0, q.opened?.resolved ? 1 : 0]));
+      const ul = $('traceReqs');
+      if (sig === traceSig && ul.childElementCount) return;
+      traceSig = sig; ul.replaceChildren();
       if (!r.body.requests.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = Demo.t('admin_trace_none') || '체인에 개봉 요청이 없습니다.'; ul.append(li); return; }
       for (const q of r.body.requests) {
         const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `PPID ${q.ppid}`;
@@ -570,6 +577,9 @@
           const s = document.createElement('span'); s.className = 'badge ok';
           s.textContent = q.opened.resolved ? (Demo.t('admin_trace_opened', { who: q.opened.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') }) || '열림') : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원');
           s.title = q.opened.uid ? `uid ${q.opened.uid}` : ''; li.append(s);
+        } else if (Math.max(q.shares.length, q.ready.length) < 2) {
+          // 감사자 둘의 응답이 모여야 열 수 있다 — 그전에는 눌러도 실패하므로 버튼 대신 기다리는 중임을 말한다(모이면 이 줄이 스스로 바뀐다)
+          const s = document.createElement('span'); s.className = 'muted'; s.textContent = Demo.t('admin_trace_waiting') || '감사자 둘의 응답을 기다리는 중입니다…'; li.append(s);
         } else {
           // 여는 것은 되돌릴 수 없다(그 계정이 누구인지 기록된다) — 발급 기록 방식의 "승인" 과 같은 규칙: 확인 창 · 빨간 버튼 · 결과를 말한다(2026-11-29)
           const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.textContent = Demo.t('admin_trace_open_btn') || '열기';

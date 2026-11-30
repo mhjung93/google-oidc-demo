@@ -1187,7 +1187,9 @@
     });
     /** 로그인·출금 뒤 잔액을 조용히(판정 카드 없이) 다시 읽는다. 실패는 전문가 로그에만 남는다. */
     const refreshLedger = async () => {
-      if (WEB() && currentSession) return null;   // web 모드는 요청마다 사용자 창의 승인이 필요하다 — 자동 조회가 승인 창을 불쑥 띄우지 않게 한다(잔액 새로고침 버튼으로)
+      // web 모드는 요청마다 사용자 창의 승인이 필요하다 — 자동 조회가 승인 창을 불쑥 띄우지 않게 한다(잔액 새로고침 버튼으로).
+      // 래퍼 방식의 장부 요청은 쿠키 세션이라 창이 없다 — 로그인·복구·출금 뒤 잔액이 저절로 바뀐다(2026-11-30: 그전에는 매번 "잔액 새로고침" 을 눌러야 했다)
+      if (WEB() && currentSession && info?.walletKind !== 'zkwrapper') return null;
       if (!info) { try { await loadInfo(); } catch { return null; } }
       if (!info || !isLoggedIn()) return null;
       return ledgerRequest('balance', { quiet: true }).catch(() => null);

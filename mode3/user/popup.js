@@ -501,15 +501,17 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   // ---- 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M3·M5): /user "로그인 계정" 의 더하기(Google 두 번)·떼기 귀로 ----
   const finishLink = (out) => finishTrip('link', out);
   /** 더하기 1/2 의 귀로: 지금 계정 확인이 끝났다 — 패스키 한 번(버튼) 뒤 서버에 알리고, 더할 계정을 고르러 Google 에 다시 간다. */
-  async function finishWrapperLinkBegin({ idToken, error }) {
+  async function finishWrapperLinkBegin({ pend, idToken, error }) {
     fixedTitle = ['user_logins_add_title', 'Google 계정 더하기'];
     renderAuthTitle();
     if (!idToken) return finishLink({ op: 'add', ok: false, reason: 'google_denied', detail: error ?? null });
     try {
-      let note = null;
+      // 패스키 몫은 /user 에서 누른 자리에서 끝났다(pend.req.pre — 코어가 그 서명을 들고 있다): 버튼 없이 이어 간다. 그 서명을 못 쓰게 됐을 때만 여기서 버튼과 패스키로 다시 한다.
+      let note = null, direct = pend?.req?.pre === true;
       for (;;) {
-        await clickOnce(mkBtn('authLinkBeginBtn', tt('user_logins_add_confirm_btn') || '패스키로 확인하고 계속'), tt('user_logins_add_intro') || '지금 계정의 Google 확인이 끝났습니다. 패스키로 한 번 확인하면, 이어서 더할 Google 계정을 고릅니다.', note);
-        say('user_logins_adding', '확인 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+        if (!direct) await clickOnce(mkBtn('authLinkBeginBtn', tt('user_logins_add_confirm_btn') || '패스키로 확인하고 계속'), tt('user_logins_add_intro') || '지금 계정의 Google 확인이 끝났습니다. 패스키로 한 번 확인하면, 이어서 더할 Google 계정을 고릅니다.', note);
+        say(direct ? 'user_trip_working' : 'user_logins_adding', direct ? '처리하는 중입니다…' : '확인 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+        direct = false;
         const r = await core.wrapperLinkBegin({ idToken });
         if (r.status === 200) {
           const o = await wrapperConfig();
@@ -542,10 +544,11 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     renderAuthTitle();
     if (!idToken) return finishLink({ op: 'remove', ok: false, reason: 'google_denied', detail: error ?? null });
     try {
-      let note = null;
+      let note = null, direct = pend?.req?.pre === true;
       for (;;) {
-        await clickOnce(mkBtn('authLinkRemoveBtn', tt('user_logins_remove_confirm_btn') || '패스키로 확인하고 떼기'), tt('user_logins_remove_intro') || 'Google 확인이 끝났습니다. 패스키로 한 번 확인하면 그 계정을 뗍니다.', note);
-        say('user_logins_removing', '떼는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+        if (!direct) await clickOnce(mkBtn('authLinkRemoveBtn', tt('user_logins_remove_confirm_btn') || '패스키로 확인하고 떼기'), tt('user_logins_remove_intro') || 'Google 확인이 끝났습니다. 패스키로 한 번 확인하면 그 계정을 뗍니다.', note);
+        say(direct ? 'user_trip_working' : 'user_logins_removing', direct ? '처리하는 중입니다…' : '떼는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+        direct = false;
         const r = await core.wrapperLinkRemove({ idToken, uid: pend.req.uid });
         if (r.status === 200) return finishLink({ op: 'remove', ok: true, n: r.body.logins.length });
         if (!keptKey(r)) return finishLink({ op: 'remove', ...failOut(r) });
