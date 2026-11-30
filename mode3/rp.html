@@ -124,7 +124,7 @@
         <div class="withdraw-box" id="balance">
           <h3 data-i18n="rp_balance_title">입금·구매(시연)</h3>
           <p class="desc" data-i18n="rp_balance_desc">실제 거래소처럼 KRW 를 입금(시연)하고 시세로 ETH 를 사면, 산 ETH 가 내 계정에 실제로 들어옵니다(테스트 체인). 요청은 세션키 서명으로 RP 에 보냅니다.</p>
-          <p><button id="depositBtn" data-i18n="rp_deposit_btn">KRW 1,000,000 입금(시연)</button></p>
+          <p><button id="depositBtn" class="btn-ghost" data-i18n="rp_deposit_btn">KRW 1,000,000 입금(시연)</button></p>
           <label class="withdraw-amount"><span data-i18n="rp_buy_amount_label">구매 수량(ETH)</span> <input id="buyAmount" value="0.1" size="8" inputmode="decimal" /></label>
           <p class="desc" id="buyPrice"></p>
           <p><button id="buyBtn" data-i18n="rp_buy_btn">ETH 구매</button> <button id="balanceBtn" class="btn-ghost" data-i18n="rp_balance_btn">잔액 새로고침</button></p>
@@ -568,7 +568,7 @@
       $('assetsLoggedOut').scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     // 로그인 상태 영속(2026-10-16): 관리자 페이지로 갔다 오거나 새로고침해도 로그인이 풀리지 않게 이 오리진의 localStorage 에 둔다.
-    // 서버가 재시작돼 세션이 사라졐으면 복원 뒤 /api/mode3/sessions 대조에서 걸러 다시 로그아웃 상태가 된다. 비밀은 없다(r_s·PPID·allowAgent 만).
+    // 서버가 재시작돼 세션이 사라졌으면 복원 뒤 /api/mode3/sessions 대조에서 걸러 다시 로그아웃 상태가 된다. 비밀은 없다(r_s·PPID·allowAgent 만).
     const SESSION_KEY = 'mode3.rp.session';
     function saveSession(r_s, allowAgent) {
       try { if (r_s) localStorage.setItem(SESSION_KEY, JSON.stringify({ r_s, allowAgent, PPID: lastPPID, account: lastAccount, kind: info?.walletKind ?? null, arid: info?.arid != null ? String(info.arid) : null, ...(lastDisclosure !== undefined ? { disclosure: lastDisclosure } : {}) })); else localStorage.removeItem(SESSION_KEY); } catch { /* 저장소가 막혀 있으면 탭 안에서만 유지 */ }

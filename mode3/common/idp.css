@@ -2,17 +2,7 @@
    같은 남색 상단 바로 세 당사자가 한 벌로 보이게 하고, 로그인·가입 화면(한 장짜리 카드)의 모양을 /user 와 /rp 가 나눠 쓴다. */
 :root { --navy: #0b1f3d; }
 
-/* ---- 상단 바: 브랜드 + 페이지 링크 ---- */
-.idp-nav { background: var(--navy); color: #fff; }
-.idp-nav .nav-inner { max-width: 1100px; margin: 0 auto; padding: 0 20px; min-height: 56px; display: flex; align-items: center; gap: 28px; }
-.idp-nav .brand { color: #fff; font-size: 19px; font-weight: 800; letter-spacing: .01em; text-decoration: none; white-space: nowrap; }
-.idp-nav .nav-menu { display: flex; gap: 20px; flex: 1; flex-wrap: wrap; }
-.idp-nav .nav-menu a { color: rgba(255,255,255,.72); text-decoration: none; font-size: 14px; font-weight: 600; padding: 17px 0; border-bottom: 2px solid transparent; }
-.idp-nav .nav-menu a:hover, .idp-nav .nav-menu a:focus-visible { color: #fff; }
-.idp-nav .nav-menu a[aria-current="page"] { color: #fff; border-bottom-color: #fff; }
-@media (max-width: 640px) {
-  .idp-nav .nav-inner { flex-wrap: wrap; min-height: auto; padding: 10px 16px; gap: 8px 16px; }
-  .idp-nav .nav-menu { gap: 14px; } .idp-nav .nav-menu a { padding: 4px 0; }
+/* 상단 바(.idp-nav)는 demo.css 에 있다(2026-11-30 — zkWrapper 의 홈·사용자 페이지도 같은 머리를 쓴다). */
 }
 
 /* ---- "내 계정" 하위 메뉴(2026-11-10) — 계정 관리 · 내 정보. 관리자 절 메뉴와 같은 모양이되 고정하지 않는다. ---- */

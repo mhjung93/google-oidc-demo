@@ -120,7 +120,7 @@ try {
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
     assert.equal((await accounts()).length, 0);
     const { rpPage, popup, visited } = await startLogin(A.ctx, rp);
-    await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
+    await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await shot(popup, 'popup_first_choice'); await shot(rpPage, 'rp_login_pending');
     assert.ok(went(visited, google.authorizeUrl), `Google 로 가지 않았다: ${j(visited.map((u) => u.slice(0, 70)))}`);
     assert.ok(went(visited, `${wallet.base}/google-relay`), '중계 화면을 거치지 않았다');
     const authUrl = new URL(visited.find((u) => u.startsWith(google.authorizeUrl)));
@@ -130,7 +130,7 @@ try {
     assert.equal((await accounts()).length, 0, '패스키를 만들기 전에는 계정이 생기지 않는다');
     assert.ok(!(await popup.evaluate(() => location.href)).includes('id_token'), '토큰이 주소창에 남았다');
     await popup.click('#authWrapPasskeyBtn');
-    await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+    await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await shot(rpPage, 'rp_logged_in');
     assert.ok(!visited.some((u) => u.startsWith(`${cia.base}/login`)), 'zkIdP 인증 창(아이디·비밀번호)으로 가면 안 된다');
     const acc = await accounts(); assert.equal(acc.length, 1, j(acc.map((a) => a.id)));
     assert.equal(acc[0].id, 'jihoo@example.com'); assert.equal(String(acc[0].uid), UID_A); assert.ok(acc[0].auid, '첫 발급이 곧 등록이다');
@@ -363,14 +363,14 @@ try {
     assert.deepEqual(adm, { href: `${c.ciaUrl}/admin`, text: '관리자 화면', inOp: false, ghost: true });
     const box = await page.evaluate(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const c = r('#homeGuide'), a = r('#homeAdminLink'), h = r('#homeGuide h3'); return { right: c.right - a.right, top: a.top - c.top, sameRow: a.top < h.bottom && a.bottom > h.top, leftOfIt: h.right <= a.left }; });
     assert.ok(box.right >= 0 && box.right < 40 && box.top < 40 && box.sameRow && box.leftOfIt, `카드 오른쪽 위가 아니다: ${j(box)}`);
-    assert.deepEqual(await page.$$eval('#homeOpSteps a', (as) => as.map((a) => ({ href: a.href, text: a.textContent }))), [{ href: `${c.ciaUrl}/rp`, text: `${c.ciaUrl}/rp` }], '운영자 안내의 링크는 운영자 화면(/rp) 하나다 — 관리자 화면 링크는 없다');
+    assert.deepEqual(await page.$$eval('#homeOpSteps a', (as) => as.map((a) => ({ href: a.href, text: a.textContent }))), [{ href: `${c.ciaUrl}/rp`, text: '운영자 화면' }], '운영자 안내의 링크는 운영자 화면(/rp) 하나다(이름으로 보인다 — 2026-11-30) — 관리자 화면 링크는 없다');
     // 2026-11-24(사용자 요청): 홈에는 "zk-Delegation 쓰는 법" 만 — 세션 관리는 /user(링크가 있다)
     assert.ok(hrefs.includes(`${new URL(wallet.base).origin}/user`), `/user 링크가 없다: ${j(hrefs)}`);
     // 스펙 home-and-account-recovery 1.2a — H2: 사용자 1단계 뒤에 서비스 링크(설정의 rpServices — 승인된 서비스의 이름·주소), H5: 탭 제목
     const svc = await page.$$eval('#homeSvcLinks a', (as) => as.map((a) => ({ name: a.textContent.trim(), href: a.href })));
     assert.deepEqual(svc.map((x) => x.name).sort(), [info1.name, info2.name].sort(), j(svc));
     assert.deepEqual(svc.map((x) => new URL(x.href).origin).sort(), [new URL(rp.base).origin, new URL(rp2.base).origin].sort(), j(svc));
-    assert.equal(await page.title(), 'zkWrapper 홈');
+    assert.equal(await page.title(), 'zkWrapper — 홈');
     await page.waitForTimeout(1500);
     const shown = await page.evaluate(() => [...document.querySelectorAll('#mainView > section')].filter((e) => e.checkVisibility()).map((e) => e.id));
     assert.deepEqual(shown, ['homeGuide'], j(shown));
@@ -396,7 +396,7 @@ try {
       for (const w of ['π_IdP', '난수 뽑기']) assert.ok(!ft.includes(w), `플로우 카드에 래퍼에 없는 "${w}" 가 있다`);
       await shot(page, 'user_flow_open'); }
       assert.ok(!s.includes('demoCard'), `시연 카드는 ?demo=1 일 때만: ${j(s)}`); }   // H3
-    assert.equal(await page.title(), 'zkWrapper — 사용자');   // H5
+    assert.equal(await page.title(), 'zkWrapper — 사용자 페이지');   // H5
     assert.equal(await page.evaluate(() => document.getElementById('attr4')?.checkVisibility() === true || document.getElementById('attr5')?.checkVisibility() === true), false, '"미사용" 칸이 보인다');   // H4
     await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); assert.equal(A.hits.get - g0, 1, '새로고침에 패스키를 다시 물었다');
     await page.goto(`${wallet.base}/user?demo=1`); await page.waitForSelector('#demoCard', { state: 'visible', timeout: 15_000 });   // H3: ?demo=1 이면 시연 카드
@@ -420,6 +420,7 @@ try {
         assert.deepEqual(nav.bar, 0, `${name} 상단 메뉴`); assert.ok(nav.brand, `${name} 이름 줄`);
         if (nav.cross.length) hits.push(`${name} 화면에 다른 화면 링크 ${JSON.stringify(nav.cross)}`);
       }
+      await shot(page, `page_${['홈', '사용자', '서비스', 'zkTWO', '운영자', '관리자'].indexOf(name)}_${{ 홈: 'home', 사용자: 'user_locked', 서비스: 'rp', zkTWO: 'rp2', 운영자: 'operator', 관리자: 'admin_gate' }[name] ?? 'x'}`);
       await page.close();
     }
     assert.deepEqual(hits, []);
@@ -529,7 +530,7 @@ try {
     const dets = [];
     for (let k = 1; k <= 6; k++) { await page.click(`#seqZk .st[data-step="${k}"]`); dets.push(await text(page, '#detailZk')); }
     assert.deepEqual(dets.filter((d) => /zk-?IdP/.test(d)), [], 'zkIdP 가 남은 설명');
-    assert.ok(dets[2].includes('커밋먼트 C_u · C_s 만들기') && dets[2].includes('가명 auid_s · arid_s 만들기'), dets[2]);
+    assert.ok(dets[2].includes('커밋먼트 만들기 (C_u, C_s)') && dets[2].includes('가명 만들기 (auid_s, arid_s)'), dets[2]);   // 단계 이름은 /user 의 플로우 카드와 같다(2026-11-30)
     assert.ok(dets[1].includes('사용자 대기') && dets[1].includes('salt 계산'), dets[1]);
     const lbl4 = await page.$eval('#seqZk .st[data-step="4"] .lbl', (e) => e.textContent.trim());
     assert.ok(lbl4.startsWith('④ 세션 토큰') && dets[3].startsWith('④ 세션 토큰'), `${lbl4} / ${dets[3].slice(0, 40)}`);
@@ -1002,7 +1003,7 @@ try {
       const { rpPage, popup, visited } = await startLogin(P2.ctx, rp);
       await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
       await popup.evaluate(() => { window.__webauthnCreateIndex = 1; }); await popup.click('#authWrapPasskeyBtn');
-      await popup.waitForFunction(() => (document.getElementById('authStatus')?.textContent ?? '').includes('다른 패스키와 쓰고 있습니다'), null, { timeout: 60_000 });
+      await popup.waitForFunction(() => (document.getElementById('authStatus')?.textContent ?? '').includes('다른 패스키와 쓰고 있습니다'), null, { timeout: 60_000 }); await shot(popup, 'popup_pinned_repick');
       assert.deepEqual(await popup.evaluate(() => ({ make: Boolean(document.getElementById('authWrapPasskeyBtn')), existing: document.getElementById('authWrapExistingBtn')?.checkVisibility() === true })), { make: false, existing: true });
       const googleTrips = visited.filter((u) => u.startsWith(google.authorizeUrl)).length;
       await popup.click('#authWrapExistingBtn');
@@ -1021,7 +1022,7 @@ try {
       const g0 = C.hits.get;
       { const lp = await C.ctx.newPage(); await lp.goto(`${wallet.base}/user`); await lp.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 15_000 });
         await lp.waitForSelector('#userLockLost:not([hidden])', { timeout: 15_000 }); await lp.click('#userLockLost summary');
-        assert.deepEqual(await lp.evaluate(() => ['lockRevokeBtn', 'lockPkDisconnectBtn'].map((id) => document.getElementById(id).checkVisibility())), [true, false], '등록된 브라우저의 잠금 카드: 계정 폐기만');
+        assert.deepEqual(await lp.evaluate(() => ['lockRevokeBtn', 'lockPkDisconnectBtn'].map((id) => document.getElementById(id).checkVisibility())), [true, false], '등록된 브라우저의 잠금 카드: 계정 폐기만'); await shot(lp, 'user_locked_lost');
         google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
         C.reqs.length = 0;
         await lp.click('#lockRevokeBtn'); await lp.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
@@ -1046,7 +1047,7 @@ try {
       // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말하고, 해도 거절될 동작은 누르지 못한다 — 새로 고쳐도 그대로다
       await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
       assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: false, save: true, add: true });
-      await page.reload(); await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
+      await page.reload(); await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 }); await shot(page, 'user_revoked');
       assert.deepEqual(Object.keys((await idbDump(page)).sessions ?? {}), [], '이 브라우저의 세션이 남았다');
       await page.close();
       // 그 뒤 로그인은 폐기된 계정으로 거절된다

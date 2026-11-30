@@ -247,6 +247,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     if (el.textContent !== text) el.textContent = text;
     el.hidden = false;
   });
+  if (WRAP) document.title = tt('wrap_title_popup') || 'zkWrapper — 승인 창';
   const say = (key, fallback) => { const e = statusEl(); e.replaceChildren(document.createTextNode(tt(key) || fallback)); e.hidden = false; step(fallback); };
   /** 진행 줄에 설명과 버튼 하나를 그리고 눌릴 때까지 기다린다(패스키 만들기는 사람이 누른 뒤에 한다). */
   const waitClick = (id, label, key, fallback) => new Promise((resolve) => {
@@ -370,6 +371,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  결과를 남긴 뒤 /user 로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperEnd({ pend, idToken, error }) {
     let out;
+    fixedTitle = ['user_trip_end_title', '세션을 끝내는 중입니다…']; renderAuthTitle();   // 바로 게시를 기다리는 수 초 동안 이 화면이 보인다
     step('세션 폐기 요청 중…');
     try {
       if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
@@ -385,6 +387,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperAccount({ idToken, error }) {
     let out;
+    fixedTitle = ['user_trip_account_title', '내 계정을 폐기하는 중입니다…']; renderAuthTitle();   // 돌아와 처리하는 동안 보이는 화면 — 기본 글자("요청을 기다리는 중")가 남지 않게
     step('계정 폐기 요청 중…');
     try {
       if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
@@ -405,7 +408,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   const mkBtn = (id, label, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; if (id) b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; return b; };
   /** 설명·앞 시도의 실패·버튼 하나를 그리고 눌릴 때까지 기다린다. */
   // 그만두는 길(2026-11-29): 이 화면은 /user 탭이 바뀐 것이라 상단 바가 없다 — 버튼 옆에 /user 로 돌아가는 링크를 둔다(아무것도 바뀌지 않는다, 요청 키는 10분 뒤 사라진다)
-  const backLink = () => { const a = document.createElement('a'); a.href = '/user'; a.id = 'authBackLink'; a.textContent = tt('user_trip_back') || '그만두고 사용자 페이지로'; a.style.marginLeft = '12px'; return a; };
+  const backLink = () => { const a = document.createElement('a'); a.href = '/user'; a.id = 'authBackLink'; a.textContent = tt('user_trip_back') || '그만두고 사용자 페이지로'; return a; };
   const clickOnce = (btn, intro, note = null) => new Promise((resolve) => { drawStatus(intro, noteEl(note), document.createElement('br'), btn, backLink()); btn.addEventListener('click', () => resolve(), { once: true }); });
   /** 사유 한 줄(제목 — 조치). */
   const whyOf = (r) => { const x = Demo.reason(r.body?.reason); return x?.title ? [x.title, x.action].filter(Boolean).join(' — ') : (r.body?.reason ?? `HTTP ${r.status}`); };

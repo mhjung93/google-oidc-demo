@@ -85,7 +85,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   if (config.wrapper === true) {
     const home = document.getElementById('homeGuide');
     if (home) {
-      const op = document.getElementById('homeOpLink'); if (op) { op.href = `${config.ciaUrl}/rp`; op.textContent = `${config.ciaUrl}/rp`; }   // 2026-11-27: 운영자 화면 링크(등록 신청)
+      // 홈의 링크는 이름으로 부르고 주소는 title 에(2026-11-30 — 하나는 전체 주소, 하나는 /user, 하나는 이름이었다)
+      const op = document.getElementById('homeOpLink'); if (op) { op.href = `${config.ciaUrl}/rp`; op.title = op.href; }   // 2026-11-27: 운영자 화면 링크
       const adm = document.getElementById('homeAdminLink'); if (adm) adm.href = `${config.ciaUrl}/admin`;   // 2026-11-26: 따로 둔 버튼 — 글자는 문구(home_admin_btn)
       home.hidden = false;
     }
@@ -104,7 +105,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const svcHost = document.getElementById('homeSvcLinks');
     const svcs = Array.isArray(config.rpServices) ? config.rpServices.filter((x) => x && typeof x.origin === 'string' && /^https?:\/\//.test(x.origin)) : [];
     if (svcHost && svcs.length) {
-      const label = document.createElement('span'); label.dataset.i18n = 'home_svc_label'; label.textContent = tt('home_svc_label') || '가 볼 서비스:';
+      const label = document.createElement('span'); label.className = 'muted'; label.dataset.i18n = 'home_svc_label'; label.textContent = tt('home_svc_label') || '가 볼 서비스:';
       svcHost.append(' ', label);
       svcs.forEach((x, i) => { const a = document.createElement('a'); a.href = `${x.origin}/`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = typeof x.name === 'string' && x.name ? x.name : new URL(x.origin).host; svcHost.append(i ? ' · ' : ' ', a); });
     }
@@ -130,7 +131,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (disc) remember(disc, 'mode3_disclose_open');
   }
   const WRAP = config.wrapper === true;
-  const { withUnlock, ask: askUnlock } = createUnlocker({ core, Demo });
+  const { withUnlock } = createUnlocker({ core, Demo });
   // /wallet/config 대신 /user/config(같은 오리진). minAge·allowedCountries 는 없다 — claim 버튼이 기본값으로 대신한다(에이전트와 같다).
   const cfg = { ...config, secrets: config.secrets ?? 'web' };
   // passkey-web(2026-11-17 계획 Task 7): salt 는 패스키 — 설정 카드·salt 보기·연결 끊기·계정 복구 카드를 보이고, 등록 폼·복구 코드는 숨긴다.
@@ -404,12 +405,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const body = table.createTBody();
     for (const x of txs) {
       const row = body.insertRow();
-      const t = new Date(x.at); row.insertCell().textContent = Number.isNaN(t.getTime()) ? String(x.at ?? '') : t.toLocaleString(Demo.lang === 'en' ? 'en-US' : 'ko-KR');
+      const t = new Date(x.at); row.insertCell().textContent = Number.isNaN(t.getTime()) ? String(x.at ?? '') : t.toLocaleString(locale());
       const svc = row.insertCell(); svc.textContent = rpLabel(x); svc.title = String(x.arid ?? '');
-      const acct = row.insertCell(); acct.textContent = x.wallet ? `${x.wallet.slice(0, 6)}…${x.wallet.slice(-4)}` : '-'; acct.title = x.wallet ?? '';
-      const to = row.insertCell(); to.textContent = x.to ? `${x.to.slice(0, 6)}…${x.to.slice(-4)}` : '-'; to.title = x.to ?? '';
-      row.insertCell().textContent = x.value ?? '-';
-      const hx = row.insertCell(); const code = document.createElement('code'); code.textContent = `${String(x.txHash).slice(0, 12)}…`; code.title = x.txHash; hx.appendChild(code);
+      const acct = row.insertCell(); acct.textContent = x.wallet ? Demo.short(x.wallet) : '-'; acct.title = x.wallet ?? '';
+      const to = row.insertCell(); to.textContent = x.to ? Demo.short(x.to) : '-'; to.title = x.to ?? '';
+      { const v = row.insertCell(); v.textContent = x.value === undefined || x.value === null ? '-' : Demo.weiToEth(x.value); v.title = x.value === undefined || x.value === null ? '' : `${x.value} wei`; }   // 금액은 어디서나 ETH(보내는 칸과 같은 단위)
+      const hx = row.insertCell(); const code = document.createElement('code'); code.textContent = Demo.short(x.txHash); code.title = x.txHash; hx.appendChild(code);
       const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
       cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
@@ -456,11 +457,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const body = table.createTBody();
     for (const x of list) {
       const row = body.insertRow(); row.dataset.proofKind = x.kind; row.dataset.proofPurpose = x.purpose ?? '';
-      row.insertCell().textContent = new Date(x.at).toLocaleTimeString(locale());
+      row.insertCell().textContent = new Date(x.at).toLocaleString(locale());   // 보낸 트랜잭션 표와 같은 형식(날짜+시각)
       row.insertCell().textContent = proofKindLabel(x.kind);
       row.insertCell().textContent = proofPurposeLabel(x);
       const tg = row.insertCell(); tg.textContent = proofTarget(x); tg.title = String(x.arid ?? '');
-      row.insertCell().textContent = `${(Number(x.ms) / 1000).toFixed(1)}s`;
+      row.insertCell().textContent = fmtMs(Number(x.ms));   // 걸린 시간 표기는 한 가지(플로우 카드·전체 플로우 화면과 같다)
       const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost proof-view'; b.textContent = tt('user_proof_view_btn') || '보기';
       b.addEventListener('click', () => openProof(x.id)); row.insertCell().appendChild(b);
     }
@@ -556,7 +557,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!proofOpen) return;
     const { rec, all, edit, values } = proofOpen;
     $('proofTitle').textContent = `${proofKindLabel(rec.kind)} · ${proofPurposeLabel(rec)}`;
-    $('proofMeta').textContent = [proofTarget(rec), new Date(rec.at).toLocaleString(locale()), `${(Number(rec.ms) / 1000).toFixed(1)}s`].join(' · ');
+    $('proofMeta').textContent = [proofTarget(rec), new Date(rec.at).toLocaleString(locale()), fmtMs(Number(rec.ms))].join(' · ');
     // 출금 증명: 그 증명이 실린 거래(코어 recordTx 가 붙인 해시). 탐색기 주소(설정 explorerUrl)가 있으면 링크도.
     $('proofTxRow').hidden = !rec.txHash; $('proofTxHash').textContent = rec.txHash ?? '';
     const link = $('proofTxLink'); link.hidden = !(rec.txHash && cfg.explorerUrl); if (!link.hidden) link.href = `${cfg.explorerUrl}/tx/${rec.txHash}`;
@@ -621,7 +622,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const opt = document.createElement('option');
       opt.value = r_s;
       const factory = tt(c.factoryAddress ? 'wallet_factory_yes' : 'wallet_factory_no');
-      const acct = c.account ? `${c.account.slice(0, 6)}…${c.account.slice(-4)}` : `PPID ${String(c.PPID).slice(0, 8)}…`;
+      const acct = c.account ? Demo.short(c.account) : `PPID ${Demo.short(c.PPID)}`;
       opt.textContent = `${rpLabel(c)} · ${acct}${factory ? ` · ${factory}` : ''}`;   // 2026-10-16: 서비스 이름(zkONE(8674…))으로
       opt.title = c.account ? `${c.account}  (PPID ${c.PPID})` : `PPID ${c.PPID}`;
       if (c.factoryAddress) anyFactory = true;
@@ -652,7 +653,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       } else kvRow(dl, tt('wallet_session_service') || 'RP', rpLabel(c));   // 2026-10-16: zkONE(8674…) 꼴
       // 2026-11-23(사용자 요청): PPID 숫자와 스마트 계정 주소를 따로 보인다 — 용어 사전의 'PPID' 이름표는 "PPID 스마트 계정 주소" 라 숫자에 붙이면 서비스 화면의 0x 주소와 달라 보였다.
       kvRow(dl, tt('wallet_session_ppid') || 'PPID', shortCode(c.PPID, 12));
-      if (c.account) { const ac = shortCode(c.account); ac.textContent = `${c.account.slice(0, 6)}…${c.account.slice(-4)}`; kvRow(dl, termEl('PPID'), ac); }
+      if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, termEl('PPID'), ac); }
       kvRow(dl, tt('wallet_session_expiry') || '만료', WRAP ? expiryText(c.max_height, s?.head) : (tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height)));
       const agent = document.createElement('span');
       agent.className = `badge ${c.allowAgent === '1' ? 'ok' : 'muted'}`;
@@ -869,7 +870,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     end: (el, r) => {
       progress.revoked = true;
       $('sessionLog').textContent = `세션 폐기 요청 완료 (H(C_s)=${String(r.Cf_s ?? '').slice(0, 12)}…): inserted=${r.inserted}, pending=${r.pending} — ${r.published ? '바로 게시됨' : '다음 게시부터 효력'}`;
-      setVerdict(el, true, 'wallet_session_ended', () => ({ summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: `${String(r.Cf_s ?? '').slice(0, 12)}…` }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
+      // 제목이 어느 서비스의 세션인지 말하고, 요약은 그 뒤에 일어난 일만 말한다(제목과 요약이 같은 말을 되풀이했다 — 2026-11-30)
+      setVerdict(el, true, 'wallet_session_ended', () => ({ ...(r.svc ? { title: tt('wallet_session_ended_svc', { svc: r.svc }) || `${r.svc} 세션을 끝냈습니다` } : {}), summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: Demo.short(r.Cf_s ?? '') }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
     },
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '모든 서비스의 로그인이 끝났습니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
@@ -961,8 +963,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const ul = $('traceList'); ul.replaceChildren();
     for (const q of lastTrace.alerts ?? []) {
       const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `PPID ${q.ppid}`;
-      const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? `PPID ${String(q.ppid).slice(0, 12)}…`;
-      li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: `${String(q.requester).slice(0, 10)}…`, n: String((q.shares ?? []).length) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}… · 감사자 응답 ${(q.shares ?? []).length}/3`}`));
+      const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? `PPID ${Demo.short(q.ppid)}`;
+      li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: Demo.short(q.requester), n: String((q.shares ?? []).length) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}… · 감사자 응답 ${(q.shares ?? []).length}/3`}`));
       ul.append(li);
     }
     $('traceEmpty').hidden = (lastTrace.alerts ?? []).length > 0 || Boolean(lastTrace.error);
@@ -1394,8 +1396,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function setupWrapView() {
     if (!WRAP) return;
     $('pkShowSaltBtn').remove(); $('pkSaltModal').remove();   // 2026-11-25: 래퍼에서는 salt 를 보이지 않는다(코어 showSalt 도 거절한다)
-    if (location.pathname.replace(/\/+$/, '') !== '/user') { document.body.dataset.wrapView = 'home'; document.title = tt('wrap_title_home') || 'zkWrapper 홈'; return; }
-    document.title = tt('wrap_title_user') || 'zkWrapper — 사용자';   // H5
+    $('wrapNav').hidden = false;   // 홈·/user 의 머리(이름 줄) — 운영자·관리자 화면과 같다
+    if (location.pathname.replace(/\/+$/, '') !== '/user') { document.body.dataset.wrapView = 'home'; document.title = tt('wrap_title_home') || 'zkWrapper — 홈'; return; }
+    document.title = tt('wrap_title_user') || 'zkWrapper — 사용자 페이지';   // H5
     // H3: "시연: 비밀 바꾸기" 는 시연자의 장면이다 — /user?demo=1 일 때만(전문가 보기 토글은 2026-11-05 에 없어졌다)
     if (new URLSearchParams(location.search).get('demo') !== '1') $('demoCard').hidden = true;
     const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => googleTrip(rb, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
@@ -1412,6 +1415,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     { const main = $('mainView'); for (const id of ['sessionsCard', 'attrCard', 'loginsCard', 'traceCard', 'txCard', 'txsCard', 'flowCard', 'proofsCard', 'demoCard', 'storagePanel', 'backupCard']) { const el = $(id); if (el?.parentElement === main) main.append(el); } }
     // 서비스의 "해시로 요청"(발급 기록으로 찾는 옛 개봉)은 추적 기록이 켜지면 없다 — 그 버튼을 가리키는 안내를 감춘다
     { const h = $('txHashHint'); if (h) h.hidden = Boolean(config.trace?.registry); }
+    $('mirrorInfo')?.classList.add('expert');   // "거울 epoch / 캐노니컬 epoch" — 체인 내부 값이라 일반 화면에는 보이지 않게(2026-11-30)
     let memUntil = 0;   // sessionStorage 가 막혀 있으면 이 화면을 연 동안만 기억한다
     const until = () => { let v = 0; try { v = Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0; } catch { v = memUntil; } return v; };
     const setUntil = (v) => { memUntil = v; try { if (v) sessionStorage.setItem(UNLOCK_KEY, String(v)); else sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 메모리로만 */ } };
@@ -1430,7 +1434,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (note.dataset.i18n !== key) { note.dataset.i18n = key; note.textContent = tt(key) || ''; }
     };
     applyWrapView = apply;
-    lockWrapView = (body) => { setUntil(0); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_btn', body); };
+    lockWrapView = (body) => { setUntil(0); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_done_title', body); };   // 제목은 결과를 말한다(버튼 이름이 아니라)
     if (!pkOriginOk) {
       $('lockPkNewBtn').disabled = true; $('lockPkExistingBtn').disabled = true;
       const a = $('lockPkOriginLink'); a.href = `${cfg.walletOrigin}/user`; a.textContent = a.href; $('lockPkOriginRow').hidden = false;
@@ -1458,7 +1462,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       try {
         const r = await core.passkeyDisconnect();
         if (r.status !== 200) setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
-        else setVerdict($('userLockVerdict'), true, 'user_pk_disconnect_btn', () => ({ summary: tt('user_lock_disconnected') || '패스키 연결을 끊었습니다 — 아래에서 다른 패스키를 고르거나 새로 만드세요.' }));
+        else setVerdict($('userLockVerdict'), true, 'user_pk_disconnected_title', () => ({ summary: tt('user_lock_disconnected') || '패스키 연결을 끊었습니다 — 아래에서 다른 패스키를 고르거나 새로 만드세요.' }));
       } catch (e) { setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
       finally { btn.disabled = false; await refresh(); apply(); }
     });

@@ -101,3 +101,16 @@ body.admin-locked main > :not(#adminGate), body.admin-locked .section-menu { dis
 @container (max-width:640px) { .seq-lanes, .seq-rails { display:none } .seq-row { grid-template-columns:1fr } .seq-box { grid-column:1 / -1 !important; margin:0 !important } .seq-who { display:block; position:static; width:auto; height:auto; overflow:visible; clip-path:none; white-space:normal } }
 @container (max-width:640px) { .flow-fig { grid-template-columns:1fr } .flow-node.flow-from { flex-direction:row; gap:8px; align-items:baseline; justify-content:flex-start } }
 @media (max-width:760px) { .flow-fig { grid-template-columns:1fr } }
+
+/* ---- 상단 바: 브랜드 + 페이지 링크(2026-11-30 idp.css 에서 옮김 — 운영자·관리자 화면과 zkWrapper 의 홈·사용자 페이지가 함께 쓴다) ---- */
+:root { --navy: #0b1f3d; }
+.idp-nav { background: var(--navy); color: #fff; }
+.idp-nav .nav-inner { max-width: 1100px; margin: 0 auto; padding: 0 20px; min-height: 56px; display: flex; align-items: center; gap: 28px; }
+.idp-nav .brand { color: #fff; font-size: 19px; font-weight: 800; letter-spacing: .01em; text-decoration: none; white-space: nowrap; }
+.idp-nav .nav-menu { display: flex; gap: 20px; flex: 1; flex-wrap: wrap; }
+.idp-nav .nav-menu a { color: rgba(255,255,255,.72); text-decoration: none; font-size: 14px; font-weight: 600; padding: 17px 0; border-bottom: 2px solid transparent; }
+.idp-nav .nav-menu a:hover, .idp-nav .nav-menu a:focus-visible { color: #fff; }
+.idp-nav .nav-menu a[aria-current="page"] { color: #fff; border-bottom-color: #fff; }
+@media (max-width: 640px) {
+  .idp-nav .nav-inner { flex-wrap: wrap; min-height: auto; padding: 10px 16px; gap: 8px 16px; }
+  .idp-nav .nav-menu { gap: 14px; } .idp-nav .nav-menu a { padding: 4px 0; }

@@ -31,7 +31,16 @@
     // applyI18n 을 함께 부른다 — data-term 라벨은 term() 이 전문가 여부로 원래 기호를 덧붙이므로(설계 §3.1),
     // 여기서 다시 그리지 않으면 토글 뒤에도 옛 표기가 남는다(껐는데 기호가 보이는 등).
     setExpert() { /* 2026-11-05: 전문가 보기 제거 — 호환용 빈 함수 */ },
-    applyI18n() { document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = D.t(el.dataset.i18n); }); document.querySelectorAll('[data-term]').forEach((el) => { el.textContent = D.term(el.dataset.term); }); },
+    applyI18n() {
+      document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = D.t(el.dataset.i18n); }); document.querySelectorAll('[data-term]').forEach((el) => { el.textContent = D.term(el.dataset.term); });
+      // title·aria-label(2026-11-30): data-i18n-title 을 읽는 코드가 없어 HTML 의 기본 글자로 굳어 있었다(영어 전환도 안 됐다)
+      document.querySelectorAll('[data-i18n-title]').forEach((el) => { const v = D.t(el.dataset.i18nTitle); if (v && v !== el.dataset.i18nTitle) { el.title = v; el.setAttribute('aria-label', v); } });
+    },
+    // ---- 공용 형식(2026-11-30 세부 점검: 화면마다 따로 줄이고 따로 바꿔 같은 값이 다르게 보였다) ----
+    /** 긴 값 줄이기 — 주소(0x…)는 앞 6…뒤 4, 그 밖(해시·10진 값)은 앞 10…뒤 8. 짧으면 그대로. 전체 값은 부르는 쪽이 title 에 둔다. */
+    short(v) { const s = String(v ?? ''); if (/^0x[0-9a-fA-F]{40}$/.test(s)) return `${s.slice(0, 6)}…${s.slice(-4)}`; return s.length > 22 ? `${s.slice(0, 10)}…${s.slice(-8)}` : s; },
+    /** wei(10진 문자열) → ETH 글자(뒤의 0 은 뗀다). 숫자가 아니면 그대로. */
+    weiToEth(v) { const s = String(v ?? ''); if (!/^[0-9]+$/.test(s)) return s; const w = BigInt(s), i = w / 10n ** 18n, f = (w % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, ''); return f ? `${i}.${f}` : `${i}`; },
     /** tour:false 면 체험 모드를 아예 켜지 않는다(승인 팝업 — 설계 2026-09-25 §3.1). */
     init({ page, tour = true }) {
       S.page = page ?? null;   // 2026-11-24: zkWrapper 용어(strings.js wrapperText)의 "사용자 화면" 판단에 쓴다

@@ -7,7 +7,8 @@
   const $ = (id) => document.getElementById(id);
   const head = (v) => { const s = String(v ?? ''); return s.length > 17 ? `${s.slice(0, 17)}…` : s; };
   const head6 = (v) => { const s = String(v ?? ''); return s.length > 6 ? `${s.slice(0, 6)}…` : s; };   // 아랫줄 ③ 의 두 가명 — 17자면 두 세로선 밖으로 넘친다(2026-11-25). 전체는 title
-  const fmtMs = (ms) => (!Number.isFinite(ms) ? '-' : ms < 0.01 ? '<0.01ms' : ms < 1000 ? `${Math.round(ms * 100) / 100}ms` : `${(ms / 1000).toFixed(2)}s`);
+  // 걸린 시간 표기는 /user 의 "로그인 전체 플로우" 카드(ui.js fmtMs)와 같은 규칙이다 — 같은 로그인이 두 화면에서 다른 숫자로 보이지 않게(2026-11-30)
+  const fmtMs = (ms) => (!Number.isFinite(ms) ? '-' : ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : ms >= 10 ? `${Math.round(ms)}ms` : ms < 0.005 ? '<0.01ms' : `${Number(ms).toFixed(2)}ms`);
 
   /** 지갑의 가장 최근 로그인 기록(없으면 null). 저장소가 없을 때 open 이 빈 저장소를 만들어 버리면 지갑이 자기 판(kv 저장 칸)을 못 만든다 —
    *  만들어지려는 순간(onupgradeneeded) 그 거래를 취소해 아무것도 남기지 않는다. */
@@ -55,7 +56,7 @@
   let WRAP = false, SVC = null;   // SVC: 서비스 오리진이면 그 서비스의 rp_info(이름·walletKind), 아니면 null
   // 2026-11-24(스펙 home-and-account-recovery T1): 래퍼에서는 계산하는 주체를 "브라우저", 로그인을 "zkWrapper 로 로그인" 이라 부른다(strings.js wrapperText 와 같은 규칙)
   const W = (s) => (WRAP && typeof s === 'string' ? s.replace(/zk-?IdP/g, 'zkWrapper').replace(/zk 클라이언트\(사용자의 브라우저\)/g, '사용자의 브라우저').replace(/zk 클라이언트 홈/g, 'zkWrapper 홈').replace(/zk 클라이언트(?: 화면| 페이지)/g, 'zkWrapper 사용자 페이지(/user)')
-    .replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkWrapper 로 로그인') : s);
+    .replace(/zk 클라이언트 창/g, '승인 창').replace(/임시 키/g, '세션 키').replace(/세션키/g, '세션 키').replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkWrapper 로 로그인') : s);
   const WRAP_STEPS = {
     2: { title: '② Google 계정 → 패스키 → salt', body: '서비스가 연 창이 Google 로 가서 계정을 고르고 돌아옵니다(본인 확인은 Google 이 합니다). 그다음 패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 salt 는 어디에도 저장하지 않습니다. 이어서 저장해 둔 속성(패스키로만 열리는 암호문)을 zkWrapper 에서 읽어 옵니다.', fine: ['google', 'passkey', 'vault'] },
     3: { title: '③ 가명 + Google 토큰', body: 'zkWrapper 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과 Google ID 토큰을 보냅니다. 토큰은 이 요청 하나에 묶여 있어(1회용 요청 키의 서명) 다른 요청에 쓸 수 없습니다. 가명이 제대로 만들어졌는지는 ⑤ 의 증명 π_RP 가 서비스에 증명합니다. arid_s 는 로그인마다 달라 zkWrapper 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'session_key', 'commit', 'pseudonym', 'issue'] },   // 2026-11-24: 코어가 재는 커밋먼트·가명 시간도 보인다
@@ -77,13 +78,15 @@
     document.querySelector('.lead')?.replaceChildren('위는 비교 대상인 zkLogin, 아래는 zk-Delegation 의 로그인 한 번입니다. ', Object.assign(document.createElement('b'), { textContent: '빨간 값', style: 'color:var(--leak)' }), '은 그대로 드러나는 신원·앱, ', Object.assign(document.createElement('b'), { textContent: '초록 값', style: 'color:var(--hide)' }), '은 로그인마다(또는 서비스마다) 달라지는 가명입니다.');
     { const m = $('mockNote')?.firstChild; if (m?.nodeType === 3) m.nodeValue = '그림의 값은 이 브라우저의 가장 최근 "zkWrapper 로 로그인" 에서 온 공개값입니다(앞부분만 — 전체는 마우스를 올리면 보입니다). 단계마다의 값 전부와 증명 보기는 '; }
     for (const [n, st] of Object.entries(WRAP_STEPS)) STEPS.zk[Number(n) - 1] = st;
-    FINE.issue = '가명 · 커밋먼트 + Google 토큰으로 발급 요청 → zkWrapper 의 서명'; FINE.google = 'Google 에서 계정 고르기 (다녀온 시간)';
-    FINE.commit = '커밋먼트 C_u · C_s 만들기'; FINE.pseudonym = '가명 auid_s · arid_s 만들기';
+    // 단계 이름은 /user "로그인 전체 플로우" 카드의 이름(strings.js user_flow_s_*_t)과 같게 쓴다(2026-11-30 — 같은 단계를 두 화면이 다르게 불렀다). 괄호 안은 이 화면의 덧말
+    FINE.issue = '발급 요청 ⇄ 서명 (가명 · 커밋먼트 + Google 토큰 → zkWrapper 의 서명)'; FINE.google = 'Google 계정으로 본인 확인 (다녀온 시간)';
+    FINE.commit = '커밋먼트 만들기 (C_u, C_s)'; FINE.pseudonym = '가명 만들기 (auid_s, arid_s)';
+    FINE.passkey = '패스키로 salt 만들기'; FINE.session_key = '세션 키 쌍 만들기 (pk_i)'; FINE.sign = '세션 키로 서명'; FINE.check_service = '서비스 확인 (인증서 · 팩토리)'; FINE.vault = '저장해 둔 속성 읽기 (패스키 서명 — 값은 서버가 모른다)';
     FINE.passkey_wait = '패스키 확인 — 사용자 대기 (인증기 창 · 지문 · PIN)'; FINE.passkey_calc = 'salt 계산 (PRF 출력 → SHA-256)';
     // ④ 화살표 이름을 펼친 설명의 제목과 맞춘다(2026-11-24)
     const lbl4 = document.querySelector('#seqZk .st[data-step="4"] .lbl'); if (lbl4?.firstChild) lbl4.firstChild.textContent = '④ 세션 토큰(서명한 자격증명) ';
     const pi = $('zkProofIdp'); if (pi) pi.textContent = 'Google 토큰';
-    const lbl2 = document.querySelector('#seqZk .st[data-step="2"] .lbl'); if (lbl2?.firstChild) lbl2.firstChild.textContent = '② Google 계정 · 패스키 → salt ';
+    const lbl2 = document.querySelector('#seqZk .st[data-step="2"] .lbl'); if (lbl2?.firstChild) lbl2.firstChild.textContent = '② Google 계정 → 패스키 → salt ';   // 펼친 설명의 제목(WRAP_STEPS[2].title)과 같은 글자
     // 화면의 나머지 글자(제목·열 이름·"알게 되는 것"·발주)에서 zkIdP 를 zkWrapper 로
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/zk-?IdP|zk 클라이언트|zk 로그인/.test(n.nodeValue)) n.nodeValue = W(n.nodeValue);
