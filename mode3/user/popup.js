@@ -247,7 +247,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     if (el.textContent !== text) el.textContent = text;
     el.hidden = false;
   });
-  if (WRAP) document.title = tt('wrap_title_popup') || 'zkWrapper — 승인 창';
+  if (WRAP) document.title = tt('wrap_title_popup') || 'zkIdP — 승인 창';
   const say = (key, fallback) => { const e = statusEl(); e.replaceChildren(document.createTextNode(tt(key) || fallback)); e.hidden = false; step(fallback); };
   /** 진행 줄에 설명과 버튼 하나를 그리고 눌릴 때까지 기다린다(패스키 만들기는 사람이 누른 뒤에 한다). */
   const waitClick = (id, label, key, fallback) => new Promise((resolve) => {
@@ -342,7 +342,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** 1단계(서비스가 연 창): 서비스 인증서를 먼저 확인하고(틀린 서비스 때문에 Google 을 다녀오지 않게) 요청 키를 만든 뒤 Google 로 간다. 패스키는 아직 묻지 않는다. */
   async function authorizeWrapper(req, evOrigin, { reply }) {
     const cfg = await wrapperConfig();
-    if (!cfg) { step('zkWrapper 설정을 읽지 못했다.'); return reply({ ok: false, reason: 'wrapper_disabled' }); }
+    if (!cfg) { step('zkIdP 설정을 읽지 못했다.'); return reply({ ok: false, reason: 'wrapper_disabled' }); }
     say('user_wrap_checking', '서비스를 확인하는 중입니다…');
     const pre = await core.precheck({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null });
     if (pre.status !== 200) { step('서비스 확인 실패'); log(errText(pre.status, pre.body)); return reply(fail(pre, 'precheck_failed')); }
@@ -677,7 +677,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             return reply({ ok: true, ...toRp });
           }
           step('복구 실패'); log(errText(rr.status, rr.body));
-          showHint('user_recover_restart', '복구를 끝내지 못했습니다 — 서비스 페이지에서 다시 "zkWrapper 로 로그인" 을 누르세요.', null);
+          showHint('user_recover_restart', '복구를 끝내지 못했습니다 — 서비스 페이지에서 다시 "zkIdP 로 로그인" 을 누르세요.', null);
           return reply(fail(rr, 'login_failed'), { closeMs: 15_000 });
         }
         // 이 Google 계정은 다른 패스키에 묶여 있고(백업 없음), 이 브라우저에는 등록이 없다 = 연결된 패스키가 그 계정의 것이 아니다(잘못 만들었거나 잘못 골랐다).
@@ -815,19 +815,33 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         row('wallet_auth_tx_to', req.to); row('wallet_auth_tx_value', `${eth} ETH`);
         if (config.popupConsent !== false) step('보낼 트랜잭션을 확인하고 승인하세요.');
         if (!(await waitDecision())) { step('거절'); return reply({ ok: false, reason: 'user_denied' }); }
-        step('증명·세션키 서명 중… (수 초 걸린다)');
-        const p = await withUnlock(() => core.prepareTx({ r_s: req.r_s, to: req.to, value, data: req.data ?? '0x' }));
+        // 래퍼(2026-11-30 사용자 결정 — 승인 버튼은 두지 않는다): 패스키 확인이 곧 승인이다. 그 사실과 지금 하는 일을 보이는 줄로 말하고(step 은 전문가 칸에만 쓴다),
+        // 패스키 창을 닫았으면 창을 닫아 버리지 않고 같은 자리에서 다시 확인하거나 그만둘 수 있게 한다(그전에는 3초 뒤 닫혀 서비스 화면에서 처음부터 다시 눌러야 했다).
+        let p;
+        for (;;) {
+          if (WRAP) say('user_tx_confirm_passkey', '받는 주소와 금액을 확인하세요 — 패스키로 확인하면 보냅니다(증명을 만드는 데 수 초 걸립니다).');
+          else step('증명·세션키 서명 중… (수 초 걸린다)');
+          p = await withUnlock(() => core.prepareTx({ r_s: req.r_s, to: req.to, value, data: req.data ?? '0x' }));
+          if (!WRAP || p.body?.reason !== 'passkey_cancelled') break;
+          const again = await new Promise((resolve) => {
+            const e = statusEl(), mk = (id, label, v, ghost) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
+            e.replaceChildren(document.createTextNode(tt('user_tx_passkey_cancelled') || '패스키 확인이 취소됐습니다 — 아직 아무것도 보내지 않았습니다.'), document.createElement('br'),
+              mk('authTxRetryBtn', tt('user_tx_retry_btn') || '패스키로 확인하고 보내기', true, false), ' ', mk('authTxCancelBtn', tt('user_tx_cancel_btn') || '보내지 않기', false, true));
+            e.hidden = false;
+          });
+          if (!again) { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
+        }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
         const relayUrl = `${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`;
-        step('RP 릴레이로 보내는 중…');
+        step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…');
         let relay;
         try {
           const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: p.body.walletAddr, data: p.body.calldata }) });
           relay = await r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));
         } catch (e) { step('릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: e.message }); }
         if (!relay.ok) { step('릴레이 거절'); log(`${relay.reason ?? ''} ${relay.detail ?? ''}`); return reply({ ok: false, reason: relay.reason ?? 'internal', detail: relay.detail ?? null }); }
-        step('영수증 대기…');
+        step('영수증 대기…'); if (WRAP) say('user_tx_waiting', '거래를 보냈습니다 — 블록에 실리기를 기다리는 중입니다…');
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };
         for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await core.recordTx({ r_s: req.r_s, txHash: relay.txHash }); if (rec.status === 202) await new Promise((res) => setTimeout(res, 700)); }
         if (rec.status !== 200) { step('영수증 기록 실패'); log(errText(rec.status, rec.body)); return reply({ ok: false, reason: rec.body?.reason ?? (rec.status === 202 ? 'tx_pending' : 'tx_record_failed'), detail: rec.body, txHash: relay.txHash }); }
@@ -838,7 +852,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           return reply({ ok: false, reason: 'tx_reverted', detail: relay.expectRevert ?? null, txHash: relay.txHash, wallet: pub.wallet ?? null, blockNumber: rec.body.blockNumber ?? null, ...(p.body.race ? { race: p.body.race } : {}) });
         }
         await postPresence(core);
-        step('전송 완료 — 창을 닫는다.');
+        step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.');
         // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 선택 공개는 이 요청에 없다(사용자 페이지 쪽).
         return reply({ ok: rec.body.ok !== false, ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
       }

@@ -90,7 +90,8 @@ async function startLogin(ctx, svc) {
 const seenSessions = new Map();   // r_s → 세션 레코드(로그인마다 모은다 — 뒤의 "서버가 무엇을 보는가" 사례가 쓴다)
 const noteSessions = (dump) => { for (const [k, v] of Object.entries(dump.sessions ?? {})) seenSessions.set(k, v); return dump; };
 // 래퍼 방식의 화면에 남으면 안 되는 낱말(계획 Task 6) — 별도 IdP·인증 창·π_IdP·비밀번호가 없다.
-const BANNED = ['zkIdP', '인증 창', 'π_IdP', '비밀번호'], BANNED_STAFF = ['zkIdP', '인증 창', 'π_IdP'];
+// 2026-11-30(사용자 결정): 화면의 이름은 "zkIdP" 다 — 옛 이름 "zkWrapper" 가 어디에도 남지 않아야 한다. 다른 방식의 흔적(인증 창·π_IdP·비밀번호)은 그대로 금지
+const BANNED = ['zkWrapper', '인증 창', 'π_IdP', '비밀번호'], BANNED_STAFF = ['zkWrapper', '인증 창', 'π_IdP'];
 const visibleText = (page) => page.evaluate(() => document.body.innerText);
 // 운영자·관리자 화면의 "비밀번호" 는 그 사람들 자신의 로그인(운영자 계정·관리자 시크릿)이라 남는다 — 그 두 화면은 나머지 셋만 본다(장부의 Task 6 Ruling).
 const bannedIn = (txt, words = BANNED) => words.filter((w) => txt.includes(w)).map((w) => { const i = txt.indexOf(w); return `${w}: …${txt.slice(Math.max(0, i - 30), i + 30).replace(/\s+/g, ' ')}…`; });
@@ -285,8 +286,8 @@ try {
     { await p.waitForSelector('#auidMap button[data-figure-uid]', { timeout: 15_000 });
       await p.evaluate(() => document.querySelector('#auidMap button[data-figure-uid]').click()); await p.waitForSelector('#issueFigure:not([hidden]) .flow-fig', { timeout: 10_000 });
       const fig = (await text(p, '#issueFigure')).replace(/\s+/g, ' ');
-      for (const w of ['Google ID 토큰', '요청 키의 서명', '패스키의 서명', 'zkWrapper', '서비스에 내는 π_RP 가 증명한다']) assert.ok(fig.includes(w), `발급자 그림에 "${w}" 가 없다: ${fig.slice(0, 300)}`);
-      for (const w of ['π_IdP', 'zkIdP']) assert.ok(!fig.includes(w), `발급자 그림에 래퍼에 없는 "${w}" 가 있다`);
+      for (const w of ['Google ID 토큰', '요청 키의 서명', '패스키의 서명', 'zkIdP', '서비스에 내는 π_RP 가 증명한다']) assert.ok(fig.includes(w), `발급자 그림에 "${w}" 가 없다: ${fig.slice(0, 300)}`);
+      for (const w of ['π_IdP', 'zkWrapper']) assert.ok(!fig.includes(w), `발급자 그림에 래퍼에 없는 "${w}" 가 있다`);
       await shot(p, 'admin_issue_figure'); }
     await p.waitForFunction((head) => [...document.querySelectorAll('#accounts tr')].some((tr) => tr.textContent.includes(head)), UID_A.slice(0, 12), { timeout: 15_000 });
     await p.evaluate((head) => [...document.querySelectorAll('#accounts tr')].find((tr) => tr.textContent.includes(head)).querySelector('button').click(), UID_A.slice(0, 12));
@@ -324,6 +325,33 @@ try {
     // 바로 다음 블록이 아닐 수 있다 — 앞 사례의 게시를 서버가 거울에 중계하는 거래가 사이에 낄 수 있다
     assert.ok(sent.block > h0, `블록에 실리지 않았다: ${sent.block} ≤ ${h0}`); assert.equal((await chainRead.getTransactionReceipt(sent.hash)).status, 0);
     assert.equal((await chainRead.getTransaction(sent.hash)).from, await signer.getAddress());
+  });
+  // 2026-11-30(사용자 결정 — 출금에 승인 버튼을 두지 않는다): 패스키 확인이 곧 승인이다. 승인 창이 그렇게 말하고 진행을 보이며, 패스키 창을 닫아도 창이 닫히지 않고 그 자리에서 다시 확인하거나 그만둘 수 있다
+  await t('서비스 출금의 승인 창: 승인 버튼 없이 "패스키로 확인하면 보냅니다" — 패스키 창을 닫으면 같은 창에서 다시 확인해 보내거나, 그만두면 아무것도 보내지 않는다', async () => {
+    // 다음 패스키 확인 한 번을 취소로 만든다(지갑 오리진의 표시 하나 — 승인 창이 같은 오리진이라 읽는다)
+    await A.ctx.addInitScript(() => { const g = navigator.credentials.get.bind(navigator.credentials); navigator.credentials.get = (o) => { let c = null; try { c = localStorage.getItem('__cancelOnce'); if (c) localStorage.removeItem('__cancelOnce'); } catch { c = null; } return c ? Promise.reject(new DOMException('취소(테스트)', 'NotAllowedError')) : g(o); }; });
+    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
+    const { rpPage } = await startLogin(A.ctx, rp);
+    await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+    await rpPage.fill('#txValue', '0');
+    const sendWithCancel = async () => { await rpPage.waitForFunction(() => document.getElementById('txBtn').dataset.tourBusy !== '1', null, { timeout: 30_000 }); await userPage.evaluate(() => localStorage.setItem('__cancelOnce', '1')); const [popup] = await Promise.all([A.ctx.waitForEvent('page'), rpPage.click('#txBtn')]); await popup.waitForSelector('#authTxRetryBtn', { timeout: 60_000 }); return popup; };
+    // ① 취소 → 같은 창에서 다시 확인 → 보낸다
+    let popup = await sendWithCancel();
+    assert.ok((await text(popup, '#authStatus')).includes('아직 아무것도 보내지 않았습니다'), await text(popup, '#authStatus'));
+    assert.equal(await popup.$eval('#authApproveBtn', (b) => b.checkVisibility()), false, '승인 버튼이 보인다');
+    assert.ok((await text(rpPage, '#txVerdict')).includes('패스키로 확인하면 보냅니다'), `서비스 화면의 진행 표시: ${await text(rpPage, '#txVerdict')}`);
+    assert.ok((await visibleText(popup)).includes('ETH'), '승인 창의 금액이 ETH 로 보이지 않는다');
+    await popup.click('#authTxRetryBtn');
+    await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000);
+    if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 });   // 같은 이름의 창이 남아 있으면 다음 출금이 그 창을 다시 쓴다(새 창 이벤트가 없다)
+    // ② 취소 → "보내지 않기" → 창이 바로 닫히고 서비스 화면은 보내지 않았다고 말한다
+    const txs0 = (await idbDump(userPage)).txs.length;
+    popup = await sendWithCancel();
+    await Promise.all([popup.waitForEvent('close', { timeout: 15_000 }), popup.click('#authTxCancelBtn')]);
+    await rpPage.waitForFunction(() => !(document.getElementById('txVerdict')?.textContent ?? '').includes('진행 중'), null, { timeout: 15_000 });
+    assert.ok(!(await text(rpPage, '#txVerdict')).includes('보냈습니다'), await text(rpPage, '#txVerdict'));
+    assert.equal((await idbDump(userPage)).txs.length, txs0, '그만둔 출금이 기록됐다');
+    await rpPage.close();
   });
   await t('Google 에서 돌아온 조각을 다른 창에 붙여도(이 창이 시작한 로그인이 아니다) 발급되지 않는다', async () => {
     const before = (await cia.adminGet('/cia/accounts')).body.accounts.find((a) => String(a.uid) === UID_A).lastAuidS?.value;
@@ -370,7 +398,7 @@ try {
     const svc = await page.$$eval('#homeSvcLinks a', (as) => as.map((a) => ({ name: a.textContent.trim(), href: a.href })));
     assert.deepEqual(svc.map((x) => x.name).sort(), [info1.name, info2.name].sort(), j(svc));
     assert.deepEqual(svc.map((x) => new URL(x.href).origin).sort(), [new URL(rp.base).origin, new URL(rp2.base).origin].sort(), j(svc));
-    assert.equal(await page.title(), 'zkWrapper — 홈');
+    assert.equal(await page.title(), 'zkIdP — 홈');
     await page.waitForTimeout(1500);
     const shown = await page.evaluate(() => [...document.querySelectorAll('#mainView > section')].filter((e) => e.checkVisibility()).map((e) => e.id));
     assert.deepEqual(shown, ['homeGuide'], j(shown));
@@ -396,7 +424,7 @@ try {
       for (const w of ['π_IdP', '난수 뽑기']) assert.ok(!ft.includes(w), `플로우 카드에 래퍼에 없는 "${w}" 가 있다`);
       await shot(page, 'user_flow_open'); }
       assert.ok(!s.includes('demoCard'), `시연 카드는 ?demo=1 일 때만: ${j(s)}`); }   // H3
-    assert.equal(await page.title(), 'zkWrapper — 사용자 페이지');   // H5
+    assert.equal(await page.title(), 'zkIdP — 사용자 페이지');   // H5
     assert.equal(await page.evaluate(() => document.getElementById('attr4')?.checkVisibility() === true || document.getElementById('attr5')?.checkVisibility() === true), false, '"미사용" 칸이 보인다');   // H4
     await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); assert.equal(A.hits.get - g0, 1, '새로고침에 패스키를 다시 물었다');
     await page.goto(`${wallet.base}/user?demo=1`); await page.waitForSelector('#demoCard', { state: 'visible', timeout: 15_000 });   // H3: ?demo=1 이면 시연 카드
@@ -406,7 +434,7 @@ try {
     await page.waitForSelector('#userLockCard', { state: 'visible', timeout: 5_000 }); assert.deepEqual(await shown(), ['userLockCard']);
     await page.close();
   });
-  await t('래퍼 방식의 화면 어디에도 "zkIdP"·"인증 창"·"π_IdP"·"비밀번호" 가 없다(홈·승인 창·서비스·운영자·관리자·전체 플로우)', async () => {
+  await t('래퍼 방식의 화면 어디에도 옛 이름 "zkWrapper"·"인증 창"·"π_IdP"·"비밀번호" 가 없다(홈·승인 창·서비스·운영자·관리자·전체 플로우)', async () => {
     const c = (await wallet.get('/user/config')).body; const hits = [];
     assert.ok(Array.isArray(popupBanned), '승인 창의 글자를 모으지 못했다'); for (const h of popupBanned) hits.push(`승인 창 ${h}`);
     for (const [name, url] of [['홈', `${wallet.base}/`], ['사용자', `${wallet.base}/user`], ['서비스', `${rp.base}/`], ['zkTWO', `${rp2.base}/`], ['운영자', `${c.ciaUrl}/rp`], ['관리자', `${c.ciaUrl}/admin`], ['전체 플로우', `${wallet.base}/common/flow.html`]]) {
@@ -514,22 +542,22 @@ try {
     await page.close(); await rpPage.close();
   });
   // 2026-11-24(스펙 home-and-account-recovery T1, §6 Q1): 누구에게 로그인하는지 밝히는 이름 — "Google 로 로그인" 처럼
-  await t('서비스의 로그인 버튼은 "zkWrapper 로 로그인" 이다', async () => {
+  await t('서비스의 로그인 버튼은 "zkIdP 로 로그인" 이다', async () => {
     const page = await openRp(A.ctx, rp); await page.click('#loginBtn');
-    assert.equal((await text(page, '#idpLoginBtn')).trim(), 'zkWrapper 로 로그인'); await page.close();
+    assert.equal((await text(page, '#idpLoginBtn')).trim(), 'zkIdP 로 로그인'); await page.close();
   });
   await t('전체 플로우 한 장: 아랫줄에 Google 이 있고 π_IdP 가 없다 — 실제 값이 채워진다', async () => {
     const page = await A.ctx.newPage(); const asked = []; page.on('request', (r) => asked.push(new URL(r.url()).pathname));
     await page.goto(`${wallet.base}/common/flow.html`);
     await page.waitForFunction(() => (document.getElementById('zkAuidS')?.textContent ?? '').length > 'auid_s'.length, null, { timeout: 15_000 });
     const seq = await page.$eval('#seqZk', (e) => e.textContent);
-    assert.ok(seq.includes('Google'), seq.slice(0, 200)); assert.ok(!seq.includes('π_IdP'), 'π_IdP 가 남았다'); assert.ok(seq.includes('zkWrapper'), 'zkWrapper 가 없다');
+    assert.ok(seq.includes('Google'), seq.slice(0, 200)); assert.ok(!seq.includes('π_IdP'), 'π_IdP 가 남았다'); assert.ok(seq.includes('zkIdP'), 'zkIdP 가 없다');
     await page.click('#seqZk .st[data-step="3"]'); const det = await text(page, '#detailZk'); assert.ok(det.includes('Google') && !det.includes('π_IdP'), det);
     // 2026-11-24(flow.html 점검): 펴서 보는 설명(①~⑥)에도 zkIdP 가 없다 · ③ 에 커밋먼트·가명 시간 · ④ 이름은 그림과 설명이 같다 · uid 는 줄여서(전체는 title)
     // · ② 패스키는 사용자 대기(인증기 창)와 salt 계산을 나눠 보인다
     const dets = [];
     for (let k = 1; k <= 6; k++) { await page.click(`#seqZk .st[data-step="${k}"]`); dets.push(await text(page, '#detailZk')); }
-    assert.deepEqual(dets.filter((d) => /zk-?IdP/.test(d)), [], 'zkIdP 가 남은 설명');
+    assert.deepEqual(dets.filter((d) => /zkWrapper/.test(d)), [], '옛 이름 zkWrapper 가 남은 설명');
     assert.ok(dets[2].includes('커밋먼트 만들기 (C_u, C_s)') && dets[2].includes('가명 만들기 (auid_s, arid_s)'), dets[2]);   // 단계 이름은 /user 의 플로우 카드와 같다(2026-11-30)
     assert.ok(dets[1].includes('사용자 대기') && dets[1].includes('salt 계산'), dets[1]);
     const lbl4 = await page.$eval('#seqZk .st[data-step="4"] .lbl', (e) => e.textContent.trim());
@@ -1106,7 +1134,7 @@ try {
       assert.equal(await p.$eval('#attrFormCard', (e) => e.checkVisibility()), false); await p.waitForLoadState('load');
       await p.evaluate((salt) => { document.getElementById('birthYear').value = '1990'; document.getElementById('country').value = 'KR'; document.getElementById('salt').value = salt; document.getElementById('attrForm').requestSubmit?.call(document.getElementById('attrForm')); document.getElementById('attrForm').dispatchEvent(new Event('submit', { cancelable: true })); }, SALT_A);
       await new Promise((res) => setTimeout(res, 1500)); assert.equal(await p.evaluate(() => localStorage.getItem('mode3_attr_tool_v1')), null); assert.equal(await p.$eval('#salt', (e) => e.value), '');
-      assert.ok(!/zkIdP|인증 창|salt 보기/.test(await visibleText(p)), (await visibleText(p)).slice(0, 300));
+      assert.ok(!/zkWrapper|인증 창|salt 보기/.test(await visibleText(p)), (await visibleText(p)).slice(0, 300));
     } finally { await ctx.close(); }
     const q = await A.ctx.newPage(); await q.goto(`${wallet.base}/attr.html`); await q.waitForSelector('#commitBox:not([hidden])', { timeout: 15_000 });
     for (const id of ['attrFormCard', 'clearBtn', 'copyBtn']) assert.equal(await q.$eval(`#${id}`, (e) => e.checkVisibility()), false, id);
@@ -1146,7 +1174,7 @@ try {
     assert.notEqual(await amt('KRW'), '0');
     assert.equal((await chainRead.getBalance(acct)) - bal0, 10n ** 16n, '산 ETH 가 PPID 계정에 없다');
     const figVal = (p, id) => p.$eval(`#${id}`, (e) => e.querySelector('title')?.textContent ?? '');
-    const openFigure = async () => { const [f] = await Promise.all([A.ctx.waitForEvent('page'), page.click('#flowFigureLink')]); await f.waitForFunction(() => (document.getElementById('recent')?.textContent ?? '').includes('이 서비스에 zkWrapper 로'), null, { timeout: 15_000 }); return f; };
+    const openFigure = async () => { const [f] = await Promise.all([A.ctx.waitForEvent('page'), page.click('#flowFigureLink')]); await f.waitForFunction(() => (document.getElementById('recent')?.textContent ?? '').includes('이 서비스에 zkIdP 로'), null, { timeout: 15_000 }); return f; };
     // 쿠키가 없거나(다른 브라우저) JSON 이 아니거나(폼 전송) 출금 본문이면 받지 않는다
     { const r = await fetch(`${rp.base}/api/mode3/ledger`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'balance' }) }); assert.equal(r.status, 401); assert.equal((await r.json()).reason, 'no_session'); }
     assert.equal(await page.evaluate(() => fetch('/api/mode3/ledger', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ body: 'balance' }) }).then((r) => r.status)), 415);

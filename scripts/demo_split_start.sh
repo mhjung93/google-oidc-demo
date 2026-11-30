@@ -220,7 +220,7 @@ done; unset _vm_t _here_t _skew CLOCK_VMS
 
 # 2. 옛 상태 파일은 새 체인과 맞지 않으므로 .bak-시각 으로 옮긴다(지우지 않는다). IdP 키(cia_keys.json)는 그대로 둔다.
 [ "$ZW" = 1 ] || on "$IDP" "cd ~/zkd-demo && for f in cia_state.json; do [ -e \$f ] && mv \$f \$f.bak-$TS && echo \"backup IdP \$f\"; done; true"
-if [ "$ZW" = 1 ]; then mkdir -p -m 700 "$ZW_DIR" && { [ -e "$ZW_DIR/cia_state.json" ] && mv "$ZW_DIR/cia_state.json" "$ZW_DIR/cia_state.json.bak-$TS" && echo "backup zkWrapper cia_state.json"; true; }; fi   # 열쇠(cia_keys.json)는 그대로
+if [ "$ZW" = 1 ]; then mkdir -p -m 700 "$ZW_DIR" && { [ -e "$ZW_DIR/cia_state.json" ] && mv "$ZW_DIR/cia_state.json" "$ZW_DIR/cia_state.json.bak-$TS" && echo "backup zkIdP cia_state.json"; true; }; fi   # 열쇠(cia_keys.json)는 그대로
 for h in "$RP1" "$RP2"; do
   # mode3_rp_*_registration.json/_logins.jsonl 은 scripts/new_rp.sh --host 가 이 VM 에 만든 추가 RP 들의 등록·로그인 로그다
   # (없으면 글롭이 그대로 남지만 [ -e ] 가 걸러 조용히 건너뛴다, 2026-10-23)
@@ -296,7 +296,7 @@ if [ "$ZW" = 1 ]; then
   KP_PID=$!
   ADDR=$(for i in $(seq 1 30); do r=$(curl -s -m 2 "http://127.0.0.1:$KP_PORT/cia/public_keys") && [ -n "$r" ] && { echo "$r"; break; }; sleep 1; done | python3 -c "import sys,json;print(json.load(sys.stdin)['ethAddress'])" 2>/dev/null)
   kill "$KP_PID" 2>/dev/null; sleep 1; rm -f "$LOGS/cia_keyprobe_state.json"
-  [ -n "$ADDR" ] || { echo "zkWrapper 주소를 못 읽었다 — $LOGS/cia_keyprobe.log"; exit 1; }
+  [ -n "$ADDR" ] || { echo "zkIdP 주소를 못 읽었다 — $LOGS/cia_keyprobe.log"; exit 1; }
 else
 on "$IDP" "cd ~/zkd-demo && { CIA_STATE_FILE=/tmp/cia_keyprobe_state.json CIA_RPC_URL=http://$HOST:$REV_PORT setsid nohup \$HOME/zkd-demo/bin/node cia.js > logs/cia_keyprobe.log 2>&1 < /dev/null & }"
 ADDR=$(on "$IDP" "for i in \$(seq 1 30); do r=\$(curl -s -m 2 http://127.0.0.1:$IDP_PORT/cia/public_keys) && [ -n \"\$r\" ] && { echo \"\$r\"; break; }; sleep 1; done" | python3 -c "import sys,json;print(json.load(sys.stdin)['ethAddress'])" 2>/dev/null)
@@ -495,7 +495,7 @@ if [ "$WALLET_MODE" = "passkey" ]; then
   echo "         IdP·서비스 페이지는 위 127.0.0.1 주소로 연다(localhost 로 열면 그 페이지도 패스키를 부를 수 있다 — 스펙 §2). RP 소셜 로그인은 이 모드에서 쓰지 않는다."
 fi
 if [ "$ZW" = 1 ]; then
-  echo "zkwrapper: 주소 셋 — zkWrapper(홈·지갑·운영자 /rp·관리자 /admin) $WALLET_ORIGIN/  zkONE $RP1_UI/  zkTWO $RP2_UI/  (IdP VM 은 쓰지 않는다)"
+  echo "zkwrapper: 주소 셋 — zkIdP(홈·사용자 페이지·운영자 /rp·관리자 /admin) $WALLET_ORIGIN/  zkONE $RP1_UI/  zkTWO $RP2_UI/  (IdP VM 은 쓰지 않는다)"
   echo "         흐름: 서비스에서 'zk 로그인' → Google 계정 선택 → 패스키(처음이면 만든다). Google 콘솔: 래퍼 전용 클라이언트 ID 의 승인된 리디렉션 URI 에 $GOOGLE_RELAY"
   echo "         체인은 브라우저가 직접 읽는다(http://127.0.0.1:$APP_PORT·:$REV_PORT). 처음이면 bash scripts/zkd_tls_setup.sh(sudo) 뒤 Chrome 을 다시 시작한다."
 elif [ "$WALLET_MODE" = passkey-web ]; then

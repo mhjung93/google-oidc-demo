@@ -119,7 +119,7 @@
       Demo.guide({ done, current: progress.opened ? null : 'open', links });
     }
     let lastLogins = [];
-    const fmtAt = (at) => { const t = new Date(at); return Number.isNaN(t.getTime()) ? at : t.toLocaleString(Demo.lang === 'en' ? 'en-US' : 'ko-KR'); };
+    const fmtAt = (at) => Demo.fmtAt(at);   // 공용(demo.js)
     function discSummary(d) {
       if (!d || (d.mask === '0' && !d.set)) return tt('rp_disc_none') || '공개 없음';
       const parts = [];
@@ -201,15 +201,10 @@
     }
     // ---- 트랜잭션 기록(2026-10-21) ----
     // 클립보드 API 는 보안 컨텍스트(https·localhost)에서만 있다 — VM 분리 데모처럼 http LAN 주소면 선택 복사로 대신한다(rp.html 과 같다).
-    async function copyText(text, btn) {
-      try { await navigator.clipboard.writeText(text); }
-      catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } finally { ta.remove(); } }
-      const prev = btn.textContent; btn.textContent = tt('rp_copied') || '복사됨'; btn.classList.add('copied');
-      setTimeout(() => { btn.textContent = prev; btn.classList.remove('copied'); }, 1200);
-    }
+    const copyText = (text, btn) => Demo.copyText(text, btn);   // 공용(demo.js) — 화면마다 따로 있던 같은 함수
     let lastTxs = null;          // null = 이 RP 서버가 기록을 모른다(옛 서버 — 404)
     let lastTxsKey = '';
-    const shortAddr = (a) => (typeof a === 'string' && a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : String(a ?? '-'));
+    const shortAddr = (a) => (a === null || a === undefined || a === '' ? '-' : Demo.short(a));   // 공용(demo.js) 규칙
     function renderTxs() {
       const host = $('txs');
       host.textContent = '';

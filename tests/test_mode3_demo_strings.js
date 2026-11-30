@@ -375,7 +375,7 @@ t('R11 passkey-web·zkWrapper: account_disabled·auid_taken 이 "폐기된 계�
     assert.match(tk.title, /패스키/, `${tag}: passkey-web 의 salt 는 패스키에서 나온다`); assert.match(te.title, /passkey/i, tag);
     assert.match(tk.cause, /폐기된 계정도/, tag); assert.match(tk.action, /삭제/, tag); assert.match(te.action, /delete/i, tag);
     if (wr) {
-      for (const s of [dk, de, tk, te]) assert.equal(/프로필|profile|속성 도구|attribute tool|새 zkWrapper 계정|new zkWrapper account|연결을 해제|unlink/i.test(JSON.stringify(s)), false, 'zkWrapper 에는 계정 만들기·프로필·연결 해제가 없다(로그인이 곧 가입)');
+      for (const s of [dk, de, tk, te]) assert.equal(/프로필|profile|속성 도구|attribute tool|새 zkIdP 계정|new zkIdP account|새 zkWrapper 계정|new zkWrapper account|연결을 해제|unlink/i.test(JSON.stringify(s)), false, 'zkWrapper 에는 계정 만들기·프로필·연결 해제가 없다(로그인이 곧 가입)');
       assert.match(tk.action, /Google 계정/); assert.match(te.action, /Google account/);
     }
   }
@@ -384,12 +384,13 @@ t('R11 passkey-web·zkWrapper: account_disabled·auid_taken 이 "폐기된 계�
 // 2026-11-24(스펙 home-and-account-recovery T1·T4): zkWrapper 의 사용자 화면(5100 홈·내 세션 관리·승인 창 = wallet, 서비스 페이지 = rp, 속성 도구 = attr)에서
 // 렌더링한 ko 문구에 옛 이름이 다시 섞이지 않는다 — 로그인 = "zkWrapper 로 로그인", 5100 화면 = "zkWrapper 홈", 계산하는 주체 = "브라우저", RP = "서비스".
 // 관리자·운영자 화면은 RP 를 그대로 둔다(T2). π_RP 처럼 기호에 붙은 RP 는 낱말이 아니다.
-t('zkWrapper 사용자 화면 문구(T4): wallet·rp·attr 에서 zkIdP·스냅·zk 클라이언트·zk 로그인·낱말 RP 가 나오지 않는다 — 관리자 화면은 RP 그대로', () => {
+t('zkWrapper 방식의 사용자 화면 문구(T4): wallet·rp·attr 에서 옛 이름 zkWrapper·스냅·zk 클라이언트·zk 로그인·낱말 RP 가 나오지 않는다 — 관리자 화면은 RP 그대로', () => {
   const save = { w: S.wrapper, n: S.noSnap, p: S.page };
   try {
     S.wrapper = true; S.noSnap = true;
     // 2026-11-24: "RP 에서" 처럼 띄어 쓴 조사가 "서비스 에서" 로 남지 않는다(바꿀 때 공백도 뗀다)
-    const BAD = [/zk-?IdP/, /스냅/, /zk 클라이언트/, /zk 로그인/, /(^|[^A-Za-z0-9_])RP(?![A-Za-z0-9_])/, /서비스 (에서|에게|의|가|를|는|와|로|에|도|만)(?![가-힣])/];
+    // 2026-11-30(사용자 결정): 화면의 이름은 "zkIdP" — 옛 이름 zkWrapper 가 나오지 않아야 한다
+    const BAD = [/zkWrapper/, /zk-IdP/, /스냅/, /zk 클라이언트/, /zk 로그인/, /(^|[^A-Za-z0-9_])RP(?![A-Za-z0-9_])/, /서비스 (에서|에게|의|가|를|는|와|로|에|도|만)(?![가-힣])/];
     for (const page of ['wallet', 'rp', 'attr']) {
       S.page = page; const hits = [];
       for (const [k, e] of Object.entries(S.ui)) { const x = S.text(e, 'ko'); for (const w of BAD) if (w.test(x)) hits.push(`${k} ${w.source}`); }

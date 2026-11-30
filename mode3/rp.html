@@ -393,13 +393,7 @@
     // #loginBtn·#connectWalletBtn 은 로그인 상태에서 숨긴다(2026-10-21, 사용자 요청) — 그전에는 로그인 중에도 다시 눌러 새 세션을 만들 수 있었다(테스트는 먼저 로그아웃한다).
     // 내 주소(PPID) 복사(2026-10-16): 계정 pill 과 "이 RP 에서의 내 주소" 옆의 ⧉. 클립보드가 막혀 있으면 선택 복사로 대신한다.
     // 2026-10-21: 거래 해시(온체인 출금 결과)도 같은 함수로 복사한다.
-    async function copyText(text, btn) {
-      if (!text) return;
-      try { await navigator.clipboard.writeText(text); }
-      catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } finally { ta.remove(); } }
-      const prev = btn.textContent; btn.textContent = tt('rp_copied') || '복사됨'; btn.classList.add('copied');
-      setTimeout(() => { btn.textContent = prev; btn.classList.remove('copied'); }, 1200);
-    }
+    const copyText = (text, btn) => Demo.copyText(text, btn);   // 공용(demo.js) — 화면마다 따로 있던 같은 함수
     $('copyCustodyBtn').addEventListener('click', () => { if (lastCustody?.address) copyText(lastCustody.address, $('copyCustodyBtn')); });
     for (const id of ['copyPpidBtn', 'copyPpidNavBtn']) $(id).addEventListener('click', () => copyText(lastAccount ?? lastPPID, $(id)));
     let lastTxHash = null;   // 마지막 온체인 출금의 txHash — 결과 아래 ⧉ 가 복사한다
@@ -763,7 +757,6 @@
       if (d.set) { const attr = Demo.term(`attr${Number(d.set.sel) - 1}`); parts.push(tt('rp_disc_set', { attr }) || `${attr} ∈ 허용 집합`); }
       return parts.join(', ');
     }
-    const fmtAt = (at) => { const t = new Date(at); return Number.isNaN(t.getTime()) ? at : t.toLocaleString(Demo.lang === 'en' ? 'en-US' : 'ko-KR'); };
     // ---- 지갑 승인 팝업(스펙 2026-09-22 metamask-snap §3.4·§4.2·§4.3) ----
     // snap 모드에서는 /wallet/login 에 CORS 가 없다. RP 페이지가 지갑 오리진의 팝업을 열고, 팝업이 Snap 동의를 받아
     // 에이전트를 같은 오리진에서 부른 뒤 결과를 postMessage 로 돌려준다. 최종 제출(POST /api/mode3/login)은 지금처럼
@@ -831,7 +824,7 @@
 
     // 2026-10-16: "지갑 연결" — 보통 dApp 처럼 MetaMask(window.ethereum)에 계정 연결을 요청하고 주소·체인을 상단 배지로 보여 준다.
     // (2026-10-15 의 지갑 에이전트 상태 확인은 뺐다 — 지갑 비밀 모드는 시작 때 loadWalletConfig 가 따로 읽어 #walletMode 에 보인다.) 늘 활성.
-    const shortAddr = (a) => (typeof a === 'string' && a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : String(a ?? ''));
+    const shortAddr = (a) => Demo.short(a ?? '');   // 공용(demo.js) 규칙
     function showMetaMaskPill(accounts, chainIdHex) {
       const pill = $('walletPill'), txt = $('walletPillText'), link = $('walletPillLink');
       pill.hidden = false; pill.classList.remove('ok', 'bad'); link.hidden = true;
@@ -1017,7 +1010,7 @@
 
         const allowAgent = '0';   // 2026-11-05: "AI 에이전트 허용" 체크박스는 화면에서 뺐다(사용자 결정) — 프로토콜 값은 늘 '0'
         t0 = Date.now();
-        pendingVerdict($('verdict'), 'working');   // 승인 창이 끝날 때까지(Google·패스키·증명 — 수 초) 결과 칸이 비어 있지 않게(2026-11-29)
+        pendingVerdict($('verdict'), info?.walletKind === 'zkwrapper' ? 'rp_login_in_popup' : 'working');   // 승인 창이 끝날 때까지(Google·패스키·증명 — 수 초) 결과 칸이 비어 있지 않게 — 래퍼는 창에서 무엇을 하면 되는지도 말한다
         let wb;
         if (walletCfg.secrets === 'snap' || walletCfg.secrets === 'passkey' || WEB()) {
           log(WEB() ? '2. 사용자 승인 팝업 — 사용자 창에서 승인하세요.' : '2. 스냅 승인 팝업 — 스냅 창에서 MetaMask·스냅 동의를 확인하세요.');
@@ -1233,7 +1226,7 @@
       // 2026-11-04: snap 모드의 지갑 팝업도 mode3-tx 를 받는다(mode3/wallet.html handleTxRequest). 팝업 경로가 없는 file 모드만 막는다.
       if (!WEB() && walletCfg.secrets !== 'snap' && walletCfg.secrets !== 'passkey') { setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: tt('rp_tx_web_only') || '온체인 출금은 스냅 승인 창(스냅·web 모드)에서 합니다' })); return; }
       btn.dataset.tourBusy = '1'; $('txLog').textContent = ''; $('txHashRow').hidden = true; renderRaceRoots(null);
-      pendingVerdict($('txVerdict'), 'working');   // 증명·릴레이·영수증까지 수 초 — 처리 중임을 보인다(2026-11-29)
+      pendingVerdict($('txVerdict'), info?.walletKind === 'zkwrapper' ? 'rp_tx_in_popup' : 'working');   // 증명·릴레이·영수증까지 수 초 — 처리 중임을 보인다. 래퍼는 승인 버튼이 없으니 패스키 확인이 곧 승인임을 말한다
       const log = (s) => { $('txLog').textContent += s + '\n'; };
       try {
         const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');   // 2026-11-05: 입력 단위는 ETH, 요청은 wei

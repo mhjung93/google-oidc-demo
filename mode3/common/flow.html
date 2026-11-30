@@ -135,10 +135,10 @@
     <table class="cmp">
       <tr><th></th><th>zkLogin</th><th>zk-Delegation (아래 그림)</th></tr>
       <tr><td>계정 주소</td><td>앱(aud)마다 하나 — <span class="leak">aud 가 체인에 공개</span></td><td>서비스마다 하나(PPID) — 서비스 번호(arid)가 체인에 공개</td></tr>
-      <tr><td>Google 이 아는 것</td><td><span class="leak">누가 어느 앱에</span> 로그인하는지</td><td>누가 zkWrapper 에 로그인하는지 — <span class="hide">어느 서비스인지는 모른다</span></td></tr>
+      <tr><td>Google 이 아는 것</td><td><span class="leak">누가 어느 앱에</span> 로그인하는지</td><td>누가 zkIdP 에 로그인하는지 — <span class="hide">어느 서비스인지는 모른다</span></td></tr>
       <tr><td>증명을 만드는 곳</td><td>증명 서비스 — <span class="leak">JWT 와 salt 를 받는다</span></td><td><span class="hide">사용자 브라우저</span> — salt 가 밖으로 나가지 않는다</td></tr>
-      <tr><td>증명이 확인하는 것</td><td>Google 의 서명(JWT)·nonce·주소</td><td>zkWrapper 가 서명한 자격증명·등록부·폐기 목록·PPID(Google 토큰은 zkWrapper 가 확인)</td></tr>
-      <tr><td>중간에 믿는 쪽</td><td>salt 서비스·증명 서비스</td><td>zkWrapper(발급·폐기 목록 게시) — <span class="leak">Google 계정을 안다</span></td></tr>
+      <tr><td>증명이 확인하는 것</td><td>Google 의 서명(JWT)·nonce·주소</td><td>zkIdP 가 서명한 자격증명·등록부·폐기 목록·PPID(Google 토큰은 zkIdP 가 확인)</td></tr>
+      <tr><td>중간에 믿는 쪽</td><td>salt 서비스·증명 서비스</td><td>zkIdP(발급·폐기 목록 게시) — <span class="leak">Google 계정을 안다</span></td></tr>
       <tr><td>세션 끝내기</td><td>만료 epoch 까지(그 전에 끊는 방법은 문서에 없다)</td><td><span class="hide">만료 전에 세션·계정을 폐기</span>(폐기 목록)</td></tr>
       <tr><td>문제가 생겼을 때 신원 확인</td><td>없다("주소·증명·체인 데이터에서 이메일을 되찾을 수 없다")</td><td>있다(서비스의 요청과 승인 절차)</td></tr>
       <tr><td>속성 조건(나이·국가)</td><td>문서에 없다</td><td>있다 — 값은 숨기고 조건만 증명</td></tr>

@@ -269,7 +269,7 @@
       b.addEventListener('click', onClick);
       return b;
     }
-    const fmtAt = (at) => { if (!at) return ''; const t = new Date(at); return Number.isNaN(t.getTime()) ? String(at) : t.toLocaleString(Demo.lang === 'en' ? 'en-US' : 'ko-KR'); };
+    const fmtAt = (at) => Demo.fmtAt(at);   // 공용(demo.js)
     const placeholder = (host, key) => { const p = document.createElement('p'); p.className = 'muted'; tte(p, key); host.replaceChildren(p); };
 
     // ---- 대기 배지 ----
@@ -767,7 +767,7 @@
       // zkWrapper 판(2026-11-29): 래퍼 발급에는 π_IdP 가 없다 — 받는 것은 Google ID 토큰·요청 키의 서명·패스키의 서명(연결 열쇠)·auid 이고, 검증하는 것도 다르다(cia.js issueWrapper). 화면에 TRACE=0 일 때만 나온다
       const wr = document.documentElement.dataset.wrapper === '1';
       FlowFigure.render($('issueFigureBody'), {
-        from: { name: T('flow_user'), sub: T('flow_user_sub') }, to: { name: wr ? 'zkWrapper' : 'zkIdP' },
+        from: { name: T('flow_user'), sub: T('flow_user_sub') }, to: { name: 'zkIdP' },
         sent: { title: T('flow_idp_sent'), items: [
           ...(wr ? [
             { key: 'token', name: T('flow_wr_token'), value: T('flow_wr_token_value').replace('{uid}', a.uid), note: T('flow_wr_token_note') },

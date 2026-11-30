@@ -232,7 +232,7 @@ if (USER_APP) {
   if (!why && (isIp || (u.protocol !== 'https:' && u.hostname !== 'localhost'))) why = `공개 주소는 IP 가 아닌 호스트여야 하고 https 이거나 localhost 여야 한다(패스키) — ${PUBLIC_URL}`;
   if (!why) for (const [k, v] of [['MODE3_CHAIN_RPC_BROWSER', APP_RPC_BROWSER], ['MODE3_REV_RPC_BROWSER', REV_RPC_BROWSER]]) { try { if (!/^https?:$/.test(new URL(v).protocol)) throw new Error('x'); } catch { why = `${k} 는 http(s) 주소여야 한다 — ${v}`; } }
   if (!why && !userDistReady()) why = 'mode3/user/dist/user.js 가 없다 — npm run user:build 먼저';
-  if (why) { console.error(`[cia] zkWrapper 서버로 뜰 수 없다: ${why}`); process.exit(1); }
+  if (why) { console.error(`[cia] zkIdP(래퍼 방식) 서버로 뜰 수 없다: ${why}`); process.exit(1); }
 }
 // 패스키 가입(스펙 2026-11-20 passkey-google-signup G9): zkIdP 페이지의 "패스키로 로그인" 이 미등록 브라우저에서 계정을 스스로 만드는 길. 발급 정책이 key 이고
 // Google(OIDC) 클라이언트 ID 와 돌아올 주소(MODE3_OIDC_REDIRECT_URI — 지갑 정적 서버의 /google-relay)가 모두 있을 때만 연다. 지갑 창이 이 주소들로 Google 에 다녀온다.
@@ -1670,11 +1670,11 @@ async function issueWrapper(req, res) {
   // 복구 발급의 기기 봉투(선택) — 모양은 토큰을 보기 전에 본다(형식이 틀린 요청이 토큰을 쓰지 않게). 백업 봉투는 /cia/wrapper/envelope 로만 더한다.
   if (envelope !== undefined && !(isEnvelope(envelope) && envelope.kind === 'device')) return res.status(400).json({ error: 'envelope must be a device envelope', reason: 'envelope_bad' });
   if (!isDec(auid) || !isDec(auid_s) || !isDec(arid_s) || !isPt(C_u_pt) || !isPt(C_s_pt) || !isDec(chainid) || (allowAgent !== '0' && allowAgent !== '1') || !isDec(max_height)) {
-    return res.status(400).json({ error: 'id_token, pk_e, sig, auid, auid_s, arid_s, C_u_pt{x,y}, C_s_pt{x,y}, chainid, allowAgent("0"|"1"), max_height required' });
+    return res.status(400).json({ error: 'id_token, pk_e, sig, auid, auid_s, arid_s, C_u_pt{x,y}, C_s_pt{x,y}, chainid, allowAgent("0"|"1"), max_height required', reason: 'wrapper_bad_request' });
   }
   const mh = BigInt(max_height);
-  if (mh >= (1n << 64n)) return res.status(400).json({ error: 'max_height must be < 2^64' });
-  if (BigInt(auid) >= F.p || BigInt(auid_s) >= F.p || BigInt(arid_s) >= F.p) return res.status(400).json({ error: 'auid, auid_s and arid_s must be field elements (< p)' });
+  if (mh >= (1n << 64n)) return res.status(400).json({ error: 'max_height must be < 2^64', reason: 'wrapper_bad_request' });
+  if (BigInt(auid) >= F.p || BigInt(auid_s) >= F.p || BigInt(arid_s) >= F.p) return res.status(400).json({ error: 'auid, auid_s and arid_s must be field elements (< p)', reason: 'wrapper_bad_request' });
   const au = await wrapperAuth(req.body, (b) => issueDigest(b, PUBLIC_URL));
   if (au.error) return res.status(au.error.status).json(au.error.body);
   const uid = au.uid, auidStr = BigInt(auid).toString();
@@ -1689,12 +1689,12 @@ async function issueWrapper(req, res) {
   if (!isLinkKey(lk)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
   if (!linkProofOk(lk, { op: 'issue', auid: auidStr, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return res.status(409).json({ error: 'passkey proof does not match this account', reason: 'link_salt_proof' });
   const chainStr = BigInt(chainid).toString();
-  if (CHAIN_RPCS.size === 0) return res.status(503).json({ error: 'chain id unknown: CIA_CHAIN_RPCS not configured and RPC unreachable at startup' });
-  if (!CHAIN_RPCS.has(chainStr)) return res.status(400).json({ error: `bad chainid ${chainStr}: allowed ${[...CHAIN_RPCS.keys()].join(',')}` });
+  if (CHAIN_RPCS.size === 0) return res.status(503).json({ error: 'chain id unknown: CIA_CHAIN_RPCS not configured and RPC unreachable at startup', reason: 'chain_unavailable' });
+  if (!CHAIN_RPCS.has(chainStr)) return res.status(400).json({ error: `bad chainid ${chainStr}: allowed ${[...CHAIN_RPCS.keys()].join(',')}`, reason: 'wrapper_bad_request' });
   // 점의 부분군 검사 — 지금까지는 checkIdpAuth 가 했다. 증명이 없어도 서명할 점은 유효해야 한다.
   const cupt = pointFromStrings(C_u_pt), cspt = pointFromStrings(C_s_pt);
-  if (!(await isValidPoint(cupt))) return res.status(400).json({ error: 'C_u_pt is not a valid subgroup point' });
-  if (!(await isValidPoint(cspt))) return res.status(400).json({ error: 'C_s_pt is not a valid subgroup point' });
+  if (!(await isValidPoint(cupt))) return res.status(400).json({ error: 'C_u_pt is not a valid subgroup point', reason: 'wrapper_bad_request' });
+  if (!(await isValidPoint(cspt))) return res.status(400).json({ error: 'C_s_pt is not a valid subgroup point', reason: 'wrapper_bad_request' });
   if (wrapperNonceUsed(au.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);   // 위 await 사이에 같은 토큰의 다른 요청이 먼저 끝났다
   if (!acct?.auid) {
     // 연결 열쇠(lib/mode3_link_key.js): 등록 때만 고정한다 — 그 뒤의 발급에 실린 값으로는 바꾸지 않는다(Google 계정과 auid 만으로 열쇠를 갈아 끼우지 못하게).

@@ -381,12 +381,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   }
   /** 보낸 트랜잭션 목록(2026-10-16) — 코어 status().txs(최신순). 해시는 앞부분만 보이고 title 에 전체. */
   // 거래 해시 복사(2026-10-21). 이 페이지는 localhost(보안 컨텍스트)라 보통 클립보드 API 가 되지만, 막히면 선택 복사로 대신한다.
-  async function copyText(text, btn) {
-    try { await navigator.clipboard.writeText(text); }
-    catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } finally { ta.remove(); } }
-    const prev = btn.textContent; btn.textContent = tt('rp_copied') || '복사됨'; btn.classList.add('copied');
-    setTimeout(() => { btn.textContent = prev; btn.classList.remove('copied'); }, 1200);
-  }
+  const copyText = (text, btn) => Demo.copyText(text, btn);   // 공용(demo.js) — 화면마다 따로 있던 같은 함수
   let lastTxsKey = null;
   function renderTxs() {
     const host = $('txsList'); if (!host) return;
@@ -1397,8 +1392,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!WRAP) return;
     $('pkShowSaltBtn').remove(); $('pkSaltModal').remove();   // 2026-11-25: 래퍼에서는 salt 를 보이지 않는다(코어 showSalt 도 거절한다)
     $('wrapNav').hidden = false;   // 홈·/user 의 머리(이름 줄) — 운영자·관리자 화면과 같다
-    if (location.pathname.replace(/\/+$/, '') !== '/user') { document.body.dataset.wrapView = 'home'; document.title = tt('wrap_title_home') || 'zkWrapper — 홈'; return; }
-    document.title = tt('wrap_title_user') || 'zkWrapper — 사용자 페이지';   // H5
+    if (location.pathname.replace(/\/+$/, '') !== '/user') { document.body.dataset.wrapView = 'home'; document.title = tt('wrap_title_home') || 'zkIdP — 홈'; return; }
+    document.title = tt('wrap_title_user') || 'zkIdP — 사용자 페이지';   // H5
     // H3: "시연: 비밀 바꾸기" 는 시연자의 장면이다 — /user?demo=1 일 때만(전문가 보기 토글은 2026-11-05 에 없어졌다)
     if (new URLSearchParams(location.search).get('demo') !== '1') $('demoCard').hidden = true;
     const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => googleTrip(rb, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));

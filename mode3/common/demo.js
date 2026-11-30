@@ -23,8 +23,6 @@
       if (wrap) document.documentElement.dataset.wrapper = '1'; else delete document.documentElement.dataset.wrapper;
       const on = k === 'passkey-web'; if (S.noSnap === on && Boolean(S.wrapper) === wrap) return;
       S.noSnap = on; S.wrapper = wrap; D.applyI18n(); D.rerenderVerdicts();
-      // 탭 제목도 같은 규칙으로(2026-11-29 — 관리자·운영자 화면의 탭이 zkWrapper 에서도 "zkIdP" 였다)
-      if (wrap && /zk-?IdP/.test(document.title)) document.title = document.title.replace(/zk-?IdP/g, 'zkWrapper');
     },
     setLang(l) { if (!S.langs.includes(l)) return; D.lang = l; store.set('mode3.lang', l); document.documentElement.lang = l; D.applyI18n(); D.rerenderVerdicts(); D.tour.syncSwitch(); if (D.tour.enabled && D.tour.lastEval) D.tour.evaluate(D.tour.lastEval); else if (D.lastGuide) D.guide(D.lastGuide); if (D.stack.state) D.stack.renderDots(); },
     // 토글을 페이지가 직접 부를 수도 있으므로(안내 바의 체크박스만이 아니다) 체크 상태를 여기서 맞춘다.
@@ -39,6 +37,17 @@
     // ---- 공용 형식(2026-11-30 세부 점검: 화면마다 따로 줄이고 따로 바꿔 같은 값이 다르게 보였다) ----
     /** 긴 값 줄이기 — 주소(0x…)는 앞 6…뒤 4, 그 밖(해시·10진 값)은 앞 10…뒤 8. 짧으면 그대로. 전체 값은 부르는 쪽이 title 에 둔다. */
     short(v) { const s = String(v ?? ''); if (/^0x[0-9a-fA-F]{40}$/.test(s)) return `${s.slice(0, 6)}…${s.slice(-4)}`; return s.length > 22 ? `${s.slice(0, 10)}…${s.slice(-8)}` : s; },
+    /** 시각(ISO·ms) → 날짜+시각(화면의 언어로). 빈 값은 '', 시각이 아니면 그대로. */
+    fmtAt(at) { if (at === null || at === undefined || at === '') return ''; const t = new Date(at); return Number.isNaN(t.getTime()) ? String(at) : t.toLocaleString(D.lang === 'en' ? 'en-US' : 'ko-KR'); },
+    /** 클립보드에 복사하고 버튼 글자를 잠깐 "복사됨" 으로 — 화면마다 따로 있던 같은 함수(4벌)를 하나로(2026-11-30). 빈 값은 아무것도 하지 않는다. */
+    async copyText(text, btn) {
+      if (!text) return;
+      try { await navigator.clipboard.writeText(text); }
+      catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } finally { ta.remove(); } }
+      if (!btn) return;
+      const prev = btn.textContent; btn.textContent = (S.ui.rp_copied ? D.t('rp_copied') : null) || '복사됨'; btn.classList.add('copied');
+      setTimeout(() => { btn.textContent = prev; btn.classList.remove('copied'); }, 1200);
+    },
     /** wei(10진 문자열) → ETH 글자(뒤의 0 은 뗀다). 숫자가 아니면 그대로. */
     weiToEth(v) { const s = String(v ?? ''); if (!/^[0-9]+$/.test(s)) return s; const w = BigInt(s), i = w / 10n ** 18n, f = (w % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, ''); return f ? `${i}.${f}` : `${i}`; },
     /** tour:false 면 체험 모드를 아예 켜지 않는다(승인 팝업 — 설계 2026-09-25 §3.1). */
