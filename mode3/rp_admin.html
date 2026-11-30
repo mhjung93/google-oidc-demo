@@ -226,11 +226,11 @@
         const at = row.insertCell(); at.textContent = fmtAt(x.at); at.title = x.at;
         const ac = row.insertCell(); const acc = document.createElement('code'); acc.textContent = shortAddr(x.account); acc.title = x.account ? `${x.account}${x.PPID ? `\nPPID ${x.PPID}` : ''}` : String(x.PPID ?? ''); ac.appendChild(acc);
         // 2026-11-05: 금액은 wei 가 아니라 ETH 로; 'buy' 는 거래소(릴레이어)가 세션 계정에 넣어 준 구매 입금.
-        const ethOf = (wei) => { try { const w = BigInt(wei); const s = `${w / 10n ** 18n}.${String(w % 10n ** 18n).padStart(18, '0')}`; return s.replace(/\.?0+$/, '') || '0'; } catch { return String(wei); } };
+        const ethOf = (wei) => Demo.weiToEth(wei);   // 공용(demo.js)
         row.insertCell().textContent = x.kind === 'claim' ? (tt('rp_tx_content_claim') || '조건 확인(AttrGate)') : x.kind === 'buy' ? (tt('rp_tx_content_buy', { to: shortAddr(x.target), value: ethOf(x.value) }) || `구매 — ${shortAddr(x.target)} 에 ${ethOf(x.value)} ETH 입금`) : (tt('rp_tx_content_transfer', { to: shortAddr(x.target), value: ethOf(x.value) }) || `${shortAddr(x.target)} 로 ${ethOf(x.value)} ETH`);
         const st = row.insertCell(); const b = document.createElement('span');
         b.className = `badge ${x.status === 'success' ? 'ok' : x.status === 'failed' ? 'bad' : 'muted'}`; tte(b, `rp_tx_status_${x.status}`); if (!b.textContent) b.textContent = x.status; st.appendChild(b);
-        const hx = row.insertCell(); const hc = document.createElement('code'); hc.textContent = `${String(x.txHash).slice(0, 12)}…`; hc.title = x.txHash; hx.appendChild(hc);
+        const hx = row.insertCell(); const hc = document.createElement('code'); hc.textContent = Demo.short(x.txHash); hc.title = x.txHash; hx.appendChild(hc);
         const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
         cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       }
@@ -321,7 +321,8 @@
         $('traceOpenBtn').hidden = !traceOnly; $('traceOpenBtn').classList.toggle('btn-ghost', !traceOnly); $('traceOpenBtn').classList.toggle('danger', traceOnly);   // 체인에 남는 요청(사용자에게 알림이 간다) — 되돌릴 수 없고 사유를 묻는 창이 뜬다 → 빨강(버튼 규칙)
         for (const id of ['openBtn', 'openPollBtn']) $(id).hidden = traceOnly;
         // 추적 기록 방식에서는 제목도 그 방식의 이름으로(설명은 이미 바뀐다 — 제목만 옛 "승인 개봉" 이었다, 2026-11-30)
-        if (traceOnly) { const h = $('openCardTitle'); h.dataset.i18n = 'rp_open_title_trace'; h.textContent = tt('rp_open_title_trace') || '추적 기록 개봉 요청'; }
+        if (traceOnly) { const h = $('openCardTitle'); h.dataset.i18n = 'rp_open_title_trace'; h.textContent = tt('rp_open_title_trace') || '추적 기록 개봉 요청';
+          const d = document.querySelector('[data-i18n="rp_admin_desc"]'); if (d) { d.dataset.i18n = 'rp_admin_desc_trace'; d.textContent = tt('rp_admin_desc_trace') || d.textContent; } }   // 머리 설명의 "승인 개봉" 도 함께
         $('openTx').closest('p').hidden = traceOnly;
         if (traceOnly) {
           const d = document.querySelector('#openCompliance .desc'); d.dataset.i18n = 'rp_open_desc_trace'; d.textContent = tt('rp_open_desc_trace') || d.textContent;

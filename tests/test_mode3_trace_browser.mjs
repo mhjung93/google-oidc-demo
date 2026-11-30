@@ -54,8 +54,7 @@ try {
     const page = await B.ctx.newPage(); await page.goto(`${rp.base}/`);
     await page.waitForFunction(() => { const a = document.getElementById('loginBtn'), b = document.getElementById('logoutBtn'); return (a && !a.hidden) || (b && b.offsetParent !== null); }, null, { timeout: 20_000 });
     if (await page.$eval('#loginBtn', (b) => b.hidden)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
-    await page.click('#loginBtn');
-    const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
+    const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#loginBtn')]);   // 선택 창 없이 바로(2026-11-30)
     if (first) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
     await page.waitForFunction(() => /로그인 성공|로그인 실패|없습니다|못했습니다|않습니다/.test(document.getElementById('verdict')?.textContent ?? ''), null, { timeout: 120_000 });
     const verdict = await text(page, '#verdict');

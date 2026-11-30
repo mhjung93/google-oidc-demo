@@ -51,10 +51,10 @@
     ],
   };
 
-  // ---- zkWrapper(2026-11-20 스펙 zkwrapper §6): 별도 IdP 가 없다 — ③ 에는 π_IdP 대신 Google 토큰이, 발급자 자리에는 zkWrapper 가 있다 ----
+  // ---- zkWrapper(2026-11-20 스펙 zkwrapper §6): 별도 IdP 가 없다 — ③ 에는 π_IdP 대신 Google 토큰이, 발급자 자리의 이름은 zkIdP 다(2026-11-30 — 그전에는 zkWrapper) ----
   // 같은 오리진의 /user/config 가 wrapper 를 말할 때만 바꾼다(zkWrapper 서버·래퍼 방식의 지갑 서버). 설정이 없으면(다른 서버) 그대로다.
   let WRAP = false, SVC = null;   // SVC: 서비스 오리진이면 그 서비스의 rp_info(이름·walletKind), 아니면 null
-  // 2026-11-24(스펙 home-and-account-recovery T1): 래퍼에서는 계산하는 주체를 "브라우저", 로그인을 "zkWrapper 로 로그인" 이라 부른다(strings.js wrapperText 와 같은 규칙)
+  // 2026-11-24(스펙 home-and-account-recovery T1): 래퍼에서는 계산하는 주체를 "브라우저", 로그인을 "zkIdP 로 로그인" 이라 부른다(strings.js wrapperText 와 같은 규칙)
   const W = (s) => (WRAP && typeof s === 'string' ? s.replace(/zk-IdP/g, 'zkIdP').replace(/zk 클라이언트\(사용자의 브라우저\)/g, '사용자의 브라우저').replace(/zk 클라이언트 홈/g, 'zkIdP 홈').replace(/zk 클라이언트(?: 화면| 페이지)/g, 'zkIdP 사용자 페이지(/user)')
     .replace(/zk 클라이언트 창/g, '승인 창').replace(/임시 키/g, '세션 키').replace(/세션키/g, '세션 키').replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkIdP 로 로그인') : s);
   const WRAP_STEPS = {
@@ -87,11 +87,11 @@
     const lbl4 = document.querySelector('#seqZk .st[data-step="4"] .lbl'); if (lbl4?.firstChild) lbl4.firstChild.textContent = '④ 세션 토큰(서명한 자격증명) ';
     const pi = $('zkProofIdp'); if (pi) pi.textContent = 'Google 토큰';
     const lbl2 = document.querySelector('#seqZk .st[data-step="2"] .lbl'); if (lbl2?.firstChild) lbl2.firstChild.textContent = '② Google 계정 → 패스키 → salt ';   // 펼친 설명의 제목(WRAP_STEPS[2].title)과 같은 글자
-    // 화면의 나머지 글자(제목·열 이름·"알게 되는 것"·발주)에서 zkIdP 를 zkWrapper 로
+    // 화면의 나머지 글자(제목·열 이름·"알게 되는 것"·발주)도 래퍼 방식의 낱말로(W)
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/zk-?IdP|zk 클라이언트|zk 로그인/.test(n.nodeValue)) n.nodeValue = W(n.nodeValue);
     const hn = $('hdrNote'); if (hn) hn.textContent = SVC ? `서비스 ${SVC.name ?? ''}` : 'zkIdP';   // 머리말의 앱 이름
-    document.title = W(document.title);
+    document.title = 'zkIdP — 전체 플로우';   // 탭 제목은 "zkIdP — 화면 이름"(스펙 profile-vault 의 표기 규칙)
     // 사실 맞추기(2026-11-25): 래퍼는 Google 의 sub·이메일을 받고 uid 는 sub 의 해시다(윗줄의 uid 와 값이 다르다). "어느 서비스인지 모른다" 는 로그인 때의 이야기다 —
     // 온체인 거래의 공개 입력에는 arid·PPID·auid_s 가 함께 있다(스펙 2026-11-19 trace-without-tag §3).
     const B = (t) => Object.assign(document.createElement('b'), { textContent: t });
@@ -99,6 +99,8 @@
     $('kIdpSvc')?.replaceChildren('로그인 때는 ', B('어느 서비스'), '인지 모른다 — arid_s 는 로그인마다 다르다 (온체인 거래를 하면 공개 입력으로 이어질 수 있다)');
     // 개봉(2026-11-29): 추적 기록 등록부가 켜져 있으면(래퍼의 기본) 발급 기록으로 찾는 길은 없다 — 체인의 요청 → 감사자 둘 → 관리자. 꺼져 있으면(TRACE=0) 예전 설명 그대로.
     const traceOn = Boolean((cfg ?? SVC)?.trace?.registry);
+    // 비교 표의 "문제가 생겼을 때 신원 확인" 칸도 추적 기록 방식에 맞춘다(아래 각주만 바뀌고 표는 옛 절차였다 — 2026-11-30)
+    if (traceOn) { const td = [...document.querySelectorAll('#cmpZkLogin td')].find((x) => x.textContent.includes('서비스의 요청과 승인 절차')); if (td) td.textContent = '있다(체인의 개봉 요청 + 감사자 셋 중 둘)'; }
     if (traceOn) $('footOpen')?.replaceChildren(B('문제가 생겼을 때만 (개봉):'), ' 서비스마다 첫 로그인 때 감사자 키로 잠근 추적 기록을 체인에 한 번 남깁니다. 서비스가 체인에 개봉 요청 거래를 내면(그 거래가 사용자에게 가는 알림입니다) 감사자 셋 중 둘이 응답한 뒤에만 zkIdP 관리자가 엽니다. zkIdP 는 로그인의 가명을 남기지 않습니다 — 다만 발급 때 Google 계정과 auid_s 를 함께 보므로, 남기지 않는 것은 규칙이지 암호가 아닙니다.');
     else $('footOpen')?.append(' 다만 온체인 거래를 하면 공개 입력에 서비스 · PPID · auid_s 가 함께 남아 zkIdP 가 두 기록을 이을 수 있습니다.');
     $('zkHint').textContent = SVC ? '화살표를 누르면 설명이 펴집니다' : '화살표를 누르면 그 단계의 세부와 걸린 시간이 펴집니다 — ③ Google 토큰 · ④ 세션 토큰은 실제 값도 보입니다';
@@ -137,7 +139,7 @@
     const r = $('recent');
     if (!flow) { r.textContent = WRAP ? '아직 이 브라우저에서 "zkIdP 로 로그인" 을 한 적이 없습니다 — 그림에는 값의 이름만 보입니다. 서비스에서 로그인하면 실제 값이 채워집니다.' : '아직 이 브라우저에서 "zkIdP 로 로그인" 을 한 적이 없습니다 — 그림에는 값의 이름만 보입니다. 서비스에서 로그인하면 실제 값이 채워집니다.'; return; }
     const at = new Date(flow.at);
-    r.replaceChildren('가장 최근 로그인: ', Object.assign(document.createElement('b'), { textContent: flow.serviceName ?? flow.origin ?? '-' }), ` · ${at.toLocaleTimeString()} · 전체 ${fmtMs(flow.totalMs)} — 아래 값은 그 로그인의 실제 값입니다.`);
+    r.replaceChildren('가장 최근 로그인: ', Object.assign(document.createElement('b'), { textContent: flow.serviceName ?? flow.origin ?? '-' }), ` · ${at.toLocaleString('ko-KR')} · 전체 ${fmtMs(flow.totalMs)} — 아래 값은 그 로그인의 실제 값입니다.`);
   }
 
   // ---- 토큰 내용(래퍼 방식, 2026-11-25 사용자 요청): ③ Google 토큰 · ④ 세션 토큰을 누르면 그 로그인의 실제 본문을 보인다. 서명은 기록에 없다(지갑이 남기지 않는다) ----
@@ -186,7 +188,7 @@
     const d = $(detailOf[kind]);
     if (st.open === null) { d.hidden = true; d.replaceChildren(); return; }
     const s = STEPS[kind][st.open - 1];
-    // 펼친 설명도 래퍼 방식이면 zkIdP 를 zkWrapper 로(2026-11-24 — 전에는 처음 그린 글자만 바꿨다)
+    // 펼친 설명도 래퍼 방식이면 같은 낱말로(W, 2026-11-24 — 전에는 처음 그린 글자만 바꿨다)
     const h = document.createElement('h4'); h.textContent = W(s.title);
     const p = document.createElement('p'); p.textContent = W(s.body);
     d.replaceChildren(h, p);

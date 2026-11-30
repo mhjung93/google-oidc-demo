@@ -7,7 +7,7 @@
 // 증명 로그인(2026-11-19 스펙 passkey-proof-login): zkIdP 의 발급 정책이 key 면(public_keys.issueAuth) 등록된 지갑은 인증 창 없이 패스키 증명만으로 발급받고(L1·L2),
 // 로그인마다 패스키를 한 번 묻는다(L4). mode3-idp-login 은 zkIdP 페이지의 로그인 증명 요청이다 — zkIdP 오리진이 연 창에만 답한다(L8).
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
@@ -136,7 +136,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   function showHint(key, fallback, href) {
     const hint = $('authHint');
     hint.textContent = (key ? tt(key) : null) || fallback;
-    if (href) { const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = href; hint.append(' ', a); }
+    // 링크는 이름으로 보이고 주소는 title 에(홈의 링크와 같은 규칙) — 사용자 페이지로 가는 링크만 이름을 안다
+    if (href) { const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.title = href; a.textContent = WRAP && href.startsWith(`${location.origin}/user`) ? (tt('home_user_link') || '사용자 페이지') : href; hint.append(' ', a); }
     hint.hidden = false;
   }
   const attrRecord = () => readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });
@@ -357,7 +358,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     if (!(await waitDecision())) { step('동의 거절'); return reply({ ok: false, reason: 'user_denied' }); }
     const b = await core.wrapperBegin();
     if (b.status !== 200) { step('로그인 준비 실패'); log(errText(b.status, b.body)); return reply(fail(b, 'login_failed')); }
-    const { url, state } = googleAuthUrl({ authorizeUrl: cfg.authorizeUrl, clientId: cfg.clientId, redirectUri: cfg.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin });
+    const { url, state } = googleAuthUrl({ authorizeUrl: cfg.authorizeUrl, clientId: cfg.clientId, redirectUri: cfg.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
     // 남기는 것은 서비스 요청(공개값)·발신 오리진·state·시각뿐이다. Google 에서 돌아온 이 창만 읽는다(이 오리진·이 창의 sessionStorage).
     saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: evOrigin });
     say('user_wrap_to_google', 'Google 로 이동합니다 — 계정을 고르면 돌아와 패스키로 로그인합니다.');
@@ -371,7 +372,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  결과를 남긴 뒤 /user 로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperEnd({ pend, idToken, error }) {
     let out;
-    fixedTitle = ['user_trip_end_title', '세션을 끝내는 중입니다…']; renderAuthTitle();   // 바로 게시를 기다리는 수 초 동안 이 화면이 보인다
+    fixedTitle = ['user_trip_end_title', '세션 끝내기']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');   // 바로 게시를 기다리는 수 초 동안 이 화면이 보인다
     step('세션 폐기 요청 중…');
     try {
       if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
@@ -387,7 +388,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperAccount({ idToken, error }) {
     let out;
-    fixedTitle = ['user_trip_account_title', '내 계정을 폐기하는 중입니다…']; renderAuthTitle();   // 돌아와 처리하는 동안 보이는 화면 — 기본 글자("요청을 기다리는 중")가 남지 않게
+    fixedTitle = ['user_trip_account_title', '내 계정 폐기']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');   // 돌아와 처리하는 동안 보이는 화면 — 기본 글자("요청을 기다리는 중")가 남지 않게
     step('계정 폐기 요청 중…');
     try {
       if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
@@ -513,7 +514,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (r.status === 200) {
           const o = await wrapperConfig();
           if (!o) return finishLink({ op: 'add', ok: false, reason: 'wrapper_disabled' });
-          const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: r.body.googleNonce, walletOrigin: location.origin });
+          const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: r.body.googleNonce, walletOrigin: location.origin, select: true });   // 더할 계정을 골라야 하는 자리 — 여기만 고르기 화면을 띄운다
           saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req: { type: 'mode3-link-finish' }, origin: location.origin });
           say('user_logins_add_next', '이제 더할 Google 계정을 고릅니다 — Google 로 이동합니다.');
           location.assign(url);
@@ -635,7 +636,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
           else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
           let made;
-          try { made = useExisting ? await passkey.derive({}) : await passkey.create({}); }
+          try { made = useExisting ? await passkey.derive({}) : await passkey.create({ beforeVerify: () => say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.') }); }
           catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
             if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'; continue; }
@@ -811,7 +812,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const value = String(req.value ?? '0');
         if (typeof req.to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(req.to) || !/^[0-9]+$/.test(value) || (req.data !== undefined && !/^0x([0-9a-fA-F]{2})*$/.test(String(req.data)))) { step('요청 형식 오류'); return reply({ ok: false, reason: 'malformed' }); }
         // 금액은 서비스 화면에 넣은 단위(ETH)로 보인다(2026-11-29 — wei 로 보이면 0.01 ETH 가 10000000000000000 이었다). 이 줄이 사용자가 확인할 수 있는 전부다
-        const eth = (() => { const w = BigInt(value), i = w / 10n ** 18n, f = (w % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, ''); return f ? `${i}.${f}` : `${i}`; })();
+        const eth = Demo.weiToEth(value);   // 공용(demo.js)
         row('wallet_auth_tx_to', req.to); row('wallet_auth_tx_value', `${eth} ETH`);
         if (config.popupConsent !== false) step('보낼 트랜잭션을 확인하고 승인하세요.');
         if (!(await waitDecision())) { step('거절'); return reply({ ok: false, reason: 'user_denied' }); }

@@ -17,7 +17,7 @@
     setWalletKind(kind) {
       const raw = typeof kind === 'string' ? kind : '';
       // zkwrapper(2026-11-20 스펙 zkwrapper): 지갑은 passkey-web 과 같은 브라우저 클라이언트다 — 화면 규칙(<html data-wallet-kind>)은 passkey-web 것을 그대로 쓰고,
-      // "별도 IdP 가 없다" 는 것만 따로 표시한다(<html data-wrapper>, strings.js wrapper — 문구가 zkIdP 대신 zkWrapper 를 말한다).
+      // "별도 IdP 가 없다" 는 것만 따로 표시한다(<html data-wrapper>, strings.js wrapper — 낱말 바꾸기 규칙이 달라진다 — 화면의 이름은 zkIdP 다, 2026-11-30).
       const wrap = raw === 'zkwrapper', k = wrap ? 'passkey-web' : raw;
       document.documentElement.dataset.walletKind = k; store.set('mode3.walletKind', raw);
       if (wrap) document.documentElement.dataset.wrapper = '1'; else delete document.documentElement.dataset.wrapper;

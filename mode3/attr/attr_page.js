@@ -124,3 +124,5 @@ async function checkDemoReset() {
 if (schema) fillCountries();
 checkDemoReset().catch(() => false).then(() => migrateOld()).catch(() => {}).then(() => render());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDemoReset().then((cleared) => { if (cleared) { render(); clearVerdict($('formVerdict')); clearVerdict($('resultVerdict')); } }).catch(() => {}); });
+// 래퍼 방식(속성은 /user 에서 넣는다 — 이 화면은 안내만): 탭 제목도 "zkIdP — 화면 이름" 틀로(2026-11-30)
+if (document.documentElement.dataset.attrMoved === '1') document.title = 'zkIdP — 속성 도구';

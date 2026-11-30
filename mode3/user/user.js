@@ -71,11 +71,12 @@ async function main() {
       if (!window.Mode3Passkey) throw Object.assign(new Error('/common/passkey_store.js 를 읽지 못했다'), { reason: 'passkey_unsupported' });
       return window.Mode3Passkey;
     };
-    // 패스키 이름(2026-11-25 사용자 요청): zkWrapper 는 계정 이름·표시 이름 모두 'zkWrapper', passkey-web 은 예전 그대로
-    // 2026-11-29(사용자 결정): zkWrapper 의 계정 이름에 만든 날짜·시각을 붙인다("zkWrapper 11-29 22:40") — 리허설마다 같은 이름의 패스키가 쌓여 고르기 창에서 구분할 수 없었다.
-    // 표시 이름(rpName)은 그대로 'zkWrapper'. 값은 이 기기의 시계로 만들고 어디에도 보내지 않는다(패스키 창·비밀번호 관리자에만 보인다).
+    // 패스키 이름: 래퍼 방식은 표시 이름 'zkIdP'(2026-11-30 — 그전에는 'zkWrapper'), 계정 이름은 거기에 만든 날짜·시각을 붙인다. passkey-web 은 예전 그대로
+    // 2026-11-29(사용자 결정): 계정 이름에 만든 날짜·시각을 붙인다("zkIdP 11-29 22:40") — 리허설마다 같은 이름의 패스키가 쌓여 고르기 창에서 구분할 수 없었다.
+    // 값은 이 기기의 시계로 만들고 어디에도 보내지 않는다(패스키 창·비밀번호 관리자에만 보인다).
     const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
-    const pkNames = () => (config.wrapper === true ? { rpName: 'zkIdP', userName: `zkIdP ${stamp()}` } : { rpName: 'zk 지갑' });
+    // verify:false(래퍼, 2026-11-30 사용자 결정): 만든 패스키로 바로 간다 — 만들 때 값이 나오면 다시 묻지 않는다(passkey_store.js createPasskey)
+    const pkNames = () => (config.wrapper === true ? { rpName: 'zkIdP', userName: `zkIdP ${stamp()}`, verify: false } : { rpName: 'zk 지갑' });
     passkey = { derive: (o) => P().derivePrf({ ...o, rpId }), create: (o) => P().createPasskey({ ...o, rpId, ...pkNames() }) };
   }
   // 워커 진행률은 화면이 듣는 이벤트로 넘긴다(화면이 아직 없을 때 온 것은 버려진다 — 다음 청크가 다시 온다).

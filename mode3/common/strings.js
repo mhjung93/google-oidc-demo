@@ -7,10 +7,10 @@ window.DemoStrings = {
   // noSnap 은 페이지가 지갑 모드를 알았을 때 켠다(demo.js setWalletKind, cia_login.html). 켜지면 text()·reasonText() 가 항목의 ko_pk·en_pk 를,
   // 없으면 낱말만 바꾼 문구(noSnapText)를 낸다. "스냅" 은 받침이 있고 "클라이언트" 는 없어 조사(이·을·은·과·으로)도 함께 바꾼다.
   noSnap: false,
-  // zkWrapper 표기(2026-11-20 스펙 zkwrapper §6): 별도 IdP 가 없다 — 발급자를 "zkWrapper" 라 부른다. demo.js setWalletKind('zkwrapper') 가 켠다. 항목의 ko_wr·en_wr 가 있으면 그것을,
+  // 래퍼 방식의 표기(2026-11-20 스펙 zkwrapper §6 — 2026-11-30 부터 화면의 이름은 "zkIdP" 다. 그전에는 발급자를 "zkWrapper" 라 불렀다). demo.js setWalletKind('zkwrapper') 가 켠다. 항목의 ko_wr·en_wr 가 있으면 그것을,
   // 없으면 낱말만 바꾼 문구(wrapperText)를 낸다(noSnap 다음에 적용).
   wrapper: false,
-  // 2026-11-24(스펙 home-and-account-recovery T1): 사용자 화면(page — demo.js init 이 넣는다)에서는 용어를 하나로 — 로그인 = "zkWrapper 로 로그인", 5100 화면 = "zkWrapper 홈",
+  // 2026-11-24(스펙 home-and-account-recovery T1): 사용자 화면(page — demo.js init 이 넣는다)에서는 용어를 하나로 — 로그인 = "zkIdP 로 로그인", 5100 화면 = "zkIdP 홈",
   // 계산하는 주체 = "브라우저"(zkWrapper 서버가 아니다), RP = "서비스". 관리자·운영자 화면은 RP 를 그대로 둔다(T2). "클라이언트·브라우저", "RP(알피)·서비스" 는
   // 모두 모음으로 끝나 조사가 그대로 맞는다. π_RP·RP_ORIGIN 처럼 기호에 붙은 RP 는 낱말이 아니라 두지 않는다.
   page: null,
@@ -24,15 +24,17 @@ window.DemoStrings = {
     // 받침이 달라지는 낱말은 뒤의 조사도 함께 바꾼다(시크릿을 → 비밀번호를, 화면은 → 페이지(/user)는).
     if (lang !== 'en') {
       const josa = { 이: '가', 을: '를', 은: '는', 과: '와', 으로: '로' };
-      t = t.replace(/zk 클라이언트 창/g, '승인 창').replace(/임시\(세션\) 공개키/g, '세션 공개키').replace(/임시 키/g, '세션 키').replace(/세션키/g, '세션 키').replace(/거부됨/g, '거절됨')
-        .replace(/관리자 시크릿(?:(이|을|은|과)(?![가-힣])|(으로))?/g, (m, x, y) => `관리자 비밀번호${josa[x ?? y] ?? ''}`)
+      t = t.replace(/zk 클라이언트 창/g, '승인 창').replace(/임시\(세션\) 공개키/g, '세션 공개키').replace(/임시 공개키/g, '세션 공개키').replace(/임시 키/g, '세션 키').replace(/세션키/g, '세션 키').replace(/거부됨/g, '거절됨')
+        .replace(/(관리자 )?시크릿(?:(이|을|은|과)(?![가-힣])|(으로))?/g, (m, pre, x, y) => `${pre ?? ''}비밀번호${josa[x ?? y] ?? ''}`)
         .replace(/zk 클라이언트 홈/g, 'zkIdP 홈')
         .replace(/zk 클라이언트 화면(?:(이|을|은|과)(?![가-힣])|(으로))?/g, (m, x, y) => `zkIdP 사용자 페이지(/user)${josa[x ?? y] ?? ''}`).replace(/zk 클라이언트 페이지/g, 'zkIdP 사용자 페이지(/user)')
-        .replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkIdP 로 로그인');
+        .replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkIdP 로 로그인')
+        .replace(/ — (?:응답 )?원문은 "자세히"에 있습니다/g, '');   // 화면에 "자세히" 가 없다(demo.js 는 detail 을 싣지 않는다) — 없는 곳을 가리키는 꼬리말을 뗀다
     }
     if (this.userPages.includes(this.page)) {
       // 이 저장소는 "RP 에서" 처럼 조사를 띄어 쓴다 — 바꿀 때 공백도 떼어 "서비스에서" 로(2026-11-24). RP(알피)·서비스 모두 모음으로 끝나 조사는 그대로다.
-      if (lang !== 'en') t = t.replace(/(^|[^A-Za-z0-9_])RPs? (에서|에게|의|가|를|는|와|로|에|도|만)(?![가-힣])/g, (m, a, j) => `${a}서비스${j}`);
+      // 긴 조사부터(2026-11-30: "에서만·에서도·입니다·라" 가 빠져 "서비스 에서만"·"서비스 입니다" 로 남았다)
+      if (lang !== 'en') t = t.replace(/(^|[^A-Za-z0-9_])RPs? (에서만|에서도|에서는|에게는|에게도|입니다|이라|라서|에는|에도|로는|로도|에서|에게|의|가|를|는|와|로|에|도|만|라)(?![가-힣])/g, (m, a, j) => `${a}서비스${j}`);
       t = t.replace(/(^|[^A-Za-z0-9_])RPs?(?![A-Za-z0-9_])/g, (m, a) => `${a}${lang === 'en' ? 'service' : '서비스'}`);
     }
     return t;
@@ -87,8 +89,8 @@ window.DemoStrings = {
     confirm_publish: { ko: '폐기 목록과 등록부를 체인에 게시합니다. 계속할까요?', en: 'Publish the revocation list and the registry on-chain. Continue?', ko_wr: '폐기 목록과 등록부를 체인에 게시할까요? 되돌릴 수 없습니다.', en_wr: 'Publish the revocation list and the registry on-chain? This cannot be undone.' },
     confirm_relay: { ko: '응용 체인의 거울에 폐기 목록을 지금 다시 옮깁니다(새 변경이 없으면 같은 목록을 새 판으로 한 번 더 게시합니다). 계속할까요?', en: 'Relay the revocation list to the application-chain mirrors now (if nothing changed, the same list is re-published as a new epoch first). Continue?', ko_wr: '응용 체인의 거울에 폐기 목록을 지금 다시 옮길까요? 되돌릴 수 없습니다.\n새 변경이 없으면 같은 목록을 새 판으로 한 번 더 게시합니다.', en_wr: 'Relay the revocation list to the application chain’s mirror again now? This cannot be undone.\nIf nothing changed, the same list is published once more as a new epoch.' },
     confirm_rp_revoke_cert: { ko: '이 RP 의 인증서를 회수합니다. RP 는 몇 초 안에 비활성이 되고, 운영자가 다시 "인증서 발급 요청" 을 하면 승인해 주어야 합니다. 계속할까요?', en: 'Revoke this RP’s certificate. The RP goes inactive within seconds; once its operator requests a certificate again you need to approve it. Continue?', ko_wr: '이 RP 의 인증서를 회수할까요? 이 화면에서 되돌릴 수 없습니다.\nRP 는 몇 초 안에 비활성이 되고, 운영자가 다시 "인증서 발급 요청" 을 하면 승인해 주어야 합니다.', en_wr: 'Revoke this RP’s certificate? It cannot be undone from this page.\nThe RP goes inactive within seconds; once its operator requests a certificate again you need to approve it.' },
-    confirm_open_approve: { ko: '개봉을 승인하면 이 세션의 uid 가 영구히 기록됩니다(조건부 프라이버시 해제). 계속할까요?', en: 'Approving records this session’s uid permanently (conditional privacy is lifted). Continue?' },
-    confirm_open_deny: { ko: '개봉 요청을 거절합니다. 되돌릴 수 없습니다. 계속할까요?', en: 'Deny this opening request. This cannot be undone. Continue?' },
+    confirm_open_approve: { ko: '개봉을 승인하면 이 세션의 uid 가 영구히 기록됩니다(조건부 프라이버시 해제). 계속할까요?', en: 'Approving records this session’s uid permanently (conditional privacy is lifted). Continue?', ko_wr: '개봉을 승인할까요? 되돌릴 수 없습니다.\n이 세션의 uid 가 영구히 기록됩니다(조건부 프라이버시 해제).', en_wr: 'Approve the opening? This cannot be undone.\nThe uid of this session is recorded permanently (conditional privacy is lifted).' },
+    confirm_open_deny: { ko: '개봉 요청을 거절합니다. 되돌릴 수 없습니다. 계속할까요?', en: 'Deny this opening request. This cannot be undone. Continue?', ko_wr: '개봉 요청을 거절할까요? 되돌릴 수 없습니다.', en_wr: 'Deny the opening request? This cannot be undone.' },
     confirm_snap_update: { ko: 'MetaMask 에 이 스냅을 다시 요청합니다. salt 백업 파일과 비밀번호가 있는지 먼저 확인하세요. 계속할까요?', en: 'This asks MetaMask for the Snap again. Make sure you have the salt backup file and its password first. Continue?' },   // 2026-11-14
     confirm_reset: { ko: '스냅의 등록·동의 기록과 스냅 에이전트의 등록·세션 기록을 지웁니다. salt 는 스냅에 남습니다 — 같은 zkIdP 계정으로 다시 등록하면 같은 주소로 이어지고, 다른 계정으로는 등록할 수 없습니다(한 스냅은 이 zkIdP 에서 계정 하나). 계속할까요?', en: 'Erase the Snap’s registration and consents and the Snap agent’s registration and sessions. The salt stays in the Snap — registering the same zkIdP account again continues with the same addresses, and a different account cannot be registered (one Snap holds one account at this zkIdP). Continue?' },   // 2026-11-13 리뷰 I-1(R8·R11)
     // 페이지 제목·카드 제목·설명 — T2~T4 가 쓴다(키 이름 = 페이지_카드_역할)
@@ -115,7 +117,7 @@ window.DemoStrings = {
     // 2026-11-10: 처음 등록 때 지갑 창이 salt 를 묻는다(속성 커밋먼트 도구에서 정한 값)
     wallet_salt_show: { ko: '보기', en: 'Show' },
     wallet_sessions_title: { ko: '연결된 서비스', en: 'Connected services' },
-    wallet_sessions_desc: { ko: '서비스마다 다른 주소로 로그인합니다. 세션 하나만 끝낼 수도 있습니다.', en: 'You log in to each service with a different address. You can end a single session.' },
+    wallet_sessions_desc: { ko: '서비스마다 다른 주소로 로그인합니다. 세션 하나만 끝낼 수도 있습니다.', en: 'You log in to each service with a different address. You can end a single session.', ko_wr: '서비스마다 다른 계정 주소로 로그인합니다. 세션 하나만 끝낼 수도 있습니다.', en_wr: 'You sign in to each service with a different account address. You can end a single session.' },
     // 체인 반영 대기 카드(설계 2026-10-22 §3·§7, Task 9) — /wallet/session/revoke 가 남긴 pendingBounds 를 보인다.
     wallet_bounds_title: { ko: '체인 반영 대기', en: 'Pending on-chain updates' },
     wallet_bounds_desc: { ko: '끝낸 세션의 허용 거래 수를 체인 계정에도 올려 즉시 막습니다.', en: 'Also raises the ended session’s transaction limit on the chain account so it is blocked immediately.' },
@@ -126,7 +128,7 @@ window.DemoStrings = {
     wallet_bounds_applied: { ko: '반영 완료', en: 'Applied' },
     wallet_bounds_apply_failed: { ko: '반영 실패', en: 'Apply failed' },
     wallet_tx_title: { ko: '트랜잭션 보내기', en: 'Send a transaction' },
-    wallet_tx_desc: { ko: '이 서비스 전용 주소에서 보냅니다. 필요하면 속성 조건만 골라 공개합니다.', en: 'Sent from your RP-specific address. Optionally reveal only chosen attribute conditions.' },
+    wallet_tx_desc: { ko: '이 서비스 전용 주소에서 보냅니다. 필요하면 속성 조건만 골라 공개합니다.', en: 'Sent from your RP-specific address. Optionally reveal only chosen attribute conditions.', ko_wr: '이 서비스의 계정 주소에서 보냅니다. 필요하면 속성 조건만 골라 공개합니다.', en_wr: 'Sends from your account address at this service. Disclose only the attribute conditions you choose.' },
     wallet_auth_title: { ko: '스냅', en: 'Snap', ko_wr: 'zkIdP', en_wr: 'zkIdP' },   // 팝업 큰 제목의 기본값 — 요청이 오면 아래 heading 키로 바뀐다(2026-11-05)
     wallet_auth_heading_login: { ko: '로그인', en: 'Login' },
     wallet_auth_heading_register: { ko: '등록', en: 'Registration' },
@@ -137,7 +139,7 @@ window.DemoStrings = {
     rp_login_desc: { ko: '"zkIdP 로 로그인" 하면 이 거래소는 회원이 누구인지 모르고, zkIdP 는 회원이 어디에 로그인하는지 모릅니다.', en: 'With "Sign in with zkIdP", this exchange never learns who you are, and zkIdP never learns where you log in.' },   // 2026-11-19: Google 등 다른 수단에는 맞지 않는 말이라 수단을 밝힌다
     rp_logins_title: { ko: '로그인 기록', en: 'Login records' },
     rp_auids_title: { ko: 'auid_s ↔ PPID 대응', en: 'auid_s ↔ PPID map' },   // 2026-11-11
-    rp_auids_desc: { ko: 'zkIdP 로그인마다 증명에 실려 온 세션 가명 auid_s 와 PPID 입니다. auid_s 는 로그인마다 달라 서로 이어 볼 수 없고, zkIdP 의 auid 는 RP 에 오지 않습니다.', en: 'The session pseudonym auid_s carried by each zkIdP login proof, with its PPID. auid_s differs per login so logins cannot be linked by it, and the zkIdP’s auid never reaches the RP.' },
+    rp_auids_desc: { ko: 'zkIdP 로그인마다 증명에 실려 온 세션 가명 auid_s 와 PPID 입니다. auid_s 는 로그인마다 달라 서로 이어 볼 수 없고, zkIdP 의 auid 는 RP 에 오지 않습니다.', en: 'The session pseudonym auid_s carried by each zkIdP login proof, with its PPID. auid_s differs per login so logins cannot be linked by it, and the zkIdP’s auid never reaches the RP.', ko_wr: 'zkIdP 로 로그인할 때마다 증명에 실려 온 세션 가명 auid_s 와 PPID 입니다. auid_s 는 로그인마다 달라 서로 이어 볼 수 없고, zkIdP 의 auid 는 RP 에 오지 않습니다.', en_wr: 'The session pseudonym auid_s and the PPID carried by the proof at each zkIdP sign-in. auid_s differs every time and cannot be linked, and zkIdP’s auid never reaches the RP.' },
     rp_col_auid_s: { ko: 'auid_s', en: 'auid_s' },
     rp_col_ppid: { ko: 'PPID', en: 'PPID' },
     rp_open_title: { ko: '승인 개봉', en: 'Authorized opening' },
@@ -162,16 +164,16 @@ window.DemoStrings = {
     // 서비스 페이지(rp.html) — 버튼·배지·한 줄 요약
     none: { ko: '(없음)', en: '(none)' },
     refresh: { ko: '새로고침', en: 'Refresh' },
-    rp_login_btn: { ko: '로그인', en: 'Log in' },
+    rp_login_btn: { ko: '로그인', en: 'Log in', ko_wr: 'zkIdP 로 로그인', en_wr: 'Sign in with zkIdP' },
     // U5(2026-10-14 RP 데모 개편): 이 버튼은 "세션 요청 보내기" 메커니즘을 그대로 쓰되 화면 문구만 거래소의
     // "출금 신청"으로 입힌다 — 보내는 본문('hello')과 서버 왕복은 바뀌지 않는다(mode3/rp.html 참고).
     rp_balance_btn: { ko: '잔액 새로고침', en: 'Refresh balance' },
-    rp_deposit_btn: { ko: 'KRW 1,000,000 입금(시연)', en: 'Deposit KRW 1,000,000 (demo)' },
+    rp_deposit_btn: { ko: 'KRW 1,000,000 입금(시연)', en: 'Deposit KRW 1,000,000 (demo)', ko_wr: '1,000,000원 입금(시연)', en_wr: 'Deposit KRW 1,000,000 (demo)' },
     rp_buy_amount_label: { ko: '구매 수량(ETH)', en: 'Amount to buy (ETH)' },
     rp_buy_btn: { ko: 'ETH 구매', en: 'Buy ETH' },
     rp_buy_price: { ko: '시세 {price}원/ETH (시연용 고정값)', en: 'Price {price} KRW/ETH (fixed for the demo)' },
-    rp_deposit_ok: { ko: 'KRW {amount} 를 입금했습니다 — 잔액 KRW {krw}', en: 'Deposited KRW {amount} — balance KRW {krw}' },
-    rp_buy_ok: { ko: 'ETH {eth} 를 KRW {cost} 에 샀습니다 — 내 계정에 들어왔습니다(ETH {ethBal} · KRW {krw})', en: 'Bought {eth} ETH for KRW {cost} — now in your account (ETH {ethBal} · KRW {krw})' },
+    rp_deposit_ok: { ko: 'KRW {amount} 를 입금했습니다 — 잔액 KRW {krw}', en: 'Deposited KRW {amount} — balance KRW {krw}', ko_wr: '{amount}원을 입금했습니다 — 잔액 {krw}원', en_wr: 'Deposited KRW {amount} — balance KRW {krw}' },
+    rp_buy_ok: { ko: 'ETH {eth} 를 KRW {cost} 에 샀습니다 — 내 계정에 들어왔습니다(ETH {ethBal} · KRW {krw})', en: 'Bought {eth} ETH for KRW {cost} — now in your account (ETH {ethBal} · KRW {krw})', ko_wr: '{eth} ETH 를 {cost}원에 샀습니다 — 내 계정에 들어왔습니다(잔액 {ethBal} ETH · {krw}원)', en_wr: 'Bought {eth} ETH for KRW {cost} — it is in your account (balance {ethBal} ETH · KRW {krw})' },
     rp_open_req: { ko: '개봉 요청', en: 'Request opening' },
     rp_open_poll: { ko: '결과 확인', en: 'Check result' },
     rp_open_tx: { ko: '해시로 요청', en: 'Request by hash' },
@@ -189,12 +191,12 @@ window.DemoStrings = {
     rp_login_same_ppid: { ko: '새 세션. 내 계정 주소는 이전과 같습니다.', en: 'New session. Your account address is unchanged.' },
     wallet_session_ppid: { ko: 'PPID', en: 'PPID' },   // 2026-11-23: zk 클라이언트 세션 카드의 PPID 숫자 줄(주소 줄은 용어 'PPID')
     rp_my_account_addr: { ko: 'PPID 스마트 계정 주소', en: 'PPID smart account address' },   // 2026-11-09
-    rp_login_new_ppid: { ko: '새 세션. 이 RP 에서만 쓰는 주소를 받았습니다.', en: 'New session. You received an address used only at this RP.' },
-    rp_balance_ok: { ko: '잔액 — KRW {krw} · ETH {eth}', en: 'Balance — KRW {krw} · ETH {eth}' },
+    rp_login_new_ppid: { ko: '새 세션. 이 RP 에서만 쓰는 주소를 받았습니다.', en: 'New session. You received an address used only at this RP.', ko_wr: '새 세션. 이 서비스에서만 쓰는 계정 주소를 받았습니다.', en_wr: 'New session. You received an account address used only at this service.' },
+    rp_balance_ok: { ko: '잔액 — KRW {krw} · ETH {eth}', en: 'Balance — KRW {krw} · ETH {eth}', ko_wr: '잔액 — {krw}원 · {eth} ETH', en_wr: 'Balance — KRW {krw} · {eth} ETH' },
     rp_wallet_checking: { ko: '스냅 비밀 모드 확인 중…', en: 'Checking the Snap secret mode…' },
     rp_wallet_snap: { ko: '스냅 비밀=snap', en: 'Snap secrets=snap' },
     rp_session_bar_title: { ko: '현재 세션이 만료됐습니다', en: 'Your session has expired', ko_wr: '세션이 끝났습니다', en_wr: 'The session has ended' },
-    rp_session_bar_ended: { ko: '이 서비스에서 세션이 끝났습니다(만료·로그아웃·폐기). "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en: 'The session ended at this service (expired, logged out or revoked). Press "Restore session" to log in again with zkIdP and start a new session.' },
+    rp_session_bar_ended: { ko: '이 서비스에서 세션이 끝났습니다(만료·로그아웃·폐기). "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en: 'The session ended at this service (expired, logged out or revoked). Press "Restore session" to log in again with zkIdP and start a new session.', ko_wr: '만료됐거나 폐기됐습니다 — "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en_wr: 'It expired or was revoked — press "Restore session" to sign in with zkIdP again and start a new session.' },
     rp_session_bar_btn: { ko: '세션 복구', en: 'Restore session' },
     rp_wallet_passkey: { ko: '스냅 비밀=passkey', en: 'Snap secrets=passkey' },
     rp_wallet_passkey_note: { ko: '로그인은 승인 팝업으로 갑니다 — salt 는 패스키에서 그때그때 만들고, 이 서비스로 오지 않습니다.', en: 'Login goes through the approval popup — the salt is derived from the passkey each time and never reaches this service.' },
@@ -222,22 +224,22 @@ window.DemoStrings = {
     rp_col_action: { ko: '작업', en: 'Action' },
     rp_no_logins: { ko: '아직 로그인 기록이 없습니다.', en: 'No login records yet.' },
     rp_txs_title: { ko: '트랜잭션 기록', en: 'Transactions' },
-    rp_txs_desc: { ko: '이 RP 의 릴레이가 사용자 대신 보낸 트랜잭션입니다. RP 는 계정 주소와 이 RP 에서의 주소만 압니다.', en: 'Transactions this RP\'s relayer sent on users\' behalf. The RP only knows the account and the user\'s address at this RP.' },
+    rp_txs_desc: { ko: '이 RP 의 릴레이가 사용자 대신 보낸 트랜잭션입니다. RP 는 계정 주소와 이 RP 에서의 주소만 압니다.', en: 'Transactions this RP\'s relayer sent on users\' behalf. The RP only knows the account and the user\'s address at this RP.', ko_wr: '이 RP 의 릴레이가 사용자 대신 보낸 트랜잭션입니다. RP 는 계정 주소만 압니다.', en_wr: 'Transactions this RP’s relay sent on users’ behalf. The RP knows only the account address.' },
     rp_no_txs: { ko: '아직 보낸 트랜잭션이 없습니다.', en: 'No transactions yet.' },
     rp_txs_unavailable: { ko: '이 RP 서버는 아직 트랜잭션을 기록하지 않습니다 — 서버를 다시 띄우면 보입니다.', en: 'This RP server does not record transactions yet — restart it to see them.' },
     rp_col_account: { ko: 'PPID 스마트 계정 주소', en: 'PPID smart account address' },   // 2026-11-09
     rp_col_tx_content: { ko: '내용', en: 'Content' },
     rp_col_status: { ko: '상태', en: 'Status' },
     rp_col_txhash: { ko: '트랜잭션 해시', en: 'Tx hash' },
-    rp_tx_content_transfer: { ko: '{to} 로 {value} ETH', en: '{value} ETH to {to}' },
+    rp_tx_content_transfer: { ko: '{to} 로 {value} ETH', en: '{value} ETH to {to}', ko_wr: '받는 주소 {to} · {value} ETH', en_wr: 'To {to} · {value} ETH' },
     rp_tx_content_buy: { ko: '구매 — 거래소가 {to} 에 {value} ETH 입금', en: 'Purchase — exchange funded {to} with {value} ETH' },
     rp_tx_content_claim: { ko: '조건 확인(AttrGate)', en: 'Condition check (AttrGate)' },
     rp_tx_status_pending: { ko: '대기', en: 'Pending' },
     rp_tx_status_success: { ko: '성공', en: 'Success' },
     rp_tx_status_failed: { ko: '실패', en: 'Failed' },
     rp_open_requested_title: { ko: '개봉 요청 접수', en: 'Opening requested' },
-    rp_open_requested: { ko: '개봉 요청을 보냈습니다. zkIdP 관리자가 승인하면 “결과 확인”에서 볼 수 있습니다.', en: 'The opening request was sent. Once the zkIdP admin approves it, press “Check result”.' },
-    rp_open_awaiting: { ko: '관리자 승인 대기 중', en: 'Awaiting admin approval' },
+    rp_open_requested: { ko: '개봉 요청을 보냈습니다. zkIdP 관리자가 승인하면 “결과 확인”에서 볼 수 있습니다.', en: 'The opening request was sent. Once the zkIdP admin approves it, press “Check result”.', ko_wr: '개봉 요청을 보냈습니다. zkIdP 관리자가 승인하면 "결과 확인" 에서 볼 수 있습니다.', en_wr: 'Opening request sent. Once the zkIdP administrator approves it, see the result under "Check result".' },
+    rp_open_awaiting: { ko: '관리자 승인 대기 중', en: 'Awaiting admin approval', ko_wr: 'zkIdP 관리자의 승인을 기다리는 중', en_wr: 'Waiting for the zkIdP administrator’s approval' },
     rp_open_result_title: { ko: '개봉 결과', en: 'Opening result' },
     rp_open_result: { ko: 'zkIdP 가 알아낸 사용자: uid={uid}', en: 'The zkIdP identified the user: uid={uid}' },
     rp_open_tag_note: { ko: '로그인마다 다른 가명 auid_s 를 zkIdP 가 발급 때 기록해 둡니다. 서비스는 자기에게 온 로그인의 증명만 낼 수 있고, zkIdP 관리자가 승인해야 uid 가 나옵니다.', en: 'zkIdP records the per-login pseudonym auid_s when it issues it. A service can submit only proofs of logins it received, and the uid is released only after the zkIdP admin approves.' },
@@ -259,7 +261,7 @@ window.DemoStrings = {
     rp_wallet_pill_mm_rejected: { ko: 'MetaMask 연결을 거절했습니다', en: 'MetaMask connection was rejected' },
     rp_wallet_pill_mm_error: { ko: 'MetaMask 연결 실패', en: 'MetaMask connection failed' },
     wallet_txs_title: { ko: '보낸 트랜잭션', en: 'Sent transactions' },
-    wallet_txs_desc: { ko: '이 브라우저에서 보낸 트랜잭션입니다. 어느 서비스의 어느 주소에서 보냈는지와 결과를 보입니다.', en: 'Transactions sent from this browser — which service, from which address, and the result.' },
+    wallet_txs_desc: { ko: '이 브라우저에서 보낸 트랜잭션입니다. 어느 서비스의 어느 주소에서 보냈는지와 결과를 보입니다.', en: 'Transactions sent from this browser — which service, from which address, and the result.', ko_wr: '이 브라우저에서 보낸 트랜잭션입니다. 어느 서비스의 어느 계정 주소에서 보냈는지와 결과를 보입니다.', en_wr: 'Transactions sent from this browser — which service, which account address, and the result.' },
     wallet_txs_none: { ko: '보낸 트랜잭션이 없습니다.', en: 'No transactions sent yet.' },
     wallet_col_time: { ko: '시각', en: 'Time' },
     wallet_col_rp: { ko: '서비스', en: 'Service' },
@@ -271,14 +273,15 @@ window.DemoStrings = {
     wallet_tx_result_ok: { ko: '성공', en: 'OK' },
     wallet_tx_result_fail: { ko: '실패(revert)', en: 'Failed (revert)', ko_wr: '실패(되돌려짐)', en_wr: 'Failed (reverted)' },
     wallet_tx_disclosed: { ko: '조건 공개', en: 'Disclosed' },
-    rp_copy_btn_title: { ko: '내 주소 복사', en: 'Copy my address' },
+    rp_copy_btn_title: { ko: '내 주소 복사', en: 'Copy my address', ko_wr: '계정 주소 복사', en_wr: 'Copy account address' },
     rp_copied: { ko: '복사됨', en: 'Copied' },
     copy_txhash_title: { ko: '트랜잭션 해시 복사', en: 'Copy transaction hash' },
     user_auth_google_hint: { ko: 'Google 로 본인 확인:', en: 'Verify with Google:' },
     rp_admin_title: { ko: '관리자', en: 'Admin' },
     rp_admin_desc: { ko: '거래소 운영자용 화면입니다. 고객 페이지에는 보이지 않는 로그인 기록과 승인 개봉이 여기에 있습니다.', en: 'Operator view. Login records and authorized opening live here, not on the customer page.' },
+    rp_admin_desc_trace: { ko: '거래소 운영자용 화면입니다. 고객 페이지에는 보이지 않는 로그인 기록과 추적 기록 개봉 요청이 여기에 있습니다.', en: 'For the exchange operator. Login records and trace-record opening requests, not shown on the customer page, are here.' },
     rp_admin_customer_link: { ko: '고객 페이지로', en: 'Customer page' },
-    rp_admin_link: { ko: '관리자 페이지 — 로그인 기록·승인 개봉', en: 'Admin page — login records · authorized opening' },
+    rp_admin_link: { ko: '관리자 페이지 — 로그인 기록·승인 개봉', en: 'Admin page — login records · authorized opening', ko_wr: '서비스 관리자 화면 — 로그인 기록·개봉 요청', en_wr: 'Service admin page — login records, opening requests' },
     go_rp_admin: { ko: 'RP 관리자 페이지 열기', en: 'Open the RP admin page' },
     rp_tx_title: { ko: 'ETH 출금', en: 'ETH withdrawal' },
     rp_tx_desc: { ko: '내 계정에서 다른 주소로 ETH 를 보냅니다. 스냅 창에서 받는 주소와 금액을 확인하면 거래소가 대신 전송합니다(수수료는 거래소 부담). 기본 받는 주소는 테스트용 소각 주소입니다.', en: 'Sends ETH from your account to another address. Confirm the recipient and amount in the Snap window and the exchange submits it for you (it pays the fee). The default recipient is a test burn address.',
@@ -434,13 +437,12 @@ window.DemoStrings = {
     user_signup_resume_failed: { ko: 'Google 확인 결과를 이어받지 못했습니다 — zkIdP 페이지에서 "패스키로 로그인" 을 다시 누르세요.', en: 'Could not resume after Google — press "Sign in with a passkey" again on the zkIdP page.' },
     user_signup_google_denied: { ko: 'Google 확인이 끝나지 않았습니다 — zkIdP 페이지에서 다시 시도하세요.', en: 'The Google step did not finish — try again from the zkIdP page.' },
     // ---- zkWrapper 의 서비스 로그인(2026-11-20 스펙 zkwrapper §2.2) — 승인 창이 Google 을 다녀온다 ----
-    user_wrap_self_revoke_note: { ko: '계정 폐기는 zkIdP 관리자에게 요청합니다.', en: 'Ask the zkIdP administrator to revoke the account.' },
     home_title: { ko: 'zk-Delegation 쓰는 법', en: 'How to use zk-Delegation' },
     home_desc: { ko: 'Google 계정으로 로그인하지만, 서비스는 누구인지 모르고 zkIdP 는 어느 서비스인지 모릅니다.', en: 'You sign in with a Google account, yet the service does not learn who you are and zkIdP does not learn which service.' },
     home_user_title: { ko: '사용자', en: 'Users' },
     home_user_1: { ko: '서비스 페이지에서 "zk 로그인" 을 누릅니다.', en: 'Press "zk sign-in" on a service page.' },
-    home_user_2: { ko: 'Google 계정을 고릅니다 — 본인 확인은 Google 이 합니다.', en: 'Pick your Google account — Google confirms who you are.' },
-    home_user_3: { ko: '패스키를 확인합니다(처음이면 만듭니다). 서비스에는 이 서비스 전용 주소(PPID)와 증명만 갑니다.', en: 'Confirm your passkey (create one the first time). The service gets only its own address for you (PPID) and a proof.', ko_wr: '패스키를 확인합니다(처음이면 만듭니다). 서비스에는 이 서비스 전용 계정 주소와 증명만 갑니다.', en_wr: 'Confirm your passkey (created on first use). The service receives only an account address made for that service, and a proof.' },
+    home_user_2: { ko: 'Google 계정을 고릅니다 — 본인 확인은 Google 이 합니다.', en: 'Pick your Google account — Google confirms who you are.', ko_wr: 'Google 이 본인을 확인합니다 — Google 에 로그인돼 있으면 화면 없이 지나가고, 처음이거나 계정이 여럿이면 Google 이 묻습니다.', en_wr: 'Google confirms who you are — if you are signed in to Google it passes without a screen; the first time, or with several accounts, Google asks.' },
+    home_user_3: { ko: '패스키를 확인합니다(처음이면 만듭니다). 서비스에는 이 서비스 전용 주소(PPID)와 증명만 갑니다.', en: 'Confirm your passkey (create one the first time). The service gets only its own address for you (PPID) and a proof.', ko_wr: '패스키를 확인합니다(처음이면 만들고, 만든 패스키로 바로 로그인합니다). 서비스에는 이 서비스 전용 계정 주소와 증명만 갑니다.', en_wr: 'Confirm your passkey (created on first use, and used right away to sign in). The service receives only an account address made for that service, and a proof.' },
     home_op_title: { ko: '서비스 운영자', en: 'Service operators' },
     home_op_1: { ko: '운영자 화면에서 서비스 등록을 신청합니다:', en: 'Apply to register the service on the operator page:', ko_wr: '운영자 화면에서 서비스를 만들고 인증서 발급을 요청합니다:', en_wr: 'Create the service and request its certificate on the operator page:' },
     home_op_link: { ko: '운영자 화면', en: 'Operator page' },
@@ -482,9 +484,9 @@ window.DemoStrings = {
     user_attr_saved_first: { ko: '다음 로그인부터 반영됩니다.', en: 'It takes effect from your next sign-in.' },
     user_attr_saved_same: { ko: '지금 등록된 속성과 같습니다 — 바뀌는 것이 없습니다.', en: 'Same as the registered attributes — nothing changes.' },
     user_attr_state_none: { ko: '아직 넣지 않았습니다.', en: 'Not entered yet.' },
-    user_attr_state_pending: { ko: '저장됨 — 다음 로그인부터 반영됩니다.', en: 'Saved — takes effect at your next sign-in.' },
+    user_attr_state_pending: { ko: '저장됨 — 다음 로그인부터 반영됩니다.', en: 'Saved — takes effect at your next sign-in.', ko_wr: '저장했습니다 — 다음 로그인부터 반영됩니다.', en_wr: 'Saved — applies from your next sign-in.' },
     user_attr_state_local: { ko: '이 브라우저에만 있습니다 — 서버에 올리지 못했습니다(지우면 되찾을 수 없습니다).', en: 'Only in this browser — it could not be stored on the server (it cannot be restored if cleared).' },
-    user_attr_state_applied: { ko: '반영됨', en: 'In effect' },
+    user_attr_state_applied: { ko: '반영됨', en: 'In effect', ko_wr: '로그인에 반영됐습니다.', en_wr: 'Applied to your sign-in.' },
     user_attr_state_mismatch: { ko: '다른 패스키로 저장한 속성입니다 — 지금 패스키로 다시 저장하세요.', en: 'Saved with another passkey — save again with the current one.' },
     attr_moved: { ko: 'zkIdP 대신 zkIdP 를 쓰는 화면에서는 사용자 페이지(/user)의 "내 속성" 에서 속성을 넣습니다:', en: 'With zkIdP, enter attributes under "My attributes" on the user page (/user):', ko_wr: 'zkIdP 에서는 사용자 페이지(/user)의 "내 속성" 에서 속성을 넣습니다:', en_wr: 'With zkIdP, enter attributes under "My attributes" on the user page (/user):' },
     attr_moved_link: { ko: '사용자 페이지', en: 'User page' },
@@ -498,8 +500,9 @@ window.DemoStrings = {
     user_wrap_to_google: { ko: 'Google 로 이동합니다 — 계정을 고르면 돌아와 패스키로 로그인합니다.', en: 'Going to Google — pick an account, then you come back and sign in with your passkey.' },
     user_wrap_resume_lost: { ko: 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', en: 'Could not resume after Google (10 minutes passed, or this page was reloaded) — start again from the page where you pressed the button: the service page for a sign-in, or the user page:' },
     user_trip_back: { ko: '그만두고 사용자 페이지로', en: 'Cancel and go back to the user page' },
-    user_trip_end_title: { ko: '세션을 끝내는 중입니다…', en: 'Ending the session…' },
-    user_trip_account_title: { ko: '내 계정을 폐기하는 중입니다…', en: 'Revoking your account…' },
+    user_trip_end_title: { ko: '세션을 끝내는 중입니다…', en: 'Ending the session…', ko_wr: '세션 끝내기', en_wr: 'End session' },
+    user_trip_account_title: { ko: '내 계정을 폐기하는 중입니다…', en: 'Revoking your account…', ko_wr: '내 계정 폐기', en_wr: 'Revoke my account' },
+    user_trip_working: { ko: 'Google 확인을 마쳤습니다 — 처리하는 중입니다…', en: 'Google confirmation done — working…' },
     wrap_title_popup: { ko: 'zkIdP — 승인 창', en: 'zkIdP — Approval window' },
     user_lock_lost_title: { ko: '패스키로 열 수 없나요?', en: 'Cannot open with your passkey?' },
     user_lock_lost_reg: { ko: '패스키를 잃었으면 이 화면은 열 수 없습니다. 계정을 끊는 일은 Google 확인만으로 됩니다 — "내 계정 폐기" 는 모든 서비스의 로그인을 끝내고, 되돌릴 수 없습니다.', en: 'If the passkey is lost, this page cannot be opened. Cutting the account off needs only your Google confirmation — "Revoke my account" ends every service sign-in and cannot be undone.' },
@@ -516,6 +519,7 @@ window.DemoStrings = {
     user_wrap_logging_in: { ko: '패스키를 확인하고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).', en: 'Confirming your passkey and signing in — getting a session token and building the proof (a few seconds).' },
     user_wrap_pick_cancelled: { ko: '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.', en: 'The passkey window was closed — press again below to continue signing in.' },
     user_wrap_pinned_pick: { ko: '이 Google 계정은 이미 다른 패스키와 쓰고 있습니다 — 방금 패스키는 그 패스키가 아니어서 연결을 끊었습니다. 그 계정의 패스키(다른 기기·휴대폰·동기화된 패스키)를 고르세요.', en: 'This Google account is already used with another passkey — the one just used is not it, so it was disconnected. Pick that account’s passkey (another device, phone, or a synced passkey).' },
+    user_wrap_passkey_verify: { ko: '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.', en: 'Passkey created — this authenticator does not return the value at creation, so it asks once more with the passkey just made.' },
     user_wrap_passkey_cancelled: { ko: '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.', en: 'The passkey check was cancelled — confirm it again to continue signing in.' },
     user_wrap_retry_passkey: { ko: '패스키 다시 확인', en: 'Confirm the passkey again' },
     // salt 봉투(2026-11-24 계획 Task 5 — zkWrapper): /user 의 백업 카드·백업 더하기 귀로·승인 창의 패스키 분실 복구 화면
@@ -545,7 +549,7 @@ window.DemoStrings = {
     confirm_logins_remove: { ko: '{who} 를 뗄까요?\n그 계정으로는 더 이상 이 패스키의 계정에 로그인할 수 없습니다.', en: 'Remove {who}?\nYou will no longer be able to sign in to this passkey\'s account with it.', ko_wr: '이 Google 계정을 뗄까요? — {who}\n그 계정으로는 더 이상 이 패스키의 계정에 로그인할 수 없습니다.\nGoogle 계정을 한 번 확인한 뒤, 돌아온 화면에서 패스키로 한 번 확인합니다.', en_wr: 'Remove {who}?\nYou will no longer be able to sign in to this passkey\'s account with it.\nYou will confirm your Google account once, then confirm with your passkey on the return screen.' },
     user_logins_failed: { ko: '로그인 계정을 바꾸지 못했습니다', en: 'Could not change the sign-in accounts' },
     user_logins_added: { ko: 'Google 계정을 더했습니다', en: 'Google account added' },
-    user_logins_added_summary: { ko: '{who} 로 로그인해도 같은 계정 주소(PPID)가 나옵니다.', en: 'Signing in with {who} now gives the same account address (PPID).' },
+    user_logins_added_summary: { ko: '{who} 로 로그인해도 같은 계정 주소(PPID)가 나옵니다.', en: 'Signing in with {who} now gives the same account address (PPID).', ko_wr: '{who} — 이 계정으로 로그인해도 같은 계정 주소가 나옵니다.', en_wr: '{who} — signing in with this account gives the same account address.' },
     user_logins_removed: { ko: 'Google 계정을 뗐습니다', en: 'Google account removed' },
     user_logins_removed_summary: { ko: '그 Google 계정으로는 이 패스키의 계정에 로그인할 수 없습니다.', en: 'That Google account can no longer sign in to this passkey\'s account.' },
     user_logins_add_title: { ko: 'Google 계정 더하기', en: 'Add a Google account' },
@@ -624,10 +628,10 @@ window.DemoStrings = {
     wallet_auth_tx_value: { ko: '금액', en: 'Amount' },
     rp_open_no_request: { ko: '먼저 개봉을 요청하세요(계정 주소 또는 해시로)', en: 'Request an opening first (by account address or tx hash)' },
     rp_logout_btn: { ko: '로그아웃', en: 'Log out' },
-    rp_session_stale: { ko: '이 로그인은 닫혔습니다 — zkIdP 가 폐기 목록이나 등록부를 새로 게시하면(누군가의 폐기·첫 발급·속성 변경) 그 전의 로그인은 다시 확인해야 합니다.', en: 'This login was closed — when zkIdP publishes a new revocation list or registry (someone’s revocation, first issuance or attribute change), earlier logins must be checked again.' },   // 2026-11-25: "로그아웃한 뒤 다시 로그인하세요" 는 뺐다 — 배너의 "세션 복구" 가 그 일을 한다. 2026-11-15: 등록부만 바뀌어도 닫힌다 — "폐기 목록" 만 말하지 않는다
+    rp_session_stale: { ko: '이 로그인은 닫혔습니다 — zkIdP 가 폐기 목록이나 등록부를 새로 게시하면(누군가의 폐기·첫 발급·속성 변경) 그 전의 로그인은 다시 확인해야 합니다.', en: 'This login was closed — when zkIdP publishes a new revocation list or registry (someone’s revocation, first issuance or attribute change), earlier logins must be checked again.', ko_wr: 'zkIdP 가 폐기 목록이나 등록부를 새로 게시했습니다(누군가의 폐기·첫 로그인·속성 변경) — 그 전의 세션은 다시 확인해야 합니다.', en_wr: 'zkIdP published a new revocation list or registry (someone’s revocation, first sign-in or attribute change) — earlier sessions must be confirmed again.' },   // 2026-11-25: "로그아웃한 뒤 다시 로그인하세요" 는 뺐다 — 배너의 "세션 복구" 가 그 일을 한다. 2026-11-15: 등록부만 바뀌어도 닫힌다 — "폐기 목록" 만 말하지 않는다
     rp_stale_relogin_btn: { ko: '로그아웃하고 다시 로그인', en: 'Log out and log in again' },   // 2026-11-14(화면 리뷰 3차): 상단은 로그인 상태인데 "내 계정" 이 비어 있던 것
     rp_session_ended_title: { ko: '로그아웃됨', en: 'Logged out', ko_wr: '세션이 끝났습니다', en_wr: 'The session has ended' },
-    rp_session_ended: { ko: '이 세션이 끝났습니다 — 사용자 페이지에서 폐기하거나 로그아웃했습니다. 계속 쓰려면 다시 로그인하세요.', en: 'This session has ended — it was revoked or logged out from the user page. Log in again to continue.', ko_wr: '이 세션이 끝났습니다 — zkIdP 의 사용자 페이지에서 끝냈거나 만료됐습니다. 계속 쓰려면 다시 로그인하세요.', en_wr: 'This session has ended — it was ended from the zkIdP user page or expired. Log in again to continue.' },
+    rp_session_ended: { ko: '이 세션이 끝났습니다 — 사용자 페이지에서 폐기하거나 로그아웃했습니다. 계속 쓰려면 다시 로그인하세요.', en: 'This session has ended — it was revoked or logged out from the user page. Log in again to continue.', ko_wr: '사용자 페이지에서 끝냈거나 만료됐습니다 — 계속 쓰려면 다시 로그인하세요.', en_wr: 'It was ended on the user page or expired — sign in again to continue.' },
     rp_pending_banner: { ko: '서비스 준비 중 — zkIdP 승인 대기', en: 'Service not ready yet — awaiting zkIdP approval' },
     market_title: { ko: 'KRW 마켓', en: 'KRW market' },
     market_demo_note: { ko: '실시간 시세가 아닌 데모용 가상 데이터입니다.', en: 'Demo data only — not a real-time price feed.' },
@@ -647,14 +651,14 @@ window.DemoStrings = {
     rp_direct_id_ph: { ko: '아이디/이메일', en: 'ID / email' },
     rp_direct_pw_ph: { ko: '비밀번호', en: 'Password' },
     rp_direct_login_btn: { ko: '로그인', en: 'Log in' },
-    rp_direct_login_note: { ko: '데모에서는 zkIdP 로그인만 동작합니다', en: 'In this demo, only zkIdP login actually works.' },
+    rp_direct_login_note: { ko: '데모에서는 zkIdP 로그인만 동작합니다', en: 'In this demo, only zkIdP login actually works.', ko_wr: '데모에서는 "zkIdP 로 로그인" 만 동작합니다', en_wr: 'In this demo only "Sign in with zkIdP" works' },
     rp_or_social: { ko: '다른 방법 — 이 데모에서는 동작하지 않습니다', en: 'Other methods — not available in this demo' },
     rp_google_btn: { ko: 'Google 계정으로 로그인', en: 'Log in with Google' },   // 2026-11-06: 주 버튼 아래 두 번째 선택지(snap 모드 포함)
     rp_naver_btn: { ko: '네이버로 로그인', en: 'Log in with Naver' },
     rp_idp_btn: { ko_wr: 'zk 로그인', en_wr: 'zk sign-in', ko: 'zkIdP 로 로그인', en: 'Log in with zkIdP' },
     // OIDC 와 zk-Delegation 비교(2026-11-19 스펙 oidc-comparison): 일반 OIDC 버튼과 "알려 준 식별자" 칸
     rp_zkoidc_btn: { ko: 'zkIdP 로 로그인 (일반 OIDC · 비교용)', en: 'Log in with zkIdP (plain OIDC · for comparison)' },
-    rp_seen_title: { ko: 'zkIdP 가 이 서비스에 알려 준 것 (ID 토큰의 iss·sub·aud)', en: 'What zkIdP told this service (iss, sub and aud of the ID token)' },
+    rp_seen_title: { ko: 'zkIdP 가 이 서비스에 알려 준 것 (ID 토큰의 iss·sub·aud)', en: 'What zkIdP told this service (iss, sub and aud of the ID token)', ko_wr: 'zkIdP 가 이 서비스에 알려 준 것 (세션 토큰의 iss·sub·aud)', en_wr: 'What zkIdP told this service (iss, sub, aud of the session token)' },
     rp_seen_iss_note: { ko: '토큰을 낸 곳(zkIdP)', en: 'who issued the token (zkIdP)' },   // 2026-11-20: iss 줄(사용자 요청)
     rp_seen_iss_note_google: { ko: '토큰을 낸 곳(Google)', en: 'who issued the token (Google)' },
     rp_google_btn_oidc: { ko: 'Google 로 로그인 (일반 OIDC)', en: 'Log in with Google (plain OIDC)' },   // 2026-11-20: 리디렉션식 Google 이 켜져 있으면 그것이 이 데모의 "일반 OIDC" 다
@@ -665,7 +669,7 @@ window.DemoStrings = {
     rp_seen_ppid_note: { ko: '이 서비스에서만 같은 값', en: 'the same value only at this service' },
     rp_seen_rid_note: { ko: 'zkIdP 가 아는 이 서비스의 식별자', en: 'this service’s identifier, known to zkIdP' },
     rp_seen_arid_s_note: { ko: '로그인마다 다른 값 — zkIdP 는 어느 서비스인지 모른다', en: 'a different value at every login — zkIdP cannot tell which service' },
-    rp_seen_jwt: { ko: '받은 ID 토큰(JWT) 본문 보기', en: 'Show the ID token (JWT) payload received' },
+    rp_seen_jwt: { ko: '받은 ID 토큰(JWT) 본문 보기', en: 'Show the ID token (JWT) payload received', ko_wr: '받은 세션 토큰(JWT) 본문 보기', en_wr: 'Show the received session token (JWT) payload' },
     // "누가 무엇을 받아 무엇을 검증하는가" 그림(2026-11-19 데모 시나리오 6·7, common/flow_figure.js) — zkIdP 관리자 화면·서비스 화면
     flow_user: { ko: '사용자', en: 'User' },
     flow_user_sub: { ko: 'zk 클라이언트(브라우저)', en: 'zk client (browser)', ko_wr: '사용자의 브라우저', en_wr: 'the user\'s browser' },   // 2026-11-24 T1: 래퍼에서는 계산하는 주체 = 브라우저
@@ -681,7 +685,7 @@ window.DemoStrings = {
     flow_idp_auid_s: { ko: '이번 로그인의 사용자 가명 — 서비스가 받을 값', en: 'this login’s user pseudonym — what the service will receive' },
     flow_idp_arid_s: { ko: '가려진 서비스 식별자 — 어느 서비스인지 알 수 없다', en: 'blinded service identifier — cannot tell which service' },
     flow_idp_cu: { ko: '사용자 커밋먼트 — uid·s_u·속성을 숨긴 값', en: 'user commitment — hides uid, s_u and attributes' },
-    flow_idp_cs: { ko: '세션 커밋먼트 — 임시 공개키·만료 높이를 숨긴 값', en: 'session commitment — hides the ephemeral public key and expiry' },
+    flow_idp_cs: { ko: '세션 커밋먼트 — 임시 공개키·만료 높이를 숨긴 값', en: 'session commitment — hides the ephemeral public key and expiry', ko_wr: '세션 커밋먼트 — 세션 공개키·만료 높이를 숨긴 값', en_wr: 'session commitment — hides the session public key and expiry height' },
     flow_idp_height: { ko: '세션 만료 높이', en: 'session expiry height' },
     flow_idp_proof: { ko: '위 값들이 이 계정의 비밀(s_u) 하나에서 나왔다는 증명', en: 'proof that the values above come from this account’s one secret (s_u)' },
     flow_idp_c1: { ko: '계정 uid 가 있고 폐기되지 않았다', en: 'the account uid exists and is not revoked' },
@@ -697,7 +701,7 @@ window.DemoStrings = {
     flow_idp_back: { ko: '돌려준 것', en: 'Returned' },
     flow_idp_sig: { ko: '토큰 서명(EdDSA)', en: 'token signature (EdDSA)' },
     flow_idp_sig_note: { ko: 'auid_s·arid_s·C_u·C_s·체인에 대한 서명', en: 'signature over auid_s, arid_s, C_u, C_s and the chain' },
-    flow_idp_idtoken: { ko: 'ID 토큰(JWT)', en: 'ID token (JWT)' },
+    flow_idp_idtoken: { ko: 'ID 토큰(JWT)', en: 'ID token (JWT)', ko_wr: '세션 토큰(JWT)', en_wr: 'session token (JWT)' },
     flow_idp_idtoken_value: { ko: 'sub = auid_s, aud = arid_s', en: 'sub = auid_s, aud = arid_s' },
     // 발급자 그림의 zkWrapper 판(2026-11-29): 래퍼 발급에는 π_IdP 가 없다 — 받는 것은 Google ID 토큰과 요청 키의 서명이고, 값이 제대로 만들어졌는지는 서비스에 내는 π_RP 가 증명한다(cia.js issueWrapper)
     flow_wr_token: { ko: 'Google ID 토큰', en: 'Google ID token' },
@@ -724,8 +728,8 @@ window.DemoStrings = {
     flow_rp_proof: { ko: '아래 공개값이 zkIdP 가 서명한 자격증명에서 나왔다는 증명', en: 'proof that the public values below come from a credential zkIdP signed' },
     flow_rp_ppid: { ko: '이 서비스에서만 쓰는 사용자 가명', en: 'the user pseudonym used only at this service' },
     flow_rp_arid: { ko: '이 서비스의 식별자', en: 'this service’s identifier' },
-    flow_rp_auid_s: { ko: 'zkIdP 토큰의 sub — 로그인마다 다른 값', en: 'sub of the zkIdP token — different at every login' },
-    flow_rp_arid_s: { ko: 'zkIdP 토큰의 aud — zkIdP 가 본 값', en: 'aud of the zkIdP token — what zkIdP saw' },
+    flow_rp_auid_s: { ko: 'zkIdP 토큰의 sub — 로그인마다 다른 값', en: 'sub of the zkIdP token — different at every login', ko_wr: '세션 토큰의 sub — 로그인마다 다른 값', en_wr: 'sub of the session token — different at every login' },
+    flow_rp_arid_s: { ko: 'zkIdP 토큰의 aud — zkIdP 가 본 값', en: 'aud of the zkIdP token — what zkIdP saw', ko_wr: '세션 토큰의 aud — zkIdP 가 본 값', en_wr: 'aud of the session token — the value zkIdP saw' },
     flow_rp_pki: { ko: '임시(세션) 공개키', en: 'ephemeral (session) public key' },
     flow_rp_height: { ko: '세션 만료 높이', en: 'session expiry height' },
     flow_rp_root: { ko: '폐기 목록의 root', en: 'root of the revocation list' },
@@ -733,12 +737,12 @@ window.DemoStrings = {
     flow_rp_rs: { ko: '이 서비스가 낸 1회용 챌린지', en: 'the one-time challenge this service issued' },
     flow_rp_sig: { ko: '세션키 서명', en: 'session-key signature' },
     flow_rp_sig_note: { ko: '챌린지에 대한 서명', en: 'signature over the challenge' },
-    flow_rp_c1: { ko: 'π_RP 이 검증 키로 검증된다', en: 'π_RP verifies under the verification key' },
+    flow_rp_c1: { ko: 'π_RP 이 검증 키로 검증된다', en: 'π_RP verifies under the verification key', ko_wr: 'π_RP 가 검증 키로 검증된다', en_wr: 'π_RP verifies against the verification key' },
     flow_rp_c2: { ko: 'arid 가 내 식별자이고, 챌린지가 내가 방금 낸 1회용 값이다', en: 'arid is mine and the challenge is the one-time value I just issued' },
     flow_rp_c3: { ko: '증명 안의 zkIdP 공개키가 내가 아는 zkIdP 의 것이다', en: 'the zkIdP public key inside the proof is the zkIdP I trust' },
     flow_rp_c4: { ko: '폐기·등록 root 가 체인의 최신 값이다 — 폐기된 사용자가 아니다', en: 'the revocation and registry roots are the chain’s latest — the user is not revoked' },
     flow_rp_c5: { ko: '세션키 서명이 pk_i 의 것이다', en: 'the session-key signature belongs to pk_i' },
-    flow_rp_c6: { ko: 'ID 토큰: zkIdP 서명이고 sub = auid_s, aud = arid_s 다', en: 'ID token: signed by zkIdP with sub = auid_s and aud = arid_s' },
+    flow_rp_c6: { ko: 'ID 토큰: zkIdP 서명이고 sub = auid_s, aud = arid_s 다', en: 'ID token: signed by zkIdP with sub = auid_s and aud = arid_s', ko_wr: '세션 토큰: zkIdP 서명이고 sub = auid_s, aud = arid_s 다', en_wr: 'session token: signed by zkIdP with sub = auid_s, aud = arid_s' },
     flow_rp_c7: { ko: '만료 높이가 지나지 않았다', en: 'the expiry height has not passed' },
     flow_rp_u1: { ko: 'uid 와 auid — 다른 서비스와 맞대도 같은 사람인지 모른다', en: 'uid and auid — cannot tell it is the same person even by comparing with another service' },
     flow_rp_u2: { ko: '속성 값 — 요구한 조건의 참·거짓만 안다', en: 'attribute values — only whether the required conditions hold' },
@@ -840,7 +844,7 @@ window.DemoStrings = {
     wallet_disc_exact_btn: { ko: '출생연도를 내 값으로', en: 'Fill birth year with my value' },
     wallet_disc_country_none: { ko: '공개 안 함', en: 'Do not disclose' },
     wallet_disc_no_value: { ko: '값 없음', en: 'No value' },
-    wallet_disc_excluded: { ko: '내 값 {v} 은 범위 밖이라 제외했습니다.', en: 'My value {v} is outside the range, so it was excluded.' },
+    wallet_disc_excluded: { ko: '내 값 {v} 은 범위 밖이라 제외했습니다.', en: 'My value {v} is outside the range, so it was excluded.', ko_wr: '내 값({v})이 범위 밖이라 제외했습니다.', en_wr: 'Your value ({v}) is outside the range, so it was left out.' },
     wallet_tx_claim_btn: { ko: '조건 증명(선택 공개) 보내기', en: 'Send condition proof (selective disclosure)' },
     wallet_tx_claim_hint: { ko: '받는 주소와 데이터를 이 서비스의 조건 확인 컨트랙트(AttrGate)로 채우고, 나이·국가 조건을 만족한다는 것만 증명합니다 — 값 자체는 보내지 않습니다.', en: 'Fills the recipient and data with the condition-check contract (AttrGate) of this service and proves only that your age and country meet its conditions. The values themselves are never sent.', ko_wr: '받는 주소와 데이터를 이 서비스의 조건 확인 컨트랙트(AttrGate)로 채우고, 내가 넣은 나이·국가 속성이 조건을 만족한다는 것만 증명합니다 — 값 자체는 보내지 않습니다. 속성은 내가 스스로 넣은 값이라 누구도 보증하지 않습니다.', en_wr: 'Fills the recipient and data with the condition-check contract (AttrGate) of this service and proves only that the age and country you entered meet its conditions. The values are never sent, and since you entered them yourself nobody vouches for them.' },   // 2026-11-24(구조 점검 3번)
     wallet_set_label: { ko: '집합 소속 조건', en: 'Set membership' },
@@ -850,10 +854,10 @@ window.DemoStrings = {
     wallet_age_btn: { ko: '이 나이 조건으로 채우기', en: 'Fill this age condition' },
     wallet_tx_note: { ko: '스냅이 같은 증명을 트랜잭션마다 첨부하고 컨트랙트가 매번 검증합니다. 첫 트랜잭션은 이 RP 전용 주소를 체인에 배포합니다. 가스는 릴레이어가 냅니다.', en: 'The Snap attaches the same proof to every transaction and the contract verifies it each time. The first transaction deploys your RP-specific address on-chain. Gas is paid by the relayer.' },
     wallet_tx_note_snap: { ko: '스냅이 같은 증명을 트랜잭션마다 첨부하고 컨트랙트가 매번 검증합니다. 첫 트랜잭션은 이 RP 전용 주소를 체인에 배포합니다. 가스는 MetaMask 의 내 계정이 냅니다(에이전트는 calldata 만 만듭니다).', en: 'The Snap attaches the same proof to every transaction and the contract verifies it each time. The first transaction deploys your RP-specific address on-chain. Gas is paid by your own MetaMask account (the agent only builds the calldata).' },
-    wallet_tx_sent: { ko: '이 서비스 전용 주소에서 보냈습니다.', en: 'Sent from your RP-specific address.' },
-    wallet_tx_deployed: { ko: '이 서비스 전용 주소를 체인에 배포하고 보냈습니다.', en: 'Deployed your RP-specific address on-chain, then sent.' },
+    wallet_tx_sent: { ko: '이 서비스 전용 주소에서 보냈습니다.', en: 'Sent from your RP-specific address.', ko_wr: '이 서비스의 계정 주소에서 보냈습니다.', en_wr: 'Sent from your account address at this service.' },
+    wallet_tx_deployed: { ko: '이 서비스 전용 주소를 체인에 배포하고 보냈습니다.', en: 'Deployed your RP-specific address on-chain, then sent.', ko_wr: '이 서비스의 계정 주소를 체인에 배포하고 보냈습니다.', en_wr: 'Deployed your account address at this service on-chain and sent.' },
     wallet_tx_hash: { ko: '트랜잭션 해시 {hash}', en: 'Transaction hash {hash}' },
-    wallet_tx_hash_hint: { ko: '이 해시를 서비스 페이지의 "해시로 요청"에 붙여 넣으면 승인 개봉을 시연할 수 있습니다.', en: 'Paste this hash into "Request by hash" on the RP page to demonstrate authorized opening.' },
+    wallet_tx_hash_hint: { ko: '이 해시를 서비스 페이지의 "해시로 요청"에 붙여 넣으면 승인 개봉을 시연할 수 있습니다.', en: 'Paste this hash into "Request by hash" on the RP page to demonstrate authorized opening.', ko_wr: '이 해시를 서비스 관리자 화면의 "해시로 요청" 에 붙여 넣으면 승인 개봉을 시연할 수 있습니다.', en_wr: 'Paste this hash into "Request by hash" on the service page to demonstrate an authorized opening.' },
     wallet_tx_denied: { ko: '공개 동의를 거절했습니다.', en: 'You declined the disclosure consent.' },
     wallet_tx_prepare_failed: { ko: '트랜잭션 준비에 실패했습니다.', en: 'Preparing the transaction failed.' },
     wallet_tx_deploy_failed: { ko: '계정 배포가 실패해 execute 를 보내지 않았습니다.', en: 'The account deployment failed, so execute was not sent.' },
@@ -924,7 +928,6 @@ window.DemoStrings = {
     wallet_auth_conditions: { ko: '요청한 조건', en: 'Requested conditions' },
     wallet_auth_reauth: { ko: '이미 있는 세션의 재승인입니다 — 조건은 바뀌지 않습니다.', en: 'Re-approval of an existing session — the conditions do not change.' },
     // zkIdP 인증 창(Task 14, B5) — consentLogin 승인 뒤, 신규 로그인마다 이 창에서 1회용 코드를 받아야 발급된다.
-    user_auth_idp_step: { ko: 'zkIdP 인증 창에서 uid·비밀번호·auid 를 입력하세요.', en: 'Enter your uid, password, and auid in the zkIdP authentication window.' },
     wallet_cond_none: { ko: '없음 — 조건을 공개하지 않고 로그인합니다.', en: 'None — logging in without revealing any condition.' },
     wallet_cond_le: { ko: '{attr} ≤ {hi}', en: '{attr} ≤ {hi}' },
     wallet_cond_range: { ko: '{attr} {lo}–{hi}', en: '{attr} {lo}–{hi}' },
@@ -994,7 +997,7 @@ window.DemoStrings = {
     user_proof_verify_btn: { ko: '검증', en: 'Verify' },
     user_proof_verifying: { ko: '검증 중…', en: 'Verifying…' },
     user_proof_valid: { ko: '유효한 증명입니다', en: 'The proof is valid' },
-    user_proof_valid_note: { ko: '이 공개 입력에 대해 Groth16 검증이 통과했습니다({ms}ms).', en: 'Groth16 verification passed for these public inputs ({ms} ms).' },
+    user_proof_valid_note: { ko: '이 공개 입력에 대해 Groth16 검증이 통과했습니다({ms}ms).', en: 'Groth16 verification passed for these public inputs ({ms} ms).', ko_wr: '이 공개 입력에 대해 Groth16 검증이 통과했습니다({ms}).', en_wr: 'Groth16 verification passed for these public inputs ({ms}).' },
     user_proof_invalid: { ko: '검증에 실패했습니다', en: 'Verification failed' },
     user_proof_invalid_note_edited: { ko: '공개 입력 {n}칸을 바꿨습니다 — 증명은 원래 값에만 맞습니다({ms}ms).', en: '{n} public input value(s) were changed — the proof only matches the original values ({ms} ms).' },
     user_proof_invalid_note: { ko: '증명이 이 공개 입력과 맞지 않습니다({ms}ms).', en: 'The proof does not match these public inputs ({ms} ms).' },
@@ -1006,7 +1009,7 @@ window.DemoStrings = {
     user_pub_s_pk_i: { ko: '이 세션의 세션키 주소', en: 'Session key address of this session' },
     user_pub_s_max_height: { ko: '세션이 만료되는 블록 높이', en: 'Block height at which the session expires' },
     user_pub_s_chainid: { ko: '이 증명이 쓰일 체인', en: 'Chain this proof is for' },
-    user_pub_s_allowAgent: { ko: '에이전트 대리 전송 허용 여부(0 또는 1)', en: 'Whether an agent may send on my behalf (0 or 1)' },
+    user_pub_s_allowAgent: { ko: '에이전트 대리 전송 허용 여부(0 또는 1)', en: 'Whether an agent may send on my behalf (0 or 1)', ko_wr: '대리 전송 허용 여부 — 이 방식에서는 늘 0', en_wr: 'Delegated sending allowed — always 0 in this mode' },
     user_pub_s_revRoot: { ko: '증명에 쓴 폐기 목록의 root', en: 'Root of the revocation list used in the proof' },
     user_pub_s_regRoot: { ko: '증명에 쓴 등록부의 root', en: 'Root of the registry used in the proof' },
     user_pub_s_pk_CIA: { ko: 'zkIdP 의 서명 공개키 (x, y)', en: 'zkIdP signing public key (x, y)' },
@@ -1109,7 +1112,6 @@ window.DemoStrings = {
     user_flow_last_before: { ko: '가장 최근 로그인: {service} · {time} · 전체 {total} (영지식 증명 {prove} · 재지 않은 나머지 {other}) · 패스키는 로그인 전에 확인({passkey})', en: 'Most recent login: {service} · {time} · total {total} (ZK proofs {prove} · untimed rest {other}) · passkey confirmed before the login ({passkey})' },
     user_flow_sent_idp: { ko: 'zkIdP 에 보낸 것 →', en: 'Sent to zkIdP →' },
     user_flow_back_idp: { ko: '← zkIdP 가 돌려준 것', en: '← Returned by zkIdP' },
-    user_flow_item_proof: { ko: '증명', en: 'proof' },
     user_flow_item_sig: { ko: '자격증명', en: 'credential' },
     user_flow_sig_value: { ko: 'C_u·C_s 에 한 zkIdP 서명', en: 'signature on C_u and C_s' },
     user_flow_skipped: { ko: '이번 로그인에는 없었습니다', en: 'not needed in this login' },
@@ -1126,7 +1128,7 @@ window.DemoStrings = {
     user_flow_s_check_service_m: { ko: '인증서가 zkIdP 의 서명인지, 요청을 보낸 주소가 인증서의 주소와 같은지, 서비스의 컨트랙트가 인증서와 맞는지 확인합니다. 가짜 서비스에 증명을 내주지 않기 위해서입니다.', en: 'Checks that the certificate is signed by zkIdP, that the requesting origin matches the certificate, and that the service contract matches it — so no proof is handed to a fake service.' },
     user_flow_s_passkey_t: { ko: '패스키로 salt 만들기', en: 'Derive the salt from the passkey' },
     user_flow_s_google_t: { ko: 'Google 계정으로 본인 확인', en: 'Confirm who you are with Google' },
-    user_flow_s_google_m: { ko: '승인 창이 Google 에 가서 계정을 고르고 돌아옵니다. 본인 확인은 Google 이 하고, 돌아온 ID 토큰은 이 로그인 요청 하나에만 쓸 수 있게 묶여 있습니다. Google 은 어느 서비스에 로그인하는지 모릅니다(zkIdP 로 가는 것만 압니다).', en: 'The sign-in window goes to Google, you pick an account, and it comes back. Google confirms who you are; the returned ID token is bound to this one sign-in request. Google does not learn which service you are signing in to (only that you go to zkIdP).' },
+    user_flow_s_google_m: { ko: '승인 창이 Google 에 가서 계정을 고르고 돌아옵니다. 본인 확인은 Google 이 하고, 돌아온 Google ID 토큰은 이 로그인 요청 하나에만 쓸 수 있게 묶여 있습니다. Google 은 어느 서비스에 로그인하는지 모릅니다(zkIdP 로 가는 것만 압니다).', en: 'The sign-in window goes to Google, you pick an account, and it comes back. Google confirms who you are; the returned ID token is bound to this one sign-in request. Google does not learn which service you are signing in to (only that you go to zkIdP).' },
     user_flow_s_passkey_m: { ko: '패스키가 내주는 값으로 salt(s_u)를 다시 만듭니다 — 같은 패스키면 늘 같은 값이고, 저장하지 않습니다. s_u 는 어디에도 보내지 않는 비밀이고 모든 가명의 뿌리입니다. 걸린 시간에는 사람이 패스키를 확인하는(지문·PIN) 시간이 들어 있습니다.', en: 'The salt (s_u) is re-derived from the passkey output — the same passkey always gives the same value, and it is not stored. It is a secret that is never sent anywhere and the root of every pseudonym. The time includes the person confirming the passkey (fingerprint, PIN).' },
     user_flow_s_vault_t: { ko: '저장해 둔 속성 읽기', en: 'Read the saved attributes' },
     user_flow_s_vault_m: { ko: '패스키에서 나온 열쇠로 서명해 zkIdP 에 맡겨 둔 암호문을 읽습니다 — 속성과 자격증명의 재료이고, 패스키로만 열립니다(zkIdP 는 값을 모릅니다). 가장 최근에 저장한 속성이 이번 로그인에 반영되고, 새 브라우저는 같은 자격증명을 이어 씁니다.', en: 'Signs with a key derived from the passkey and reads the ciphertext kept at zkIdP — the attributes and credential material, which open only with the passkey (zkIdP does not know the values). The most recently saved attributes apply to this sign-in, and a fresh browser keeps using the same credential.' },
@@ -1232,7 +1234,7 @@ window.DemoStrings = {
     admin_col_id: { ko: '아이디', en: 'Login id' },
     admin_col_status: { ko: '상태', en: 'Status' },
     admin_col_registry: { ko: '등록부', en: 'Registry' },
-    admin_reg_active: { ko: '활성', en: 'active' }, admin_reg_empty: { ko: '비어 있음', en: 'empty' }, admin_reg_unregistered: { ko: '스냅 미등록', en: 'no Snap registered' }, admin_reg_tampered: { ko: '바꿔치기됨', en: 'tampered' },
+    admin_reg_active: { ko: '활성', en: 'active' }, admin_reg_empty: { ko: '비어 있음', en: 'empty' }, admin_reg_unregistered: { ko: '스냅 미등록', en: 'no Snap registered', ko_wr: '등록 전', en_wr: 'Not registered yet' }, admin_reg_tampered: { ko: '바꿔치기됨', en: 'tampered' },
     admin_col_action: { ko: '작업', en: 'Action' },
     admin_col_session: { ko: '세션', en: 'Session' },
     admin_col_chain: { ko: '체인', en: 'Chain' },
@@ -1266,7 +1268,7 @@ window.DemoStrings = {
     admin_rcl_heartbeat: { ko: '하트비트(CIA_HEARTBEAT_BLOCKS)가 켜져 있으면 변화가 없어도 주기적으로 재게시됩니다.', en: 'With the heartbeat (CIA_HEARTBEAT_BLOCKS) on, the list is re-published periodically even when nothing changed.' },
     // 관리자 "사용자 자격증명 — 활성 목록"·"세션 — 폐기 목록" 두 표(2026-10-14) — U1.
     admin_creds_title: { ko: '사용자 자격증명 — 활성 목록', en: 'User credentials — active list' },
-    admin_creds_desc: { ko: '등록부 슬롯마다 지금 활성인 자격증명을 보여 줍니다. 계정 폐기·스냅 연결 해제로 비운 슬롯도 함께 보입니다 — 등록부 DB 에서는 리프 0 으로 나옵니다(폐기 효과를 보기 위함).', en: 'Shows the currently active credential in each registry slot. Slots emptied by account revocation or Snap unlinking are listed too — their leaf is 0 in the registry DB, so the effect of revocation is visible.' },
+    admin_creds_desc: { ko: '등록부 슬롯마다 지금 활성인 자격증명을 보여 줍니다. 계정 폐기·스냅 연결 해제로 비운 슬롯도 함께 보입니다 — 등록부 DB 에서는 리프 0 으로 나옵니다(폐기 효과를 보기 위함).', en: 'Shows the currently active credential in each registry slot. Slots emptied by account revocation or Snap unlinking are listed too — their leaf is 0 in the registry DB, so the effect of revocation is visible.', ko_wr: '등록부 슬롯마다 지금 활성인 자격증명을 보여 줍니다. 계정 폐기로 비운 슬롯도 함께 보입니다 — 등록부 DB 에서는 리프 0 으로 나옵니다(폐기 효과를 보기 위함).', en_wr: 'Shows the active credential in each registry slot. Slots emptied by account revocation are listed too — they appear as leaf 0 in the registry DB (to show the effect of revocation).' },
     admin_creds_empty: { ko: '등록된 슬롯이 없습니다.', en: 'No slots are registered yet.', ko_wr: '아직 등록된 슬롯이 없습니다.', en_wr: 'No slots are registered yet.' },
     admin_revoked_sessions_title: { ko: '세션 — 폐기 목록', en: 'Sessions — revoked list' },
     admin_revoked_sessions_desc: { ko: '폐기된(revokedAt 있는) 세션만 최근 폐기 순으로 보여 줍니다.', en: 'Shows only revoked sessions (those with a revokedAt), most recently revoked first.' },
@@ -1327,7 +1329,7 @@ window.DemoStrings = {
     admin_recover_summary: { ko: 'uid {uid} 를 다시 쓸 수 있게 했습니다. 이미 폐기된 자격증명은 되살아나지 않습니다 — 스냅이 다음 로그인에서 새로 받습니다.', en: 'uid {uid} can be used again. Credentials already revoked do not come back — the Snap receives a fresh one at its next login.' },
     admin_recover_failed: { ko: '복구 실패', en: 'Recovery failed' },
     admin_tamper_title: { ko: '슬롯을 바꿔치기했습니다(시연)', en: 'Slot tampered (demo)' },
-    admin_tamper_summary: { ko: 'uid {uid} 의 등록부 슬롯 #{slot} 에 가짜 자격증명을 게시했습니다. zk 스냅 페이지의 등록부 확인이 ✗ 가 되고 로그인이 막힙니다.', en: 'Published a fake credential into registry slot #{slot} of uid {uid}. The zk Snap page now flags the registry and logins fail.' },
+    admin_tamper_summary: { ko: 'uid {uid} 의 등록부 슬롯 #{slot} 에 가짜 자격증명을 게시했습니다. zk 스냅 페이지의 등록부 확인이 ✗ 가 되고 로그인이 막힙니다.', en: 'Published a fake credential into registry slot #{slot} of uid {uid}. The zk Snap page now flags the registry and logins fail.', ko_wr: 'uid {uid} 의 등록부 슬롯 #{slot} 에 가짜 자격증명을 게시했습니다. 그 사용자의 다음 로그인·출금이 막힙니다.', en_wr: 'Published a fake credential into registry slot #{slot} of uid {uid}. That user’s next sign-in or withdrawal is blocked.' },
     admin_restore_title: { ko: '슬롯을 되돌렸습니다', en: 'Slot restored' },
     admin_restore_summary: { ko: 'uid {uid} 의 슬롯 #{slot} 에 진짜 자격증명을 다시 게시했습니다.', en: 'Republished the genuine credential into slot #{slot} of uid {uid}.' },
     admin_tamper_failed: { ko: '바꿔치기 실패', en: 'Tampering failed' }, admin_restore_failed: { ko: '되돌리기 실패', en: 'Restore failed' },
@@ -1514,7 +1516,7 @@ window.DemoStrings = {
     idp_rp_cert_wait_server: { ko: 'RP 서버가 등록 요청을 보내면 인증서를 요청할 수 있습니다 — 명령으로 서버를 띄우세요', en: 'You can request a certificate once the RP server has sent its registration — start it with the command' },
     idp_rp_cert_wait_server_short: { ko: 'RP 서버 기동 전', en: 'RP server not started' },   // 2026-11-06: 표 칸은 짧게, 긴 안내는 툴팁
     idp_rp_request_btn: { ko: '인증서 발급 요청', en: 'Request certificate' },
-    idp_rp_cert_requested: { ko: '승인 대기 — 관리자가 승인하면 발급됩니다', en: 'Awaiting approval — issued once an administrator approves' },
+    idp_rp_cert_requested: { ko: '승인 대기 — 관리자가 승인하면 발급됩니다', en: 'Awaiting approval — issued once an administrator approves', ko_wr: '승인 대기 — zkIdP 관리자가 승인하면 발급됩니다', en_wr: 'Awaiting approval — issued once the zkIdP administrator approves' },
     idp_rp_cert_issued: { ko: '발급됨', en: 'Issued' },
     idp_rp_cert_denied: { ko: '거부됨 — 발급 불가', en: 'Denied — cannot issue' },
     idp_rp_request_ok_title: { ko: '발급 요청됨', en: 'Certificate requested' },
@@ -1574,7 +1576,7 @@ window.DemoStrings = {
     attr_badge_offline: { ko: '속성·salt 는 서버로 보내지 않음', en: 'Attributes and salt never leave this browser' },
     attr_desc: { ko: '내 속성(출생연도·국가 등)으로 커밋먼트를 만듭니다. 속성은 이 브라우저에만 저장되고 salt 는 저장하지 않습니다(커밋먼트를 계산한 뒤 바로 지웁니다). 커밋먼트만 zkIdP 프로필의 "이름" 칸에 붙여 넣습니다. salt 는 zk 스냅 화면에서 복사해 넣습니다. 이 도구는 zkIdP 에도 스냅에도 아무것도 묻지 않습니다.', en: 'Build a commitment from your attributes (birth year, country, …). The attributes stay in this browser and the salt is not stored (it is discarded right after the commitment is computed). Only the commitment goes into the "name" field of your zkIdP profile. You paste the salt from the zk Snap page. This tool asks neither zkIdP nor the Snap for anything.',
       ko_pk: '내 속성(출생연도·국가 등)으로 커밋먼트를 만듭니다. 속성은 이 브라우저에만 저장되고 salt 는 저장하지 않습니다(커밋먼트를 계산한 뒤 바로 지웁니다). 커밋먼트만 zkIdP 프로필의 "이름" 칸에 붙여 넣습니다. salt 는 zk 클라이언트 화면 "보관 상태" 의 "salt 보기" 에서 복사해 넣습니다. 이 도구는 속성과 salt 를 어디에도 보내지 않습니다.', en_pk: 'Build a commitment from your attributes (birth year, country, …). The attributes stay in this browser and the salt is not stored (it is discarded right after the commitment is computed). Only the commitment goes into the "name" field of your zkIdP profile. Copy the salt from "Show salt" under "Storage" on the zk client page. This tool sends the attributes and the salt nowhere.',
-      ko_wr: 'zkIdP 에서는 사용자 페이지(/user)의 "내 속성" 에서 속성을 넣습니다. 여기서는 이 브라우저에 저장된 기록을 볼 수만 있습니다.', en_wr: 'With zkIdP, enter attributes under "My attributes" on the user page (/user). Here you can only view the record saved in this browser.' },
+      ko_wr: '여기서는 이 브라우저에 저장된 속성 기록을 볼 수만 있습니다.', en_wr: 'Here you can only view the attribute record stored in this browser.' },
     attr_form_title: { ko: '1. 속성·salt 입력', en: '1. Enter attributes and salt' },
     attr_salt_input: { ko: 'salt', en: 'salt' },   // 2026-11-16(사용자 결정): salt 를 입력받는다
     attr_birth_year: { ko: '출생연도', en: 'Birth year' },
@@ -1713,11 +1715,11 @@ window.DemoStrings = {
     tx_ok: { ko: '전송 성공', en: 'Sent' },
     reval_ok: { ko: '재검증 성공', en: 'Revalidated' },
     reauth_denied: { ko: '재승인 불가', en: 'Re-approval not possible' },
-    popup_blocked: { ko: '팝업이 차단됐다', en: 'Popup was blocked' },
-    request_ok: { ko: '세션 요청 성공', en: 'Request accepted' },
+    popup_blocked: { ko: '팝업이 차단됐다', en: 'Popup was blocked', ko_wr: '팝업이 차단됐습니다', en_wr: 'The popup was blocked' },
+    request_ok: { ko: '세션 요청 성공', en: 'Request accepted', ko_wr: '잔액을 읽었습니다', en_wr: 'Balance read' },
     deposit_ok: { ko: '입금 완료', en: 'Deposited' },
     buy_ok: { ko: '구매 완료', en: 'Purchased' },
-    request_failed: { ko: '세션 요청 실패', en: 'Request failed' },
+    request_failed: { ko: '세션 요청 실패', en: 'Request failed', ko_wr: '요청이 실패했습니다', en_wr: 'The request failed' },
     revoked_ok: { ko: '폐기 요청 접수', en: 'Revocation accepted' },
     login_failed: { ko: '로그인 실패', en: 'Login failed' },
     reval_failed: { ko: '재검증 실패', en: 'Revalidation failed' },
@@ -1762,12 +1764,12 @@ window.DemoStrings = {
     rpc_batch_too_large: { where: 'wallet', ko: { title: 'RPC 배치가 너무 큽니다', cause: '사용자 페이지 서버의 RPC 프록시는 배치 하나에 100건까지만 체인으로 넘깁니다(체인 노드 부하 상한).', action: '배치를 100건 이하로 나눠 보내세요. 사용자 페이지가 이 오류를 냈다면 새로고침하세요.' }, en: { title: 'The RPC batch is too large', cause: 'The RPC proxy of the user page server forwards at most 100 calls per batch (chain node load cap).', action: 'Split the batch into at most 100 calls. If the user page showed this, reload it.' } },
     no_factory: { where: 'wallet', ko: { title: '이 세션에는 온체인 계정 팩토리가 없습니다', cause: '로그인 때 RP 가 factoryAddress 를 주지 않았습니다 — RP 가 팩토리를 배포하지 못한 상태입니다.', action: 'RP 로그의 "팩토리 배포 실패"를 확인한 뒤 다시 로그인하세요.' }, en: { title: 'This session has no on-chain account factory', cause: 'The RP gave no factoryAddress at login — it could not deploy its factory.', action: 'Check the RP log for the factory deployment failure, then log in again.' } },
     transfer_failed: { where: 'wallet', ko: { title: '계정 안 송금이 실패했습니다', cause: '거래는 체인에 실렸지만 계정 컨트랙트 안의 송금이 실패했습니다 — 내 계정의 ETH 잔액이 보내려는 금액보다 적을 때 그렇습니다.', action: '내 자산의 "ETH (내 계정)" 잔액을 확인하고(없으면 먼저 "ETH 구매") 금액을 줄여 다시 보내세요.' }, en: { title: 'The transfer inside the account failed', cause: 'The transaction was mined, but the transfer inside the account contract failed — this happens when the account holds less ETH than the amount.', action: 'Check "ETH (my account)" under My assets (buy ETH first if it is empty), lower the amount and send again.' } },   // 2026-11-15(Race 시연 점검)
-    execute_reverted: { where: 'wallet', ko: { title: '온체인 실행이 되돌려졌습니다', cause: '계정 컨트랙트의 execute() 가 revert 했습니다 — 대상 컨트랙트의 조건(예: AttrGate 의 country·age)을 만족하지 못했을 수 있습니다. 가스는 소모됐습니다.', action: '자세히의 revert 사유를 보고 공개 조건·대상 주소를 바꾸세요.' }, en: { title: 'The on-chain execution reverted', cause: 'The account contract execute() reverted — e.g. the target (AttrGate country/age) rejected. Gas was spent.', action: 'Read the revert reason in the detail and adjust the disclosure or target.' } },
+    execute_reverted: { where: 'wallet', ko: { title: '온체인 실행이 되돌려졌습니다', cause: '계정 컨트랙트의 execute() 가 revert 했습니다 — 대상 컨트랙트의 조건(예: AttrGate 의 country·age)을 만족하지 못했을 수 있습니다. 가스는 소모됐습니다.', action: '자세히의 revert 사유를 보고 공개 조건·대상 주소를 바꾸세요.' }, en: { title: 'The on-chain execution reverted', cause: 'The account contract execute() reverted — e.g. the target (AttrGate country/age) rejected. Gas was spent.', action: 'Read the revert reason in the detail and adjust the disclosure or target.' }, ko_wr: { title: '온체인 실행이 되돌려졌습니다', cause: '계정 컨트랙트가 거래를 받아들이지 않았습니다 — 대상 컨트랙트의 조건(나이·국가)을 만족하지 못했을 수 있습니다. 수수료(가스)는 쓰였습니다.', action: '공개할 속성 조건이나 받는 주소를 바꿔 다시 보내세요.' }, en_wr: { title: 'The on-chain execution was reverted', cause: 'The account contract rejected the transaction — the target contract’s conditions (age, country) may not have been met. The fee (gas) was spent.', action: 'Change the disclosed conditions or the recipient and send again.' } },
     schema_invalid: { where: 'wallet', ko: { title: 'zkIdP 의 속성 스키마가 검증에 실패했습니다', cause: '스냅이 받은 스키마가 규칙(슬롯 6개·이름·코드 범위)을 어깁니다. 조건이 있는 요청은 거절합니다.', action: 'zkIdP 의 CIA_ATTR_SCHEMA_FILE 을 확인하세요. 스냅은 60초마다 다시 받아 봅니다.' }, en: { title: "The zkIdP's attribute schema failed validation", cause: 'The schema the wallet received breaks the rules (6 slots, names, code ranges). Requests with conditions are refused.', action: "Check the zkIdP's CIA_ATTR_SCHEMA_FILE; the wallet retries every 60 s." } },
-    bad_attr: { where: 'wallet', ko: { title: '속성 값이 스키마에 맞지 않습니다', cause: '출생연도가 1900~2100 밖이거나 비었고, 국가가 표에 없거나, 문자열이 124바이트를 넘거나, 모르는 필드가 있습니다(자세히의 slot·reason).', action: '값을 고쳐 다시 저장하세요. 출생연도·국가는 비울 수 없습니다.' }, en: { title: 'An attribute value does not fit the schema', cause: 'Birth year outside 1900–2100 or empty, country not in the table, string over 124 bytes, or an unknown field (see slot/reason in the detail).', action: 'Fix the value and save again. Birth year and country cannot be empty.' } },
+    bad_attr: { where: 'wallet', ko: { title: '속성 값이 스키마에 맞지 않습니다', cause: '출생연도가 1900~2100 밖이거나 비었고, 국가가 표에 없거나, 문자열이 124바이트를 넘거나, 모르는 필드가 있습니다(자세히의 slot·reason).', action: '값을 고쳐 다시 저장하세요. 출생연도·국가는 비울 수 없습니다.' }, en: { title: 'An attribute value does not fit the schema', cause: 'Birth year outside 1900–2100 or empty, country not in the table, string over 124 bytes, or an unknown field (see slot/reason in the detail).', action: 'Fix the value and save again. Birth year and country cannot be empty.' }, ko_wr: { title: '속성 값이 형식에 맞지 않습니다', cause: '출생연도가 1900~2100 밖이거나 국가가 표에 없습니다.', action: '값을 고쳐 다시 저장하세요. 넣지 않을 칸은 비워 두면 됩니다.' }, en_wr: { title: 'An attribute value is not valid', cause: 'The birth year is outside 1900–2100, or the country is not in the list.', action: 'Fix the value and save again. Leave a field empty if you do not want to set it.' } },
     predicate_unavailable: { where: 'rp', ko: { title: 'RP 가 이 조건을 요구할 수 없습니다', cause: 'RP 가 받은 속성 스키마에 국가(country) 또는 출생연도(birthYear) 슬롯이 없어 그 조건을 검사할 수 없습니다.', action: '로그인 화면에서 요구 조건을 끄거나, zkIdP 의 속성 스키마를 확인하세요.' }, en: { title: 'The RP cannot require this condition', cause: 'The attribute schema the RP received has no country or birthYear slot, so the condition cannot be checked.', action: 'Turn the requirement off on the login form, or check the zkIdP\'s attribute schema.' } },
     challenge_failed: { where: 'rp', ko: { title: '로그인을 시작하지 못했습니다', cause: '서비스가 로그인 챌린지를 내주지 않았고 사유도 싣지 않았습니다 — 응답 원문은 "자세히"에 있습니다.', action: '서비스 서버가 떠 있는지 확인하고 다시 로그인하세요.' }, en: { title: 'Login could not start', cause: 'The service did not issue a login challenge and gave no reason — the raw response is under "Details".', action: 'Check that the service server is running and log in again.' } },   // 2026-11-15(셀프 리뷰): rp.html 의 기본값 사유 — 사전에 없어 제목만 떴다
-    unauthorized: { where: 'wallet', ko: { title: 'zkIdP 가 발급 요청을 받지 않았습니다', cause: 'zkIdP 가 자격증명 발급을 401 로 거절했는데 사유를 싣지 않았습니다 — 응답 원문은 "자세히"에 있습니다.', action: '서비스에서 다시 로그인해 zkIdP 인증부터 다시 하세요.' }, en: { title: 'zkIdP refused the issuance request', cause: 'zkIdP rejected credential issuance with 401 and gave no reason — the raw response is under "Details".', action: 'Log in again from the service so the zkIdP sign-in runs again.' } },   // 2026-11-15(셀프 리뷰): 스냅 에이전트 /wallet/login 의 기본값 사유
+    unauthorized: { where: 'wallet', ko: { title: 'zkIdP 가 발급 요청을 받지 않았습니다', cause: 'zkIdP 가 자격증명 발급을 401 로 거절했는데 사유를 싣지 않았습니다 — 응답 원문은 "자세히"에 있습니다.', action: '서비스에서 다시 로그인해 zkIdP 인증부터 다시 하세요.' }, en: { title: 'zkIdP refused the issuance request', cause: 'zkIdP rejected credential issuance with 401 and gave no reason — the raw response is under "Details".', action: 'Log in again from the service so the zkIdP sign-in runs again.' }, ko_wr: { title: 'zkIdP 가 발급 요청을 받지 않았습니다', cause: 'zkIdP 가 세션 토큰 발급을 거절했는데 사유를 알려 주지 않았습니다.', action: '서비스 페이지에서 다시 "zkIdP 로 로그인" 을 눌러 보세요.' }, en_wr: { title: 'zkIdP refused the issuance request', cause: 'zkIdP refused to issue the session token without giving a reason.', action: 'Press "Sign in with zkIdP" on the service page again.' } },   // 2026-11-15(셀프 리뷰): 스냅 에이전트 /wallet/login 의 기본값 사유
     factory_constants_unavailable: { where: 'rp', ko: { title: 'RP 가 체인 설정을 읽지 못했습니다', cause: 'RP 가 팩토리 컨트랙트에서 maxRootAge·maxLifetime 을 읽지 못해 검증을 멈췄습니다(몇 초마다 다시 시도합니다).', action: '체인 노드가 떠 있는지 확인하고, 체인을 새로 띄웠다면 RP 등록 파일의 팩토리 주소를 지우고 RP 를 재시작하세요.' }, en: { title: 'The RP could not read its chain settings', cause: 'The RP could not read maxRootAge/maxLifetime from the factory contract and stopped verifying (it retries every few seconds).', action: 'Check that the chain node is up; if the chain was restarted, clear the factory address in the RP registration file and restart the RP.' } },
     registration_pending: { where: 'rp', ko: { title: 'RP 가 아직 승인되지 않았습니다', cause: 'zkIdP 가 이 RP 의 등록을 아직 승인하지 않아 검증기가 없습니다.', action: 'zkIdP 관리자 페이지에서 이 RP 를 승인하세요.' }, en: { title: 'The RP is not approved yet', cause: 'The zkIdP has not approved this RP’s registration, so no verifier exists.', action: 'Approve this RP on the zkIdP admin page.' } },
     bad_signature: { where: 'rp', ko: { title: '서명이 맞지 않습니다', cause: '요청에 붙은 서명이 그 세션의 키(pk_i)로 만든 것이 아닙니다.', action: 'RP 에서 다시 로그인해 새 세션을 만드세요.' }, en: { title: 'The signature does not match', cause: 'The signature on the request was not made with that session’s key (pk_i).', action: 'Log in again at the RP to create a new session.' } },
@@ -1817,13 +1819,13 @@ window.DemoStrings = {
     insufficient_krw: { where: 'rp', ko: { title: 'KRW 잔액이 모자랍니다', cause: '구매 금액(시세 × 수량)이 장부의 KRW 보다 큽니다.', action: '먼저 "KRW 입금(시연)" 을 누르거나 수량을 줄이세요.' }, en: { title: 'Not enough KRW', cause: 'The purchase (price × amount) exceeds your KRW balance.', action: 'Press "Deposit KRW (demo)" first or lower the amount.' } },
     request_replayed: { where: 'rp', ko: { title: '같은 요청을 다시 보냈습니다', cause: '이미 처리한 입금·구매 요청을 다시 보냈거나 요청 시각이 5분을 벗어났습니다.', action: '버튼을 다시 누르세요(새 요청으로 보냅니다).' }, en: { title: 'Request replayed', cause: 'This deposit or purchase was already processed, or its timestamp is more than 5 minutes off.', action: 'Press the button again (a fresh request is sent).' } },
     buy_transfer_failed: { where: 'rp', ko: { title: 'ETH 입금 전송에 실패했습니다', cause: 'RP 릴레이어가 내 계정으로 ETH 를 보내지 못했습니다(체인 연결·릴레이어 잔액).', action: 'RP 서버 로그를 확인한 뒤 다시 시도하세요. KRW 는 깎이지 않았습니다.' }, en: { title: 'ETH funding failed', cause: 'The RP relayer could not send ETH to your account (chain connection or relayer balance).', action: 'Check the RP server log and retry. No KRW was deducted.' } },
-    no_session: { where: 'wallet', ko: { title: '그 세션을 스냅이 들고 있지 않습니다', cause: '이미 폐기했거나 만료돼 스냅에서 사라진 세션입니다(RP 가 지정한 RP 식별자와 다를 때도 납니다).', action: 'RP 에서 다시 로그인하세요.' }, en: { title: 'The Snap does not hold that session', cause: 'The session is gone from the Snap because it was already revoked or expired (this also occurs when the RP identifier does not match).', action: 'Log in again at the RP.' } },
+    no_session: { where: 'wallet', ko: { title: '그 세션을 스냅이 들고 있지 않습니다', cause: '이미 폐기했거나 만료돼 스냅에서 사라진 세션입니다(RP 가 지정한 RP 식별자와 다를 때도 납니다).', action: 'RP 에서 다시 로그인하세요.' }, en: { title: 'The Snap does not hold that session', cause: 'The session is gone from the Snap because it was already revoked or expired (this also occurs when the RP identifier does not match).', action: 'Log in again at the RP.' }, ko_wr: { title: '그 세션이 이 브라우저에 없습니다', cause: '이미 끝냈거나 만료돼 이 브라우저에서 사라진 세션입니다(다른 서비스의 세션일 때도 납니다).', action: '서비스 페이지에서 다시 로그인하세요.' }, en_wr: { title: 'This browser does not have that session', cause: 'The session was ended or expired and is gone from this browser (also happens when it belongs to another service).', action: 'Sign in again on the service page.' } },
     relay_unavailable: { where: 'wallet', ko: { title: 'RP 릴레이에 닿지 못했습니다', cause: '승인 창이 RP 의 릴레이(/api/mode3/relay)를 부르지 못했습니다.', action: 'RP 서버가 떠 있는지 확인하고 다시 시도하세요.' }, en: { title: 'Could not reach the RP relay', cause: 'The approval window could not call the RP relay (/api/mode3/relay).', action: 'Check that the RP server is running and retry.' } },
-    tx_pending: { where: 'wallet', ko: { title: '영수증이 아직 없습니다', cause: '트랜잭션은 보냈지만 제한 시간 안에 영수증이 오지 않았습니다.', action: '잠시 뒤 사용자 페이지의 세션 목록에서 확인하세요.' }, en: { title: 'No receipt yet', cause: 'The transaction was sent but no receipt arrived in time.', action: 'Check the session list on the user page shortly.' } },
+    tx_pending: { where: 'wallet', ko: { title: '영수증이 아직 없습니다', cause: '트랜잭션은 보냈지만 제한 시간 안에 영수증이 오지 않았습니다.', action: '잠시 뒤 사용자 페이지의 세션 목록에서 확인하세요.' }, en: { title: 'No receipt yet', cause: 'The transaction was sent but no receipt arrived in time.', action: 'Check the session list on the user page shortly.' }, ko_wr: { title: '영수증이 아직 없습니다', cause: '트랜잭션은 보냈지만 제한 시간 안에 영수증이 오지 않았습니다.', action: '잠시 뒤 사용자 페이지의 "보낸 트랜잭션" 에서 확인하세요.' }, en_wr: { title: 'No receipt yet', cause: 'The transaction was sent but no receipt arrived in time.', action: 'Check "Sent transactions" on the user page shortly.' } },
     // 온체인 출금 팝업(mode3-tx, Snap 모드 2026-11-04)이 내는 사유 — web 모드 팝업과 같은 코드.
     bad_request: { where: 'wallet', ko: { title: '요청 형식이 잘못됐습니다', cause: 'RP 가 보낸 출금 요청의 받는 주소·금액·데이터 형식이 맞지 않습니다.', action: 'RP 페이지에서 값을 확인하고 다시 시도하세요.' }, en: { title: 'Malformed request', cause: 'The withdrawal request from the RP has a malformed recipient, amount, or data.', action: 'Check the values on the RP page and retry.' } },
     tx_prepare_failed: { where: 'wallet', ko: { title: '트랜잭션 준비에 실패했습니다', cause: '스냅 에이전트가 증명·세션키 서명을 만들지 못했습니다.', action: '세션이 살아 있는지 확인하고 다시 시도하세요. 재시작 뒤라면 RP 에서 다시 로그인(재승인)하세요.' }, en: { title: 'Could not prepare the transaction', cause: 'The Snap agent could not build the proof and session-key signature.', action: 'Check that the session is alive and retry; after a restart, log in again (re-approve) at the RP.' } },
-    tx_record_failed: { where: 'wallet', ko: { title: '영수증 기록에 실패했습니다', cause: '트랜잭션은 보냈지만 스냅 에이전트가 영수증을 기록하지 못했습니다.', action: 'zk 스냅 페이지의 로그인 세션 카드에서 거래 기록을 확인하세요.' }, en: { title: 'Could not record the receipt', cause: 'The transaction was sent but the Snap agent could not record its receipt.', action: 'Check the transaction record in the zk Snap page session card.' } },
+    tx_record_failed: { where: 'wallet', ko: { title: '영수증 기록에 실패했습니다', cause: '트랜잭션은 보냈지만 스냅 에이전트가 영수증을 기록하지 못했습니다.', action: 'zk 스냅 페이지의 로그인 세션 카드에서 거래 기록을 확인하세요.' }, en: { title: 'Could not record the receipt', cause: 'The transaction was sent but the Snap agent could not record its receipt.', action: 'Check the transaction record in the zk Snap page session card.' }, ko_wr: { title: '영수증 기록에 실패했습니다', cause: '트랜잭션은 보냈지만 이 브라우저가 영수증을 기록하지 못했습니다.', action: '사용자 페이지의 "보낸 트랜잭션" 에서 확인하세요.' }, en_wr: { title: 'Could not record the receipt', cause: 'The transaction was sent but this browser could not record its receipt.', action: 'Check "Sent transactions" on the user page.' } },
     tx_reverted: { where: 'rp', ko: { title: '거래가 블록에서 되돌려졌습니다', cause: '거래는 블록에 실렸지만 계정 컨트랙트가 되돌렸습니다 — "자세히"의 detail 이 컨트랙트 오류 이름입니다.', action: '옛 증명 시연이면 정상입니다. 그 밖이면 다시 로그인한 뒤 다시 시도하세요.' }, en: { title: 'The transaction was reverted', cause: 'The transaction was mined but the account contract reverted it — the detail under "more" is the contract error name.', action: 'Expected in the old-proof demo. Otherwise log in again and retry.' }, ko_wr: { title: '거래가 블록에서 되돌려졌습니다', cause: '거래는 블록에 실렸지만 계정 컨트랙트가 받아들이지 않았습니다(끝난 세션·옛 증명일 수 있습니다).', action: '다시 로그인한 뒤 다시 보내 보세요.' }, en_wr: { title: 'The transaction was reverted in the block', cause: 'The transaction was included but the account contract rejected it (the session may have ended, or the proof was old).', action: 'Sign in again and resend.' } },
     relay_bad_proof: { where: 'rp', ko: { title: '릴레이가 증명을 거절했습니다', cause: 'RP 릴레이가 calldata 안의 증명을 검증하지 못했습니다.', action: '다시 로그인한 뒤 다시 시도하세요.' }, en: { title: 'The relay rejected the proof', cause: 'The RP relay could not verify the proof inside the calldata.', action: 'Log in again and retry.' } },
     oidc_required: { where: 'aa', ko: { title: 'Google 본인 확인이 필요합니다', cause: 'Google 로 등록된 계정은 로그인마다 Google ID 토큰을 함께 내야 합니다.', action: 'RP 의 "Google 로 로그인" 버튼으로 다시 로그인하세요.' }, en: { title: 'Google verification required', cause: 'Accounts registered through Google must present a Google ID token on every login.', action: 'Log in again with the RP\'s "Sign in with Google" button.' } },
@@ -1896,7 +1898,7 @@ window.DemoStrings = {
     relay_inactive: { where: 'rp', ko: { title: 'RP 의 릴레이가 아직 동작하지 않습니다', cause: 'RP 가 아직 zkIdP 의 승인·활성화 전이라 검증기나 계정 팩토리가 없습니다(503).', action: 'zkIdP 관리자에서 RP 를 승인하고 RP 상태가 "활성" 이 된 뒤 다시 보내세요.' }, en: { title: 'The RP’s relay is not active yet', cause: 'The RP is not approved and activated by the zkIdP yet, so it has no verifier or account factory (503).', action: 'Approve the RP in the zkIdP admin and send again once the RP shows "Active".' } },
     relay_bad_target: { where: 'rp', ko: { title: '릴레이가 받는 주소를 거절했습니다', cause: '보낼 주소(to)가 calldata 의 PPID 로 이 RP 의 팩토리가 계산한 계정 주소와 다릅니다 — 다른 RP 의 세션이거나 calldata 가 바뀌었습니다.', action: '이 RP 에서 로그인한 세션을 골라 다시 보내세요.' }, en: { title: 'The relay rejected the target address', cause: 'The target (to) differs from the account address this RP’s factory computes from the PPID in the calldata — the session belongs to another RP or the calldata was altered.', action: 'Pick a session logged in at this RP and send again.' } },
     relay_bad_calldata: { where: 'rp', ko: { title: '릴레이가 트랜잭션 데이터를 거절했습니다', cause: '계정의 execute 호출 형식이 아니거나(선택자·공개 입력 개수), 공개 입력의 arid 가 이 RP 가 아니거나, value 가 0 이 아닙니다 — 릴레이는 이 RP 계정의 execute 만 보냅니다.', action: '사용자 페이지에서 이 RP 의 세션으로 다시 준비해 보내세요.' }, en: { title: 'The relay rejected the transaction data', cause: 'It is not an account execute call (selector or public-input count), the arid in the public inputs is not this RP, or the value is not 0 — the relay only sends execute calls for this RP’s accounts.', action: 'Prepare it again on the user page with a session of this RP and send.' } },
-    relay_gas: { where: 'rp', ko: { title: '릴레이의 가스 추정이 실패했습니다', cause: '(필요하면 계정을 배포한 뒤) execute 의 가스 추정이 되돌려졌거나 — "자세히"의 detail 이 컨트랙트 오류 이름입니다(증명·서명·nonce·폐기 목록 버전 등) — 추정 가스가 릴레이 상한을 넘었습니다.', action: '"자세히"의 오류 이름을 보고 원인을 고친 뒤(예: 새로고침으로 다시 동기화) 다시 보내세요.' }, en: { title: 'The relay’s gas estimation failed', cause: 'Estimating gas for execute (after deploying the account if needed) reverted — the detail under "Details" is the contract error name (proof, signature, nonce, revocation-list version, …) — or the estimate exceeded the relay’s cap.', action: 'Read the error name under "Details", fix the cause (e.g. refresh to resync) and send again.' } },
+    relay_gas: { where: 'rp', ko: { title: '릴레이의 가스 추정이 실패했습니다', cause: '(필요하면 계정을 배포한 뒤) execute 의 가스 추정이 되돌려졌거나 — "자세히"의 detail 이 컨트랙트 오류 이름입니다(증명·서명·nonce·폐기 목록 버전 등) — 추정 가스가 릴레이 상한을 넘었습니다.', action: '"자세히"의 오류 이름을 보고 원인을 고친 뒤(예: 새로고침으로 다시 동기화) 다시 보내세요.' }, en: { title: 'The relay’s gas estimation failed', cause: 'Estimating gas for execute (after deploying the account if needed) reverted — the detail under "Details" is the contract error name (proof, signature, nonce, revocation-list version, …) — or the estimate exceeded the relay’s cap.', action: 'Read the error name under "Details", fix the cause (e.g. refresh to resync) and send again.' }, ko_wr: { title: '서비스가 거래를 보내기 전에 거절했습니다', cause: '미리 계산해 보니 이 거래는 체인이 받아들이지 않습니다(끝난 세션·옛 증명·잔액 부족일 수 있습니다) — 보내지 않았습니다.', action: '사용자 페이지에서 새로고침한 뒤, 또는 다시 로그인한 뒤 다시 보내세요.' }, en_wr: { title: 'The service refused the transaction before sending', cause: 'A dry run shows the chain would reject this transaction (the session may have ended, the proof may be old, or the balance is too low) — nothing was sent.', action: 'Refresh on the user page, or sign in again, then resend.' } },
     session_bounded: { where: 'rp', ko: { title: '폐기된 세션의 거래가 막혔습니다', cause: 'RCL(폐기 목록) root 가 바뀌었습니다 — 이 세션의 폐기가 게시됐고, 이 거래는 그 전 root 로 만든 것입니다. 아래에 root 의 생성 당시 값과 현재 값이 있습니다.', action: '정상입니다 — 다시 로그인해 새 세션으로 보내세요.' }, en: { title: 'The revoked session’s transaction was blocked', cause: 'The RCL (revocation list) root changed — this session’s revocation was published, and this transaction was built with the root before that. The root when built and the root now are shown below.', action: 'This is expected — log in again and send from a new session.' } },   // 2026-11-16(사용자 결정): 상한 문구 없이 RCL root 로 말한다
     demo_race_off: { where: 'wallet', ko: { title: '시연 기능이 꺼져 있습니다', cause: '스냅 에이전트가 MODE3_DEMO_RACE=1 없이 떠 있어 블록 진행(/wallet/demo/mine)을 받지 않습니다.', action: '스냅 에이전트를 MODE3_DEMO_RACE=1 로 다시 띄운 뒤 시도하세요.' }, en: { title: 'The demo feature is off', cause: 'The snap agent runs without MODE3_DEMO_RACE=1, so it does not accept block advancing (/wallet/demo/mine).', action: 'Restart the snap agent with MODE3_DEMO_RACE=1 and try again.' } },
     relay_rate_limited: { where: 'rp', ko: { title: '릴레이 요청이 너무 잦습니다', cause: '같은 계정 주소로 1분 안에 릴레이 허용 횟수보다 많이 보냈습니다(429).', action: '1분쯤 기다렸다가 다시 보내세요.' }, en: { title: 'Too many relay requests', cause: 'More transactions were sent to the same account address within one minute than the relay allows (429).', action: 'Wait about a minute and send again.' } },
@@ -1946,7 +1948,7 @@ window.DemoStrings = {
       // zkWrapper: 계정은 Google 계정이고 사용자 쪽 연결 해제가 없다.
       ko_wr: { title: '이 패스키는 이미 다른 Google 계정으로 등록돼 있습니다', cause: '패스키 하나(salt)는 zkIdP 에서 Google 계정 하나에만 등록됩니다. 폐기된 계정도 그 패스키를 쥡니다.', action: '이 패스키를 처음 등록한 Google 계정으로 로그인하세요. 그 계정이 폐기됐으면 zkIdP 관리자에게 그 계정의 삭제를 요청하세요. 다른 패스키를 써도 됩니다.' }, en_wr: { title: 'This passkey is already registered to another Google account', cause: 'One passkey (salt) is registered to only one Google account at the zkIdP. A revoked account still holds its passkey.', action: 'Log in with the Google account this passkey was first registered to. If that account was revoked, ask the zkIdP administrator to delete it. A different passkey also works.' } },
     // ---- zkWrapper(2026-11-20 스펙 zkwrapper §2.2·§10): Google 토큰으로 발급받는 로그인의 거절 사유 ----
-    wrapper_disabled: { where: 'aa', ko: { title: 'zkIdP 가 Google 로그인 설정을 알려 주지 않았습니다', cause: '발급 서버가 래퍼 방식으로 떠 있지 않거나 응답하지 않습니다.', action: '잠시 뒤 다시 시도하세요. 계속되면 발급 서버가 떠 있는지 확인하세요.' }, en: { title: 'zkIdP did not provide its Google sign-in settings', cause: 'The issuing server is not running in wrapper mode, or did not answer.', action: 'Try again shortly. If it persists, check that the issuing server is up.' } },
+    wrapper_disabled: { where: 'aa', ko: { title: 'zkIdP 가 Google 로그인 설정을 알려 주지 않았습니다', cause: '발급 서버가 래퍼 방식으로 떠 있지 않거나 응답하지 않습니다.', action: '잠시 뒤 다시 시도하세요. 계속되면 발급 서버가 떠 있는지 확인하세요.' }, en: { title: 'zkIdP did not provide its Google sign-in settings', cause: 'The issuing server is not running in wrapper mode, or did not answer.', action: 'Try again shortly. If it persists, check that the issuing server is up.' }, ko_wr: { title: 'zkIdP 가 Google 로그인 설정을 알려 주지 않았습니다', cause: 'zkIdP 서버가 응답하지 않거나 Google 로그인 설정이 꺼져 있습니다.', action: '잠시 뒤 다시 해 보세요. 되풀이되면 데모가 떠 있는지 관리자에게 확인하세요.' }, en_wr: { title: 'zkIdP did not provide its Google sign-in settings', cause: 'The zkIdP server is not responding, or Google sign-in is turned off.', action: 'Try again shortly. If it repeats, ask the administrator whether the demo is running.' } },
     wrapper_key_missing: { where: 'wallet', ko: { title: '이 로그인을 이어받을 수 없습니다', cause: 'Google 로 가기 전에 만든 1회용 요청 키가 없거나, 받은 토큰이 그 키의 것이 아닙니다(다른 창에서 로그인을 다시 시작했을 수 있습니다).', action: '서비스 페이지에서 다시 로그인하세요.' }, en: { title: 'This sign-in cannot be resumed', cause: 'The one-time request key made before going to Google is gone, or the token is not bound to it (a sign-in may have been restarted in another window).', action: 'Sign in again from the service page.' }, ko_wr: { title: '이 요청을 이어받을 수 없습니다', cause: 'Google 로 가기 전에 만든 1회용 요청 키가 없거나(10분이 지났습니다), 받은 토큰이 그 키의 것이 아닙니다(다른 창에서 다시 시작했을 수 있습니다). 아무것도 바뀌지 않았습니다.', action: '처음 누른 화면에서 다시 해 보세요 — 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면 사용자 페이지(/user)에서.' }, en_wr: { title: 'This request cannot be resumed', cause: 'The one-time request key made before going to Google is missing (10 minutes passed), or the token does not belong to it (it may have been restarted in another window). Nothing was changed.', action: 'Start again from the page where you pressed the button — the service page for a sign-in, or the user page (/user) for an action there.' } },
     wrapper_account_mismatch: { where: 'wallet', ko: { title: '이 브라우저는 다른 Google 계정에 묶여 있습니다', cause: '이 브라우저의 패스키는 처음 로그인한 Google 계정 하나에만 씁니다.', action: '처음 쓴 Google 계정을 고르세요. 다른 계정을 쓰려면 사용자 페이지에서 이 브라우저의 기록을 지우고 새 패스키로 시작하세요.' }, en: { title: 'This browser is bound to another Google account', cause: 'The passkey in this browser is used with the one Google account it first signed in with.', action: 'Pick the Google account you used first. To use another, clear this browser’s records on the user page and start with a new passkey.' }, ko_wr: { title: '고른 Google 계정이 이 패스키의 로그인 계정이 아닙니다', cause: '이 브라우저의 패스키에 연결된 Google 계정이 아닙니다. 아무것도 바꾸지 않았습니다.', action: '사용자 페이지(/user) "로그인 계정" 카드에 있는 계정을 고르세요. 목록이 낡았을 수 있으면 페이지를 새로 고친 뒤 다시 해 보세요.' }, en_wr: { title: 'The Google account you picked is not a sign-in account of this passkey', cause: 'It is not one of the Google accounts linked to the passkey in this browser. Nothing was changed.', action: 'Pick an account listed in the "Sign-in accounts" card on the user page (/user). If the list may be stale, reload the page and try again.' } },
     envelope_primary_only: { where: 'wallet', ko: { title: '백업은 처음 로그인한 Google 계정으로 다룹니다', cause: '백업은 이 패스키에 처음 쓴 Google 계정에 묶여 있습니다. 나중에 연결한 계정으로는 더하거나 지울 수 없습니다.', action: '처음 쓴 Google 계정을 골라 다시 해 보세요.' }, en: { title: 'Backups are managed with the first Google account', cause: 'Backups are bound to the Google account first used with this passkey. An account linked later cannot add or remove them.', action: 'Pick the Google account you used first and try again.' } },
@@ -1974,7 +1976,7 @@ window.DemoStrings = {
     not_wrapper_mode: { where: 'wallet', ko: { title: 'zkIdP 방식의 동작입니다', cause: '이 동작은 zkIdP 방식으로 띄운 화면에서만 됩니다.', action: 'zkIdP 홈에서 다시 해 보세요.' }, en: { title: 'This action is for zkIdP mode', cause: 'It only works on a page started in zkIdP mode.', action: 'Try again from the zkIdP home.' } },
     vault_bad: { where: 'aa', ko: { title: '보관 사본 요청이 올바르지 않습니다', cause: '요청에 실린 보관 사본(속성의 암호문)이나 auid 가 정해진 형식이 아닙니다.', action: '다시 로그인해 보세요.' }, en: { title: 'The stored-copy request is not valid', cause: 'The stored copy (encrypted attributes) or the auid in the request is not in the expected format.', action: 'Try signing in again.' } },
     // 추적 기록(2026-11-26 스펙 ppid-account-trace) — 서비스의 등록 중계·로그인 검사·개봉 요청, zkWrapper 관리자의 조합
-    trace_required: { where: 'rp', ko: { title: '추적 기록이 없습니다', cause: '이 서비스는 계정의 추적 기록이 체인에 있어야 로그인·거래를 받습니다. 기록이 체인에 없고, 요청에도 실려 오지 않았습니다.', action: '다시 로그인해 보세요 — 로그인 창이 기록을 만들어 함께 보냅니다.' }, en: { title: 'No trace record', cause: 'This service requires the account\'s trace record on the chain for sign-in and transactions. It is not on the chain and was not sent with the request.', action: 'Sign in again — the sign-in window builds the record and sends it along.' } },
+    trace_required: { where: 'rp', ko: { title: '추적 기록이 없습니다', cause: '이 서비스는 계정의 추적 기록이 체인에 있어야 로그인·거래를 받습니다. 기록이 체인에 없고, 요청에도 실려 오지 않았습니다.', action: '다시 로그인해 보세요 — 승인 창이 기록을 만들어 함께 보냅니다.' }, en: { title: 'No trace record', cause: 'This service requires the account\'s trace record on the chain for sign-in and transactions. It is not on the chain and was not sent with the request.', action: 'Sign in again — the sign-in window builds the record and sends it along.' } },
     trace_register_failed: { where: 'rp', ko: { title: '추적 기록을 남기지 못했습니다', cause: '로그인에 실려 온 추적 기록을 체인에 올리지 못했습니다. 로그인하지 않았습니다.', action: '잠시 뒤 다시 로그인하세요.' }, en: { title: 'Could not write the trace record', cause: 'The trace record sent with the sign-in could not be written to the chain. You were not signed in.', action: 'Sign in again shortly.' } },
     trace_not_mine: { where: 'rp', ko: { title: '이 서비스의 계정이 아닙니다', cause: '그 PPID 의 추적 기록은 다른 서비스의 것입니다. 서비스는 자기 계정의 개봉만 요청합니다.', action: 'PPID 를 확인하세요.' }, en: { title: 'Not an account of this service', cause: 'The trace record for that PPID belongs to another service. A service only requests opening of its own accounts.', action: 'Check the PPID.' } },
     trace_bad_proof: { where: 'rp', ko: { title: '추적 기록의 증명이 맞지 않습니다', cause: '등록부 컨트랙트가 그 증명을 받지 않았습니다(다른 감사자 키·다른 서비스·다른 체인의 것일 수 있습니다).', action: '다시 로그인해 보세요. 되풀이되면 서비스와 zkIdP 가 같은 등록부를 쓰는지 확인하세요.' }, en: { title: 'The trace record proof does not verify', cause: 'The registry contract rejected the proof (it may be for another auditor key, service or chain).', action: 'Sign in again. If it repeats, check that the service and zkIdP use the same registry.' } },
@@ -2049,7 +2051,7 @@ window.DemoStrings = {
     popup_blocked: { where: 'page', ko: { title: '팝업이 차단됐습니다', cause: '브라우저의 팝업 차단 기능이 창을 막았습니다.', action: '이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.' }, en: { title: 'The popup was blocked', cause: "The browser's popup blocker stopped the window from opening.", action: 'Allow popups for this site, then press the button again.' } },
     // 리뷰 E-M9(2026-11-03): 지갑 팝업·에이전트가 RP 로 돌려보내던 사유 코드 8개가 사전에 없었다.
     not_snap_mode: { where: 'wallet', ko: { title: '스냅 에이전트가 스냅 모드가 아닙니다', cause: '스냅 에이전트가 file 모드로 떠 있어 승인 팝업 경로를 쓰지 않습니다.', action: 'MODE3_WALLET_SECRETS=snap 으로 띄운 스냅 에이전트에서 다시 시도하거나 file 모드의 zk 스냅 페이지에서 직접 로그인하세요.' }, en: { title: 'The Snap agent is not in Snap mode', cause: 'The Snap agent runs in file mode, which does not use the approval popup.', action: 'Retry with a Snap agent started with MODE3_WALLET_SECRETS=snap, or log in from the file-mode zk Snap page.' } },
-    precheck_failed: { where: 'wallet', ko: { title: 'RP 인증서·팩토리 검사에 실패했습니다', cause: '스냅 에이전트가 RP 의 인증서·추적 키·팩토리 주소를 검증하지 못했습니다.', action: 'RP 가 zkIdP 승인을 받았는지, 팩토리 주소가 맞는지 확인하고 다시 로그인하세요.' }, en: { title: 'RP certificate / factory check failed', cause: 'The Snap agent could not validate the RP certificate, trace key or factory address.', action: 'Check that the RP is approved by the zkIdP and its factory address is right, then log in again.' } },
+    precheck_failed: { where: 'wallet', ko: { title: 'RP 인증서·팩토리 검사에 실패했습니다', cause: '스냅 에이전트가 RP 의 인증서·추적 키·팩토리 주소를 검증하지 못했습니다.', action: 'RP 가 zkIdP 승인을 받았는지, 팩토리 주소가 맞는지 확인하고 다시 로그인하세요.' }, en: { title: 'RP certificate / factory check failed', cause: 'The Snap agent could not validate the RP certificate, trace key or factory address.', action: 'Check that the RP is approved by the zkIdP and its factory address is right, then log in again.' }, ko_wr: { title: '서비스의 인증서·주소 확인에 실패했습니다', cause: '이 서비스가 zkIdP 의 승인을 받았는지, 계정을 만드는 컨트랙트 주소가 맞는지 확인하지 못했습니다.', action: '서비스가 승인된 상태인지 zkIdP 관리자에게 확인한 뒤 다시 로그인하세요.' }, en_wr: { title: 'Could not verify the service’s certificate and addresses', cause: 'Could not confirm that this service is approved by zkIdP and that its account-factory address is correct.', action: 'Ask the zkIdP administrator whether the service is approved, then sign in again.' } },
     session_witness_failed: { where: 'wallet', ko: { title: '세션 재승인에 실패했습니다', cause: '스냅 에이전트가 스냅의 증인을 세션에 다시 채우지 못했습니다(권한 값 불일치 등).', action: 'RP 에서 다시 로그인하세요.' }, en: { title: 'Session re-approval failed', cause: 'The Snap agent could not restore the Snap witness into the session (for example a permission mismatch).', action: 'Log in again at the RP.' } },
     registration_incomplete: { where: 'wallet', ko: { title: '스냅 등록이 끝나지 않았습니다', cause: '스냅 등록이 중간에 멈춰 zkIdP 쪽 결과가 저장되지 않았습니다.', action: '서비스에서 다시 로그인하면 멈춘 등록을 이어서 끝냅니다. 계속 실패하면 zk 스냅 화면 "내 계정" 탭에서 스냅을 초기화한 뒤 다시 로그인하세요.' }, en: { title: 'Snap registration did not finish', cause: 'The Snap registration stopped halfway and the zkIdP result was not saved.', action: 'Log in again at the service — the stopped registration continues. If it keeps failing, reset the Snap on the zk Snap screen’s "My account" tab, then log in again.' },
       ko_pk: { title: '등록이 끝나지 않았습니다', cause: '등록이 중간에 멈춰 zkIdP 쪽 결과가 저장되지 않았습니다.', action: '서비스에서 다시 로그인하면 멈춘 등록을 이어서 끝냅니다. 계속 실패하면 zk 클라이언트 화면 "보관 상태" 의 "모두 지우기" 뒤 다시 로그인하세요.' }, en_pk: { title: 'Registration did not finish', cause: 'The registration stopped halfway and the zkIdP result was not saved.', action: 'Log in again at the service — the stopped registration continues. If it keeps failing, use "Erase everything" under "Storage" on the zk client page, then log in again.' } },
@@ -2064,7 +2066,7 @@ window.DemoStrings = {
     no_pending_bound: { where: 'wallet', ko: { title: '그 대기 항목이 없습니다', cause: '이미 반영됐거나 지워진 pendingBounds 항목입니다 — 그 id 가 더 이상 없습니다.', action: '세션 목록을 새로고침해 지금 남아 있는 항목만 다시 누르세요.' }, en: { title: 'That pending item does not exist', cause: 'The pendingBounds entry was already applied or removed — its id no longer exists.', action: 'Refresh the session list and press only the items still shown.' } },
     bound_wrong_account: { where: 'wallet', ko: { title: '이 세션의 계정과 대기 항목이 다릅니다', cause: '대기 항목이 가리키는 계정이 지금 세션(r_s)의 계정과 다릅니다 — 다른 세션으로 보내려 한 것입니다.', action: '그 대기 항목이 속한 RP 에서 로그인한 세션으로 다시 누르세요.' }, en: { title: "The session's account does not match this item", cause: "The pending item's account differs from the current session's (r_s) account — it would send to the wrong session.", action: 'Press it again from a session logged in at the RP that item belongs to.' } },
     // 2026-11-09 Phase 1 — 속성 커밋먼트·zkIdP ID 토큰
-    bad_id_token: { where: 'rp', ko: { title: 'zkIdP ID 토큰이 맞지 않습니다', cause: '스냅이 넘긴 ID 토큰의 서명·만료·발급자가 틀리거나, sub·aud 가 이 로그인 증명의 가명(auid_s·arid_s)과 다릅니다.', action: '다시 로그인하세요. 반복되면 zkIdP 가 재시작됐거나(키 교체) RP 의 MODE3_CIA_URL 이 다른 zkIdP 를 가리키는지 확인하세요.' }, en: { title: 'The zkIdP ID token did not verify', cause: 'The signature, expiry or issuer of the token the Snap passed is wrong, or its sub/aud differ from this login proof\'s pseudonyms (auid_s/arid_s).', action: 'Log in again. If it repeats, check whether the zkIdP was restarted (key change) or the RP\'s MODE3_CIA_URL points at a different zkIdP.' } },
+    bad_id_token: { where: 'rp', ko: { title: 'zkIdP ID 토큰이 맞지 않습니다', cause: '스냅이 넘긴 ID 토큰의 서명·만료·발급자가 틀리거나, sub·aud 가 이 로그인 증명의 가명(auid_s·arid_s)과 다릅니다.', action: '다시 로그인하세요. 반복되면 zkIdP 가 재시작됐거나(키 교체) RP 의 MODE3_CIA_URL 이 다른 zkIdP 를 가리키는지 확인하세요.' }, en: { title: 'The zkIdP ID token did not verify', cause: 'The signature, expiry or issuer of the token the Snap passed is wrong, or its sub/aud differ from this login proof\'s pseudonyms (auid_s/arid_s).', action: 'Log in again. If it repeats, check whether the zkIdP was restarted (key change) or the RP\'s MODE3_CIA_URL points at a different zkIdP.' }, ko_wr: { title: 'zkIdP 의 세션 토큰이 맞지 않습니다', cause: '브라우저가 넘긴 세션 토큰의 서명·만료·발급자가 틀리거나, sub·aud 가 이 로그인 증명의 가명(auid_s·arid_s)과 다릅니다.', action: '다시 로그인하세요. 되풀이되면 데모를 다시 띄운 뒤인지 관리자에게 확인하세요.' }, en_wr: { title: 'The zkIdP session token does not match', cause: 'The session token passed by the browser has a wrong signature, expiry or issuer, or its sub/aud differ from the pseudonyms (auid_s, arid_s) in this login proof.', action: 'Sign in again. If it repeats, ask the administrator whether the demo was restarted.' } },
     // Google·네이버 로그인 사유(2026-11-09 추가, 2026-11-10 부터 RP 직접 로그인이 쓴다)
     use_auth_window: { where: 'aa', ko: { title: 'zkIdP 인증 창으로 로그인해야 합니다', cause: '아이디 계정은 Google 토큰을 발급 요청에 직접 싣지 않습니다 — 연결한 Google·네이버 로그인도 zkIdP 인증 창을 거칩니다(400).', action: '서비스에서 로그인을 다시 시작하세요.' }, en: { title: 'Log in through the zkIdP sign-in window', cause: 'ID accounts do not put a Google token in the issuance request — linked Google/Naver sign-ins also go through the zkIdP window (400).', action: 'Start the login again from the service.' } },
     provider_disabled: { where: 'rp', ko: { title: '이 로그인 수단은 설정되지 않았습니다', cause: '이 서비스에 이 공급자(Google·네이버)의 클라이언트 설정이 없습니다(503).', action: 'zkIdP 로 로그인하거나, 서비스 운영자가 클라이언트 ID 를 설정한 뒤 다시 하세요.' }, en: { title: 'This sign-in method is not configured', cause: 'This service has no client settings for this provider (Google/Naver) (503).', action: 'Log in with zkIdP, or try again after the service operator configures the client ID.' } },

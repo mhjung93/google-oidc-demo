@@ -19,7 +19,7 @@
   // 2026-11-20(스펙 passkey-google-signup G8): zkIdP 가입의 Google 확인은 지갑 창이 시작한다 — state 가 지갑 오리진이면 그 창(/?authorize=1)으로 돌려보낸다.
   // 받는 쪽(지갑 창)은 자기 sessionStorage 에 남겨 둔 state 와 맞을 때만 토큰을 쓴다(서비스와 같은 규칙).
   const toWallet = Boolean(target) && walletOrigin !== null && target === walletOrigin;
-  if (!target || (!toWallet && !allowed.includes(target))) return say('돌아갈 서비스를 알 수 없습니다 — 서비스 페이지에서 다시 로그인하세요.');
+  if (!target || (!toWallet && !allowed.includes(target))) return say('돌아갈 서비스를 알 수 없습니다 — 처음 누른 화면(서비스 페이지나 사용자 페이지)에서 다시 해 보세요.');   // 앞 구절은 다른 방식의 테스트가 찾는 글자다(그대로 둔다)
   const out = new URLSearchParams({ google_back: '1', state });
   const token = frag.get('id_token');
   // 래퍼 방식(스펙 2026-11-20 zkwrapper §10 C2): 래퍼 전용 클라이언트 ID 로 받은 토큰은 지갑 창으로만 넘긴다 — 서비스 페이지가 그 ID 로 Google 을 다녀와 사용자의 토큰을 받아 가면

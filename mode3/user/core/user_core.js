@@ -424,7 +424,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  거절한다 — 패스키를 묻기 전에 걸러 처음부터 다시 하게 한다)와 그 키의 수명, 서버의 공개 설정. 성공 { claims, wk, pub, uid(토큰의 계정) }, 실패 { err }.
    *  dropStale(로그인 경로): 수명이 지난 키를 지운다 — 창을 버려 두면 키가 다음 로그인까지 남지 않게(최종 검토 M-8). 다른 경로는 호출자가 끝에서 지운다. */
   async function wrapperPre(idToken, { dropStale = false } = {}) {
-    if (typeof idToken !== 'string' || !idToken) return { err: R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' }) };
+    if (typeof idToken !== 'string' || !idToken) return { err: R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' }) };
     let claims;
     try { claims = jwtPayload(idToken); } catch { return { err: R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }) }; }
     if (typeof claims?.sub !== 'string' || !claims.sub) return { err: R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' }) };
@@ -440,7 +440,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   /** 연결 요청의 앞부분(wrapperLinkBegin·Finish·Remove): 이 브라우저의 등록 + 공통 앞부분. 성공 { reg, wk, pub, uid(토큰의 계정) }, 실패 { err }. */
   async function linkPre(idToken) {
     if (!WRAP) return { err: R(409, { reason: 'not_wrapper_mode' }) };
-    if (typeof idToken !== 'string' || !idToken) return { err: R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' }) };
+    if (typeof idToken !== 'string' || !idToken) return { err: R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' }) };
     const reg = await getReg();
     if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'not_registered' }) };
     const p = await wrapperPre(idToken);
@@ -884,7 +884,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (existing) return R(409, { reason: 'already_registered', uid: existing.uid });   // 토큰·보류 재료보다 먼저(registerWith 도 다시 본다)
       const pend = pendingReg;
       if (!pend) return R(409, { reason: 'no_pending_registration' });
-      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       let claims;
       try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
       if (typeof claims?.sub !== 'string' || !claims.sub || typeof claims.nonce !== 'string') return R(400, { reason: 'oidc_invalid', detail: 'sub·nonce 가 없다' });
@@ -984,7 +984,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 로컬 등록을 먼저 만들고(IdP 쪽 등록은 발급 요청에 실어 IdP 가 그 자리에서 한다), 있으면 토큰만 싣는다. 데모 계정으로 등록된 브라우저면 토큰은 쓰지 않는다.
       let oidcReq = null;
       if (idToken !== null) {
-        if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+        if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
         let claims;
         try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
         if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });
@@ -1170,7 +1170,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  암호문·대조값은 코어 메모리(recoverOffer)에만 둔다 [m9]. */
     async wrapperLogin(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, googleMs = null, profile = null, recordAuid = null, recordAt = null, salt = null, envKey = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
-      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       if (salt !== null && !isSalt(salt)) return R(400, { reason: 'passkey_bad_salt' });
       const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
       const { claims, wk, pub } = p;
@@ -1264,7 +1264,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  발급이 받아들여지지 않고 실패하면 방금 만든 로컬 등록을 되돌리고 요청 키는 남긴다 — 10분 안에 같은 화면에서 다시 할 수 있다 [m2]. 토큰을 이미 썼거나 계정이 폐기됐으면 키·메모를 지운다. */
     async wrapperLoginRecover(body, { idToken = null, verifiedOrigin = null, serviceName = null, policy = null, envelopeId = null, code = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
-      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
       const { claims, wk, pub } = p;
       const uid = uidOf(pub.oidc.provider, claims.sub);
@@ -1556,7 +1556,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  받아들여지면 이 지갑의 세션을 지우고 서비스에 알린다(revokeSession 과 같다). 요청 키는 결과와 관계없이 지운다(토큰은 1회용이다). */
     async wrapperRevokeSession({ r_s, idToken } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
-      if (!isDec(r_s) || typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'r_s, idToken(문자열) 필요' });
+      if (!isDec(r_s) || typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'r_s, idToken(문자열) 필요' });
       const rsKey = BigInt(r_s).toString();
       try {
         const s = (await getSessions())[rsKey];
@@ -1582,7 +1582,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  등록은 남긴다(R11 — 폐기된 계정도 auid 를 쥔다). 요청 키는 결과와 관계없이 지운다(A5). */
     async wrapperRevokeAccount({ idToken } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
-      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       try {
         const reg = await getReg();
         if (!reg || reg.wrapper !== true) return R(409, { reason: 'not_registered' });
@@ -1737,7 +1737,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** Google(OIDC) 계정의 자기 폐기(스펙 2026-10-16 §3.3) — 폐기용 nonce("revoke:…")로 받은 id_token 을 IdP 에 넘긴다. 토큰의 서명·provider·
      *  nonce 목적은 IdP 가 검증한다(등록 토큰은 400 oidc_nonce_mismatch). 토큰은 넘길 뿐 어디에도 남기지 않는다. */
     async selfRevokeWithIdToken({ idToken } = {}) {
-      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', error: 'idToken(문자열) 필요' });
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       let claims;
       try { claims = jwtPayload(idToken); } catch { return R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }); }
       if (typeof claims?.sub !== 'string' || !claims.sub) return R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' });

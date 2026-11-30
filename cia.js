@@ -1878,13 +1878,13 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/vault', async (req, res) => {
-  try { return await vaultWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }
+  try { return await vaultWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/link', async (req, res) => {
-  try { return await linkWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }
+  try { return await linkWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/envelope', async (req, res) => {
-  try { return await envelopeWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message }); }
+  try { return await envelopeWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 app.post('/cia/issue', userCors, async (req, res) => {
   try {

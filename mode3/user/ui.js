@@ -3,7 +3,7 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
-import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, ATTR_COPY_KEY } from './idp_return.js';
+import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -87,7 +87,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (home) {
       // 홈의 링크는 이름으로 부르고 주소는 title 에(2026-11-30 — 하나는 전체 주소, 하나는 /user, 하나는 이름이었다)
       const op = document.getElementById('homeOpLink'); if (op) { op.href = `${config.ciaUrl}/rp`; op.title = op.href; }   // 2026-11-27: 운영자 화면 링크
-      const adm = document.getElementById('homeAdminLink'); if (adm) adm.href = `${config.ciaUrl}/admin`;   // 2026-11-26: 따로 둔 버튼 — 글자는 문구(home_admin_btn)
+      const adm = document.getElementById('homeAdminLink'); if (adm) { adm.href = `${config.ciaUrl}/admin`; adm.title = adm.href; }
+      { const fl = document.getElementById('homeFlowLink'); if (fl) fl.title = fl.href; const ul = document.getElementById('homeUserLink'); if (ul) ul.title = ul.href; }   // 2026-11-26: 따로 둔 버튼 — 글자는 문구(home_admin_btn)
       home.hidden = false;
     }
     // π_IdP 가 없다 — "zkIdP 에 낸 π_IdP 도 보기" 를 두지 않는다
@@ -289,7 +290,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function shortCode(full, n = 12) {
     const c = document.createElement('code');
     const s = String(full ?? '');
-    c.textContent = s.length > n ? `${s.slice(0, n)}…` : s;
+    c.textContent = n === 12 ? Demo.short(s) : s.length > n ? `${s.slice(0, n)}…` : s;   // 기본은 공용 규칙(주소 6…4, 그 밖 10…8) — 길이를 따로 준 곳만 앞부분
     c.title = s;
     return c;
   }
@@ -529,7 +530,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       { key: 'idp', name: tt('user_flow_lane_idp') || 'zkIdP', sub: tt('user_flow_lane_idp_sub') }], steps });
     const sum = $('flowSummary');
     sum.dataset.flowAt = f ? String(f.at) : '';
-    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: new Date(f.at).toLocaleTimeString(locale()), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0)), passkey: pkSplit ?? fmtMs(ms.passkey?.ms ?? 0),
+    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: Demo.fmtAt(f.at), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0)), passkey: pkSplit ?? fmtMs(ms.passkey?.ms ?? 0),
       other: fmtMs(Math.max(0, f.totalMs - (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0))) }) || '')
       : (tt('user_flow_none') || '');
   }
@@ -597,7 +598,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     pendingVerdict(el, 'user_proof_verifying');
     try {
       const { ok, ms } = await prover.verify(rec.kind, rec.proof, values.slice());
-      setVerdict(el, ok, ok ? 'user_proof_valid' : 'user_proof_invalid', () => ({ summary: tt(ok ? 'user_proof_valid_note' : changed ? 'user_proof_invalid_note_edited' : 'user_proof_invalid_note', { ms, n: changed }) }));
+      setVerdict(el, ok, ok ? 'user_proof_valid' : 'user_proof_invalid', () => ({ summary: tt(ok ? 'user_proof_valid_note' : changed ? 'user_proof_invalid_note_edited' : 'user_proof_invalid_note', { ms: WRAP && ok ? fmtMs(Number(ms)) : ms, n: changed }) }));   // 래퍼 문구는 단위까지 받는다(걸린 시간 표기는 fmtMs 하나)
     } catch (e) { setVerdict(el, false, 'user_proof_verify_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
   });
   function renderSessions() {
@@ -854,7 +855,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (!o) { setVerdict(el, false, fail, { reason: 'wrapper_disabled' }); return; }
       const b = await core.wrapperBegin();
       if (b.status !== 200) { setVerdict(el, false, fail, { reason: b.body?.reason ?? `HTTP ${b.status}`, detail: safeDetail(b.body) }); return; }
-      const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin });
+      const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
       saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: location.origin });
       location.assign(url);
     } catch (e) {
@@ -1192,7 +1193,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if ($('demoUid').value.trim()) body.uid = $('demoUid').value.trim();
       const { status, body: b } = await core.demoOverride(body);
       if (status !== 200) { setVerdict($('demoVerdict'), false, 'wallet_demo_failed', { reason: b.error ?? b.reason ?? `HTTP ${status}` }); return; }
-      setVerdict($('demoVerdict'), true, 'wallet_demo_set', () => ({ summary: tt('wallet_demo_set_summary', { scope: b.override.scope, fields: b.override.fields.join(', ') }) || `적용: ${b.override.scope} (${b.override.fields.join(', ')})` }));
+      // 내부 값(issue·prove·s_u)이 아니라 화면의 이름(다음 발급·다음 증명, salt·uid)으로 말한다
+      const scopeName = { issue: tt('wallet_demo_scope_issue') || '다음 발급', prove: tt('wallet_demo_scope_prove') || '다음 증명' }[b.override.scope] ?? b.override.scope, fieldNames = b.override.fields.map((f) => (f === 's_u' ? 'salt' : f)).join(' · ');
+      setVerdict($('demoVerdict'), true, 'wallet_demo_set', () => ({ summary: tt('wallet_demo_set_summary', { scope: scopeName, fields: fieldNames }) || `적용: ${scopeName} (${fieldNames})` }));
     } catch (e) {
       setVerdict($('demoVerdict'), false, 'wallet_demo_failed', { reason: 'internal', detail: e.message });
     }
@@ -1283,7 +1286,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         Object.assign(progress, { txOk: false, disclosed: false, revoked: false });
         // 래퍼(2026-11-25): 속성 기록도 지운다 — 남기면 이름과 다르고, 다른 패스키로 바꿨을 때 attr_record_salt_mismatch 로 로그인이 막힌다
         if (WRAP) { try { writeAttrRecord(localStorage, null); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
-        setVerdict(storageVerdict(), true, 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
+        setVerdict(storageVerdict(), true, WRAP ? 'user_wipe_done_title' : 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
         // 래퍼: 지운 뒤에는 다시 잠근다 — 패스키로 열면 서버에 저장해 둔 속성을 그 자리에서 불러온다(R3). 결과는 잠금 화면에도 보인다.
         if (WRAP) lockWrapView(() => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));
       } else setVerdict(storageVerdict(), false, 'error_title', { reason: r.body.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) });
@@ -1433,7 +1436,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!pkOriginOk) {
       $('lockPkNewBtn').disabled = true; $('lockPkExistingBtn').disabled = true;
       const a = $('lockPkOriginLink'); a.href = `${cfg.walletOrigin}/user`; a.textContent = a.href; $('lockPkOriginRow').hidden = false;
-      setVerdict($('userLockVerdict'), false, 'user_pk_setup_title', { reason: 'passkey_wrong_origin' });
+      setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: 'passkey_wrong_origin' });   // 제목은 결과("열지 못했습니다") — 카드 이름이 아니라
     }
     let lastExt = 0;
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (!isOpen()) return; const n = Date.now(); if (n - lastExt > 5000) { lastExt = n; setUntil(n + UNLOCK_MS); } }, { capture: true });

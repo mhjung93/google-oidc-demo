@@ -88,11 +88,12 @@ export async function readAttrRecord({ fetch, localStorage }) {
 export const SIGNUP_PENDING_KEY = 'mode3.signup.pending';
 const b64url = (str) => btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 /** Google 인가 주소와 state. state = "지갑 오리진(base64url).난수" — 중계 화면이 앞부분으로 돌아갈 곳을 고르고, 승인 창이 전체를 저장분과 대조한다. rand 는 테스트용(없으면 16바이트 난수). */
-export function googleSignupUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand = null }) {
+// prompt·loginHint(2026-11-30): 기본은 예전처럼 계정 고르기(select_account). 래퍼 방식은 googleAuthUrl 이 prompt 를 빼고 아는 계정을 login_hint 로 넘긴다.
+export function googleSignupUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand = null, prompt = 'select_account', loginHint = null }) {
   const r = rand ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   const state = `${b64url(walletOrigin)}.${r}`;
   const u = new URL(authorizeUrl);
-  for (const [k, v] of Object.entries({ client_id: clientId, response_type: 'id_token', scope: 'openid email', redirect_uri: redirectUri, nonce, state, prompt: 'select_account' })) u.searchParams.set(k, v);
+  for (const [k, v] of Object.entries({ client_id: clientId, response_type: 'id_token', scope: 'openid email', redirect_uri: redirectUri, nonce, state, ...(prompt ? { prompt } : {}), ...(typeof loginHint === 'string' && loginHint ? { login_hint: loginHint } : {}) })) u.searchParams.set(k, v);
   return { url: u.toString(), state };
 }
 /** Google 로 가기 전에 이어받을 가입을 남긴다(이 오리진·이 창의 sessionStorage). pend 는 { state, at, idpOrigin, loginNonce, uid, reg, login } — 공개값뿐. */
@@ -117,8 +118,16 @@ function takeBack(key, { hash, storage, now }, ok = () => true) {
 // 서비스의 "zk 로그인" 이 연 승인 창이 Google 로 가서 그 로그인의 ID 토큰(nonce = 요청 키의 해시)을 받아 돌아온다. 가기 전에 남기는 것은 서비스 요청(공개값)·발신 오리진·state·시각뿐이다.
 // 요청 키의 개인키는 IndexedDB 에 CryptoKey 로(꺼낼 수 없다), salt 는 어디에도 두지 않는다 — 패스키는 돌아온 뒤에 한 번 묻는다.
 export const WRAPPER_PENDING_KEY = 'mode3.wrapper.pending';
-/** Google 인가 주소 — googleSignupUrl 과 같다. prompt 는 늘 select_account 다: prompt=none(조용한 발급)은 쓰지 않는다 — 같은 클라이언트 ID 를 쓰는 남의 페이지가 사용자 모르게 토큰을 받는 길을 넓히지 않는다(스펙 §10 C2). */
-export function googleAuthUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand = null }) { return googleSignupUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand }); }
+/** Google 인가 주소(래퍼 방식). 2026-11-30(사용자 결정 — "중간에 Google 계정을 고르는 화면은 모두 빠져야 한다"): prompt 를 보내지 않는다 — Google 이 로그인된 계정 하나를 알면 화면 없이
+ *  돌아온다. 이 브라우저가 아는 계정(loginHint — 등록의 로그인 계정 이메일)이 있으면 login_hint 로 넘겨, 여러 계정이 로그인돼 있어도 고르기 화면이 뜨지 않게 한다.
+ *  select:true 는 "Google 계정 더하기" 의 두 번째 왕복(더할 계정을 **골라야** 하는 자리)만 쓴다 — 거기서는 고르기가 곧 하는 일이다.
+ *  그전(스펙 zkwrapper §10 C2)에는 늘 select_account 였다 — 같은 클라이언트 ID 로 사용자 모르게 토큰이 나오는 길을 좁히려던 것이다. 토큰은 여전히 이 창이 만든 1회용 요청 키(nonce)에
+ *  묶이고 등록된 리디렉션 주소(중계 화면)로만 돌아오므로 남의 페이지가 가로채 쓸 수는 없다. prompt=none 은 여전히 쓰지 않는다(로그인이 안 돼 있으면 Google 화면이 떠야 한다). */
+export function googleAuthUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand = null, select = false, loginHint = null }) { return googleSignupUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand, prompt: select ? 'select_account' : null, loginHint: select ? null : loginHint }); }
+/** 이 브라우저가 아는 Google 계정(등록의 첫 로그인 계정 이메일) — Google 에 login_hint 로 넘길 값. 등록이 없거나 이메일을 모르면 null. */
+export async function wrapperLoginHint(core) {
+  try { const r = await core.wrapperLogins(); const l = r?.status === 200 && r.body?.registered ? r.body.logins : []; const e = (l.find((x) => x?.primary) ?? l[0])?.email; return typeof e === 'string' && e ? e : null; } catch { return null; }
+}
 /** Google 로 가기 전에 이어받을 로그인을 남긴다(이 오리진·이 창의 sessionStorage). 정해진 칸만 남긴다. */
 export function saveWrapperPending(storage, { state, at, req, origin }) { storage.setItem(WRAPPER_PENDING_KEY, JSON.stringify({ state, at, req, origin })); }
 /** Google 에서 돌아온 길인지 본다 — takeGoogleReturn 과 같은 규칙(state·10분·1회용). 맞으면 { pend: { state, at, req, origin }, idToken, error }. */

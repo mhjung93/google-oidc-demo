@@ -20,6 +20,8 @@
     /* 2026-11-26(피드백 "OIDC 없애라"): zkWrapper 방식의 서비스에는 zk 로그인만 있다 — Google·네이버·일반 OIDC 로그인 버튼과 로그인 수단 연결 카드("내 계정")를 보이지 않는다.
        표시는 rp_info 의 walletKind 로 이 페이지가 붙인다(loadInfo). 서버의 소셜 로그인 경로는 다른 방식이 쓰므로 그대로 둔다. */
     html[data-rp-wrapper="1"] #googleLoginBtn, html[data-rp-wrapper="1"] #naverLoginBtn, html[data-rp-wrapper="1"] #zkoidcLoginBtn, html[data-rp-wrapper="1"] #loginGsiSlot, html[data-rp-wrapper="1"] #account { display:none !important }
+    /* 2026-11-30: 동작하지 않는 장식(구분선 "다른 방법"과 아이디·비밀번호 칸)도 뺀다 — 로그인 창에는 "zkIdP 로 로그인" 하나만 남는다 */
+    html[data-rp-wrapper="1"] .modal-divider, html[data-rp-wrapper="1"] .direct-login { display:none !important }
   </style>
   <script src="/common/strings.js"></script>
   <script src="/common/demo.js"></script>
@@ -420,7 +422,7 @@
       $('assetsLoggedOut').hidden = loggedIn;
       $('assetsLoggedIn').hidden = !loggedIn;
       // 0x 계정 주소(잔액 조회 뒤)를 우선 보이고, 아직 없으면 PPID 앞자리(2026-11-05).
-      const shown = lastAccount ? `${lastAccount.slice(0, 6)}…${lastAccount.slice(-4)}` : lastPPID ? `${lastPPID.slice(0, 10)}…` : '-';
+      const shown = lastAccount ? Demo.short(lastAccount) : lastPPID ? Demo.short(lastPPID) : '-';
       $('accountAddr').textContent = shown;
       $('accountPPID').textContent = shown;
       $('accountPPID').title = lastAccount ?? lastPPID ?? ''; $('accountAddr').title = lastAccount ?? lastPPID ?? '';
@@ -504,7 +506,7 @@
       $('flowFigureRow').hidden = info?.walletKind !== 'zkwrapper';
       if (!seen) return;
       $('seenBox').dataset.protocol = seen.protocol;
-      const short = (v) => (String(v).length > 24 ? `${String(v).slice(0, 10)}…${String(v).slice(-8)}` : String(v));
+      const short = (v) => Demo.short(v);   // 공용 규칙
       // how: 'full' = 줄이지 않는다(iss), 'head' = 앞 17자만(aud — 예: 123456789012-abcd…), 그 밖 = 앞 10자…뒤 8자. 전체 값은 늘 title 에 있다.
       const headOnly = (v) => (String(v).length > 17 ? `${String(v).slice(0, 17)}…` : String(v));
       const line = (name, value, noteKey, noteFb, how = null) => {
@@ -1086,7 +1088,8 @@
         }));
       } finally { delete $('loginBtn').dataset.tourBusy; Demo.tour?.applyLocks(); }
     }
-    $('loginBtn').addEventListener('click', openLoginModal);
+    // 래퍼 방식(2026-11-30 사용자 결정): 고를 것이 "zkIdP 로 로그인" 하나뿐이라 선택 창을 건너뛰고 바로 시작한다(버튼의 글자가 그 이름이다)
+    $('loginBtn').addEventListener('click', async () => { if (!info) { try { await loadInfo(); } catch { /* 아래에서 선택 창으로 */ } } if (info?.walletKind === 'zkwrapper') startIdpLogin(); else openLoginModal(); });
     $('idpLoginBtn').addEventListener('click', () => { closeLoginModal(); startIdpLogin(); });
 
 
@@ -1154,7 +1157,9 @@
         return null;
       } finally { if (busyBtn) delete busyBtn.dataset.tourBusy; }
     }
-    const ledgerLine = (rb) => tt('rp_balance_ok', { krw: rb.balance?.ledger?.KRW ?? '-', eth: rb.balance?.ledger?.ETH ?? '-' }) || `KRW ${rb.balance?.ledger?.KRW ?? '-'} · ETH ${rb.balance?.ledger?.ETH ?? '-'}`;
+    // 원화는 어디서나 천 단위 쉼표로(2026-11-30 — 입금액만 쉼표가 있고 잔액·구매액은 숫자 그대로였다)
+    const won = (v) => (/^[0-9]+(\.[0-9]+)?$/.test(String(v ?? '')) ? Number(v).toLocaleString('ko-KR') : String(v ?? '-'));
+    const ledgerLine = (rb) => tt('rp_balance_ok', { krw: won(rb.balance?.ledger?.KRW), eth: rb.balance?.ledger?.ETH ?? '-' }) || `KRW ${rb.balance?.ledger?.KRW ?? '-'} · ETH ${rb.balance?.ledger?.ETH ?? '-'}`;
     const LV = () => $('ledgerVerdict');
     /** 장부 요청(2026-11-10): zkIdP r_s 세션이면 지금처럼 세션키 서명 요청, 아니고 쿠키 세션(소셜)이면 /api/rp/ledger — 본문 문법은 같다. */
     async function ledgerRequest(body, opts = {}) {
@@ -1174,11 +1179,11 @@
       } finally { if (opts.busyBtn) delete opts.busyBtn.dataset.tourBusy; }
     }
     $('balanceBtn').addEventListener('click', () => ledgerRequest('balance', { busyBtn: $('balanceBtn'), verdictEl: LV(), okTitle: 'request_ok', okSummary: ledgerLine }));
-    $('depositBtn').addEventListener('click', () => ledgerRequest(`deposit:${Date.now()}`, { busyBtn: $('depositBtn'), verdictEl: LV(), okTitle: 'deposit_ok', okSummary: (rb) => tt('rp_deposit_ok', { amount: Number(rb.depositedKrw).toLocaleString('ko-KR'), krw: rb.balance?.ledger?.KRW ?? '-' }) || ledgerLine(rb) }));
+    $('depositBtn').addEventListener('click', () => ledgerRequest(`deposit:${Date.now()}`, { busyBtn: $('depositBtn'), verdictEl: LV(), okTitle: 'deposit_ok', okSummary: (rb) => tt('rp_deposit_ok', { amount: won(rb.depositedKrw), krw: won(rb.balance?.ledger?.KRW) }) || ledgerLine(rb) }));
     $('buyBtn').addEventListener('click', () => {
       const amt = $('buyAmount').value.trim();
       if (!/^[0-9]+(\.[0-9]{1,18})?$/.test(amt) || Number(amt) <= 0) { setVerdict(LV(), false, 'request_failed', { reason: 'bad_amount' }); return; }
-      ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: rb.costKrw ?? '-', krw: rb.balance?.ledger?.KRW ?? '-', ethBal: rb.balance?.ledger?.ETH ?? '-' }) || ledgerLine(rb) });
+      ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: won(rb.costKrw), krw: won(rb.balance?.ledger?.KRW), ethBal: rb.balance?.ledger?.ETH ?? '-' }) || ledgerLine(rb) });
     });
     /** 로그인·출금 뒤 잔액을 조용히(판정 카드 없이) 다시 읽는다. 실패는 전문가 로그에만 남는다. */
     const refreshLedger = async () => {
@@ -1212,7 +1217,7 @@
           const rb = await (await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` })).json().catch(() => ({ ok: false, reason: 'internal' }));
           if (!rb.ok) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance); noteSessionReason(rb.reason); checkZkidStale(); return; }
           setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: $('txValue').value.trim() }) || `거래소 보관에서 ${$('txValue').value.trim()} ETH 를 보냈습니다.`, detail: rb }));
-          lastTxHash = rb.txHash; $('txHashCode').textContent = `${String(rb.txHash).slice(0, 18)}…`; $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false;
+          lastTxHash = rb.txHash; $('txHashCode').textContent = Demo.short(rb.txHash); $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false;
           if (rb.balance) applyLedger(rb.balance);
           progress.used = true; renderGuide();
         } finally { delete $('txBtn').dataset.tourBusy; }
@@ -1248,7 +1253,7 @@
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
           noteSessionReason(result.reason);
           // 블록에 실렸다가 되돌려진 거래는 해시를 함께 보인다.
-          if (result.txHash) { lastTxHash = result.txHash; $('txHashCode').textContent = `${String(result.txHash).slice(0, 18)}…`; $('txHashCode').title = result.txHash; $('txHashRow').hidden = false; }
+          if (result.txHash) { lastTxHash = result.txHash; $('txHashCode').textContent = Demo.short(result.txHash); $('txHashCode').title = result.txHash; $('txHashRow').hidden = false; }
           setVerdict($('txVerdict'), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', detail: result }));
           renderRaceRoots(result.race ?? null);
           checkZkidStale(); refreshLedger(); return;
@@ -1257,7 +1262,7 @@
         // 시연 Race (2): 팝업이 보내기 전에 이 세션을 폐기했는데 통과했으면(거울 반영 전) 그 사실을 함께 보인다.
         const okKey = result.raceRevoked ? 'rp_tx_ok_race' : 'rp_tx_ok';
         setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: $('txValue').value.trim() || '0' }) || `${$('txValue').value.trim() || '0'} ETH 를 보냈습니다.`, detail: result }));   // 해시는 아래 #txHashRow 한 곳에만(2026-11-05)
-        lastTxHash = result.txHash; $('txHashCode').textContent = `${String(result.txHash).slice(0, 18)}…`; $('txHashCode').title = result.txHash; $('txHashRow').hidden = false;
+        lastTxHash = result.txHash; $('txHashCode').textContent = Demo.short(result.txHash); $('txHashCode').title = result.txHash; $('txHashRow').hidden = false;
         renderRaceRoots(result.race ?? null);
         progress.used = true; renderGuide();
         refreshLedger();   // 보낸 만큼 ETH 가 줄어든 것을 바로 보인다(2026-11-05)

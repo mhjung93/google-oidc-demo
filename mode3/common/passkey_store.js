@@ -100,7 +100,9 @@
 
   /** 새 패스키를 만들고(PRF 켬) 바로 한 번 계산해 같은 값이 나오는지 본다 — 백업 확인의 자리(스펙 §4.2). */
   // userName(2026-11-25): 패스키 창·비밀번호 관리자에 보이는 계정 이름 — zkWrapper 는 'zkWrapper' 를 넘긴다. 기본값은 예전 그대로.
-  async function createPasskey({ rpId = DEFAULT_RP_ID, rpName = 'zk 스냅', userName = 'zk-snap', hints = null, excludeCredentialIds = [] } = {}) {
+  // verify(2026-11-30 사용자 결정 — "패스키를 만들었으면 그것으로 바로 로그인돼야 한다"): false 면 만들 때 인증기가 PRF 값을 함께 주었을 때 그 값으로 끝낸다(패스키 창 한 번).
+  // 값을 주지 않는 인증기는 값을 얻으려면 한 번 더 물을 수밖에 없다 — 그때는 beforeVerify() 를 먼저 불러 화면이 까닭을 말하게 한다. 기본(true)은 예전처럼 늘 한 번 더 계산해 견준다.
+  async function createPasskey({ rpId = DEFAULT_RP_ID, rpName = 'zk 스냅', userName = 'zk-snap', hints = null, excludeCredentialIds = [], verify = true, beforeVerify = null } = {}) {
     precheck(rpId);
     let cred;
     try {
@@ -121,6 +123,8 @@
     const credentialId = b64url(cred.rawId);
     const atCreate = ext.prf?.results?.first ? await saltFromPrf(ext.prf.results.first) : null;
     const info = infoOf(cred);
+    if (verify === false && atCreate !== null) return { credentialId, s_u: atCreate, envKey: await envKeyFromPrf(ext.prf.results.first), info, prompts: 1 };
+    if (verify === false && typeof beforeVerify === 'function') { try { beforeVerify(); } catch { /* 안내를 못 그려도 계속한다 */ } }
     const d = await derivePrf({ credentialId, rpId, hints, transports: info.transports });
     if (atCreate !== null && atCreate !== d.s_u) fail('passkey_unstable', '만들 때와 다시 계산할 때 PRF 값이 다르다');
     return { credentialId, s_u: d.s_u, envKey: d.envKey, info };
