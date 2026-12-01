@@ -99,10 +99,10 @@ await t('32바이트가 아니면 passkey_prf_unsupported', async () => {
   globalThis.location = { hostname: RP };
   const prfOut = new Uint8Array(32).map((_, i) => i * 3 + 2);
   const calls = [];
-  let createError = null;
+  let createError = null, createExt = { prf: { enabled: true } }, getExt = null;
   const fake = {
-    create: async ({ publicKey }) => { calls.push(['create', publicKey]); if (createError) throw createError; return { rawId: new Uint8Array([9, 8, 7]).buffer, authenticatorAttachment: 'platform', response: {}, getClientExtensionResults: () => ({ prf: { enabled: true } }) }; },
-    get: async ({ publicKey }) => { calls.push(['get', publicKey]); return { rawId: new Uint8Array([9, 8, 7]).buffer, authenticatorAttachment: 'platform', response: {}, getClientExtensionResults: () => ({ prf: { results: { first: prfOut.buffer.slice(0) } } }) }; },
+    create: async ({ publicKey }) => { calls.push(['create', publicKey]); if (createError) throw createError; return { rawId: new Uint8Array([9, 8, 7]).buffer, authenticatorAttachment: 'platform', response: {}, getClientExtensionResults: () => createExt }; },
+    get: async ({ publicKey }) => { calls.push(['get', publicKey]); return { rawId: new Uint8Array([9, 8, 7]).buffer, authenticatorAttachment: 'platform', response: {}, getClientExtensionResults: () => getExt ?? ({ prf: { results: { first: prfOut.buffer.slice(0) } } }) }; },
   };
   Object.defineProperty(globalThis, 'navigator', { value: { credentials: fake }, configurable: true });
   const sealArgs = { s_u: '12345', uid: 'u1', id: 'e1', kind: 'passkey', credentialId: 'CQgH' };
@@ -120,6 +120,23 @@ await t('32바이트가 아니면 passkey_prf_unsupported', async () => {
     const d = await P.derivePrf({ credentialId: 'CQgH', rpId: RP });
     const KAT_CT = 'yt4b5flNt-IIH6n95hA017RsKK3utD68f6BznasF3ec5IZQXOsnrY0YadKjr35x0bcnxmK5Ksm0-C9pmAHY_NWWQYA';
     assert.equal(await openSalt({ key: d.envKey, ct: KAT_CT, uid: '1234567890123456789', id: '00112233445566778899aabbccddeeff', kind: 'device', credentialId: d.credentialId }), '987654321098765432109876543210987654321');
+  });
+  // 2026-12-01(실기 — Windows 11 25H2 + 안드로이드 휴대폰 QR): 만들 때 PRF 확장 결과가 오지 않는 경로가 있다 — "꺼짐" 이 명시될 때만 바로 멈추고,
+  // 표시가 없으면 방금 만든 패스키로 한 번 더 확인해 값이 실제로 나오는지 본다(verify:false 여도). 그 확인에서도 값이 없으면 passkey_prf_unsupported.
+  await t('createPasskey: 만들 때 PRF 표시가 없으면 다시 확인으로 가고(값이 나오면 성공), "꺼짐" 이 명시되면 바로 멈춘다', async () => {
+    try {
+      for (const v of [true, false]) {
+        createExt = {}; getExt = null; calls.length = 0; let told = 0;
+        const c = await P.createPasskey({ rpId: RP, verify: v, beforeVerify: () => { told++; } });
+        assert.ok(/^[0-9]+$/.test(c.s_u), c.s_u); assert.deepEqual(calls.map((x) => x[0]), ['create', 'get'], `verify=${v}`); assert.equal(told, v ? 0 : 1, '두 번째 확인의 까닭을 말하지 않았다');
+      }
+      createExt = {}; getExt = {}; calls.length = 0;
+      await assert.rejects(P.createPasskey({ rpId: RP, verify: false }), (e) => e.reason === 'passkey_prf_unsupported');
+      assert.deepEqual(calls.map((x) => x[0]), ['create', 'get']);
+      createExt = { prf: { enabled: false } }; getExt = null; calls.length = 0;
+      await assert.rejects(P.createPasskey({ rpId: RP, verify: false }), (e) => e.reason === 'passkey_prf_unsupported');
+      assert.deepEqual(calls.map((x) => x[0]), ['create'], '"꺼짐" 인데 다시 물었다');
+    } finally { createExt = { prf: { enabled: true } }; getExt = null; }
   });
   await t('salt 유도는 그대로(s_u 기대값)', async () => {
     const d = await P.derivePrf({ credentialId: 'CQgH', rpId: RP });

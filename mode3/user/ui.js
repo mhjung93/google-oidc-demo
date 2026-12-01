@@ -340,6 +340,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 할 수 없는 일의 안내도 바꾼다 — 비활성 버튼 옆에 까닭을 말하고, 보낼 세션이 없는 보내기 카드는 감춘다(2026-12-01)
       { const h = document.querySelector('[data-i18n="user_logins_add_hint"], [data-i18n="user_logins_add_hint_revoked"]'); if (h) { const k = s?.accountRevoked ? 'user_logins_add_hint_revoked' : 'user_logins_add_hint'; if (h.dataset.i18n !== k) { h.dataset.i18n = k; h.textContent = tt(k) || h.textContent; } } }
       $('txCard').hidden = Boolean(s?.accountRevoked);
+      { const n = document.querySelector('[data-i18n="wallet_sessions_note"]'); if (n) n.hidden = Boolean(s?.accountRevoked); }   // "로그인은 서비스 페이지에서 시작합니다" 가 "로그인할 수 없습니다" 바로 아래에 있었다
     }
     // 래퍼 방식(2026-11-24): 속성 기본값이 없다 — 빈 칸은 "넣지 않음" 으로 보인다
     if (WRAP && attrSchema) attrSchema.slots.forEach((slot, k) => {
@@ -811,6 +812,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     renderGuide();
     await renderVault();
     await postPresence(core);
+    // 첫 상태를 다 그렸다(래퍼의 /user): 그전에는 카드를 보이지 않는다 — 빈 목록·"아직 넣지 않았습니다" 가 잠깐 비쳤다(Google 을 다녀온 직후 특히, 2026-12-01)
+    if (WRAP && !wrapLoaded) { wrapLoaded = true; applyWrapView(); if (wrapResultEl) { const el = wrapResultEl; wrapResultEl = null; requestAnimationFrame(() => el.scrollIntoView({ block: 'center' })); } }
   }
   // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트는 여기서 다시 그린다.
   for (const k of ['setLang', 'setExpert']) {
@@ -907,7 +910,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (r.ok) TRIP_OK[r.trip](el, r);
     else setVerdict(el, false, trip.fail, { reason: r.reason ?? 'internal', ...(r.detail ? { detail: r.detail } : {}) });
     // 돌아온 화면은 맨 위다 — 결과가 뜬 카드(로그인 계정은 세 번째, 계정 폐기는 맨 아래)로 간다
-    requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
+    if (WRAP && !wrapLoaded && document.body.dataset.wrapView !== 'locked') wrapResultEl = el;   // 카드가 아직 안 보인다 — 첫 상태를 그린 뒤에 간다
+    else requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
   }
   /** 세션 끝내기(2026-11-23): 그 세션 하나를 끊는다 — 패스키는 묻지 않는다. 확인 창이 서비스 이름을 말한다. */
   function wrapperEndSession(r_s, c, btn) {
@@ -1331,6 +1335,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let lockWrapView = () => {};    // 래퍼의 /user 를 잠그고 잠금 카드에 한 줄을 보인다(setupWrapView 가 채운다)
   let openWrapView = null;        // 래퍼의 /user 를 연다(setupWrapView 가 채운다) — salt 를 주면 방금 얻은 그 값으로(패스키를 다시 묻지 않는다)
   let keepWrapOpen = () => {};    // 열려 있으면 잠금 시계를 다시 센다 — Google 을 다녀오는 동안 잠기지 않게
+  let wrapLoaded = false, wrapResultEl = null;   // 첫 상태를 그렸는가 · 그때 스크롤해 갈 결과 칸(카드가 보인 뒤에야 스크롤이 된다)
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
   async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
     if (!pkOriginOk) return;
@@ -1461,7 +1466,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 열린 동안만 코어가 패스키에서 얻은 salt 를 메모리에 든다(연 뒤의 속성 저장·로그인 계정 더하기/떼기가 패스키를 또 묻지 않게). 잠기면(10분 무동작·"잠그기"·모두 지우기) 버린다
       if (wasOpen !== open) core.wrapperHold({ on: open }).catch(() => {});
       wasOpen = open;
-      document.body.dataset.wrapView = open ? 'open' : 'locked';
+      document.body.dataset.wrapView = !open ? 'locked' : wrapLoaded ? 'open' : 'loading';
       // 2026-11-25(사용자 요청): 패스키가 없으면 여기서 만든다. 등록이 없어도 패스키가 있으면 연다(빈 신원·세션이 보인다). 상태를 못 읽었으면(pkState null) 버튼을 둔다.
       const noPk = Boolean(pkState) && !pkState.credentialId;
       $('userUnlockBtn').hidden = noPk; $('userNoPk').hidden = !noPk;

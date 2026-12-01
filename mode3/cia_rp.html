@@ -105,6 +105,7 @@
 
   function renderRpList() {
     const box = $('rpList');
+    { const once = document.querySelector('[data-i18n="idp_rp_key_once"]'); if (once && document.documentElement.dataset.wrapper === '1') once.hidden = !myRps.some((x) => justCreated[x.name]); }
     if (myRps.length === 0) { box.innerHTML = ''; box.appendChild(Object.assign(document.createElement('p'), { className: 'muted', textContent: tt('idp_rp_list_empty') || '아직 만든 RP 가 없습니다.' })); return; }
     const table = document.createElement('table');
     table.className = 'list';
@@ -134,16 +135,16 @@
       const originTd = document.createElement('td'); originTd.textContent = s.origin ?? '-'; originTd.style.whiteSpace = 'nowrap'; tr.appendChild(originTd);
       const cached = justCreated[s.name] ?? null;   // 2026-11-06: 묶여서 바로 '발급 대기' 가 된 슬롯도 1회용 키를 보인다(이 세션에서 만든 것만)
       const keyTd = document.createElement('td');
-      if (cached) { const code = document.createElement('code'); code.textContent = cached.key; keyTd.append(code, ' ', copyBtn(cached.key)); }
+      if (cached) { const code = document.createElement('code'); code.textContent = cached.key; code.style.overflowWrap = 'anywhere'; keyTd.append(code, ' ', copyBtn(cached.key)); }   // 긴 값은 칸 안에서 꺾는다 — 표가 카드 밖으로 나갔다(2026-12-01)
       else { keyTd.className = 'muted'; keyTd.textContent = tt('idp_rp_key_hidden') || '(다시 볼 수 없음)'; }
       tr.appendChild(keyTd);
       const cmdTd = document.createElement('td');
-      if (cached) { const code = document.createElement('code'); code.textContent = cached.command; cmdTd.append(code, ' ', copyBtn(cached.command)); }
+      if (cached) { const code = document.createElement('code'); code.textContent = cached.command; code.style.overflowWrap = 'anywhere'; cmdTd.append(code, ' ', copyBtn(cached.command)); }
       else cmdTd.textContent = '-';
       tr.appendChild(cmdTd);
       table.appendChild(tr);
     }
-    box.innerHTML = ''; box.appendChild(table);
+    box.innerHTML = ''; box.appendChild(table); box.style.overflowX = 'auto';
   }
   /** 로그인 상태와 내 RP 목록을 다시 읽는다. 로그아웃 상태에서 가입 화면을 보고 있었다면 그대로 둔다. */
   let lastListSig = null;   // 표는 내용이 바뀌었을 때만 다시 그린다 — 5초 갱신이 키 드래그 선택을 풀지 않게(2026-11-06 리뷰 MEDIUM-1)

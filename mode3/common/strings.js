@@ -196,7 +196,7 @@ window.DemoStrings = {
     rp_wallet_checking: { ko: '스냅 비밀 모드 확인 중…', en: 'Checking the Snap secret mode…' },
     rp_wallet_snap: { ko: '스냅 비밀=snap', en: 'Snap secrets=snap' },
     rp_session_bar_title: { ko: '현재 세션이 만료됐습니다', en: 'Your session has expired', ko_wr: '세션이 끝났습니다', en_wr: 'The session has ended' },
-    rp_session_bar_ended: { ko: '이 서비스에서 세션이 끝났습니다(만료·로그아웃·폐기). "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en: 'The session ended at this service (expired, logged out or revoked). Press "Restore session" to log in again with zkIdP and start a new session.', ko_wr: '만료됐거나 폐기됐습니다 — "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en_wr: 'It expired or was revoked — press "Restore session" to sign in with zkIdP again and start a new session.' },
+    rp_session_bar_ended: { ko: '이 서비스에서 세션이 끝났습니다(만료·로그아웃·폐기). "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en: 'The session ended at this service (expired, logged out or revoked). Press "Restore session" to log in again with zkIdP and start a new session.', ko_wr: '사용자 페이지에서 끝냈거나 만료됐습니다 — "세션 복구" 를 누르면 zkIdP 로 다시 로그인해 새 세션을 맺습니다.', en_wr: 'You ended it on the user page, or it expired — "Restore session" signs you in with zkIdP again and opens a new session.' },
     rp_session_bar_btn: { ko: '세션 복구', en: 'Restore session' },
     rp_session_bar_title_recheck: { ko: '세션을 다시 확인해야 합니다', en: 'Your session needs to be confirmed again' },
     rp_session_bar_btn_recheck: { ko: '다시 확인', en: 'Confirm again' },
@@ -470,6 +470,7 @@ window.DemoStrings = {
     user_page_lock_btn: { ko: '잠그기', en: 'Lock' },
     user_bar_note: { ko: '열림 — 이 탭에서 10분 동안 아무 동작이 없으면 잠깁니다.', en: 'Open — locks after 10 minutes without activity in this tab.' },
     // 내 속성(2026-11-25 스펙 user-attr-card) — 래퍼 방식의 /user 에만 있다
+    user_loading: { ko: '불러오는 중입니다…', en: 'Loading…' },
     user_attr_card_title: { ko: '내 속성', en: 'My attributes' },
     user_attr_card_desc: { ko: '나이·국가 조건이 있는 서비스에 쓰는 값입니다. 값은 이 브라우저에 두고, 패스키로만 열리는 암호문으로 zkIdP 에도 맡겨 둡니다(zkIdP 는 값을 모릅니다) — 브라우저를 지웠거나 새 브라우저여도 패스키로 열면 되찾습니다. 다른 기기에서 로그인으로 바꾼 값은 이 기기의 다음 로그인이 맞춥니다. 서비스에는 조건을 만족하는지만 증명합니다. 내가 스스로 넣은 값이라 누구도 참이라고 보증하지 않습니다.', en: 'Used at services with age or country conditions. The values stay in this browser and are also kept at zkIdP as a ciphertext only your passkey can open (zkIdP does not know them) — after clearing this browser, or in a new one, open with your passkey to get them back. A value changed by a login on another device is picked up by this device’s next login. Services only see whether a condition holds. You enter these values yourself, so nobody vouches that they are true.' },
     user_attr_save_btn: { ko: '저장', en: 'Save' },
@@ -645,7 +646,7 @@ window.DemoStrings = {
     rp_session_stale: { ko: '이 로그인은 닫혔습니다 — zkIdP 가 폐기 목록이나 등록부를 새로 게시하면(누군가의 폐기·첫 발급·속성 변경) 그 전의 로그인은 다시 확인해야 합니다.', en: 'This login was closed — when zkIdP publishes a new revocation list or registry (someone’s revocation, first issuance or attribute change), earlier logins must be checked again.', ko_wr: '다른 사용자의 변경(폐기·첫 로그인·속성 변경)이 반영돼 이 세션을 한 번 더 확인해야 합니다 — 계정 주소와 잔액은 그대로입니다.', en_wr: 'A change by another user (a revocation, first sign-in or attribute change) was applied, so this session must be confirmed once more — your account address and balance stay the same.' },   // 2026-11-25: "로그아웃한 뒤 다시 로그인하세요" 는 뺐다 — 배너의 "세션 복구" 가 그 일을 한다. 2026-11-15: 등록부만 바뀌어도 닫힌다 — "폐기 목록" 만 말하지 않는다
     rp_stale_relogin_btn: { ko: '로그아웃하고 다시 로그인', en: 'Log out and log in again' },   // 2026-11-14(화면 리뷰 3차): 상단은 로그인 상태인데 "내 계정" 이 비어 있던 것
     rp_session_ended_title: { ko: '로그아웃됨', en: 'Logged out', ko_wr: '세션이 끝났습니다', en_wr: 'The session has ended' },
-    rp_session_ended: { ko: '이 세션이 끝났습니다 — 사용자 페이지에서 폐기하거나 로그아웃했습니다. 계속 쓰려면 다시 로그인하세요.', en: 'This session has ended — it was revoked or logged out from the user page. Log in again to continue.', ko_wr: '사용자 페이지에서 끝냈거나 만료됐습니다 — 계속 쓰려면 다시 로그인하세요.', en_wr: 'It was ended on the user page or expired — sign in again to continue.' },
+    rp_session_ended: { ko: '이 세션이 끝났습니다 — 사용자 페이지에서 폐기하거나 로그아웃했습니다. 계속 쓰려면 다시 로그인하세요.', en: 'This session has ended — it was revoked or logged out from the user page. Log in again to continue.', ko_wr: '사용자 페이지에서 끝냈거나 만료됐습니다 — 위의 "세션 복구" 나 "zkIdP 로 로그인" 으로 새 세션을 맺으세요.', en_wr: 'You ended it on the user page, or it expired — use "Restore session" above or "Sign in with zkIdP" to open a new session.' },
     rp_pending_banner: { ko: '서비스 준비 중 — zkIdP 승인 대기', en: 'Service not ready yet — awaiting zkIdP approval' },
     market_title: { ko: 'KRW 마켓', en: 'KRW market' },
     market_demo_note: { ko: '실시간 시세가 아닌 데모용 가상 데이터입니다.', en: 'Demo data only — not a real-time price feed.' },
@@ -1524,12 +1525,12 @@ window.DemoStrings = {
     idp_rp_key_once: { ko: '키는 지금만 보입니다 — 복사해 두세요. 다시 볼 수 없습니다.', en: 'The key is shown only now — copy it. It cannot be shown again.' },
     idp_rp_key_hidden: { ko: '(다시 볼 수 없음)', en: '(cannot be shown again)' },
     idp_rp_signup_ok_title: { ko: '가입됨', en: 'Signed up' },
-    idp_rp_signup_in: { ko: '운영자 아이디 {id} 로 가입하고 로그인했습니다. 아래에서 서비스를 만드세요.', en: 'Your operator account {id} is ready and you are logged in. Create a service below.' },
+    idp_rp_signup_in: { ko: '운영자 아이디 {id} 로 가입하고 로그인했습니다. 위에서 RP 를 만드세요.', en: 'Your operator account {id} is ready and you are logged in. Create an RP above.' },
     idp_rp_signup_ok: { ko: '운영자 아이디 {id} 로 가입했습니다. 비밀번호를 넣고 로그인하세요.', en: 'Your operator account {id} is ready. Enter your password to log in.' },
     idp_rp_signup_failed: { ko: '가입 실패', en: 'Sign-up failed' },
     idp_rp_login_ok: { ko: '로그인됨 — id {id}.', en: 'Logged in — id {id}.' },
     idp_rp_create_ok_title: { ko: '만들어짐', en: 'Created' },
-    idp_rp_create_ok: { ko: '만들어짐 — {name}. 아래 명령으로 RP 서버를 띄우세요. 서버가 등록 요청을 보내면 "인증서 발급 요청" 을 누릅니다.', en: 'Created — {name}. Start the RP server with the command below; once it has sent its registration, press "Request certificate".' },
+    idp_rp_create_ok: { ko: '만들어짐 — {name}. 아래 명령으로 RP 서버를 띄우세요. 서버가 등록 요청을 보내면 "인증서 발급 요청" 을 누릅니다.', en: 'Created — {name}. Start the RP server with the command below; once it has sent its registration, press "Request certificate".', ko_wr: '{name} — 아래 명령으로 RP 서버를 띄우세요. 서버가 등록 요청을 보내면 "인증서 발급 요청" 을 누릅니다.', en_wr: '{name} — start the RP server with the command below; once it has sent its registration request, press "Request certificate".' },
     idp_rp_create_failed: { ko: '만들기 실패', en: 'Creation failed' },
     // 2026-11-06: 서비스 주소 입력 + 운영자 "인증서 발급"(관리자 승인 대신 운영자가 자기 RP 에 인증서를 낸다).
     idp_rp_origin_label: { ko: '서비스 주소', en: 'Service address' },
@@ -1543,7 +1544,7 @@ window.DemoStrings = {
     idp_rp_request_ok_title: { ko: '발급 요청됨', en: 'Certificate requested' },
     idp_rp_request_ok: { ko: '{name} 의 인증서 발급을 요청했습니다. zkIdP 관리자가 승인하면 발급되고, RP 서버가 몇 초 안에 받아 활성화됩니다.', en: 'A certificate was requested for {name}. Once a zkIdP administrator approves, it is issued and the RP server picks it up within a few seconds.' },
     idp_rp_request_failed: { ko: '인증서 발급 요청 실패', en: 'Certificate request failed' },
-    idp_rp_create_ok_bound: { ko: '만들어짐 — {name}. 이 주소의 RP 등록을 이 계정에 연결했습니다. 아래 표에서 상태를 확인하고 "인증서 발급 요청" 을 누르세요.', en: 'Created — {name}. The registration from this address is now linked to your account. Check the status in the table below and press "Request certificate".' },
+    idp_rp_create_ok_bound: { ko: '만들어짐 — {name}. 이 주소의 RP 등록을 이 계정에 연결했습니다. 아래 표에서 상태를 확인하고 "인증서 발급 요청" 을 누르세요.', en: 'Created — {name}. The registration from this address is now linked to your account. Check the status in the table below and press "Request certificate".', ko_wr: '{name} — 이 주소의 RP 등록을 이 계정에 연결했습니다. 아래 표에서 상태를 확인하고 "인증서 발급 요청" 을 누르세요.', en_wr: '{name} — the registration from this address is now linked to this account. Check its status in the table below and press "Request certificate".' },
     // zkIdP 인증 창(cia_login.html, §4) — 지갑 팝업이 연다.
     idp_auth_title: { ko: 'zkIdP 로그인', en: 'zkIdP sign-in' },
     idp_auth_uid_label: { ko: '아이디', en: 'ID' },   // 2026-11-09: 인증 창은 uid·비밀번호·auid 를 모두 직접 입력
@@ -1609,7 +1610,7 @@ window.DemoStrings = {
     attr_make_hint: { ko: '같은 salt 와 같은 속성이면 항상 같은 커밋먼트입니다.', en: 'The same salt and the same attributes always give the same commitment.' },   // 2026-11-13(사용자 요청): 입력 폼에 salt 설명을 두지 않는다
     attr_make_ok_summary: { ko: '커밋먼트를 만들었습니다. 아래에서 복사해 zkIdP 프로필에 붙여 넣으세요.', en: 'Commitment created. Copy it below and paste it into your zkIdP profile.',
       ko_wr: 'zkIdP 에서는 사용자 페이지(/user)에서 속성을 넣습니다.', en_wr: 'With zkIdP, enter attributes on the user page (/user).' },
-    attr_result_title: { ko: '2. 내 커밋먼트', en: '2. My commitment' },
+    attr_result_title: { ko: '2. 내 커밋먼트', en: '2. My commitment', ko_wr: '내 커밋먼트', en_wr: 'My commitment' },
     attr_result_desc: { ko: '이 값을 복사해 zkIdP 사용자 페이지 → 프로필 → "이름" 칸에 붙여 넣고 저장하세요. zkIdP 는 이 값을 서비스에 전달하지 않습니다 — 저장된 값이 바뀌면 속성 변경으로 보고 기존 세션을 폐기합니다.', en: 'Copy this value into zkIdP user page → Profile → "name" and save. zkIdP does not pass it to services — if the saved value changes, zkIdP treats it as an attribute change and revokes existing sessions.',
       ko_wr: '이 커밋먼트는 이 브라우저에 저장됐습니다. 다음에 서비스에 zkIdP 로 로그인할 때부터 반영됩니다. 속성이 바뀌었으면 그 로그인 때 다른 서비스의 열린 세션은 닫히고, 거기서는 다시 로그인하면 됩니다. zkIdP 는 속성 값을 모릅니다.', en_wr: 'This commitment is saved in this browser. It takes effect from your next sign-in to a service with zkIdP. If the attributes changed, that sign-in closes sessions open at other services; sign in again there. zkIdP does not learn the attribute values.' },
     attr_none: { ko: '아직 만든 커밋먼트가 없습니다.', en: 'No commitment yet.' },

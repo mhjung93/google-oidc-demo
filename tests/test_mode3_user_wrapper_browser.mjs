@@ -388,6 +388,7 @@ try {
     try {
       const [popup] = await Promise.all([A.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]);
       await waitText(rpPage, '#verdict', 'Google', 60_000);
+      await shot(rpPage, 'rp_login_failed');
       assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공')); assert.equal(A.hits.get, g0, '패스키를 묻지 않는다');
       await popup.close().catch(() => {});
     } finally { await A.ctx.unroute(`${google.authorizeUrl}**`); }
@@ -465,6 +466,8 @@ try {
         if (nav.cross.length) hits.push(`${name} 화면에 다른 화면 링크 ${JSON.stringify(nav.cross)}`);
       }
       await shot(page, `page_${['홈', '사용자', '서비스', 'zkTWO', '운영자', '관리자'].indexOf(name)}_${{ 홈: 'home', 사용자: 'user_locked', 서비스: 'rp', zkTWO: 'rp2', 운영자: 'operator', 관리자: 'admin_gate' }[name] ?? 'x'}`);
+      if (process.env.MODE3_SHOT_DIR && ['홈', '사용자', '서비스'].includes(name)) { await page.setViewportSize({ width: 390, height: 800 }); await page.waitForTimeout(300); await shot(page, `narrow_${{ 홈: 'home', 사용자: 'user_locked', 서비스: 'rp' }[name]}`);
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth); if (wide > 2) hits.push(`${name} 화면이 좁은 폭(390px)에서 옆으로 ${wide}px 넘친다`); }
       await page.close();
     }
     assert.deepEqual(hits, []);
@@ -539,6 +542,7 @@ try {
     // 2026-11-23(화면 점검): 확인 창은 어느 서비스를 끝내는지 말하고, 결과는 서비스 이름으로 말한다 — H(C_s)·관리자 화면은 사용자 문구에 없다
     assert.ok(A.dialogs.at(-1)?.includes('zkTWO'), `확인 창: ${A.dialogs.at(-1)}`);
     await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 30_000);
+    await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
     { const v = await text(page, '#sessionVerdict'); assert.ok(!v.includes('H(C_s)') && !v.includes('관리자'), v); }
     assert.equal(A.hits.get - g0, 0, `패스키를 물었다: ${j(A.hits)}`);
     const after = await adminSessions();
@@ -554,6 +558,7 @@ try {
     await waitText(p2, '#verdict', '세션이 끝났습니다', 15_000);
     assert.ok(await p2.$eval('#loginBtn', (b) => !b.hidden), 'zkTWO 가 아직 로그인 상태다');
     assert.ok(await p2.$eval('#sessionBar', (b) => !b.hidden), '상단 바가 없다');
+    await shot(p2, 'rp_session_ended');
     await p2.close();
     await page.close(); await rpPage.close();
   });
@@ -1029,6 +1034,7 @@ try {
       await toUser();   // 이 테스트는 그 뒤 아무것도 누르지 않는다 — 돌아온 화면이 버튼을 기다렸다면 여기까지 오지 못한다
       assert.equal(D.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다: ${D.dialogs.at(-1)}`);
       await waitText(page, '#loginsVerdict', 'Google 계정을 더했습니다', 30_000);
+      await page.$eval('#loginsCard', (e) => e.scrollIntoView()); await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_logins_added');
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 2, null, { timeout: 15_000 });
       { const l = await list(); assert.deepEqual(l.map((x) => [x.uid, x.removable]), [[uidD, false], [uidD2, true]], j(l)); assert.ok(l[1].text.includes('dee2@example.com'), j(l)); }
       assert.equal(D.hits.get - g0, 0, `방금 패스키로 연 화면의 더하기가 패스키를 또 물었다: ${j(D.hits)}`);
@@ -1048,6 +1054,7 @@ try {
       asD(); await page.bringToFront();
       google.setNextPick({ sub: 'google-user-D', claims: { email: 'dee@example.com', email_verified: true } }); await page.click('#loginsAddBtn'); await toUser();
       await waitText(page, '#loginsVerdict', '이미 연결된 계정입니다', 30_000);
+      await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_logins_exists');
       // 떼기: 더한 계정으로 확인해도 된다(이 신원의 아무 계정) → 확인 창 하나, 그 뒤에는 더 누르는 것도 패스키도 없다
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li button').length === 1, null, { timeout: 15_000 });   // /user 로 돌아와 목록을 다시 그린 뒤
       asD2(); const g2 = D.hits.get;
@@ -1116,6 +1123,7 @@ try {
       google.setNextSub('google-user-C'); google.setNextClaims({ email: 'cee@example.com', email_verified: true });
       await page.click('#wrapRevokeAccountBtn'); await toUser();
       await waitText(page, '#storageVerdict', '계정을 폐기했습니다', 30_000);
+      await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_account_revoked_result');
       assert.equal(C.hits.get - g1, 0, `패스키를 물었다: ${j(C.hits)}`);
       // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말하고, 해도 거절될 동작은 누르지 못한다 — 새로 고쳐도 그대로다
       await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
@@ -1182,6 +1190,7 @@ try {
       assert.ok(!/zkWrapper|인증 창|salt 보기/.test(await visibleText(p)), (await visibleText(p)).slice(0, 300));
     } finally { await ctx.close(); }
     const q = await A.ctx.newPage(); await q.goto(`${wallet.base}/attr.html`); await q.waitForSelector('#commitBox:not([hidden])', { timeout: 15_000 });
+    await shot(q, 'attr_tool');
     for (const id of ['attrFormCard', 'clearBtn', 'copyBtn']) assert.equal(await q.$eval(`#${id}`, (e) => e.checkVisibility()), false, id);
     await q.close();
   });
@@ -1211,6 +1220,7 @@ try {
       await page.waitForFunction(() => document.querySelector('.balance-list li[data-asset="KRW"] .bal-amt').textContent !== '0', null, { timeout: 20_000 });
       await page.fill('#buyAmount', '0.01'); await page.click('#buyBtn');
       await waitText(page, '#ledgerVerdict', '0.01', 30_000);
+      await shot(page, 'rp_buy_done');
       await page.waitForTimeout(500);
     } finally { A.ctx.off('page', onPage); }
     assert.deepEqual(opened, [], `창이 열렸다: ${j(opened)}`);
@@ -1251,6 +1261,7 @@ try {
     await page.route('**/api/mode3/challenge', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, reason: 'registration_pending' }) }));
     await page.click('#sessionBarBtn');
     await waitText(page, '#sessionBarVerdict', '로그인 실패', 20_000);
+    await shot(page, 'rp_session_bar_failed');
     assert.equal(await vis('#sessionBarVerdict'), true, '배너 안의 실패 사유가 보이지 않는다');
     assert.equal(await vis('#verdict'), false, '이 사례의 전제: 로그인 카드의 결과 칸은 숨어 있다');
     assert.equal(await vis('#sessionBar'), true, '실패면 배너는 남는다');
@@ -1265,7 +1276,7 @@ try {
     try {
       const page = await B.ctx.newPage(); await page.goto(`${wallet.base}/user`);
       const vis = (sel) => page.$eval(sel, (el) => el.checkVisibility());
-      await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 }); await shot(page, 'user_lock_nopk');
       const shown = await page.evaluate(() => [...document.querySelectorAll('#mainView > section')].filter((e) => e.checkVisibility()).map((e) => e.id)); assert.deepEqual(shown, ['userLockCard']);
       assert.equal(await vis('#userUnlockBtn'), false, '패스키가 없는데 "패스키로 열기" 가 보인다');
       const card = await page.$eval('#userLockCard', (e) => e.innerText);
@@ -1273,6 +1284,7 @@ try {
       // 취소: 사유가 잠금 카드에 보이고 다시 누를 수 있다(연결은 되지 않는다)
       await page.evaluate(() => { const c = navigator.credentials, orig = c.create; Object.defineProperty(c, 'create', { configurable: true, value: () => { Object.defineProperty(c, 'create', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
       await page.click('#lockPkNewBtn'); await page.waitForFunction(() => document.getElementById('userLockVerdict').classList.contains('bad'), null, { timeout: 10_000 });
+      await shot(page, 'user_lock_cancelled');
       assert.equal(await vis('#userLockVerdict'), true); assert.equal((await idbDump(page)).passkey, undefined); assert.equal(await vis('#lockPkNewBtn'), true);
       // 만들기 → 연결 → 그 패스키로 바로 열린다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다: 패스키 창 한 번)
       await page.reload(); await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
@@ -1352,6 +1364,21 @@ try {
       const g0 = C.hits.get; await page.click('#lockPkExistingBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
       assert.equal(C.hits.create, 0, j(C.hits)); assert.equal(C.hits.get - g0, 1, `고른 패스키를 열 때 또 물었다: ${j(C.hits)}`);
     } finally { await C.ctx.close(); }
+  });
+  // 2026-11-30(걸음 줄이기): 운영자 가입은 가입한 그 자리에서 로그인까지 한다(래퍼 화면만) — 방금 정한 비밀번호를 곧바로 다시 넣게 하지 않는다
+  await t('운영자: 가입하면 바로 로그인돼 서비스 만들기가 보인다 — 비밀번호를 다시 넣지 않는다', async () => {
+    const c = (await wallet.get('/user/config')).body;
+    const p = await A.ctx.newPage(); await p.goto(`${c.ciaUrl}/rp`);
+    await p.waitForFunction(() => document.documentElement.dataset.wrapper === '1', null, { timeout: 15_000 });
+    await p.click('#showOpSignupBtn'); await shot(p, 'operator_signup');
+    await p.fill('#opSignupId', 'op-wr'); await p.fill('#opSignupPwd', 'operator-wr-1'); await p.fill('#opSignupPwd2', 'operator-wr-1'); await p.click('#opSignupBtn');
+    await p.waitForSelector('#rpCreateCard:not([hidden])', { timeout: 15_000 });
+    await waitText(p, '#rpVerdict', '가입하고 로그인했습니다', 10_000);
+    assert.equal(await p.inputValue('#opSignupPwd'), '', '비밀번호가 칸에 남았다');
+    await shot(p, 'operator_in');
+    await p.fill('#rpName', 'zkTHREE'); await p.fill('#rpOrigin', 'http://localhost:3999'); await p.click('#rpCreateBtn');
+    await waitText(p, '#rpList', 'zkTHREE', 15_000); await shot(p, 'operator_created');
+    await p.close();
   });
   await A.ctx.close();
 } finally {

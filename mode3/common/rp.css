@@ -26,6 +26,7 @@ body { background: var(--bg); }
   position: sticky; top: 0; z-index: 50;
 }
 .session-bar button { margin-left: 10px; font-weight: 700; }
+.session-bar #sessionBarDetail:not(:empty)::before { content: '— '; }   /* 제목과 사유가 구분 없이 붙어 읽혔다(2026-12-01) */
 .session-bar #sessionBarVerdict.verdict { max-width: 640px; margin: 8px auto 0; text-align: left; }   /* 2026-11-25: "세션 복구" 실패 사유 */
 
 /* ---- 상단 거래소 내비 ---- */
@@ -73,10 +74,12 @@ body { background: var(--bg); }
 .market-table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .market-table td { padding: 11px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .market-table tbody tr:hover { background: var(--surface); }
-.coin-name { display: block; font-weight: 700; }
+.coin-name { display: block; font-weight: 700; white-space: nowrap; }   /* 좁은 화면에서 "비트코/인" 처럼 낱말 가운데가 꺾였다(2026-12-01) */
 .coin-sym { display: block; color: var(--muted); font-size: 12px; }
 .price, .chg, .vol { font-variant-numeric: tabular-nums; transition: background-color .5s ease; }
 .price { font-weight: 700; }
+.market-table .price, .market-table .chg, .market-table .vol { white-space: nowrap; }
+@media (max-width: 480px) { .market-table th, .market-table td { padding: 9px 5px; } .market-table { font-size: 13px; } }
 .chg { font-weight: 700; }
 .chg.up { color: var(--rise); }
 .chg.down { color: var(--fall); }

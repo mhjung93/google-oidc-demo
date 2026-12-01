@@ -119,7 +119,9 @@
     } catch (e) { throw mapError(e); }
     if (!cred) fail('passkey_cancelled');
     const ext = cred.getClientExtensionResults?.() ?? {};
-    if (ext.prf?.enabled !== true) fail('passkey_prf_unsupported', '인증기가 PRF 를 켜지 않았다');
+    // "꺼짐" 이 명시됐을 때만 바로 멈춘다(2026-12-01). 표시가 없으면(Windows 를 거친 휴대폰 패스키 등 — 만들 때 확장 결과를 넘기지 않는 경로가 있다)
+    // 아래에서 방금 만든 패스키로 한 번 더 확인해 PRF 값이 실제로 나오는지 본다 — 안 나오면 derivePrf 가 passkey_prf_unsupported 로 멈춘다.
+    if (ext.prf?.enabled === false) fail('passkey_prf_unsupported', '인증기가 PRF 를 켜지 않았다');
     const credentialId = b64url(cred.rawId);
     const atCreate = ext.prf?.results?.first ? await saltFromPrf(ext.prf.results.first) : null;
     const info = infoOf(cred);
