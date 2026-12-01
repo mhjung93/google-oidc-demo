@@ -46,7 +46,7 @@
       { title: '② 패스키 → salt', body: '패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 어디에도 저장하지 않습니다. salt 는 모든 가명의 뿌리이며 밖으로 나가지 않습니다.', fine: ['passkey'] },
       { title: '③ 가명 + 증명 π_IdP', body: 'zkIdP 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과, "이 계정의 salt 를 안다" 는 영지식 증명 π_IdP 를 보냅니다. arid_s 는 로그인마다 달라 zkIdP 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'random', 'session_key', 'issue'] },
       { title: '④ 서명한 자격증명', body: 'zkIdP 가 증명을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkIdP 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 등록한 로그인이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
-      { title: '⑤ PPID + 증명 π_RP', body: '서비스에는 이 서비스에서만 쓰는 주소 PPID 와, "이 PPID 가 zkIdP 가 서명한 자격증명에서 나왔고 폐기되지 않았다" 는 영지식 증명 π_RP 를 보냅니다. zkIdP 를 거치지 않으므로 zkIdP 는 이 전달을 보지 못합니다.', fine: ['trace', 'prove_session', 'sign'] },
+      { title: '⑤ PPID + 증명 π_RP', body: '서비스에는 이 서비스에서만 쓰는 PPID 와, "이 PPID 가 zkIdP 가 서명한 자격증명에서 나왔고 폐기되지 않았다" 는 영지식 증명 π_RP 를 보냅니다. zkIdP 를 거치지 않으므로 zkIdP 는 이 전달을 보지 못합니다.', fine: ['trace', 'prove_session', 'sign'] },
       { title: '⑥ 검증', body: '서비스가 증명을 검증하고, 증명의 공개 입력이 체인의 최신 등록부 · 폐기 목록과 자기 식별자에 맞는지 확인합니다. uid 나 속성 값은 받지 않습니다.' },
     ],
   };
@@ -59,8 +59,8 @@
     .replace(/zk 클라이언트 창/g, '승인 창').replace(/임시 키/g, '세션 키').replace(/세션키/g, '세션 키').replace(/zk 클라이언트/g, '브라우저').replace(/zk 로그인/g, 'zkIdP 로 로그인') : s);
   const WRAP_STEPS = {
     2: { title: '② Google 계정 → 패스키 → salt', body: '서비스가 연 창이 Google 로 가서 계정을 고르고 돌아옵니다(본인 확인은 Google 이 합니다). 그다음 패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 salt 는 어디에도 저장하지 않습니다. 이어서 저장해 둔 속성(패스키로만 열리는 암호문)을 zkIdP 에서 읽어 옵니다.', fine: ['google', 'passkey', 'vault'] },
-    3: { title: '③ 가명 + Google 토큰', body: 'zkIdP 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과 Google ID 토큰을 보냅니다. 토큰은 이 요청 하나에 묶여 있어(1회용 요청 키의 서명) 다른 요청에 쓸 수 없습니다. 가명이 제대로 만들어졌는지는 ⑤ 의 증명 π_RP 가 서비스에 증명합니다. arid_s 는 로그인마다 달라 zkIdP 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'session_key', 'commit', 'pseudonym', 'issue'] },   // 2026-11-24: 코어가 재는 커밋먼트·가명 시간도 보인다
-    4: { title: '④ 세션 토큰(서명한 자격증명)', body: 'zkIdP 가 Google 토큰·요청 서명·패스키의 서명(salt 에서 유도한 연결 열쇠)을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkIdP 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 로그인이거나 사용자 자격증명(C_u)이 바뀐 로그인(속성을 바꾼 뒤)이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
+    3: { title: '③ 가명 + Google ID 토큰', body: 'zkIdP 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과 Google ID 토큰을 보냅니다. 토큰은 이 요청 하나에 묶여 있어(1회용 요청 키의 서명) 다른 요청에 쓸 수 없습니다. 가명이 제대로 만들어졌는지는 ⑤ 의 증명 π_RP 가 서비스에 증명합니다. arid_s 는 로그인마다 달라 zkIdP 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'session_key', 'commit', 'pseudonym', 'issue'] },   // 2026-11-24: 코어가 재는 커밋먼트·가명 시간도 보인다
+    4: { title: '④ 세션 토큰(서명한 자격증명)', body: 'zkIdP 가 Google ID 토큰·요청 서명·패스키의 서명(salt 에서 유도한 연결 열쇠)을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkIdP 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 로그인이거나 사용자 자격증명(C_u)이 바뀐 로그인(속성을 바꾼 뒤)이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
   };
   const getJson = async (url) => { try { const r = await fetch(url, { cache: 'no-store' }); return { status: r.status, body: r.ok ? await r.json() : null }; } catch { return { status: 0, body: null }; } };
   async function detectWrapper() {
@@ -79,13 +79,13 @@
     { const m = $('mockNote')?.firstChild; if (m?.nodeType === 3) m.nodeValue = '그림의 값은 이 브라우저의 가장 최근 "zkIdP 로 로그인" 에서 온 공개값입니다(앞부분만 — 전체는 마우스를 올리면 보입니다). 단계마다의 값 전부와 증명 보기는 '; }
     for (const [n, st] of Object.entries(WRAP_STEPS)) STEPS.zk[Number(n) - 1] = st;
     // 단계 이름은 /user "로그인 전체 플로우" 카드의 이름(strings.js user_flow_s_*_t)과 같게 쓴다(2026-11-30 — 같은 단계를 두 화면이 다르게 불렀다). 괄호 안은 이 화면의 덧말
-    FINE.issue = '발급 요청 ⇄ 서명 (가명 · 커밋먼트 + Google 토큰 → zkIdP 의 서명)'; FINE.google = 'Google 계정으로 본인 확인 (다녀온 시간)';
+    FINE.issue = '발급 요청 ⇄ 서명 (가명 · 커밋먼트 + Google ID 토큰 → zkIdP 의 서명)'; FINE.google = 'Google 계정으로 본인 확인 (다녀온 시간)';
     FINE.commit = '커밋먼트 만들기 (C_u, C_s)'; FINE.pseudonym = '가명 만들기 (auid_s, arid_s)';
     FINE.passkey = '패스키로 salt 만들기'; FINE.session_key = '세션 키 쌍 만들기 (pk_i)'; FINE.sign = '세션 키로 서명'; FINE.check_service = '서비스 확인 (인증서 · 팩토리)'; FINE.vault = '저장해 둔 속성 읽기 (패스키 서명 — 값은 서버가 모른다)';
     FINE.passkey_wait = '패스키 확인 — 사용자 대기 (인증기 창 · 지문 · PIN)'; FINE.passkey_calc = 'salt 계산 (PRF 출력 → SHA-256)';
     // ④ 화살표 이름을 펼친 설명의 제목과 맞춘다(2026-11-24)
     const lbl4 = document.querySelector('#seqZk .st[data-step="4"] .lbl'); if (lbl4?.firstChild) lbl4.firstChild.textContent = '④ 세션 토큰(서명한 자격증명) ';
-    const pi = $('zkProofIdp'); if (pi) pi.textContent = 'Google 토큰';
+    const pi = $('zkProofIdp'); if (pi) { pi.textContent = 'Google ID 토큰'; pi.closest('text')?.setAttribute('font-size', '12.5'); }   // 이름이 길어진 만큼 글자를 조금 줄여 초록 상자 안에 둔다(2026-12-01)
     const lbl2 = document.querySelector('#seqZk .st[data-step="2"] .lbl'); if (lbl2?.firstChild) lbl2.firstChild.textContent = '② Google 계정 → 패스키 → salt ';   // 펼친 설명의 제목(WRAP_STEPS[2].title)과 같은 글자
     // 화면의 나머지 글자(제목·열 이름·"알게 되는 것"·발주)도 래퍼 방식의 낱말로(W)
     const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -103,7 +103,7 @@
     if (traceOn) { const td = [...document.querySelectorAll('#cmpZkLogin td')].find((x) => x.textContent.includes('서비스의 요청과 승인 절차')); if (td) td.textContent = '있다(체인의 개봉 요청 + 감사자 셋 중 둘)'; }
     if (traceOn) $('footOpen')?.replaceChildren(B('문제가 생겼을 때만 (개봉):'), ' 서비스마다 첫 로그인 때 감사자 키로 잠근 추적 기록을 체인에 한 번 남깁니다. 서비스가 체인에 개봉 요청 거래를 내면(그 거래가 사용자에게 가는 알림입니다) 감사자 셋 중 둘이 응답한 뒤에만 zkIdP 관리자가 엽니다. zkIdP 는 로그인의 가명을 남기지 않습니다 — 다만 발급 때 Google 계정과 auid_s 를 함께 보므로, 남기지 않는 것은 규칙이지 암호가 아닙니다.');
     else $('footOpen')?.append(' 다만 온체인 거래를 하면 공개 입력에 서비스 · PPID · auid_s 가 함께 남아 zkIdP 가 두 기록을 이을 수 있습니다.');
-    $('zkHint').textContent = SVC ? '화살표를 누르면 설명이 펴집니다' : '화살표를 누르면 그 단계의 세부와 걸린 시간이 펴집니다 — ③ Google 토큰 · ④ 세션 토큰은 실제 값도 보입니다';
+    $('zkHint').textContent = SVC ? '화살표를 누르면 설명이 펴집니다' : '화살표를 누르면 그 단계의 세부와 걸린 시간이 펴집니다 — ③ Google ID 토큰 · ④ 세션 토큰은 실제 값도 보입니다';
     if (!SVC) { const a = $('flowCardLink'); if (a) { a.href = '/user#flowCard'; a.textContent = '사용자 페이지(/user)의 "로그인 전체 플로우" 카드'; } return; }   // 그 카드는 홈이 아니라 /user 에 있다(2026-11-24)
     // 서비스 오리진의 글자
     $('zkSaltNote').textContent = '(이 서비스는 모름)';
@@ -168,7 +168,7 @@
       tokenBox(d, 'Google ID 토큰 — 브라우저가 zkIdP 에 보낸 것', t ? '서비스에는 가지 않습니다. 서명은 이 브라우저에 남기지 않아 본문만 보입니다.' : none, t ? claimRows(t, 'google') : null);
     } else if (step === 4) {
       const t = tok?.session ?? null; d.dataset.token = 'session';
-      tokenBox(d, '세션 토큰 — zkIdP 가 돌려준 ID 토큰(JWT)', t ? 'uid · 이메일이 없고, 서비스는 가명 arid_s 로만 들어 있습니다. ⑤ 에서 서비스에도 함께 갑니다. 서명은 남기지 않아 본문만 보입니다.' : none, t ? claimRows(t, 'session') : null);
+      tokenBox(d, '세션 토큰(JWT) — zkIdP 가 돌려준 것', t ? 'uid · 이메일이 없고, 서비스는 가명 arid_s 로만 들어 있습니다. ⑤ 에서 서비스에도 함께 갑니다. 서명은 남기지 않아 본문만 보입니다.' : none, t ? claimRows(t, 'session') : null);
       if (t) tokenBox(d, '함께 서명된 자격증명 (서명 σ 는 밖으로 내지 않고 ⑤ 의 증명 안에서만 씁니다)', null, [['auid_s', v.auid_s, '사용자 가명'], ['arid_s', v.arid_s, '서비스 가명'], ['C_u', v.Cf_u, 'uid · salt · 속성의 커밋먼트(난수로 가림)의 해시'],
         ['C_s', v.Cf_s, 'pk_i · max_height · 로그인 난수의 커밋먼트의 해시'], ['chainid', v.chainid, '체인'], ['allowAgent', v.allowAgent, '에이전트 허용'], ['max_height', v.max_height, '끝나는 블록 — 직접 서명되지 않고 C_s 안에 들어 있다']].filter((r) => r[1] !== null && r[1] !== undefined));
     }

@@ -363,9 +363,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const until = Date.now() + ATTR_WAIT_MS, nap = (ms) => new Promise((res) => setTimeout(res, ms));
       let stopped = false;
       const stopBtn = () => { const b = mkBtn('authAttrStopBtn', tt('user_wrap_attrs_stop_btn') || '그만두기', true); b.addEventListener('click', () => { stopped = true; }, { once: true }); return b; };
-      drawStatus(`${tt('user_wrap_attrs_wait_hint') || '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없습니다 — 사용자 페이지의 "내 속성" 에 넣고 저장하면 이 창이 이어서 로그인합니다.'} `, attrLink(), document.createElement('br'),
-        muted(tt('user_wrap_attrs_waiting') || '속성이 저장되기를 기다리는 중입니다…'), document.createElement('br'), stopBtn());
-      while (!stopped && Date.now() < until && ar.status !== 200) { await nap(1000); if (!stopped) ar = await attrsReady(); }
+      // 남은 시간을 보인다(2026-12-01 — 창이 말없이 그만두지 않게). 1초마다 줄의 글자만 바꾼다
+      const left = () => { const sec = Math.max(0, Math.ceil((until - Date.now()) / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
+      const waitLine = muted(tt('user_wrap_attrs_waiting', { left: left() }) || '속성이 저장되기를 기다리는 중입니다…');
+      drawStatus(`${tt('user_wrap_attrs_wait_hint') || '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없습니다 — 사용자 페이지를 패스키로 열고 "내 속성" 에 저장하면 이 창이 이어서 로그인합니다.'} `, attrLink(), document.createElement('br'),
+        waitLine, document.createElement('br'), stopBtn());
+      while (!stopped && Date.now() < until && ar.status !== 200) { await nap(1000); waitLine.textContent = tt('user_wrap_attrs_waiting', { left: left() }) || waitLine.textContent; if (!stopped) ar = await attrsReady(); }
       if (stopped || ar.status !== 200) { step('속성 없음 — 로그인하지 않았다.'); return reply(ar.status !== 200 ? fail(ar, 'attrs_unset') : { ok: false, reason: 'user_denied' }, stopped ? {} : { closeMs: 15_000 }); }
       // 패스키 창은 이 창이 앞에 있어야 뜬다 — 사용자가 아직 사용자 페이지에 있으면 돌아올 때까지 기다렸다가 간다(돌아오지 않아도 시간이 되면 간다 — 그때는 창이 패스키를 다시 묻는 버튼을 보인다)
       if (!document.hasFocus()) {

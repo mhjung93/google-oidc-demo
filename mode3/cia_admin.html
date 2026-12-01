@@ -407,7 +407,7 @@
       } catch (e) { accounts = null; placeholder($('accounts'), 'admin_load_failed'); setVerdict($('adminVerdict'), false, 'admin_load_failed', { reason: 'cia_unavailable', detail: e.message }); return; }
       renderAccounts();
       renderAuidMap();
-      loadCreds();   // 등록부 DB 카드도 계정 목록과 함께 새로 고친다(계정 폐기·삭제·바꿔치기 뒤 loadAccounts 가 불린다)
+      loadCredViews();   // 등록부 DB·세션 폐기 목록 카드도 계정 목록과 함께 새로 고친다(계정 폐기·삭제·바꿔치기 뒤 loadAccounts 가 불린다 — 2026-12-01: 폐기 목록만 빠져 로그인 뒤에도 "비밀번호를 넣으면" 이 남았다)
     }
     async function loadSessions(uid) {
       try {
@@ -641,7 +641,7 @@
       $('relayBtn').hidden = !(ciaMirrors ?? []).length;
       for (const m of ciaMirrors ?? []) {
         const line = document.createElement('div');
-        tte(line, m.epoch === null ? 'admin_mirror_unreadable' : 'admin_mirror_line', { chain: m.chainId, epoch: m.epoch, behind: m.behind, block: m.lastPublishedBlock });
+        tte(line, m.epoch === null ? 'admin_mirror_unreadable' : Number(m.behind) === 0 ? 'admin_mirror_line_same' : 'admin_mirror_line', { chain: m.chainId, epoch: m.epoch, behind: m.behind, block: m.lastPublishedBlock });
         mi.appendChild(line);
       }
       if (!ciaState) return;
@@ -780,7 +780,7 @@
         from: { name: T('flow_user'), sub: T('flow_user_sub') }, to: { name: 'zkIdP' },
         sent: { title: T('flow_idp_sent'), items: [
           ...(wr ? [
-            { key: 'token', name: T('flow_wr_token'), value: T('flow_wr_token_value').replace('{uid}', a.uid), note: T('flow_wr_token_note') },
+            { key: 'token', name: T('flow_wr_token'), value: a.uid, note: T('flow_wr_token_value') },   // 값은 uid 만(문장을 값으로 넘기면 값 줄이기가 문장을 잘랐다 — 2026-12-01)
             { key: 'reqkey', name: T('flow_wr_key'), value: T('flow_wr_key_value'), note: T('flow_wr_key_note') },
             { key: 'linksig', name: T('flow_wr_link'), value: T('flow_wr_link_value'), note: T('flow_wr_link_note') },
             { key: 'auid', name: 'auid', value: a.auid ?? '-', note: T('flow_wr_auid_note') },
@@ -932,6 +932,8 @@
     fetch('/mode3/health').then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;
       const sec = $('secAccounts'); sec.hidden = false; sec.style.display = '';
+      // 목록을 다시 읽는 버튼은 보조 동작이다(채운 버튼 = 주 동작 규칙, 2026-12-01) — 목록은 로그인·탭 복귀 때 스스로 읽는다
+      for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
     }).catch(() => {});

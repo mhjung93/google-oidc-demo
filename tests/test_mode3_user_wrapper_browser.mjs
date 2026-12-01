@@ -259,6 +259,7 @@ try {
     const cells = await p.$$eval('td', (tds, head) => tds.filter((td) => td.textContent.includes(head)).map((td) => ({ text: td.textContent.trim(), title: td.querySelector('code')?.title ?? null })), UID_A.slice(0, 12));
     assert.ok(cells.length >= 1);
     for (const x of cells) assert.ok(x.text.length <= 14 && x.title === UID_A, `uid 칸: ${j({ len: x.text.length, title: x.title?.slice(0, 16) ?? null })}`);
+    await shot(p, 'admin_open');
     const over = await p.evaluate(() => [...document.querySelectorAll('table')].filter((tb) => tb.offsetParent !== null && tb.scrollWidth > tb.parentElement.clientWidth + 1).map((tb) => `${tb.scrollWidth}>${tb.parentElement.clientWidth}`));
     assert.deepEqual(over, []);
     await p.close();
@@ -280,7 +281,7 @@ try {
     assert.equal(await rpPage.$eval('#raceRoots', (e) => e.hidden), true);
     await rpPage.fill('#txValue', '0');
     await rpPage.click('#txBtn');
-    await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000);
+    await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000); await shot(rpPage, 'rp_tx_done');
     // 2026-11-25: 거래 기록에 서비스 이름·오리진을 함께 적는다 — 세션이 끝나도 /user 의 목록에 이름이 남는다
     { const x = (await idbDump(userPage)).txs.at(-1); const ss = Object.values((await idbDump(userPage)).sessions).find((y) => String(y.arid) === String(x.arid)); assert.ok(x.serviceName, j(x)); assert.equal(x.serviceName, ss?.serviceName); assert.equal(x.origin, info1.origin); }
     execHash = await rpPage.$eval('#txHashCode', (e) => e.title); assert.match(execHash, /^0x[0-9a-f]{64}$/);
@@ -355,6 +356,7 @@ try {
     assert.equal(await popup.$eval('#authApproveBtn', (b) => b.checkVisibility()), false, '승인 버튼이 보인다');
     assert.ok((await text(rpPage, '#txVerdict')).includes('패스키로 확인하면 보냅니다'), `서비스 화면의 진행 표시: ${await text(rpPage, '#txVerdict')}`);
     assert.ok((await visibleText(popup)).includes('ETH'), '승인 창의 금액이 ETH 로 보이지 않는다');
+    await shot(popup, 'popup_tx_retry'); await shot(rpPage, 'rp_tx_pending');
     await popup.click('#authTxRetryBtn');
     await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000);
     if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 });   // 같은 이름의 창이 남아 있으면 다음 출금이 그 창을 다시 쓴다(새 창 이벤트가 없다)
@@ -1311,8 +1313,8 @@ try {
       await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
       const col = (sel, i) => page.$$eval(`${sel} tbody tr`, (l, k) => l.map((tr) => [tr.cells[k].textContent, tr.cells[k].title]), i);
       await page.waitForFunction(() => document.querySelectorAll('#txsList tbody tr').length === 2 && [...document.querySelectorAll('#txsList tbody tr')].some((tr) => tr.cells[1].textContent.startsWith('zkONE')), null, { timeout: 15_000 });
-      assert.deepEqual((await col('#txsList', 1)).sort(), [['55556666…', Y], ['zkONE(8674…)', X]]);
-      assert.deepEqual((await col('#proofsList', 3)).sort(), [['55556666…', Y], ['zkONE(8674…)', X], ['zkONE(8674…)', X]]);
+      assert.deepEqual((await col('#txsList', 1)).sort(), [['55556666…', Y], ['zkONE', X]]);
+      assert.deepEqual((await col('#proofsList', 3)).sort(), [['55556666…', Y], ['zkONE', X], ['zkONE', X]]);
       assert.ok(!(await page.evaluate(() => document.body.textContent)).includes('[object'), '"[object" 가 보인다');
     } finally { await C.ctx.close(); }
   });

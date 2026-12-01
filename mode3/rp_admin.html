@@ -323,6 +323,7 @@
     async function renderBrand() {
       try {
         info = await (await fetch('/api/mode3/rp_info')).json();
+        if (info?.walletKind === 'zkwrapper') document.documentElement.dataset.rpWrapper = '1';   // 래퍼 화면의 공용 CSS(로그인 카드 가운데 등)를 받는다 — 서비스 화면(rp.html)과 같은 표시
         // 추적 기록 등록부가 켜져 있으면(2026-11-26) 개봉은 체인의 요청으로만 한다 — 발급 기록 방식의 버튼·해시 칸·안내를 감추고 설명을 바꾼다
         const traceOnly = Boolean(info?.trace?.registry);
         $('traceOpenBtn').hidden = !traceOnly; $('traceOpenBtn').classList.toggle('btn-ghost', !traceOnly); $('traceOpenBtn').classList.toggle('danger', traceOnly);   // 체인에 남는 요청(사용자에게 알림이 간다) — 되돌릴 수 없고 사유를 묻는 창이 뜬다 → 빨강(버튼 규칙)

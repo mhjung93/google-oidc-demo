@@ -240,7 +240,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 그 값이 서버의 어디에 있는가(ATTR_COPY_KEY — 저장 때 서버의 지금 값과 견준 결과이고, 로그인이 반영하면 applied 가 된다)를 먼저 본다. 이 브라우저의 등록은 낡았을 수 있어(다른 기기가 그 뒤 속성을
     // 바꿨다) 그것과 같다고 "반영됨" 이라 하지 않는다(2026-11-29 3차 점검 M1) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed: 이 브라우저에만 있다(올리지 못했다) · unknown: 서버에 계정이 아직 없다.
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
-    const key = attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
+    const key = WRAP && s?.accountRevoked ? 'user_attr_state_revoked'
+      : attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
       : flag === 'applied' ? 'user_attr_state_applied' : flag === 'failed' ? 'user_attr_state_local' : flag === 'stored' || flag === 'unknown' ? 'user_attr_state_pending'   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)은 결과 문구처럼 "다음 로그인부터" 라고만 말한다
       : reg && sameProfile(attrRec.profile, reg) ? 'user_attr_state_applied' : 'user_attr_state_pending';   // 표시가 없는 옛 기록만 이 브라우저의 등록과 견준다
@@ -336,6 +337,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered || Boolean(s?.accountRevoked);
       // 폐기된 계정: 맨 위에서 그렇게 말하고, 해도 거절될 동작(속성 저장·Google 계정 더하기)은 누르지 못하게 한다
       $('accountRevokedCard').hidden = !s?.accountRevoked; $('attrSaveBtn').disabled = Boolean(s?.accountRevoked);
+      // 할 수 없는 일의 안내도 바꾼다 — 비활성 버튼 옆에 까닭을 말하고, 보낼 세션이 없는 보내기 카드는 감춘다(2026-12-01)
+      { const h = document.querySelector('[data-i18n="user_logins_add_hint"], [data-i18n="user_logins_add_hint_revoked"]'); if (h) { const k = s?.accountRevoked ? 'user_logins_add_hint_revoked' : 'user_logins_add_hint'; if (h.dataset.i18n !== k) { h.dataset.i18n = k; h.textContent = tt(k) || h.textContent; } } }
+      $('txCard').hidden = Boolean(s?.accountRevoked);
     }
     // 래퍼 방식(2026-11-24): 속성 기본값이 없다 — 빈 칸은 "넣지 않음" 으로 보인다
     if (WRAP && attrSchema) attrSchema.slots.forEach((slot, k) => {
@@ -368,10 +372,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // ---- 로그인 세션 카드 + 트랜잭션 세션 선택 ----
   /** 세션의 서비스 표기 — "zkONE(8674…)"(2026-10-16): 로그인 때 RP 가 보낸 이름(팝업이 오리진 대조 뒤 저장) + arid 앞 4자리. 이름이 없으면 오리진 host, 그것도 없으면 arid. */
   function rpLabel(c) {   // 늘 글자를 돌려준다 — 부르는 쪽이 textContent·join 에 쓴다(2026-11-25: 전에는 마지막 줄이 요소라 "[object HTMLElement]" 로 보였다)
-    const a4 = `${String(c.arid ?? '').slice(0, 4)}…`;
+    // 래퍼(2026-12-01): 이름 뒤의 번호(arid 앞 4자)는 처음 쓰는 사람에게 뜻이 없다 — 이름만(이름이 없을 때만 번호로 가린다)
+    const a4 = WRAP ? '' : `(${String(c.arid ?? '').slice(0, 4)}…)`;
     const name = c.serviceName || (c.origin ? null : knownServiceName(c.arid));
-    if (name) return `${name}(${a4})`;
-    try { if (c.origin) return `${new URL(c.origin).host}(${a4})`; } catch { /* 오리진이 이상하면 arid 로 */ }
+    if (name) return `${name}${a4}`;
+    try { if (c.origin) return `${new URL(c.origin).host}${a4}`; } catch { /* 오리진이 이상하면 arid 로 */ }
     const a = String(c.arid ?? ''); return !a ? '-' : a.length > 8 ? `${a.slice(0, 8)}…` : a;
   }
   /** 이름·오리진이 없는 기록(옛 거래 등)의 서비스 이름 — 같은 arid 의 세션, 없으면 증명·거래 기록에 남은 이름. */
@@ -438,6 +443,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const list = lastProofs.filter((x) => proofsShowIdp || x.kind === 'pi_cred');
     const fs = document.querySelector('#proofsFold > summary');
     if (fs) fs.textContent = tt('user_proofs_fold', { n: String(list.length) }) || fs.textContent;
+    // 0개면 "증명 0개 보기" 라는 빈 접기 대신 "아직 없습니다" 를 바로 보인다 — 생기면 다시 접어 둔다(2026-12-01)
+    if (WRAP && fs) { const fold = fs.parentElement, empty = !list.length; fs.hidden = empty; if (empty) { fold.open = true; fold.dataset.emptyOpen = '1'; } else if (fold.dataset.emptyOpen === '1') { fold.open = false; delete fold.dataset.emptyOpen; } }
     // 2초 새로고침마다 표를 다시 그리지 않는다(거래 목록과 같다) — 줄·거래 해시·언어·보기 범위가 바뀔 때만.
     const key = JSON.stringify([list.map((x) => [x.id, x.txHash ?? null, proofTarget(x)]), proofsShowIdp, Demo.lang]);
     if (key === lastProofsKey) return;
@@ -512,7 +519,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     };
     // 래퍼 방식(2026-11-24 사용자 요청): 패스키 시간을 사용자 대기(인증기 창)와 salt 계산으로 나눠 적는다 — 둘 다 잰 기록일 때만
     const pkRec = ms.passkey ?? null;
+    // 나눈 두 몫의 합이 그 단계 시간과 다르면 나머지도 보인다(2026-12-01: 0.90 + 0.20 인데 단계는 1.50ms 라 맞지 않아 보였다)
     const pkSplit = WRAP && pkRec && Number.isFinite(pkRec.waitMs) && Number.isFinite(pkRec.calcMs) ? (tt('user_flow_passkey_split', { wait: fmtMs(pkRec.waitMs), calc: fmtMs(pkRec.calcMs) }) || null) : null;
+    const pkRest = pkSplit && Number.isFinite(pkRec.ms) ? Math.max(0, pkRec.ms - pkRec.waitMs - pkRec.calcMs) : 0;
     // trace(추적 기록 만들기, 2026-11-26)는 등록부가 켜진 래퍼 방식에서만 — 이미 기록이 있는 로그인에서는 "건너뜀" 으로 보인다
     // 래퍼 방식의 로그인에는 π_IdP·난수 n 이 없고(발급에 Google 토큰이 간다) Google 확인·사본 읽기가 있다 — 한 장 그림(/common/flow.html)과 같은 단계만 그린다(2026-11-29)
     const WRAP_ONLY = ['google', 'vault'], NOT_WRAP = ['prove_idp', 'random'];
@@ -530,7 +539,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       { key: 'idp', name: tt('user_flow_lane_idp') || 'zkIdP', sub: tt('user_flow_lane_idp_sub') }], steps });
     const sum = $('flowSummary');
     sum.dataset.flowAt = f ? String(f.at) : '';
-    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: Demo.fmtAt(f.at), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0)), passkey: pkSplit ?? fmtMs(ms.passkey?.ms ?? 0),
+    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: Demo.fmtAt(f.at), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0)), passkey: pkSplit ? `${pkSplit}${pkRest >= 0.01 ? ` · ${tt('user_flow_passkey_rest', { ms: fmtMs(pkRest) }) || `그 밖 ${fmtMs(pkRest)}`}` : ''}` : fmtMs(ms.passkey?.ms ?? 0),
+      // 잰 나머지 단계(서비스 확인·체인 읽기 등)의 합 — 증명·패스키와 "재지 않은 나머지" 만 보이면 합이 전체와 맞지 않았다(2026-12-01)
+      steps: fmtMs(Math.max(0, (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0) - (ms.prove_idp?.ms ?? 0) - (ms.prove_session?.ms ?? 0) - (ms.passkey?.before ? 0 : (ms.passkey?.ms ?? 0)))),
       other: fmtMs(Math.max(0, f.totalMs - (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0))) }) || '')
       : (tt('user_flow_none') || '');
   }
@@ -624,6 +635,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (c.factoryAddress) anyFactory = true;
       sel.appendChild(opt);
     }
+    if (WRAP && !entries.length) { const opt = document.createElement('option'); opt.value = ''; opt.disabled = true; opt.selected = true; opt.textContent = tt(lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'user_tx_no_session') || '로그인한 서비스가 없습니다'; sel.appendChild(opt); }   // 빈 드롭다운은 고장처럼 보였다(2026-12-01)
     if (entries.some(([r_s]) => r_s === prev)) sel.value = prev;
     // txBtn 은 늘 활성(2026-10-16) — 팩토리가 없으면 눌렀을 때 결과 카드가 사유를 말한다.
 
@@ -633,7 +645,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const p = document.createElement('p');
       p.className = 'muted';
       p.textContent = '로그인 세션이 없습니다. RP 에서 로그인하세요.';
-      tte(p, 'wallet_no_sessions');
+      tte(p, WRAP && lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'wallet_no_sessions');   // 폐기된 계정에 "서비스에서 로그인하세요" 를 권하지 않는다(2026-12-01)
       acts.appendChild(p);
       return;
     }
@@ -710,7 +722,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const where = pi?.attachment === 'platform' ? tt('user_pk_where_platform') : hybrid ? tt('user_pk_where_cross') : pi?.attachment === 'cross-platform' ? tt('user_pk_where_key') : null;
       const sync = !pi || pi.backupEligible === null ? null : pi.backedUp ? tt('user_pk_synced') : pi.backupEligible ? tt('user_pk_syncable') : tt('user_pk_device_bound');
       $('pkInfo').dataset.pkWhere = pi?.attachment ?? '';
-      $('pkInfo').textContent = [tt('user_pk_credential', { id: `${cid.slice(0, 12)}…` }) || `${cid.slice(0, 12)}…`, where, sync].filter(Boolean).join(' · ');
+      // 래퍼(2026-12-01): 패스키 ID 원문 대신 이 브라우저에 연결한 시각 — 패스키 이름도 만든 시각이라(zkIdP 12-01 11:23) 패스키 창에서 같은 것을 찾을 수 있다
+      const pkName = WRAP && pkState.createdAt ? (tt('user_pk_connected_at', { at: Demo.fmtAt(pkState.createdAt) }) || null) : null;
+      $('pkInfo').textContent = [pkName ?? (tt('user_pk_credential', { id: `${cid.slice(0, 12)}…` }) || `${cid.slice(0, 12)}…`), where, sync].filter(Boolean).join(' · ');
+      $('pkInfo').title = cid;
       const registered = Boolean(lastStatus?.registered);
       $('pkDisconnectBtn').disabled = registered;
       $('pkDisconnectHint').hidden = !registered;
@@ -751,7 +766,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function renderZk() {
     const el = $('zkProgress');
     if (zk.kind === 'loading') el.textContent = tt('user_zk_loading', { name: zk.name, pct: zk.pct }) || `${zk.name} ${zk.pct}%`;
-    else if (zk.kind === 'ready') el.textContent = tt('user_zk_ready') || '증명 키 준비됨';
+    else if (zk.kind === 'ready') el.textContent = WRAP ? '' : (tt('user_zk_ready') || '증명 키 준비됨');   // 래퍼: 준비되면 말할 것이 없다(카드 끝의 맥락 없는 한 줄이었다)
     else if (zk.kind === 'fail') el.textContent = `${Demo.reason('zk_assets_unavailable')?.title ?? 'zk_assets_unavailable'} — ${zk.detail}`;
     else el.textContent = '';
   }
@@ -992,6 +1007,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     setVerdict(el, true, 'user_attr_loaded', () => ({ summary: tt(attr.pending ? 'user_attr_loaded_pending' : 'user_attr_loaded_applied') || '저장해 둔 속성을 불러왔습니다.' }));
   }
   $('refreshBtn').addEventListener('click', () => refresh(true));
+  if (WRAP) $('refreshBtn').closest('p').hidden = true;   // 이 카드는 2초마다 스스로 다시 읽는다 — 누를 일이 없는 버튼(2026-12-01)
 
   // 폼을 하나도 안 건드렸으면(전부 빈 값) profile 을 보내지 않는다 — 코어의 DEFAULT_PROFILE(데모 기본값)이 적용된다.
   const typedProfile = () => { const f = readProfileForm(); return Object.values(f).some((v) => v !== '') ? f : null; };
@@ -1098,6 +1114,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       return;
     }
     progress.txOk = true;
+    if (!config.trace?.registry) $('txHashHint').hidden = false;   // "이 해시를 …" 는 해시가 나온 뒤에만(2026-12-01)
     const d = b.disclosure;
     if (d && (String(d.mask ?? '0') !== '0' || d.set)) progress.disclosed = true;
     lastProof = { ms: b.timings?.proveMs ?? null, cache: b.cacheHit };
@@ -1184,6 +1201,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (WRAP && !guessed) $('txBtn').click();
   });
 
+  // 주 동작이 먼저(2026-12-01 — 다른 카드는 채운 버튼이 앞이다: [ETH 구매] [잔액 새로고침]). 래퍼만 — 다른 방식의 화면 순서는 그대로
+  if (WRAP) $('txBtn').after(' ', $('claimBtn'));
   $('txBtn').addEventListener('click', async () => {
     if ($('txBtn').dataset.busy === '1') return;   // 처리 중 재클릭만 무시(2026-10-16)
     $('txBtn').dataset.busy = '1'; $('txLog').textContent = '';
@@ -1430,7 +1449,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 기능을 더할 때마다 끝에 붙어, 계정에 관한 카드가 "모두 지우기" 아래에 가 있었고 "보낸 트랜잭션" 이 "트랜잭션 보내기" 위에 있었다. 문서의 순서를 옮긴다(탭 순서도 함께 간다).
     { const main = $('mainView'); for (const id of ['sessionsCard', 'attrCard', 'loginsCard', 'traceCard', 'txCard', 'txsCard', 'flowCard', 'proofsCard', 'demoCard', 'storagePanel', 'backupCard']) { const el = $(id); if (el?.parentElement === main) main.append(el); } }
     // 서비스의 "해시로 요청"(발급 기록으로 찾는 옛 개봉)은 추적 기록이 켜지면 없다 — 그 버튼을 가리키는 안내를 감춘다
-    { const h = $('txHashHint'); if (h) h.hidden = Boolean(config.trace?.registry); }
+    { const h = $('txHashHint'); if (h) h.hidden = true; }   // 해시가 나온 뒤에만 보인다(보내기 성공 — 추적 기록이 켜져 있으면 늘 감춘다, 2026-12-01)
     $('mirrorInfo')?.classList.add('expert');   // "거울 epoch / 캐노니컬 epoch" — 체인 내부 값이라 일반 화면에는 보이지 않게(2026-11-30)
     let memUntil = 0;   // sessionStorage 가 막혀 있으면 이 화면을 연 동안만 기억한다
     const until = () => { let v = 0; try { v = Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0; } catch { v = memUntil; } return v; };

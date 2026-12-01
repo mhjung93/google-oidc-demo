@@ -60,6 +60,8 @@ table.list { width:100%; border-collapse:collapse; font-size:14px } table.list t
 /* 관리자 비밀번호 화면(2026-11-05) — body.admin-locked 동안 main 의 다른 카드와 절 메뉴를 숨긴다. IdP 관리자·RP 관리자 공용. */
 body.admin-locked main > :not(#adminGate), body.admin-locked .section-menu { display: none !important; }
 .gate-card { max-width: 420px; margin: 32px auto; }
+/* 래퍼 화면(2026-12-01): 관리자 로그인 카드가 두 칸 그리드의 첫 칸에 좁게 붙었다 — 운영자 로그인처럼 가운데로 */
+html[data-wrapper] main.cards > .gate-card, html[data-rp-wrapper] main.cards > .gate-card { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
 .gate-form { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 12px; }
 .gate-form label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
 .gate-form input { width: 100%; box-sizing: border-box; padding: 9px 10px; }

@@ -37,7 +37,7 @@
   <!-- 2026-11-17(사용자 요청): 세션이 끝나면(만료·로그아웃·폐기·닫힌 로그인) 맨 위에 알리고, "세션 복구" 로 새 zkIdP 로그인을 연다(실제로는 새 세션).
        화면 내용(출금·Race 결과)은 지우지 않는다. 에이전트 재시작으로 증인만 없는 경우(session_restore_required)는 새 세션이 아니라 zk 스냅 화면의 세션 복구라 여기 넣지 않는다. -->
   <div id="sessionBar" class="session-bar" hidden role="status">
-    <strong data-i18n="rp_session_bar_title">현재 세션이 만료됐습니다</strong> <span id="sessionBarDetail"></span>
+    <strong id="sessionBarTitle" data-i18n="rp_session_bar_title">현재 세션이 만료됐습니다</strong> <span id="sessionBarDetail"></span>
     <button type="button" id="sessionBarBtn" data-i18n="rp_session_bar_btn">세션 복구</button>
     <!-- 2026-11-25: "세션 복구" 로 시작한 로그인의 결과 — 로그인 카드(#verdict)는 로그인된(닫힌) 상태에서 숨어 있어 실패가 보이지 않았다. -->
     <div id="sessionBarVerdict" aria-live="polite"></div>
@@ -646,6 +646,9 @@
       const show = Boolean(sessionEndedReason) || stale;
       $('sessionBar').hidden = !show; if (!show) { clearVerdict($('sessionBarVerdict')); return; }
       const d = $('sessionBarDetail');
+      // 래퍼(2026-12-01): 닫힌 로그인은 끝난 것이 아니라 "한 번 더 확인" 이다 — 제목·버튼도 그렇게 말한다(끝났다면서 로그인돼 보이고 버튼은 "복구" 라 말이 셋이었다)
+      const recheck = stale && !sessionEndedReason && info?.walletKind === 'zkwrapper';
+      for (const [id, a, b] of [['sessionBarTitle', 'rp_session_bar_title_recheck', 'rp_session_bar_title'], ['sessionBarBtn', 'rp_session_bar_btn_recheck', 'rp_session_bar_btn']]) { const el = $(id), k = recheck ? a : b; if (el.dataset.i18n !== k) { el.dataset.i18n = k; el.textContent = tt(k) || el.textContent; } }
       if (stale && !sessionEndedReason) d.textContent = tt('rp_session_stale') || '이 로그인은 닫혔습니다.';
       else if (sessionEndedReason === 'ended') d.textContent = tt('rp_session_bar_ended') || '세션이 이 서비스에서 끝났습니다(만료·로그아웃·폐기).';
       else d.textContent = Demo.reason(sessionEndedReason)?.title ?? sessionEndedReason;
@@ -1341,6 +1344,8 @@
     setInterval(() => {
       marketTick++;
       const flashes = MARKET_COINS.map((c, i) => {
+        // 래퍼(2026-12-01): 이더리움은 바로 옆 "ETH 구매" 의 시세(시연용 고정값)와 같아야 한다 — 표만 움직이면 한 화면에 시세가 둘이 된다
+        if (c.sym === 'ETH' && info?.walletKind === 'zkwrapper') return null;
         // 고정 시드 기반의 작은 흔들림 — Math.random 없이도 매번 다르게, 그러나 재현 가능하게 움직인다.
         const seed = (i + 1) * 97 + marketTick * 31;
         const delta = ((seed % 23) - 11) / 10000;         // ±0.11%
