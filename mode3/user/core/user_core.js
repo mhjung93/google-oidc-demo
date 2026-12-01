@@ -121,10 +121,18 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   // 방금 패스키로 열었는데 바로 다음 동작(속성 저장·로그인 계정 더하기/떼기의 서명)이 또 묻는 것을 없앤다. 화면이 잠기면(10분 무동작·"잠그기"·모두 지우기) 버리고,
   // 화면이 알리지 않아도 HOLD_MS 가 지나면 쓰지 않는다. 저장소·서버로는 가지 않는다. 값을 옮기는 일(보내기·출금)과 로그인은 이것을 쓰지 않고 패스키를 묻는다(패스키 확인이 곧 승인).
   const HOLD_MS = 10 * 60_000;
-  let holdOn = false, saltHold = null;   // saltHold: { s_u, until }
-  const heldSalt = () => (WRAP && holdOn && saltHold && saltHold.until > now() ? saltHold.s_u : null);
+  let holdOn = false, saltHold = null;   // saltHold: { s_u, until, credentialId, auid } — 어느 패스키·어느 auid 의 값인지 함께 둔다
+  /** 들고 있는 salt — 시간이 남았고, **지금 연결된 패스키·지금의 등록**의 것일 때만(리뷰 2026-12-01 I-1: 다른 창·탭이 패스키를 바꾸거나 다른 auid 로 등록한 뒤에
+   *  옛 값으로 저장·서명하지 않게 — saltNow 의 passkey_mismatch 검사와 같은 대조를 쓸 때마다 한다). 아니면 버리고 null. */
+  const heldSalt = async () => {
+    if (!(WRAP && holdOn && saltHold && saltHold.until > now())) return null;
+    const pk = (await kv.get('passkey')) ?? null, reg = await getReg();
+    if (pk?.credentialId !== saltHold.credentialId || (reg && String(reg.auid) !== saltHold.auid)) { saltHold = null; return null; }
+    return saltHold.s_u;
+  };
+  const holdSalt = async (s, credentialId) => { saltHold = { s_u: s, until: now() + HOLD_MS, credentialId, auid: (await auidOf({ s_u: BigInt(s) })).toString() }; };
   /** 들고 있으면 그 값, 아니면 패스키를 묻는다(그리고 열려 있으면 든다). */
-  const saltHeldOrNow = async () => heldSalt() ?? saltNow();
+  const saltHeldOrNow = async () => (await heldSalt()) ?? saltNow();
   // salt 봉투(계획 2026-11-24 salt-envelope Task 4, 래퍼 방식만). 둘 다 메모리에만 두고 withSalt 범위를 넘어 남는다 — auid_pinned 뒤의 복구는 다른 동작이다 [I5].
   // recoverMemo = { credentialId, envKey, at }: 이번 요청 키 동안 이 기기 패스키의 봉투 열쇠(추출 불가 CryptoKey) — 복구가 기기 봉투를 만들 때 패스키를 다시 묻지 않게.
   // recoverOffer = { auidCheck, envelopes, uid, at }: 409 auid_pinned 본문의 대조값·봉투(암호문 포함) — 응답·로그에는 싣지 않는다 [m9].
@@ -203,7 +211,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (reg && (await auidOf({ s_u: BigInt(raw) })).toString() !== String(reg.auid)) throw tag('passkey_mismatch');
     const s = BigInt(raw).toString();
     if (saltDepth > 0) saltMemo = s;
-    if (WRAP && holdOn) saltHold = { s_u: s, until: now() + HOLD_MS };   // /user 가 열려 있는 동안만 든다
+    if (WRAP && holdOn) await holdSalt(s, pk.credentialId);   // /user 가 열려 있는 동안만 든다
     return s;
   }
   const PASSKEY_MODE = () => R(409, { reason: 'passkey_mode' });
@@ -1628,7 +1636,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           if (typeof passkey?.create !== 'function') throw tag('passkey_unsupported');
           const pk = (await kv.get('passkey')) ?? null;
           const known = ((await kv.get('envelopes')) ?? []).map((e) => e?.credentialId).filter((c) => typeof c === 'string');
-          const c = await passkey.create({ excludeCredentialIds: [...new Set([pk?.credentialId, ...known].filter(Boolean))] });
+          const c = await passkey.create({ excludeCredentialIds: [...new Set([pk?.credentialId, ...known].filter(Boolean))], verify: true });   // 백업은 잃은 뒤에야 쓰인다 — 만들 때 값과 다시 계산한 값이 같은지 여기서 확인한다(로그인의 "한 번만" 은 여기에 쓰지 않는다, 리뷰 2026-12-01 I-2)
           if (!c?.credentialId || !c.envKey) throw tag('passkey_unsupported');
           if (c.credentialId === pk?.credentialId) throw tag('passkey_already_registered');
           key = c.envKey; credentialId = c.credentialId;
@@ -1649,7 +1657,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** 더하기 1/2 — 지금 계정을 Google 로 확인하고 돌아온 뒤: 패스키(한 번)로 auid 를 만들고, **다음 요청 키**를 만들어 그 해시와 함께 서명해 서버에 알린다.
      *  받아들여지면 요청 키를 다음 것으로 바꾸고 그 nonce(googleNonce)를 돌려준다 — 화면이 그 nonce 로 Google 에 다시 가서 더할 계정을 고른다.
      *  토큰은 저장하지 않는다. 패스키를 취소·실패하면 요청 키를 남긴다(같은 토큰으로 다시 할 수 있다). */
-    async wrapperLinkBegin({ idToken = null } = {}) {
+    async wrapperLinkBegin({ idToken = null, preOnly = false } = {}) {
       let keepKey = false;
       try {
         const p = await linkPre(idToken); if (p.err) return p.err;
@@ -1657,6 +1665,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length);
         // 미리 한 서명(wrapperPresign — Google 로 가기 전, 누른 자리에서 만든 것): 이 요청 키의 것이면 그대로 쓴다(패스키를 다시 묻지 않는다). 없으면 예전처럼 여기서 묻는다.
         const pre = await takePre('begin', key);
+        // preOnly(돌아온 화면의 첫 시도): 미리 한 서명이 없으면 여기서 패스키를 묻지 않는다 — 화면이 버튼을 보이고 그 클릭으로 다시 부른다(버튼 없이 뜨는 패스키 창을 막는 브라우저가 있다)
+        if (preOnly && !pre) { keepKey = true; return R(409, { reason: 'presign_missing' }); }
         const k2 = pre?.k2?.pkE ? pre.k2 : await generateRequestKey(), nonce2 = await wrapperNonce(k2.pkE), next = nonce2.slice(WRAPPER_PREFIX.length);
         // 패스키(한 번) → salt: auid 와, salt 에서 유도한 연결 열쇠로 이 요청(next)에 한 서명(link_sig — 서버가 등록 때 고정한 주소로 확인한다). salt 는 이 범위 밖으로 나가지 않는다.
         let auid, link_sig;
@@ -1686,13 +1696,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       } finally { await kv.del('wrapperKey'); dropRecover(); }
     },
     /** 떼기 — 이 신원의 아무 계정으로 Google 확인 뒤: 패스키(한 번)로 auid 를 만들어 뗄 uid 와 함께 서명해 낸다. 첫 계정은 서버가 거절한다. 응답 { logins }. */
-    async wrapperLinkRemove({ idToken = null, uid = null } = {}) {
+    async wrapperLinkRemove({ idToken = null, uid = null, preOnly = false } = {}) {
       if (typeof uid !== 'string' || !/^[0-9]{1,80}$/.test(uid)) return R(400, { reason: 'link_bad' });
       let keepKey = false;
       try {
         const p = await linkPre(idToken); if (p.err) return p.err;
         if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length), pre = await takePre('remove', key);
+        if (preOnly && !(pre && pre.uid === uid)) { keepKey = true; return R(409, { reason: 'presign_missing' }); }
         let auid, link_sig;
         if (pre && pre.uid === uid) { auid = pre.auid; link_sig = pre.link_sig; }
         else try { const s_u = await saltHeldOrNow(); auid = (await auidOf({ s_u: BigInt(s_u) })).toString(); link_sig = await signLinkProof(s_u, { op: 'remove', uid, key }, p.pub.wrapperAud); }
@@ -1710,7 +1721,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       holdOn = on === true;
       if (!holdOn) saltHold = null;
-      return R(200, { held: heldSalt() !== null });
+      return R(200, { held: (await heldSalt()) !== null });
     },
     /** 로그인 계정 더하기·떼기의 패스키 몫을 **Google 로 가기 전에**, 사용자가 누른 그 자리에서 만든다(2026-11-30 — 돌아온 화면이 버튼·패스키 없이 이어 간다).
      *  열린 /user 가 salt 를 들고 있으면 패스키를 묻지 않고, 아니면 여기서 한 번 묻는다. 방금 wrapperBegin 이 만든 요청 키에 묶인 서명이라 그 Google 왕복 하나에만 쓰인다.
@@ -1755,11 +1766,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           if (pk?.credentialId && pk.via !== 'envelope' && (!reg || (await auidOf({ s_u: BigInt(salt) })).toString() === String(reg.auid))) saltMemo = BigInt(salt).toString();
         }
         const s = await saltNow(), auid = (await auidOf({ s_u: BigInt(s) })).toString();
-        holdOn = true; saltHold = { s_u: s, until: now() + HOLD_MS };   // 여는 것이 곧 들기 시작이다 — 화면이 잠기면 wrapperHold({ on: false }) 로 버린다
+        // 여는 것이 곧 들기 시작이다 — 응답을 다 만든 뒤에 든다(도중에 던지면 화면은 잠긴 채라, 들고 있으면 버려 줄 사람이 없다). 화면이 잠기면 wrapperHold({ on: false }) 로 버린다
+        const opened = async (body) => { holdOn = true; await holdSalt(s, ((await kv.get('passkey')) ?? null)?.credentialId ?? null); return R(200, body); };
         const v = await fetchVault({ s_u: s });
-        if (!v.ok) return R(200, { auid, attr: null, ...(['vault_refused', 'vault_empty'].includes(v.reason) ? {} : { attrError: v.reason }) });
+        if (!v.ok) return opened({ auid, attr: null, ...(['vault_refused', 'vault_empty'].includes(v.reason) ? {} : { attrError: v.reason }) });
         const use = v.draft ? { ...v.draft, pending: true } : (await getReg()) ? null : { normalized: v.normalized, attrs: v.attrs, at: v.at, pending: false };
-        return R(200, { auid, attr: use ? { record: await attrRecordBody({ schema: v.schema, auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), pending: use.pending, at: use.at } : null });
+        return opened({ auid, attr: use ? { record: await attrRecordBody({ schema: v.schema, auid, normalized: use.normalized, attrs: use.attrs, s_u: s }), pending: use.pending, at: use.at } : null });
       });
     },
     /** 개봉 알림(스펙 2026-11-26 ppid-account-trace §5): 등록부의 개봉 요청 가운데 **이 브라우저의 PPID** 에 온 것. 체인을 직접 읽는다 — 요청 전체를 받아 여기서 거른다

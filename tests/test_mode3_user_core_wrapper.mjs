@@ -194,6 +194,13 @@ try {
     await A.core.wrapperHold({ on: false }); c = A.calls;
     { const o = await A.core.wrapperOpen({ salt: H.salt }); assert.equal(o.status, 200, j(o.body)); assert.equal(A.calls - c, 1, '다른 salt 를 그대로 썼다'); }
     await A.core.wrapperHold({ on: false });
+    // 들고 있는 값은 지금 연결된 패스키의 것일 때만 쓴다(리뷰 2026-12-01 I-1): 다른 창이 패스키를 바꿨으면 버리고 패스키를 다시 묻는다
+    assert.equal((await H.core.wrapperOpen()).status, 200); c = H.calls; await save(H); assert.equal(H.calls - c, 0);
+    { const pk = await H.kv.get('passkey'); await H.kv.set('passkey', { ...pk, credentialId: 'b3RoZXItY2lk' });
+      await H.core.wrapperAttrRecord({ profile: P }); assert.equal(H.calls - c, 1, '패스키가 바뀌었는데 옛 salt 를 그대로 썼다');
+      assert.deepEqual((await H.core.wrapperHold({ on: true })).body, { held: false }, '바뀐 뒤에도 들고 있다');
+      await H.kv.set('passkey', pk); }
+    await H.core.wrapperHold({ on: false });
     // 미리 서명(wrapperPresign): 요청 키가 없으면 패스키를 묻기 전에 거절한다
     c = H.calls; { const q = await H.core.wrapperPresign({ kind: 'begin' }); assert.equal(q.status, 409); assert.equal(q.body.reason, 'wrapper_key_missing'); assert.equal(H.calls - c, 0); }
     { const q = await H.core.wrapperPresign({ kind: 'nope' }); assert.equal(q.status, 400); }

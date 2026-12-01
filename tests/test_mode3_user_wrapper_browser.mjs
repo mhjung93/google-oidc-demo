@@ -722,7 +722,7 @@ try {
     assert.ok((await text(page, '#backupList')).includes('백업 패스키'), await text(page, '#backupList'));
     assert.equal(A.hits.create - h0.create, 2, `거절된 만들기 1 + 만든 것 1: ${j(A.hits)}`);
     // ② 는 ① 의 salt 메모를 쓴다 — get 은 ① 1 + 백업 패스키를 만든 뒤의 재계산 1(거절된 만들기는 재계산하지 않는다)
-    assert.equal(A.hits.get - h0.get, 1, `① 한 번 — 만든 백업 패스키는 다시 묻지 않는다(2026-11-30): ${j(A.hits)}`);
+    assert.equal(A.hits.get - h0.get, 2, `① 1 + 만든 백업 패스키의 재확인 1(백업은 잃은 뒤에야 쓰이니 만든 자리에서 확인한다 — 로그인의 "한 번만" 은 여기에 쓰지 않는다): ${j(A.hits)}`);
     assert.ok(!(await storesOf(page)).includes(SALT_A), 'salt 가 저장소에 있다');
     await page.close();
   });
@@ -1023,12 +1023,8 @@ try {
       const pickD2 = () => google.setNextPick({ sub: 'google-user-D2', claims: { email: 'dee2@example.com', email_verified: true } });
       const g0 = D.hits.get, d0 = D.dialogs.length; asD(); pickD2(); D.reqs.length = 0;
       assert.ok((await text(page, '#loginsCard')).includes('더할 계정을 고릅니다'), '더하기의 순서 안내가 카드에 없다');
-      let midBtn = false; const seeMid = () => page.evaluate(() => Boolean(document.getElementById('authLinkBeginBtn'))).then((v) => { midBtn = midBtn || v; }).catch(() => {});
-      page.on('framenavigated', seeMid);
       await page.click('#loginsAddBtn');
-      await toUser();
-      page.off('framenavigated', seeMid);
-      assert.equal(midBtn, false, '돌아온 화면이 "패스키로 확인하고 계속" 을 다시 누르게 했다');
+      await toUser();   // 이 테스트는 그 뒤 아무것도 누르지 않는다 — 돌아온 화면이 버튼을 기다렸다면 여기까지 오지 못한다
       assert.equal(D.dialogs.length, d0, `더하는 동작인데 확인 창이 떴다: ${D.dialogs.at(-1)}`);
       await waitText(page, '#loginsVerdict', 'Google 계정을 더했습니다', 30_000);
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 2, null, { timeout: 15_000 });

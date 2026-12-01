@@ -195,7 +195,9 @@
     }
     let lastLoginsKey = '';
     async function refreshLogins({ force = true } = {}) {
-      const { logins } = await (await fetch('/api/mode3/logins', { headers: adminHeaders() })).json();
+      const res = await fetch('/api/mode3/logins', { headers: adminHeaders() });
+      if (!res.ok && !force) return;   // 스스로 다시 읽다가 실패하면(서버가 잠깐 내려갔다 등) 보이던 목록을 비우지 않는다
+      const { logins } = await res.json();
       const key = JSON.stringify(logins ?? []);
       if (!force && key === lastLoginsKey) return;   // 스스로 다시 읽을 때: 바뀐 것이 없으면 다시 그리지 않는다(누르려는 줄이 바뀌지 않게)
       lastLogins = logins ?? []; lastLoginsKey = key;

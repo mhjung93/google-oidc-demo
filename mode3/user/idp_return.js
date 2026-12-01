@@ -116,7 +116,7 @@ function takeBack(key, { hash, storage, now }, ok = () => true) {
 
 // ---- 래퍼 로그인의 Google 왕복(스펙 2026-11-20 zkwrapper §2.2, 계획 Task 4) ----
 // 서비스의 "zk 로그인" 이 연 승인 창이 Google 로 가서 그 로그인의 ID 토큰(nonce = 요청 키의 해시)을 받아 돌아온다. 가기 전에 남기는 것은 서비스 요청(공개값)·발신 오리진·state·시각뿐이다.
-// 요청 키의 개인키는 IndexedDB 에 CryptoKey 로(꺼낼 수 없다), salt 는 어디에도 두지 않는다 — 패스키는 돌아온 뒤에 한 번 묻는다.
+// 요청 키의 개인키는 IndexedDB 에 CryptoKey 로(꺼낼 수 없다), salt 는 어디에도 두지 않는다 — 로그인의 패스키는 돌아온 뒤에 한 번 묻는다(/user 의 로그인 계정 더하기·떼기는 떠나기 전에 묻고 서명만 남긴다 — user_core wrapperPresign).
 export const WRAPPER_PENDING_KEY = 'mode3.wrapper.pending';
 /** Google 인가 주소(래퍼 방식). 2026-11-30(사용자 결정 — "중간에 Google 계정을 고르는 화면은 모두 빠져야 한다"): prompt 를 보내지 않는다 — Google 이 로그인된 계정 하나를 알면 화면 없이
  *  돌아온다. 이 브라우저가 아는 계정(loginHint — 등록의 로그인 계정 이메일)이 있으면 login_hint 로 넘겨, 여러 계정이 로그인돼 있어도 고르기 화면이 뜨지 않게 한다.

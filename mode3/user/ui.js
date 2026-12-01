@@ -833,7 +833,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // ---- /user 에서 Google 을 다녀오는 동작(래퍼 방식) — 한 벌(2026-11-28: 동작마다 따로 있던 출발·결과 표시를 합쳤다) ----
   // 규칙 1: 끊는 일(세션 끝내기·계정 폐기)은 Google 만(패스키를 잃어도 끊을 수 있어야 한다), 붙이는 일(로그인 계정·백업)은 Google + 패스키. 보기와 내 속성은 패스키만(Google 에 가지 않는다).
   // R5(스펙 profile-vault): 떠나기 전 확인 창은 되돌릴 수 없는 동작(끝내기·폐기·떼기·지우기)에만 둔다 — 더하는 동작은 바로 떠난다(설명은 카드에 있다).
-  // 출발은 googleTrip 하나: 요청 키 → Google(계정 고르기). 돌아오면 popup.js 의 귀로(WRAP_RETURN[req.type])가 일을 끝내고 결과를 { trip, … } 로 남긴 뒤 /user 로 돌려보낸다.
+  // 출발은 googleTrip 하나: 요청 키 → Google(로그인돼 있으면 화면 없이). 돌아오면 popup.js 의 귀로(WRAP_RETURN[req.type])가 일을 끝내고 결과를 { trip, … } 로 남긴 뒤 /user 로 돌려보낸다.
   // 결과는 showWrapResult 가 한 번 보이고 지운다 — 종류마다 보일 자리(TRIPS)와 성공 문구(TRIP_OK)만 다르다.
   const TRIPS = {
     end: { el: () => $('sessionVerdict'), fail: 'wallet_session_revoke_failed' },
@@ -1173,13 +1173,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('setSlot').value = '1';
     const known = Array.isArray(c.allowedCountries) && c.allowedCountries.length ? c.allowedCountries
       : Array.isArray(cfg.allowedCountries) && cfg.allowedCountries.length ? cfg.allowedCountries : null;
+    let guessed = false;   // 서비스의 허용 집합을 몰라 내 값 하나로 채웠다 — 그대로 보내면 "국가 ∈ {내 국가}" 로 국가를 그대로 알린다
     if (known) $('setMembers').value = known.join(',');
     else if (!$('setMembers').value.trim()) {
       const mine = lastAttrs && String(lastAttrs[1]) !== '0' ? String(lastAttrs[1]) : '';
-      if (mine) $('setMembers').value = mine;
+      if (mine) { $('setMembers').value = mine; guessed = true; }
     }
-    // 래퍼 방식(2026-11-30): 이름이 "보내기" 인 버튼이 칸만 채우고 "트랜잭션 보내기" 를 한 번 더 누르게 하지 않는다 — 채우고 바로 보낸다(패스키 확인이 승인이다)
-    if (WRAP) $('txBtn').click();
+    // 래퍼 방식(2026-11-30): 이름이 "보내기" 인 버튼이 칸만 채우고 "트랜잭션 보내기" 를 한 번 더 누르게 하지 않는다 — 채우고 바로 보낸다(패스키 확인이 승인이다).
+    // 단 허용 집합을 짐작으로 채웠을 때는 보내지 않는다 — 사용자가 칸을 보고 "보내기" 를 누른다(리뷰 2026-12-01 M-3)
+    if (WRAP && !guessed) $('txBtn').click();
   });
 
   $('txBtn').addEventListener('click', async () => {
@@ -1333,7 +1335,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   if (PK) {
     $('pkNewBtn').addEventListener('click', () => linkPasskey((o) => passkey.create(o)));
     $('pkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o)));
-    $('lockPkNewBtn').addEventListener('click', () => linkPasskey((o) => passkey.create(o), $('userLockVerdict')));
+    // 만들 때 값을 주지 않는 인증기는 한 번 더 묻는다 — 그 까닭을 잠금 카드에 말한다(승인 창과 같은 문장)
+    $('lockPkNewBtn').addEventListener('click', () => linkPasskey((o) => passkey.create({ ...o, ...(WRAP ? { beforeVerify: () => pendingVerdict($('userLockVerdict'), 'user_wrap_passkey_verify') } : {}) }), $('userLockVerdict')));
     $('lockPkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o), $('userLockVerdict')));
     // salt 보기(스펙 §2 4단계): 누를 때마다 패스키에서 얻는다. 창에만 보이고 닫으면 지운다 — 저장·전송하지 않는다.
     $('pkShowSaltBtn').addEventListener('click', async () => {

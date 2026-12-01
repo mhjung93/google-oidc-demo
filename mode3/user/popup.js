@@ -142,7 +142,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   /** Google ID 토큰에 적힌 이메일(화면에 보이기만 한다 — 검증은 서버가 한다). 없거나 읽지 못하면 null. */
   const tokenEmail = (t) => { try { const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); return typeof p.email === 'string' && p.email ? p.email : null; } catch { return null; } };
-  const ATTR_WAIT_MS = 240_000;   // 속성이 없어 기다리는 시간 — 서비스가 이 창을 기다리는 300초보다 짧게(그 안에 Google·패스키까지 끝나야 한다)
+  const ATTR_WAIT_MS = 200_000;   // 속성이 없어 기다리는 시간(창이 앞에 오기를 기다리는 것까지) — 서비스는 이 창을 300초 기다린다. 남는 100초 안에 Google·패스키·증명이 끝나야 한다
   const attrRecord = () => readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });
   /** 계정 복구의 귀로(R-11, zk 스냅 화면 finishRecover 와 같다): 사용자 페이지 탭이 인증 창(등록 모드)을 다녀왔다 — 패스키로 salt → 등록 코드로
    *  등록(같은 계정·같은 auid 면 zkIdP 가 기존 슬롯을 돌려준다 — restored) → 결과를 남기고 사용자 화면으로. 결과·주소에 salt 는 없다. */
@@ -369,9 +369,11 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       if (stopped || ar.status !== 200) { step('속성 없음 — 로그인하지 않았다.'); return reply(ar.status !== 200 ? fail(ar, 'attrs_unset') : { ok: false, reason: 'user_denied' }, stopped ? {} : { closeMs: 15_000 }); }
       // 패스키 창은 이 창이 앞에 있어야 뜬다 — 사용자가 아직 사용자 페이지에 있으면 돌아올 때까지 기다렸다가 간다(돌아오지 않아도 시간이 되면 간다 — 그때는 창이 패스키를 다시 묻는 버튼을 보인다)
       if (!document.hasFocus()) {
-        drawStatus(tt('user_wrap_attrs_ready_focus') || '속성을 확인했습니다 — 이 창으로 돌아오면 이어서 로그인합니다.', document.createElement('br'), stopBtn());
+        $('authHint').hidden = true; drawStatus(tt('user_wrap_attrs_ready_focus') || '속성을 확인했습니다 — 이 창으로 돌아오면 이어서 로그인합니다.', document.createElement('br'), stopBtn());
         while (!stopped && Date.now() < until && !document.hasFocus()) await nap(300);
         if (stopped) { step('그만두었다.'); return reply({ ok: false, reason: 'user_denied' }); }
+        // 시간이 다 됐는데 창이 앞에 오지 않았다: 가지 않는다 — 지금 떠나면 서비스가 창을 닫을 때(300초) 발급 도중일 수 있다(리뷰 2026-12-01 M-1)
+        if (!document.hasFocus()) { step('시간이 지났다 — 로그인하지 않았다.'); return reply({ ok: false, reason: 'attrs_unset', status: 409 }, { closeMs: 15_000 }); }
       }
       say('user_wrap_attrs_ready', '속성을 확인했습니다 — 이어서 로그인합니다.');
     }
@@ -521,7 +523,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   // ---- 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M3·M5): /user "로그인 계정" 의 더하기(Google 두 번)·떼기 귀로 ----
   const finishLink = (out) => finishTrip('link', out);
-  /** 더하기 1/2 의 귀로: 지금 계정 확인이 끝났다 — 패스키 한 번(버튼) 뒤 서버에 알리고, 더할 계정을 고르러 Google 에 다시 간다. */
+  /** 더하기 1/2 의 귀로: 지금 계정 확인이 끝났다 — 서버에 알리고(패스키 몫은 /user 에서 누른 자리에서 미리 서명해 뒀다. 그것을 못 쓰면 버튼·패스키 한 번), 더할 계정을 고르러 Google 에 다시 간다. */
   async function finishWrapperLinkBegin({ pend, idToken, error }) {
     fixedTitle = ['user_logins_add_title', 'Google 계정 더하기'];
     renderAuthTitle();
@@ -532,8 +534,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       for (;;) {
         if (!direct) await clickOnce(mkBtn('authLinkBeginBtn', tt('user_logins_add_confirm_btn') || '패스키로 확인하고 계속'), tt('user_logins_add_intro') || '지금 계정의 Google 확인이 끝났습니다. 패스키로 한 번 확인하면, 이어서 더할 Google 계정을 고릅니다.', note);
         say(direct ? 'user_trip_working' : 'user_logins_adding', direct ? '처리하는 중입니다…' : '확인 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-        direct = false;
-        const r = await core.wrapperLinkBegin({ idToken });
+        const first = direct; direct = false;
+        const r = await core.wrapperLinkBegin({ idToken, ...(first ? { preOnly: true } : {}) });
+        if (first && r.body?.reason === 'presign_missing') continue;   // 미리 한 서명을 쓸 수 없다 — 버튼으로(패스키는 그 클릭에서 묻는다)
         if (r.status === 200) {
           const o = await wrapperConfig();
           if (!o) return finishLink({ op: 'add', ok: false, reason: 'wrapper_disabled' });
@@ -569,8 +572,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       for (;;) {
         if (!direct) await clickOnce(mkBtn('authLinkRemoveBtn', tt('user_logins_remove_confirm_btn') || '패스키로 확인하고 떼기'), tt('user_logins_remove_intro') || 'Google 확인이 끝났습니다. 패스키로 한 번 확인하면 그 계정을 뗍니다.', note);
         say(direct ? 'user_trip_working' : 'user_logins_removing', direct ? '처리하는 중입니다…' : '떼는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-        direct = false;
-        const r = await core.wrapperLinkRemove({ idToken, uid: pend.req.uid });
+        const first = direct; direct = false;
+        const r = await core.wrapperLinkRemove({ idToken, uid: pend.req.uid, ...(first ? { preOnly: true } : {}) });
+        if (first && r.body?.reason === 'presign_missing') continue;
         if (r.status === 200) return finishLink({ op: 'remove', ok: true, n: r.body.logins.length });
         if (!keptKey(r)) return finishLink({ op: 'remove', ...failOut(r) });
         note = whyOf(r);
