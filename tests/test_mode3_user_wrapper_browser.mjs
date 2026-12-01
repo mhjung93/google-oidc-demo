@@ -169,18 +169,24 @@ try {
     await rpPage.close();
   });
   // 2026-11-24(사용자 결정): 속성이 비어 있으면 속성을 요구하는 서비스(zkTWO — 국가 KR·JP)만 막는다 — Google 로 가기 전에 멈추고 속성 도구로 안내한다
-  await t('zkTWO(속성 조건 있음): 속성이 없으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(패스키도 묻지 않는다)', async () => {
+  await t('zkTWO(속성 조건 있음): 속성이 없으면 Google 로 가기 전에 멈춰 /user 의 "내 속성" 으로 안내하고 기다린다(패스키도 묻지 않는다) — "그만두기" 면 서비스가 "속성이 없습니다"', async () => {
     const g0 = A.hits.get;
     const { rpPage, popup, visited } = await startLogin(A.ctx, rp2);
-    await popup.waitForSelector('#authHint a', { timeout: 30_000 });
-    assert.equal(await popup.$eval('#authHint a', (a) => a.href), `${new URL(wallet.base).origin}/user#attr`, '안내 링크는 "내 속성" 카드로 간다'); assert.ok((await text(popup, '#authHint')).includes('내 속성'));
+    await popup.waitForSelector('#authAttrLink', { timeout: 30_000 });
+    assert.equal(await popup.$eval('#authAttrLink', (a) => a.href), `${new URL(wallet.base).origin}/user#attr`, '안내 링크는 "내 속성" 카드로 간다');
+    // 2026-11-30: 창이 끝내지 않고 기다린다(속성을 저장하면 이어서 로그인한다 — 다음 테스트). "그만두기" 를 누르면 서비스가 까닭을 말한다
+    { const body = await visibleText(popup); assert.ok(body.includes('내 속성') && body.includes('이 창이 이어서 로그인합니다') && body.includes('기다리는 중'), body);
+      assert.ok(body.indexOf('이 창이 이어서 로그인합니다') < body.indexOf('기다리는 중'), '까닭보다 "기다리는 중" 이 먼저 읽힌다'); }
+    await new Promise((res) => setTimeout(res, 2500)); assert.ok(!(await text(rpPage, '#verdict')).includes('속성이 없습니다'), '기다리지 않고 끝냈다');
+    await shot(popup, 'popup_attrs_wait'); await shot(rpPage, 'rp_attrs_wait');
+    await popup.click('#authAttrStopBtn');
     await waitText(rpPage, '#verdict', '속성이 없습니다', 30_000);
     assert.ok(!went(visited, google.authorizeUrl), `Google 로 갔다: ${j(visited.map((u) => u.slice(0, 70)))}`);
     assert.equal(A.hits.get, g0, `패스키를 물었다: ${j(A.hits)}`);
     await popup.close().catch(() => {}); await rpPage.close();
   });
   // 2026-11-25(스펙 user-attr-card): 속성은 /user 의 "내 속성" 에서 넣는다 — salt 가 화면·저장소·클립보드를 거치지 않는다. 도구와 같은 기록(version 6)이 남는다
-  await t('/user "내 속성" 저장 → zkTWO 로그인: 패스키 한 번, 기록은 version 6(salt 없음), 조건 증명이 통과하고 PPID 가 zkONE 과 다르다', async () => {
+  await t('/user "내 속성" 저장 → 기다리던 승인 창이 zkTWO 로그인을 이어 간다: 저장에 패스키 한 번, 기록은 version 6(salt 없음), 조건 증명이 통과하고 PPID 가 zkONE 과 다르다', async () => {
     const reg = (await idbDump(userPage)).registration, page = await openUser(await A.ctx.newPage());
     await page.waitForSelector('#attrCard', { state: 'visible', timeout: 15_000 }); await page.waitForSelector('#wa_country');
     assert.equal(await page.$$eval('#attrCardFields input, #attrCardFields select', (l) => l.map((e) => e.id).join()), 'wa_birthYear,wa_country', '미사용·예비 칸은 없다'); assert.ok((await text(page, '#attrState')).includes('아직 넣지 않았습니다'));
@@ -196,21 +202,20 @@ try {
     await page.fill('#wa_birthYear', '1990'); await page.selectOption('#wa_country', 'KR'); await new Promise((res) => setTimeout(res, 3000)); assert.equal(await page.inputValue('#wa_birthYear'), '1990');
     await page.evaluate(() => { const c = navigator.credentials, orig = c.get; Object.defineProperty(c, 'get', { configurable: true, value: () => { Object.defineProperty(c, 'get', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
     await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장하지 못했습니다', 10_000); assert.equal(await rec(), null); assert.equal(A.hits.get, g0);
-    await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '지금 열린 서비스 세션은 끝납니다', 20_000); assert.equal(A.hits.get - g0, 1, `패스키는 한 번: ${j(A.hits)}`);
-    // 방금 패스키를 확인한 열린 화면이다 — 이어서 고쳐 저장해도 패스키를 또 묻지 않는다(2026-11-30: 코어가 연 동안 salt 를 메모리에만 든다)
-    await page.fill('#wa_birthYear', '1991'); await page.click('#attrSaveBtn'); await page.waitForFunction(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.birthYear === '1991', null, { timeout: 20_000 });
-    await page.fill('#wa_birthYear', '1990'); await page.click('#attrSaveBtn'); await page.waitForFunction(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.birthYear === '1990', null, { timeout: 20_000 });
-    assert.equal(A.hits.get - g0, 1, `열린 화면의 이어진 저장이 패스키를 또 물었다: ${j(A.hits)}`);
+    // 2026-11-30(걸음 줄이기): 속성이 없어 기다리는 승인 창이 있으면, 여기서 저장하는 것으로 그 로그인이 이어진다 — 서비스로 돌아가 다시 로그인하지 않는다
+    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
+    const { rpPage, popup: waiting } = await startLogin(A.ctx, rp2);
+    await waiting.waitForSelector('#authAttrStopBtn', { timeout: 30_000 }); await page.bringToFront();
+    await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '지금 열린 서비스 세션은 끝납니다', 20_000);
+    await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+    assert.equal(A.hits.get - g0, 2, `패스키는 저장에 한 번, 이어진 로그인에 한 번: ${j(A.hits)}`);
     const v = await rec(); assert.deepEqual(Object.keys(v).sort(), ['attrs', 'auid', 'commit', 'createdAt', 'profile', 'schema', 'version']); assert.equal(v.version, 6); assert.equal(v.auid, String(reg.auid)); assert.deepEqual(v.profile, { birthYear: '1990', country: 'KR' });
     assert.equal(v.commit, await attrCommit({ s_u: SALT_A, attrs: v.attrs }), '속성 도구와 같은 커밋먼트');
-    assert.ok((await text(page, '#attrState')).includes('다음 로그인부터')); await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); await page.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1990' && document.getElementById('wa_country')?.value === 'KR', null, { timeout: 10_000 });
+    await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); await page.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1990' && document.getElementById('wa_country')?.value === 'KR', null, { timeout: 10_000 });
     // salt 는 화면·저장소 어디에도 없고, 보는 길도 없다
     assert.equal(await page.$$eval('#pkShowSaltBtn, #pkSaltModal', (l) => l.length), 0, '"salt 보기" 가 남았다');
     const all = `${await page.content()}${j(await idbDump(page))}${j(await page.evaluate(() => [Object.entries(localStorage), Object.entries(sessionStorage)]))}`; assert.ok(!all.includes(SALT_A), 'salt 가 남았다');
     await shot(page, 'user_attr'); await page.close();
-    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
-    const { rpPage } = await startLogin(A.ctx, rp2);
-    await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
     // 2026-11-24(구조 점검 3번): 속성은 사용자가 스스로 넣은 값이다 — 서비스 화면이 그것을 확인된 사실처럼 말하지 않는다
     await waitText(rpPage, '#loginProof', '보증하지 않습니다', 15_000);
     assert.ok((await text(rpPage, '#loginPolicy')).includes('스스로 넣은'), await text(rpPage, '#loginPolicy'));
@@ -560,6 +565,23 @@ try {
     // 로그인하면 잔액·시세가 저절로 보인다 — "잔액 새로고침" 을 누르지 않는다(2026-11-30: 래퍼의 장부 요청은 쿠키 세션이라 창이 없다)
     await rpPage.waitForFunction(() => /[0-9]/.test(document.getElementById('buyPrice')?.textContent ?? ''), null, { timeout: 15_000 });
     await popup.close().catch(() => {}); await rpPage.close();
+  });
+  // 2026-11-30: 고르기 화면을 요청하지 않으니 Google 에 로그인돼 있던 계정이 묻지 않고 온다 — 원하던 계정이 아닐 때 바꿀 길이 첫 로그인 화면에 있어야 한다(패스키를 만들기 전)
+  await t('첫 로그인 화면이 Google 이 확인한 계정을 보이고 "다른 Google 계정으로" 가 고르기 화면(select_account)으로 다시 간다 — 패스키는 아직 묻지 않는다', async () => {
+    const n0 = (await accounts()).length, Z = await newBrowserWith('e7'.repeat(32));
+    try {
+      google.setNextSub('google-user-Z1'); google.setNextClaims({ email: 'zed1@example.com', email_verified: true });
+      const { rpPage, popup, visited } = await startLogin(Z.ctx, rp);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
+      assert.ok((await text(popup, '#authWrapGoogleWho')).includes('zed1@example.com'), await text(popup, '#authWrapGoogleWho'));
+      google.setNextPick({ sub: 'google-user-Z2', claims: { email: 'zed2@example.com', email_verified: true } });
+      await popup.click('#authWrapOtherGoogleBtn');
+      await popup.waitForFunction(() => (document.getElementById('authWrapGoogleWho')?.textContent ?? '').includes('zed2@example.com'), null, { timeout: 30_000 });
+      const trips = visited.filter((x) => x.startsWith(google.authorizeUrl)).map((x) => new URL(x).searchParams.get('prompt'));
+      assert.deepEqual(trips, [null, 'select_account'], j(trips));
+      assert.equal(Z.hits.create + Z.hits.get, 0, `패스키를 물었다: ${j(Z.hits)}`); assert.equal((await accounts()).length, n0, '계정이 생겼다');
+      await shot(popup, 'popup_first_login'); await popup.close().catch(() => {}); await rpPage.close();
+    } finally { await Z.ctx.close(); }
   });
   await t('서비스의 로그인 버튼은 "zkIdP 로 로그인" 이다', async () => {
     const page = await openRp(A.ctx, rp); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });

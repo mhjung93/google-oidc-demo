@@ -496,7 +496,7 @@ if [ "$WALLET_MODE" = "passkey" ]; then
 fi
 if [ "$ZW" = 1 ]; then
   echo "zkwrapper: 주소 셋 — zkIdP(홈·사용자 페이지·운영자 /rp·관리자 /admin) $WALLET_ORIGIN/  zkONE $RP1_UI/  zkTWO $RP2_UI/  (IdP VM 은 쓰지 않는다)"
-  echo "         흐름: 서비스에서 'zk 로그인' → Google 계정 선택 → 패스키(처음이면 만든다). Google 콘솔: 래퍼 전용 클라이언트 ID 의 승인된 리디렉션 URI 에 $GOOGLE_RELAY"
+  echo "         흐름: 서비스에서 'zkIdP 로 로그인' → Google(로그인돼 있으면 화면 없이 지나간다) → 패스키(처음이면 만든다). Google 콘솔: 래퍼 전용 클라이언트 ID 의 승인된 리디렉션 URI 에 $GOOGLE_RELAY"
   echo "         체인은 브라우저가 직접 읽는다(http://127.0.0.1:$APP_PORT·:$REV_PORT). 처음이면 bash scripts/zkd_tls_setup.sh(sudo) 뒤 Chrome 을 다시 시작한다."
 elif [ "$WALLET_MODE" = passkey-web ]; then
   echo "passkey-web: 주소 넷 — 지갑 $WALLET_ORIGIN/  속성 도구 $WALLET_ORIGIN/attr.html  zkIdP $IDP_UI/user  zkONE $RP1_UI/  zkTWO $RP2_UI/"

@@ -140,6 +140,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     if (href) { const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.title = href; a.textContent = WRAP && href.startsWith(`${location.origin}/user`) ? (tt('home_user_link') || '사용자 페이지') : href; hint.append(' ', a); }
     hint.hidden = false;
   }
+  /** Google ID 토큰에 적힌 이메일(화면에 보이기만 한다 — 검증은 서버가 한다). 없거나 읽지 못하면 null. */
+  const tokenEmail = (t) => { try { const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); return typeof p.email === 'string' && p.email ? p.email : null; } catch { return null; } };
+  const ATTR_WAIT_MS = 240_000;   // 속성이 없어 기다리는 시간 — 서비스가 이 창을 기다리는 300초보다 짧게(그 안에 Google·패스키까지 끝나야 한다)
   const attrRecord = () => readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });
   /** 계정 복구의 귀로(R-11, zk 스냅 화면 finishRecover 와 같다): 사용자 페이지 탭이 인증 창(등록 모드)을 다녀왔다 — 패스키로 salt → 등록 코드로
    *  등록(같은 계정·같은 auid 면 zkIdP 가 기존 슬롯을 돌려준다 — restored) → 결과를 남기고 사용자 화면으로. 결과·주소에 salt 는 없다. */
@@ -348,11 +351,29 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const pre = await core.precheck({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null });
     if (pre.status !== 200) { step('서비스 확인 실패'); log(errText(pre.status, pre.body)); return reply(fail(pre, 'precheck_failed')); }
     // 2026-11-24(사용자 결정): 속성 기본값이 없다 — 서비스가 조건을 거는 칸이 비어 있으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(2026-11-25 — 전에는 속성 도구. 패스키도 묻지 않는다)
-    const ar = await core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
+    const attrsReady = async () => core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
+    let ar = await attrsReady();
     if (ar.status !== 200) {
-      step('속성 없음 — Google 로 가지 않는다.');
-      showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user#attr`);
-      return reply(fail(ar, 'attrs_unset'), { closeMs: 15_000 });
+      // 2026-11-30(걸음 줄이기): 여기서 끝내고 서비스에서 다시 로그인하게 하지 않는다 — 이 창이 기다렸다가, 사용자 페이지에서 속성을 저장하면 이어서 로그인한다.
+      // 속성 기록은 같은 오리진의 저장소에 있어 1초마다 다시 본다. "그만두기" 를 누르거나 ATTR_WAIT_MS 가 지나면 예전처럼 attrs_unset 으로 답한다(서비스의 창 대기는 300초다).
+      step('속성 없음 — Google 로 가지 않고 기다린다.');
+      // 한 자리에 차례로: 까닭과 갈 곳(링크) → 지금 기다리는 중 → 그만두기. (안내 칸 #authHint 는 상태 줄 아래에 있어, 거기 쓰면 "기다리는 중" 이 까닭보다 먼저 읽힌다)
+      const attrLink = () => { const a = document.createElement('a'); a.id = 'authAttrLink'; a.href = `${location.origin}/user#attr`; a.target = '_blank'; a.rel = 'noopener'; a.title = a.href; a.textContent = tt('user_wrap_attrs_link') || '사용자 페이지의 "내 속성" 열기'; return a; };
+      const muted = (text) => { const m = document.createElement('span'); m.className = 'muted'; m.textContent = text; return m; };
+      const until = Date.now() + ATTR_WAIT_MS, nap = (ms) => new Promise((res) => setTimeout(res, ms));
+      let stopped = false;
+      const stopBtn = () => { const b = mkBtn('authAttrStopBtn', tt('user_wrap_attrs_stop_btn') || '그만두기', true); b.addEventListener('click', () => { stopped = true; }, { once: true }); return b; };
+      drawStatus(`${tt('user_wrap_attrs_wait_hint') || '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없습니다 — 사용자 페이지의 "내 속성" 에 넣고 저장하면 이 창이 이어서 로그인합니다.'} `, attrLink(), document.createElement('br'),
+        muted(tt('user_wrap_attrs_waiting') || '속성이 저장되기를 기다리는 중입니다…'), document.createElement('br'), stopBtn());
+      while (!stopped && Date.now() < until && ar.status !== 200) { await nap(1000); if (!stopped) ar = await attrsReady(); }
+      if (stopped || ar.status !== 200) { step('속성 없음 — 로그인하지 않았다.'); return reply(ar.status !== 200 ? fail(ar, 'attrs_unset') : { ok: false, reason: 'user_denied' }, stopped ? {} : { closeMs: 15_000 }); }
+      // 패스키 창은 이 창이 앞에 있어야 뜬다 — 사용자가 아직 사용자 페이지에 있으면 돌아올 때까지 기다렸다가 간다(돌아오지 않아도 시간이 되면 간다 — 그때는 창이 패스키를 다시 묻는 버튼을 보인다)
+      if (!document.hasFocus()) {
+        drawStatus(tt('user_wrap_attrs_ready_focus') || '속성을 확인했습니다 — 이 창으로 돌아오면 이어서 로그인합니다.', document.createElement('br'), stopBtn());
+        while (!stopped && Date.now() < until && !document.hasFocus()) await nap(300);
+        if (stopped) { step('그만두었다.'); return reply({ ok: false, reason: 'user_denied' }); }
+      }
+      say('user_wrap_attrs_ready', '속성을 확인했습니다 — 이어서 로그인합니다.');
     }
     if (config.popupConsent !== false) step('요청을 확인하고 승인하세요.');
     if (!(await waitDecision())) { step('동의 거절'); return reply({ ok: false, reason: 'user_denied' }); }
@@ -361,7 +382,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const { url, state } = googleAuthUrl({ authorizeUrl: cfg.authorizeUrl, clientId: cfg.clientId, redirectUri: cfg.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
     // 남기는 것은 서비스 요청(공개값)·발신 오리진·state·시각뿐이다. Google 에서 돌아온 이 창만 읽는다(이 오리진·이 창의 sessionStorage).
     saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: evOrigin });
-    say('user_wrap_to_google', 'Google 로 이동합니다 — 계정을 고르면 돌아와 패스키로 로그인합니다.');
+    say('user_wrap_to_google', 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키로 로그인합니다.');
     location.assign(url);
   }
   // ---- /user 에서 Google 을 다녀온 동작의 귀로(래퍼 방식) — 종류마다 일을 끝내고 결과를 한 키에 { trip, … } 로 남긴 뒤 /user 로 돌아간다(2026-11-28 한 벌로 합침). ----
@@ -631,10 +652,24 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             const e = statusEl();
             const mk = (id, label, v, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
             const existing = mk('authWrapExistingBtn', tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인', 'existing', !onlyExisting);
+            // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다.
+            // 원하던 계정이 아니면 여기서만 고르기 화면으로 다시 간다(패스키를 만들기 전이라 잘못 만든 계정·패스키가 남지 않는다)
+            const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted';
+            who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
             e.replaceChildren(document.createTextNode(note ?? (tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.')), document.createElement('br'),
-              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', existing]));
+              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', existing]), document.createElement('br'), who);
             e.hidden = false;
           });
+          if (choice === 'google') {
+            // 같은 서비스 요청으로 Google 만 다시 다녀온다 — 새 요청 키, 이번에는 고르기 화면(select_account)
+            const o = await wrapperConfig(), b = o ? await core.wrapperBegin() : null;
+            if (!o || b.status !== 200) { step('로그인 준비 실패'); return { fail: o ? fail(b, 'login_failed') : { ok: false, reason: 'wrapper_disabled' } }; }
+            const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, select: true });
+            saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: pend.origin });
+            say('user_wrap_to_google_pick', 'Google 로 이동합니다 — 쓸 계정을 고르세요.');
+            location.assign(url);
+            return new Promise(() => {});   // 이 화면은 떠난다
+          }
           const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
           if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
           else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
