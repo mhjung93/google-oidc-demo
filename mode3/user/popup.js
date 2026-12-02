@@ -142,6 +142,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   }
   /** Google ID 토큰에 적힌 이메일(화면에 보이기만 한다 — 검증은 서버가 한다). 없거나 읽지 못하면 null. */
   const tokenEmail = (t) => { try { const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); return typeof p.email === 'string' && p.email ? p.email : null; } catch { return null; } };
+  /** Google 에서 토큰 없이 돌아왔다(래퍼): 사용자가 Google 화면에서 그만둔 것(error=access_denied)과 그 밖(설정 문제 등)을 나눠 말한다 —
+   *  그만둔 사람에게 "Google 콘솔의 리디렉션 URI 를 확인하세요" 를 보이지 않는다(2026-12-02). */
+  const googleFail = (error) => ({ reason: error === 'access_denied' ? 'google_cancelled' : 'google_denied', detail: error ?? null });
   const ATTR_WAIT_MS = 200_000;   // 속성이 없어 기다리는 시간(창이 앞에 오기를 기다리는 것까지) — 서비스는 이 창을 300초 기다린다. 남는 100초 안에 Google·패스키·증명이 끝나야 한다
   const attrRecord = () => readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });
   /** 계정 복구의 귀로(R-11, zk 스냅 화면 finishRecover 와 같다): 사용자 페이지 탭이 인증 창(등록 모드)을 다녀왔다 — 패스키로 salt → 등록 코드로
@@ -401,7 +404,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     fixedTitle = ['user_trip_end_title', '세션 끝내기']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');   // 바로 게시를 기다리는 수 초 동안 이 화면이 보인다
     step('세션 폐기 요청 중…');
     try {
-      if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
+      if (!idToken) out = { ok: false, ...googleFail(error) };
       else {
         const r = await core.wrapperRevokeSession({ r_s: pend.req.r_s, idToken });
         out = r.status === 200 ? { ok: true, svc: typeof pend.req.svc === 'string' ? pend.req.svc : '', Cf_s: r.body.Cf_s, inserted: r.body.inserted ?? null, pending: r.body.pending ?? null, published: r.body.published === true }
@@ -417,7 +420,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     fixedTitle = ['user_trip_account_title', '내 계정 폐기']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');   // 돌아와 처리하는 동안 보이는 화면 — 기본 글자("요청을 기다리는 중")가 남지 않게
     step('계정 폐기 요청 중…');
     try {
-      if (!idToken) out = { ok: false, reason: 'google_denied', detail: error ?? null };
+      if (!idToken) out = { ok: false, ...googleFail(error) };
       else {
         const r = await core.wrapperRevokeAccount({ idToken });
         out = r.status === 200 ? { ok: true, sessions: r.body.sessions ?? 0, rpNotified: r.body.rpNotified ?? 0 }
@@ -453,7 +456,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     renderAuthTitle();
     const finish = (out) => finishTrip('backup', { op: 'add', kind, ...out });
     const done = (r) => finish(r.status === 200 ? { ok: true, n: backupCountOf(r.body?.envelopes) } : failOut(r));
-    if (!idToken) return finish({ ok: false, reason: 'google_denied', detail: error ?? null });
+    if (!idToken) return finish({ ok: false, ...googleFail(error) });
     try {
       if (kind === 'passkey') {
         let note = null;
@@ -511,7 +514,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     fixedTitle = ['user_backup_remove_title', '백업 지우기'];
     renderAuthTitle();
     const finish = (out) => finishTrip('backup', { op: 'remove', kind, ...out });
-    if (!idToken) return finish({ ok: false, reason: 'google_denied', detail: error ?? null });
+    if (!idToken) return finish({ ok: false, ...googleFail(error) });
     try {
       let note = null;
       for (;;) {
@@ -530,7 +533,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   async function finishWrapperLinkBegin({ pend, idToken, error }) {
     fixedTitle = ['user_logins_add_title', 'Google 계정 더하기'];
     renderAuthTitle();
-    if (!idToken) return finishLink({ op: 'add', ok: false, reason: 'google_denied', detail: error ?? null });
+    if (!idToken) return finishLink({ op: 'add', ok: false, ...googleFail(error) });
     try {
       // 패스키 몫은 /user 에서 누른 자리에서 끝났다(pend.req.pre — 코어가 그 서명을 들고 있다): 버튼 없이 이어 간다. 그 서명을 못 쓰게 됐을 때만 여기서 버튼과 패스키로 다시 한다.
       let note = null, direct = pend?.req?.pre === true;
@@ -558,7 +561,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   async function finishWrapperLinkFinish({ idToken, error }) {
     fixedTitle = ['user_logins_add_title', 'Google 계정 더하기'];
     renderAuthTitle();
-    if (!idToken) return finishLink({ op: 'add', ok: false, reason: 'google_denied', detail: error ?? null });
+    if (!idToken) return finishLink({ op: 'add', ok: false, ...googleFail(error) });
     say('user_logins_add_finishing', '계정을 연결하는 중입니다…');
     try {
       const r = await core.wrapperLinkFinish({ idToken });
@@ -569,7 +572,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   async function finishWrapperLinkRemove({ pend, idToken, error }) {
     fixedTitle = ['user_logins_remove_title', 'Google 계정 떼기'];
     renderAuthTitle();
-    if (!idToken) return finishLink({ op: 'remove', ok: false, reason: 'google_denied', detail: error ?? null });
+    if (!idToken) return finishLink({ op: 'remove', ok: false, ...googleFail(error) });
     try {
       let note = null, direct = pend?.req?.pre === true;
       for (;;) {
@@ -638,7 +641,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** 2단계(Google 에서 돌아온 길): (패스키가 없으면 버튼 한 번으로 만들고) 패스키 → 발급 → π_RP → 서비스에 결과. 결과는 가기 전에 대조를 통과한 서비스 오리진(pend.origin)에만 돌려준다. */
   async function finishWrapper({ pend, idToken, error }) {
     // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
-    if (!pend) { renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_lost', 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', `${location.origin}/user`); }
+    // 이어받지 못한 화면의 제목은 그 사실을 말한다 — 여는 창이 없을 때의 기본 제목("이 창은 서비스 페이지가 열어야 합니다")은 /user 에서 뒤로 온 탭에 맞지 않는다(2026-12-02)
+    if (!pend) { fixedTitle = ['user_wrap_resume_lost_title', '이어서 할 수 없습니다']; renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_lost', 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', `${location.origin}/user`); }
     const req = pend.req, t0 = pend.at;
     lastReq = req; renderAuthTitle(); renderAuthSummary(req);
     const reply = (result, { closeMs } = {}) => {
@@ -647,7 +651,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       setTimeout(() => window.close(), closeMs ?? (result.ok ? 200 : 3000));
     };
     try {
-      if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, reason: 'google_denied', detail: error ?? null }); }
+      if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, ...googleFail(error) }); }
       const googleMs = Date.now() - t0;
       let salt = null, envKey = null;
       /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).

@@ -1106,11 +1106,13 @@
       const wr = info?.walletKind === 'zkwrapper';
       own.hidden = wr && custodyView; held.hidden = wr && !custodyView && held.dataset.has !== '1';
     }
+    let knownEth = null;   // 마지막으로 읽은 내 계정의 ETH(10진 문자열) — 아직 읽지 못했으면 null
     function applyLedger(bal) {
       if (bal && 'custodyAddress' in bal) { lastCustody = bal.custodyAddress ? { address: bal.custodyAddress, maxEth: bal.custodyMaxEth ?? null } : null; renderAccountView(); }
       if (bal?.account && bal.account !== lastAccount) { lastAccount = bal.account; renderAccountView(); saveSession(currentSession, currentSessionAllowAgent); }
       const els = ledgerEls(), led = bal?.ledger ?? {};
       for (const [k, el] of Object.entries(els)) if (led[k] != null) el.textContent = led[k];
+      if (led.ETH != null) knownEth = String(led.ETH);   // 출금 전에 잔액과 견준다(읽은 적이 있을 때만)
       if (bal?.custodyWei != null) { const held = document.querySelector('.balance-list li[data-asset="ETH_CUSTODY"]'); let w = 0n; try { w = BigInt(bal.custodyWei); } catch { w = 0n; } held.dataset.has = w > 0n ? '1' : ''; renderBalanceRows(!$('custodyIdRow').hidden); }
       if (bal?.priceKrw) $('buyPrice').textContent = tt('rp_buy_price', { price: Number(bal.priceKrw).toLocaleString('ko-KR') }) || `시세 ${Number(bal.priceKrw).toLocaleString('ko-KR')}원/ETH`;
     }
@@ -1216,6 +1218,7 @@
       if (!currentSession) {   // 2026-11-23: 출처는 세션 종류로 — zk 로그인 세션이 없으면(소셜 로그인) 거래소 보관
         const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');
         if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
         if (!rpMe) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'no_session' }); return; }
         $('txBtn').dataset.tourBusy = '1'; $('txHashRow').hidden = true; renderRaceRoots(null); pendingVerdict($('txVerdict'), 'working');
         try {
@@ -1241,6 +1244,10 @@
       try {
         const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');   // 2026-11-05: 입력 단위는 ETH, 요청은 wei
         if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        // 주소 모양은 승인 창을 열기 전에 본다(2026-12-02) — 그전에는 창이 열리고 패스키까지 간 뒤 "요청 형식이 잘못됐습니다" 로 끝났다
+        if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
+        // 잔액보다 큰 금액도 창을 열기 전에 말한다(래퍼) — 그전에는 패스키까지 간 뒤 "예상치 못한 오류" 로 끝났다
+        { const have = info?.walletKind === 'zkwrapper' && knownEth !== null ? ethToWei(knownEth) : null; if (have !== null && BigInt(value) > BigInt(have)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'insufficient_eth' }); return; } }
         const t0 = Date.now();
         log('1. 사용자 승인 창 — 받는 주소·금액을 확인하고 승인하세요.');
         let result;

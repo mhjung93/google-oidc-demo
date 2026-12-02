@@ -1140,6 +1140,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** web 모드(계획 R6): 코어가 증명·세션키 서명으로 execute calldata 를 만들고, 그 세션의 RP 릴레이가 (필요하면 계정을 배포한 뒤) 보낸다. */
   async function sendTxViaRelay() {
     const f = txForm();
+    // 칸의 모양은 패스키를 묻기 전에 본다(래퍼, 2026-12-02) — 그전에는 코어의 400 이 사유 없이 "HTTP 400" 으로 보였다
+    if (WRAP) {
+      const bad = !f.r_s ? 'tx_no_session' : !/^0x[0-9a-fA-F]{40}$/.test(f.to) ? 'bad_address' : !/^[0-9]+$/.test(String(f.value ?? '')) ? 'bad_amount' : !/^0x([0-9a-fA-F]{2})*$/.test(f.data) ? 'bad_tx_data' : null;
+      if (bad) { txFailed(null, bad, null); return; }   // 요약 없이 — 사유의 제목("받는 주소 형식이 틀렸습니다")이 그대로 보인다
+    }
     txLog('증명·서명 준비 중…');
     const p = await withUnlock(() => core.prepareTx(f));
     if (p.status !== 200) {
@@ -1462,6 +1467,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const isOpen = () => until() > Date.now();
     let wasOpen = false;
     const apply = () => {
+      // 열려 있는데 이 브라우저의 패스키 연결이 사라졌다(다른 탭에서 "모두 지우기"·연결 끊기): 열어 둘 것이 없다 — 잠근다(2026-12-02: 빈 화면이 "열림" 으로 남았다)
+      if (isOpen() && wrapLoaded && pkState && !pkState.credentialId) setUntil(0);
       const open = isOpen();
       // 열린 동안만 코어가 패스키에서 얻은 salt 를 메모리에 든다(연 뒤의 속성 저장·로그인 계정 더하기/떼기가 패스키를 또 묻지 않게). 잠기면(10분 무동작·"잠그기"·모두 지우기) 버린다
       if (wasOpen !== open) core.wrapperHold({ on: open }).catch(() => {});
