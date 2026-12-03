@@ -138,6 +138,54 @@ await t('32바이트가 아니면 passkey_prf_unsupported', async () => {
       assert.deepEqual(calls.map((x) => x[0]), ['create'], '"꺼짐" 인데 다시 물었다');
     } finally { createExt = { prf: { enabled: true } }; getExt = null; }
   });
+  // 2026-12-03(스펙 zkwrapper-session-key-vault 안 1a·§9): 둘째 PRF 입력 — 금고 키와 사본 열쇠의 뿌리. 래퍼 방식만 요청한다(vault:true).
+  const prf2 = new Uint8Array(32).map((_, i) => i * 5 + 1);
+  const both = () => ({ prf: { results: { first: prfOut.buffer.slice(0), second: prf2.buffer.slice(0) } } });
+  await t('둘째 PRF 입력(utf8 "zkd-vault-v1")은 vault:true 일 때만 요청한다 — 그 밖의 요청·결과는 예전 그대로', async () => {
+    try {
+      calls.length = 0;
+      const plain = await P.derivePrf({ credentialId: 'CQgH', rpId: RP });
+      assert.deepEqual(Object.keys(calls[0][1].extensions.prf.eval), ['first']); assert.deepEqual(Object.keys(plain).sort(), ['credentialId', 'envKey', 'info', 's_u', 'timing']);
+      await P.createPasskey({ rpId: RP });
+      assert.ok(calls.every((c) => !('second' in c[1].extensions.prf.eval)), 'vault 없이 둘째 입력을 보냈다');
+      getExt = both(); calls.length = 0;
+      const d = await P.derivePrf({ credentialId: 'CQgH', rpId: RP, vault: true });
+      assert.deepEqual([...calls[0][1].extensions.prf.eval.second], [...utf8('zkd-vault-v1')]); assert.deepEqual([...calls[0][1].extensions.prf.eval.first], [...utf8('zkd-s_u-v1')]);
+      assert.deepEqual([...P.PRF_INPUT2], [...utf8('zkd-vault-v1')]);
+      assert.equal(d.s_u, plain.s_u, 'salt 가 달라졌다');
+    } finally { getExt = null; }
+  });
+  await t('둘째 출력에서 온 열쇠들: lib 의 기준 구현(keysFromPrf2)과 같은 재료·서로 열리는 금고 키 — 첫 출력(salt 의 뿌리)과는 다른 값에서 온다', async () => {
+    const { keysFromPrf2, sealVault, openVault } = await import('../lib/mode3_profile_vault.js');
+    try {
+      getExt = both();
+      const d = await P.derivePrf({ credentialId: 'CQgH', rpId: RP, vault: true }), ref = await keysFromPrf2(prf2);
+      assert.equal(d.copyMat, ref.copyMat); assert.notEqual(d.copyMat, (await keysFromPrf2(prfOut)).copyMat, '첫 출력에서 유도했다');
+      for (const k of [d.vaultKey, d.copyKey]) { assert.equal(k.extractable, false); assert.equal(k.algorithm.name, 'AES-GCM'); }
+      const ct = await sealVault({ key: d.copyKey, auid: '7', data: { v: 1, uid: '1', profile: null, attrs: ['0', '0', '0', '0', '0', '0'], blind_u: '5' } });
+      assert.equal((await openVault({ key: ref.copyKey, auid: '7', ct }))?.blind_u, '5');
+      const iv = new Uint8Array(12), box = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, d.vaultKey, utf8('세션 키'));
+      assert.equal(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, ref.vaultKey, box)), '세션 키');
+    } finally { getExt = null; }
+  });
+  await t('인증기가 둘째 값을 주지 않으면 passkey_vault_unsupported — 첫 값에서 유도하지 않는다', async () => {
+    getExt = null;
+    await assert.rejects(P.derivePrf({ credentialId: 'CQgH', rpId: RP, vault: true }), (e) => e.reason === 'passkey_vault_unsupported');
+    await assert.rejects(P.keysFromPrf2(new Uint8Array(31)), (e) => e.reason === 'passkey_vault_unsupported');
+  });
+  await t('createPasskey(vault, verify:false): 만들 때 두 값이 오면 한 번에 끝나고, 첫 값만 오면 한 번 더 확인해 두 값을 받는다', async () => {
+    try {
+      createExt = { prf: { enabled: true, results: both().prf.results } }; getExt = both(); calls.length = 0;
+      const one = await P.createPasskey({ rpId: RP, verify: false, vault: true });
+      assert.deepEqual(calls.map((x) => x[0]), ['create']); assert.equal(one.prompts, 1); assert.ok(one.vaultKey && one.copyKey && /^[0-9a-f]{64}$/.test(one.copyMat));
+      assert.deepEqual([...calls[0][1].extensions.prf.eval.second], [...utf8('zkd-vault-v1')]);
+      createExt = { prf: { enabled: true, results: { first: prfOut.buffer.slice(0) } } }; calls.length = 0; let told = 0;
+      const two = await P.createPasskey({ rpId: RP, verify: false, vault: true, beforeVerify: () => { told++; } });
+      assert.deepEqual(calls.map((x) => x[0]), ['create', 'get']); assert.equal(told, 1); assert.equal(two.copyMat, one.copyMat); assert.equal(two.s_u, one.s_u);
+      getExt = null; calls.length = 0;
+      await assert.rejects(P.createPasskey({ rpId: RP, verify: false, vault: true }), (e) => e.reason === 'passkey_vault_unsupported');
+    } finally { createExt = { prf: { enabled: true } }; getExt = null; }
+  });
   await t('salt 유도는 그대로(s_u 기대값)', async () => {
     const d = await P.derivePrf({ credentialId: 'CQgH', rpId: RP });
     assert.equal(d.s_u, expected(prfOut));

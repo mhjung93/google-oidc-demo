@@ -83,8 +83,9 @@ async function main() {
     // 값은 이 기기의 시계로 만들고 어디에도 보내지 않는다(패스키 창·비밀번호 관리자에만 보인다).
     const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, '0'); return `${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
     // verify:false(래퍼, 2026-11-30 사용자 결정): 만든 패스키로 바로 간다 — 만들 때 값이 나오면 다시 묻지 않는다(passkey_store.js createPasskey)
-    const pkNames = () => (config.wrapper === true ? { rpName: 'zkIdP', userName: `zkIdP ${stamp()}`, verify: false } : { rpName: 'zk 지갑' });
-    passkey = { derive: (o) => P().derivePrf({ ...o, rpId }), create: (o) => P().createPasskey({ rpId, ...pkNames(), ...o }) };   // 호출부가 준 값(verify 등)이 이긴다
+    // vault:true(래퍼, 2026-12-03 스펙 zkwrapper-session-key-vault): 패스키 확인마다 둘째 PRF 출력도 받는다 — 금고 키·사본 열쇠의 뿌리(결과의 vaultKey·copyKey·copyMat)
+    const pkNames = () => (config.wrapper === true ? { rpName: 'zkIdP', userName: `zkIdP ${stamp()}`, verify: false, vault: true } : { rpName: 'zk 지갑' });
+    passkey = { derive: (o) => P().derivePrf({ ...(config.wrapper === true ? { vault: true } : {}), ...o, rpId }), create: (o) => P().createPasskey({ rpId, ...pkNames(), ...o }) };   // 호출부가 준 값(verify 등)이 이긴다
   }
   // 워커 진행률은 화면이 듣는 이벤트로 넘긴다(화면이 아직 없을 때 온 것은 버려진다 — 다음 청크가 다시 온다).
   const prover = createProver({ onProgress: (p) => window.dispatchEvent(new CustomEvent('mode3-zk-progress', { detail: p })) });

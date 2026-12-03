@@ -11,6 +11,9 @@ import { attrCommit } from '../lib/mode3_attr_commit.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { wrapperNonce } from '../lib/mode3_wrapper_auth.js';
 import { envKeyFromPrf, newRecoveryCode } from '../lib/mode3_salt_envelope.js';
+import { keysFromPrf2, openVault, sealVault } from '../lib/mode3_profile_vault.js';
+import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
+import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import * as snarkjs from 'snarkjs';
 
@@ -30,34 +33,40 @@ try {
   const cancelled = () => Object.assign(new Error('NotAllowedError'), { reason: 'passkey_cancelled' });
   /** 인증기의 credential 하나 — PRF 바이트(envKey 를 만든다)와 그 PRF 로 나오는 salt(직접 쓰는 salt). */
   const mkCred = (cid, s_u = randomScalar().toString()) => ({ cid, s_u, prf: rnd32() });
+  /** 그 credential 의 둘째 PRF 출력에서 온 열쇠들 { vaultKey, copyKey, copyMat }(2026-12-03) — 대역은 둘째 출력을 SHA-256(첫 출력)으로 흉내 낸다(credential 마다 고정). */
+  const keys2 = async (c) => keysFromPrf2(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', c.prf)));
   /** 브라우저 하나 = kv 하나 + 패스키 하나(salt). sent 에 발급 서버로 간 요청 본문을, recv 에 그 응답을 모은다. rewrite(url, body) 가 새 본문을 주면 응답을 바꿔치기한다.
    *  패스키 대역: derive({ credentialId }) 는 그 credential 이 이 브라우저(손에 든 인증기)에 있을 때만(없으면 passkey_cancelled — 맞지 않는 allowCredentials),
    *  create({ excludeCredentialIds }) 는 createQueue 의 다음 credential 을 만든다(제외 목록에 있으면 passkey_already_registered). cancelNext 면 다음 derive 를 취소한다.
    *  chainDownAfterIssue: 처음으로 발급이 200 으로 돌아온 뒤 이 브라우저의 체인 RPC 가 모두 실패한다(한 번만 걸린다, chainDown 을 false 로 돌리면 다시 된다) — 발급 뒤 단계의 실패를 흉내 낸다.
    *  throwAfterIssue(최종 검토 I-2): 처음으로 발급이 200 으로 돌아온 뒤 다음 증명이 던진다(한 번만) — login 이 값을 돌려주지 못하고 끝나는 경우(증명 중 창이 닫힘 등)를 흉내 낸다.
    *  blockIssue: 다음 /cia/issue 요청을 서버로 보내지 않고 fetch 가 실패한다(한 번만) — 발급이 받아들여지지 않은 실패. swapNext: 다음 derive 가 요청과 다른 그 credential 을 돌려준다(한 번만). */
-  const browser = (salt = randomScalar().toString(), cid = 'Y2lkLWE', now = Date.now, { prf = rnd32(), extra = [], createQueue = [], chainDownAfterIssue = false, throwAfterIssue = false } = {}) => {
+  // 같은 패스키(같은 credential·같은 salt)는 어느 브라우저에서나 같은 PRF 를 낸다(2026-12-03: 사본 열쇠가 PRF 에서 오므로 대역도 그래야 "같은 패스키의 새 브라우저" 가 된다)
+  const PRFS = new Map();
+  const prfFor = (cid, salt) => { const k = `${cid}|${salt}`; if (!PRFS.has(k)) PRFS.set(k, rnd32()); return PRFS.get(k); };
+  const browser = (salt = randomScalar().toString(), cid = 'Y2lkLWE', now = Date.now, { prf = prfFor(cid, salt), extra = [], createQueue = [], chainDownAfterIssue = false, throwAfterIssue = false } = {}) => {
     const kv = createMemKv(), b = { kv, salt, cid, calls: 0, sent: [], recv: [], deriveIds: [], creates: [], cancelNext: false, rewrite: null, chainDown: false, armChain: chainDownAfterIssue,
-      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null };
+      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)) };
     // 메서드는 원래 객체에 묶어 돌려준다(ethers 의 private 필드) — chainDown 이면 모든 호출이 거절된다
     const prov = chainDownAfterIssue ? new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : v.bind(tgt); } }) : provider;
     const creds = new Map([[cid, { cid, s_u: salt, prf }], ...extra.map((c) => [c.cid, c])]);
     const passkey = {
-      derive: async ({ credentialId } = {}) => {
+      derive: async ({ credentialId, vault = false } = {}) => {
+        b.vaultAsked.push(vault === true);
         b.calls++; b.deriveIds.push(credentialId ?? null);
         if (b.cancelNext) { b.cancelNext = false; throw cancelled(); }
         const swap = b.swapNext; b.swapNext = null;
         const c = creds.get(swap ?? credentialId ?? cid);
         if (!c) throw cancelled();
-        return { credentialId: c.cid, s_u: c.s_u, envKey: await envKeyFromPrf(c.prf) };
+        return { credentialId: c.cid, s_u: c.s_u, envKey: await envKeyFromPrf(c.prf), ...(vault === true && !b.noPrf2 ? await keys2(c) : {}) };   // 둘째 PRF 출력은 요청했을 때만(실제 인증기와 같다)
       },
-      create: async ({ excludeCredentialIds = [] } = {}) => {
+      create: async ({ excludeCredentialIds = [], vault = false } = {}) => {
         b.creates.push({ excludeCredentialIds: [...excludeCredentialIds] });
         const c = createQueue.shift();
         if (!c) throw cancelled();
         if (excludeCredentialIds.includes(c.cid)) throw Object.assign(new Error('InvalidStateError'), { reason: 'passkey_already_registered' });
         creds.set(c.cid, c);
-        return { credentialId: c.cid, s_u: c.s_u, envKey: await envKeyFromPrf(c.prf), info: null };
+        return { credentialId: c.cid, s_u: c.s_u, envKey: await envKeyFromPrf(c.prf), ...(vault === true ? await keys2(c) : {}), info: null };
       },
     };
     const fetchSpy = async (url, init) => {
@@ -187,7 +196,7 @@ try {
     assert.deepEqual((await H.core.wrapperHold({ on: false })).body, { held: false });
     await save(H); assert.equal(H.calls - c, 2, '잠근 뒤에도 들고 있었다');
     // 방금 연결한 패스키의 값으로 연다 — 묻지 않는다. 저장소에는 salt 가 없다
-    c = H.calls; { const o = await H.core.wrapperOpen({ salt: H.salt }); assert.equal(o.status, 200, j(o.body)); assert.equal(H.calls - c, 0, '방금 얻은 값으로 여는데 패스키를 물었다'); }
+    c = H.calls; { const o = await H.core.wrapperOpen({ salt: H.salt, keys: await H.keys2() }); assert.equal(o.status, 200, j(o.body)); assert.equal(H.calls - c, 0, '방금 얻은 값으로 여는데 패스키를 물었다'); }
     { const all = []; for (const k of await H.kv.keys()) all.push(await H.kv.get(k)); assert.ok(all.length > 0 && !j(all).includes(H.salt), 'salt 가 저장소에 있다'); }
     assert.equal((await H.core.wrapperOpen({ salt: 'x' })).status, 400);
     // 등록이 있는 브라우저: 등록의 auid 와 다른 값은 쓰지 않고 패스키를 묻는다(그 패스키의 값으로 열린다)
@@ -248,7 +257,7 @@ try {
     assert.equal((await B.core.passkeyDisconnect()).status, 200);
     assert.equal((await B.core.passkeyConnect({ credentialId: A.cid, s_u: A.salt })).status, 200);
     const ch = await challenge();
-    const r = await B.core.wrapperLogin(loginBody(ch), { idToken: out.idToken, verifiedOrigin: info.origin, googleMs: 1, salt: A.salt });
+    const r = await B.core.wrapperLogin(loginBody(ch), { idToken: out.idToken, verifiedOrigin: info.origin, googleMs: 1, salt: A.salt, keys: await A.keys2() });
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.publicSignals[PUB_INDEX.PPID], first.PPID, '맞는 패스키로 돌아왔는데 PPID 가 다르다');
     assert.equal(await B.kv.get('wrapperKey'), undefined, '로그인이 끝났는데 요청 키가 남았다');
   });
@@ -279,7 +288,7 @@ try {
   await t('방금 만든 패스키의 값(salt)을 주면 그 로그인에 바로 쓴다(derive 0회) — 속성 도구 기록은 이 패스키의 것일 때만 쓰고, 아니면 409 attr_record_salt_mismatch', async () => {
     const E = browser(undefined, 'Y2lkLWU'); await E.core.passkeyConnect({ credentialId: E.cid, s_u: E.salt });
     const auidE = (await auidOf({ s_u: BigInt(E.salt) })).toString();
-    const go = async (extra) => { const bg = await E.core.wrapperBegin(); const ch = await challenge(); return { ch, r: await E.core.wrapperLogin(loginBody(ch), { idToken: await mint('g-ella', bg.body.googleNonce), verifiedOrigin: info.origin, salt: E.salt, ...extra }) }; };
+    const go = async (extra) => { const bg = await E.core.wrapperBegin(); const ch = await challenge(); return { ch, r: await E.core.wrapperLogin(loginBody(ch), { idToken: await mint('g-ella', bg.body.googleNonce), verifiedOrigin: info.origin, salt: E.salt, keys: await E.keys2(), ...extra }) }; };
     const bad = await go({ profile: { birthYear: '2001', country: 'KR' }, recordAuid: '12345' });
     assert.equal(bad.r.status, 409, j(bad.r.body)); assert.equal(bad.r.body.reason, 'attr_record_salt_mismatch'); assert.equal(await E.kv.get('registration'), undefined);
     const ok = await go({ profile: { birthYear: '2001', country: 'KR' }, recordAuid: auidE });
@@ -408,7 +417,7 @@ try {
     const E = browser(credE.s_u, credE.cid, Date.now, { prf: credE.prf });
     await E.core.passkeyConnect({ credentialId: E.cid, s_u: E.salt });
     const idToken = await tokenFor(E, 'g-rec-e');
-    const r1 = await E.core.wrapperLogin(loginBody(await challenge()), { idToken, verifiedOrigin: info.origin, salt: E.salt, envKey: await envKeyFromPrf(credE.prf) });
+    const r1 = await E.core.wrapperLogin(loginBody(await challenge()), { idToken, verifiedOrigin: info.origin, salt: E.salt, envKey: await envKeyFromPrf(credE.prf), keys: await keys2(credE) });
     assert.equal(r1.status, 409, j(r1.body)); assert.equal(r1.body.reason, 'auid_pinned'); assert.equal(r1.body.recover.envelopes.length, 1);
     const rc = await recoverLogin(E, { idToken, envelopeId: r1.body.recover.envelopes[0].id, code: CODE_E.toLowerCase() });
     assert.equal(rc.r.status, 200, j(rc.r.body)); assert.equal(rc.v.status, 200, j(rc.v.body)); assert.equal(E.calls, 0, '패스키를 묻지 않는다'); assert.equal(rc.PPID, own.PPID);
@@ -540,6 +549,171 @@ try {
     assert.equal(K.issues().length, 1, '발급을 보냈다'); assert.ok(await K.kv.get('wrapperKey'), '요청 키가 남아야 한다');
     const ok = await recoverLogin(K, { idToken: k1.idToken, envelopeId });
     assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.v.status, 200, j(ok.v.body)); assert.equal(ok.PPID, own.PPID);
+  });
+  // ---- 2026-12-03 스펙 zkwrapper-session-key-vault(안 1a — 금고 키는 패스키에서, 저장소에는 암호문만 · §9 — 사본 열쇠는 salt 에서 오지 않는다) ----
+  const revalidate = (b, ch) => b.core.revalidate({ r_s: ch.r_s, arid: info.arid, origin: info.origin });
+  let V = null, vFirst = null;
+  await t('금고: 로그인 뒤 저장소에 푸는 키가 없다(unlock·secrets·meta 없음) — 세션 키·blind_u 는 레코드별 암호문이고 그 패스키의 키로만 열린다', async () => {
+    V = browser(undefined, 'Y2lkLVZB'); await V.core.passkeyConnect({ credentialId: V.cid, s_u: V.salt });
+    vFirst = await wlogin(V, 'g-vault'); assert.equal(vFirst.r.status, 200, j(vFirst.r.body)); assert.equal(vFirst.v.status, 200, j(vFirst.v.body));
+    for (const k of ['unlock', 'secrets', 'meta']) assert.equal(await V.kv.get(k), undefined, `${k} 레코드가 있다`);
+    const rs = BigInt(vFirst.ch.r_s).toString(), pv = createPrfVault(V.kv), k2 = await V.keys2();
+    assert.ok((await V.kv.get(`sk:${rs}`))?.ct instanceof Uint8Array); assert.ok((await V.kv.get('blind'))?.ct instanceof Uint8Array);
+    const priv = await pv.sessionKey(k2.vaultKey, rs);
+    assert.match(priv, /^0x[0-9a-f]{64}$/); assert.ok(!(await V.dump()).includes(priv.slice(2)), '세션 개인키가 평문으로 남았다');
+    assert.match(await pv.blind(k2.vaultKey), /^[0-9]+$/);
+    const other = await keysFromPrf2(rnd32());
+    assert.equal(await pv.sessionKey(other.vaultKey, rs), null); assert.equal(await pv.blind(other.vaultKey), null);
+  });
+  await t('사본 열쇠: 발급에 실린 보관 사본은 salt 만으로 열리지 않는다 — 그 패스키의 둘째 PRF 출력에서 온 열쇠로만 열린다', async () => {
+    const body = V.issues().at(-1).body, k2 = await V.keys2();
+    assert.equal(typeof body.vault, 'string');
+    assert.equal(await openVault({ s_u: BigInt(V.salt), auid: body.auid, ct: body.vault }), null, 'salt 만으로 사본이 열렸다');
+    const d = await openVault({ key: k2.copyKey, auid: body.auid, ct: body.vault });
+    assert.equal(d?.uid, uidOf(stub.provider, 'g-vault').toString()); assert.match(d.blind_u, /^[0-9]+$/);
+  });
+  await t('세션 키는 패스키를 확인한 동작만 쓴다: 재검증 = derive 1회 → 200. 같은 서비스에 다시 로그인하면 옛 세션의 암호문 레코드가 사라지고, 상태 읽기는 패스키를 묻지 않는다', async () => {
+    let c = V.calls;
+    const rv = await revalidate(V, vFirst.ch); assert.equal(rv.status, 200, j(rv.body)); assert.equal(V.calls - c, 1);
+    const again = await wlogin(V, 'g-vault'); assert.equal(again.r.status, 200, j(again.r.body));
+    assert.equal(await V.kv.get(`sk:${BigInt(vFirst.ch.r_s)}`), undefined, '같은 서비스의 옛 세션 키 암호문이 남았다');
+    assert.notEqual(await V.kv.get(`sk:${BigInt(again.ch.r_s)}`), undefined);
+    c = V.calls;
+    const st = await V.core.status(); assert.equal(st.status, 200); assert.equal(V.calls - c, 0, '상태 읽기가 패스키를 물었다');
+    vFirst = again;
+  });
+  await t('다른 패스키의 암호문(옮겨 온 레코드·손상)은 없는 세션이다: 재검증 404 no_session, 그 세션과 레코드를 지운다 — 다시 로그인하면 된다', async () => {
+    const rs = BigInt(vFirst.ch.r_s).toString(), other = await keysFromPrf2(rnd32());
+    await createPrfVault(V.kv).putSessionKey(other.vaultKey, rs, '0x' + '11'.repeat(32));
+    const rv = await revalidate(V, vFirst.ch); assert.equal(rv.status, 404, j(rv.body)); assert.equal(rv.body.reason, 'no_session');
+    assert.equal((await V.kv.get('sessions'))[rs], undefined, '열리지 않는 세션이 남았다'); assert.equal(await V.kv.get(`sk:${rs}`), undefined);
+    vFirst = await wlogin(V, 'g-vault'); assert.equal(vFirst.r.status, 200, j(vFirst.r.body)); assert.equal(vFirst.v.status, 200, j(vFirst.v.body));
+  });
+  await t('옛 자동 금고 옮기기: 저장소에 옛 키(unlock)와 덩어리(secrets)가 있으면 다음 패스키 확인이 레코드별 암호문으로 옮기고 옛 것을 지운다 — 세션이 그대로 산다', async () => {
+    const rs = BigInt(vFirst.ch.r_s).toString(), pv = createPrfVault(V.kv), k2 = await V.keys2();
+    const priv = await pv.sessionKey(k2.vaultKey, rs), blind = await pv.blind(k2.vaultKey);
+    await pv.clearSessionKeys(); await pv.delBlind();
+    const old = createVault(V.kv); await old.setup(null); await old.writeSecrets({ s_u: null, seed: null, blind_u: blind, sessionKeys: { [rs]: priv } });
+    assert.ok((await V.kv.get('unlock'))?.key, '시험 전제: 옛 금고의 키가 저장소에 있다');
+    const rv = await revalidate(V, vFirst.ch); assert.equal(rv.status, 200, j(rv.body));
+    for (const k of ['unlock', 'secrets', 'meta']) assert.equal(await V.kv.get(k), undefined, `${k} 가 남았다`);
+    assert.equal(await pv.sessionKey(k2.vaultKey, rs), priv); assert.equal(await pv.blind(k2.vaultKey), blind);
+  });
+  await t('둘째 PRF 값을 주지 않는 인증기: 409 passkey_vault_unsupported — 발급을 보내지 않고, 첫 값에서 유도한 키로 잠그지도 않는다', async () => {
+    const N = browser(undefined, 'Y2lkLU5P'); await N.core.passkeyConnect({ credentialId: N.cid, s_u: N.salt });
+    N.noPrf2 = true;
+    const r = await wlogin(N, 'g-noprf2'); assert.equal(r.r.status, 409, j(r.r.body)); assert.equal(r.r.body.reason, 'passkey_vault_unsupported');
+    assert.equal(N.issues().length, 0); assert.equal(await N.kv.get('blind'), undefined);
+    N.noPrf2 = false;
+    const ok = await wlogin(N, 'g-noprf2'); assert.equal(ok.r.status, 200, j(ok.r.body));
+  });
+  await t('같은 패스키의 새 브라우저: 속성과 자격증명이 사본에서 돌아온다(교체 없음) — salt 가 같아도 다른 패스키(다른 둘째 출력)의 기기는 사본을 열지 못해 로그인하지 않는다', async () => {
+    assert.equal((await V.core.wrapperAttrRecord({ profile: { birthYear: '1988', country: 'KR' } })).status, 200);
+    const up = await wlogin(V, 'g-vault'); assert.equal(up.r.status, 200, j(up.r.body));
+    const V2 = browser(V.salt, V.cid); await V2.core.passkeyConnect({ credentialId: V2.cid, s_u: V2.salt });
+    const n = await wlogin(V2, 'g-vault'); assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.PPID, up.PPID);
+    assert.equal((await V2.kv.get('registration')).profile.birthYear, '1988', '속성이 돌아오지 않았다');
+    assert.equal((await V2.kv.get('registration')).userCred.Cf_u, (await V.kv.get('registration')).userCred.Cf_u, '새 C_u 를 받았다(교체) — 사본의 자격증명을 쓰지 않았다');
+    const X = browser(V.salt, V.cid, Date.now, { prf: rnd32() }); await X.core.passkeyConnect({ credentialId: X.cid, s_u: X.salt });
+    const bad = await wlogin(X, 'g-vault'); assert.equal(bad.r.status, 503, j(bad.r.body)); assert.equal(bad.r.body.reason, 'vault_unavailable'); assert.equal(X.issues().length, 0);
+  });
+  let vOwn = null, CODE_V = null;
+  await t('복구(봉투에 사본 열쇠의 재료): 다른 패스키의 기기가 복구 코드로 돌아오면 속성이 그대로다 — 백업 패스키·복구에서 묻는 패스키에는 둘째 PRF 값을 요구하지 않는다', async () => {
+    CODE_V = newRecoveryCode();
+    const credBak = mkCred('Y2lkLVZCSw');
+    vOwn = await owner('g-vrec', { cid: 'Y2lkLVZS', backups: [{ kind: 'code', code: CODE_V }, { kind: 'passkey', cred: credBak }] });
+    assert.equal((await vOwn.b.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'KR' } })).status, 200);
+    const up = await wlogin(vOwn.b, 'g-vrec'); assert.equal(up.r.status, 200, j(up.r.body)); vOwn.PPID = up.PPID;
+    const R1 = browser(undefined, 'Y2lkLVIx'); await R1.core.passkeyConnect({ credentialId: R1.cid, s_u: R1.salt });
+    const p1 = await wlogin(R1, 'g-vrec'); assert.equal(p1.r.status, 409, j(p1.r.body)); assert.equal(p1.r.body.reason, 'auid_pinned');
+    const rc = await recoverLogin(R1, { idToken: p1.idToken, envelopeId: p1.r.body.recover.envelopes.find((e) => e.kind === 'code').id, code: CODE_V });
+    assert.equal(rc.r.status, 200, j(rc.r.body)); assert.equal(rc.PPID, vOwn.PPID);
+    assert.equal((await R1.kv.get('registration')).profile.birthYear, '1977', '복구한 기기에 속성이 돌아오지 않았다');
+    assert.equal((await R1.kv.get('registration')).userCred.Cf_u, (await vOwn.b.kv.get('registration')).userCred.Cf_u, '복구가 새 C_u 를 받았다 — 원래 기기의 세션이 끝난다');
+    assert.ok(!(await R1.dump()).includes(vOwn.b.salt), '복구한 기기의 저장소에 salt 가 평문으로 있다');
+    const nx = await wlogin(R1, 'g-vrec'); assert.equal(nx.r.status, 200, j(nx.r.body)); assert.equal(nx.PPID, vOwn.PPID);
+    // 백업 패스키로 복구: 그 패스키에는 봉투 열쇠(첫 출력)만 묻는다 — 대역은 vault 를 요청하지 않으면 둘째 출력을 주지 않는다
+    const R3 = browser(undefined, 'Y2lkLVIz', Date.now, { extra: [credBak] }); await R3.core.passkeyConnect({ credentialId: R3.cid, s_u: R3.salt });
+    const p4 = await wlogin(R3, 'g-vrec'); assert.equal(p4.r.status, 409, j(p4.r.body));
+    const at = R3.vaultAsked.length;
+    const r3 = await recoverLogin(R3, { idToken: p4.idToken, envelopeId: p4.r.body.recover.envelopes.find((e) => e.credentialId === credBak.cid).id });
+    assert.equal(r3.r.status, 200, j(r3.r.body)); assert.equal(r3.PPID, vOwn.PPID); assert.deepEqual(R3.vaultAsked.slice(at), [false], '백업 패스키에 둘째 PRF 값을 요구했다');
+    assert.equal((await R3.kv.get('registration')).profile.birthYear, '1977');
+    // 원래 기기는 그대로다: 같은 C_u, 로그인된다
+    const back = await wlogin(vOwn.b, 'g-vrec'); assert.equal(back.r.status, 200, j(back.r.body)); assert.equal(back.PPID, vOwn.PPID);
+  });
+  await t('옛 봉투(salt 만)로는 복구하지 않는다: 409 envelope_outdated — 발급을 보내지 않고 서버의 사본을 덮지 않아, 원래 패스키의 기기와 새 브라우저가 그대로 로그인된다', async () => {
+    // 409 응답의 코드 봉투를 salt 만 든 암호문으로 바꿔 넣는다(같은 코드·같은 AAD) — 이 변경 전에 만든 백업의 모양이다
+    const R2 = browser(undefined, 'Y2lkLVIy'); await R2.core.passkeyConnect({ credentialId: R2.cid, s_u: R2.salt });
+    const uid = uidOf(stub.provider, 'g-vrec').toString();
+    const p2 = await wlogin(R2, 'g-vrec'); assert.equal(p2.r.status, 409, j(p2.r.body));
+    const offer = pinnedBody(R2), codeEnv = offer.envelopes.find((e) => e.kind === 'code');
+    const oldCt = await sealSalt({ key: await envKeyFromCode(CODE_V), s_u: vOwn.b.salt, uid, id: codeEnv.id, kind: codeEnv.kind, credentialId: codeEnv.credentialId });
+    R2.rewrite = (u, body) => (u.endsWith('/cia/issue') && body.reason === 'auid_pinned' ? { ...body, envelopes: body.envelopes.map((e) => (e.id === codeEnv.id ? { ...e, ct: oldCt } : e)) } : null);
+    const p3 = await wlogin(R2, 'g-vrec'); assert.equal(p3.r.status, 409, j(p3.r.body)); R2.rewrite = null;
+    const n = R2.issues().length;
+    const r2 = await recoverLogin(R2, { idToken: p3.idToken, envelopeId: codeEnv.id, code: CODE_V });
+    assert.equal(r2.r.status, 409, j(r2.r.body)); assert.equal(r2.r.body.reason, 'envelope_outdated');
+    assert.equal(R2.issues().length, n, '발급을 보냈다'); assert.equal(await R2.kv.get('registration'), undefined); assert.notEqual((await R2.kv.get('passkey'))?.via, 'envelope');
+    const back = await wlogin(vOwn.b, 'g-vrec'); assert.equal(back.r.status, 200, j(back.r.body)); assert.equal(back.PPID, vOwn.PPID);
+    const fresh = browser(vOwn.b.salt, vOwn.b.cid); await fresh.core.passkeyConnect({ credentialId: fresh.cid, s_u: fresh.salt });
+    const f = await wlogin(fresh, 'g-vrec'); assert.equal(f.r.status, 200, j(f.r.body)); assert.equal((await fresh.kv.get('registration')).profile.birthYear, '1977', '원래 패스키의 새 브라우저가 사본을 읽지 못했다');
+  });
+  await t('이 변경 전에 복구한 기기(로컬 봉투에 salt 만): 패스키를 확인해도 재료를 지어내지 않는다 — 409 envelope_outdated, 발급 없음', async () => {
+    const R4 = browser(undefined, 'Y2lkLVI0'); await R4.core.passkeyConnect({ credentialId: R4.cid, s_u: R4.salt });
+    const uid = uidOf(stub.provider, 'g-vrec').toString(), id = 'ab'.repeat(16);
+    const pk = await R4.kv.get('passkey');
+    const ct = await sealSalt({ key: await envKeyFromPrf(prfFor(R4.cid, R4.salt)), s_u: vOwn.b.salt, uid, id, kind: 'device', credentialId: R4.cid });
+    await R4.kv.set('passkey', { ...pk, via: 'envelope', envelope: { id, kind: 'device', ct, uid } });
+    const r = await wlogin(R4, 'g-vrec'); assert.equal(r.r.status, 409, j(r.r.body)); assert.equal(r.r.body.reason, 'envelope_outdated'); assert.equal(R4.issues().length, 0);
+    assert.equal((await R4.kv.get('passkey')).envelope.ct, ct, '로컬 봉투를 바꿨다');
+  });
+  await t('옛 보관 사본(v1 — salt 에서 유도한 키): 새 브라우저가 읽어 속성을 되찾고, 그 로그인의 발급이 사본 열쇠(v2)로 덮는다 — 덮은 뒤에는 salt 만으로 열리지 않는다', async () => {
+    const O = browser(undefined, 'Y2lkLU9M'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
+    assert.equal((await wlogin(O, 'g-oldcopy')).r.status, 200);   // 계정이 생긴 뒤에야 저장한 속성이 서버에 올라간다
+    assert.equal((await O.core.wrapperAttrRecord({ profile: { birthYear: '1966', country: 'KR' } })).status, 200);
+    const f = await wlogin(O, 'g-oldcopy'); assert.equal(f.r.status, 200, j(f.r.body)); assert.equal((await O.kv.get('registration')).profile.birthYear, '1966');
+    const body = O.issues().at(-1).body, data = await openVault({ key: (await O.keys2()).copyKey, auid: body.auid, ct: body.vault });
+    // 서버가 돌려주는 사본을 같은 내용의 v1 암호문으로 바꿔 넣는다(이 변경 전에 쓰인 사본의 모양)
+    const enc = (x) => new TextEncoder().encode(x), D = 'zkwrapper-vault-v1|';
+    const k1 = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc(D + BigInt(O.salt).toString())), 'AES-GCM', false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const v1 = Buffer.concat([iv, new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc(D + body.auid) }, k1, enc(JSON.stringify(data))))]).toString('base64url');
+    const O2 = browser(O.salt, O.cid); await O2.core.passkeyConnect({ credentialId: O2.cid, s_u: O2.salt });
+    O2.rewrite = (u, b2) => (u.endsWith('/cia/wrapper/vault') && typeof b2.ct === 'string' ? { ...b2, ct: v1, draft: null } : null);
+    const n = await wlogin(O2, 'g-oldcopy'); assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.PPID, f.PPID);
+    assert.equal((await O2.kv.get('registration')).profile.birthYear, '1966', '옛 사본에서 속성을 되찾지 못했다');
+    const sent = O2.issues().at(-1).body;
+    assert.equal(await openVault({ s_u: BigInt(O.salt), auid: sent.auid, ct: sent.vault }), null, '새로 쓴 사본이 salt 만으로 열린다(v1 로 썼다)');
+    assert.equal((await openVault({ key: (await O2.keys2()).copyKey, auid: sent.auid, ct: sent.vault }))?.profile?.birthYear, '1966');
+  });
+  await t('임시 사본은 사본 열쇠로 잠근 것만 받는다: salt 만으로 만든 임시 사본(v1)을 서버가 내밀어도 로그인이 그 속성을 쓰지 않는다', async () => {
+    const T1 = browser(undefined, 'Y2lkLVRE'); await T1.core.passkeyConnect({ credentialId: T1.cid, s_u: T1.salt });
+    assert.equal((await wlogin(T1, 'g-draft')).r.status, 200);
+    assert.equal((await T1.core.wrapperAttrRecord({ profile: { birthYear: '1955', country: 'KR' } })).status, 200);
+    const f = await wlogin(T1, 'g-draft'); assert.equal(f.r.status, 200, j(f.r.body)); assert.equal((await T1.kv.get('registration')).profile.birthYear, '1955');
+    const auid = T1.issues().at(-1).body.auid;
+    const enc = (x) => new TextEncoder().encode(x), D = 'zkwrapper-vault-draft-v1|';
+    const k1 = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc(D + BigInt(T1.salt).toString())), 'AES-GCM', false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const forged = { v: 1, profile: { birthYear: '2010', country: 'KR' }, attrs: ['2010', ...(await T1.kv.get('registration')).attrs.slice(1).map(String)], t: Date.now() };
+    const ct = Buffer.concat([iv, new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc(D + auid) }, k1, enc(JSON.stringify(forged))))]).toString('base64url');
+    T1.rewrite = (u, b2) => (u.endsWith('/cia/wrapper/vault') && typeof b2.ct === 'string' ? { ...b2, draft: { ct, at: new Date(Date.now() + 60_000).toISOString() } } : null);
+    const n = await wlogin(T1, 'g-draft'); assert.equal(n.r.status, 200, j(n.r.body));
+    assert.equal((await T1.kv.get('registration')).profile.birthYear, '1955', '꾸민 임시 사본의 속성을 받아들였다');
+  });
+  await t('끊는 일은 패스키 없이: 세션 끝내기(derive 0회)가 그 세션의 암호문 레코드를 지우고, 계정 폐기(derive 0회)가 남은 세션 키 암호문을 모두 지운다', async () => {
+    const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
+    const a = await wlogin(Z, 'g-vend'); assert.equal(a.r.status, 200, j(a.r.body));
+    const rs = BigInt(a.ch.r_s).toString(); assert.notEqual(await Z.kv.get(`sk:${rs}`), undefined);
+    let c = Z.calls;
+    const e1 = await Z.core.wrapperRevokeSession({ r_s: rs, idToken: await tokenFor(Z, 'g-vend') });
+    assert.equal(e1.status, 200, j(e1.body)); assert.equal(Z.calls - c, 0, '세션 끝내기가 패스키를 물었다'); assert.equal(await Z.kv.get(`sk:${rs}`), undefined); assert.equal((await Z.kv.get('sessions'))[rs], undefined);
+    const b2 = await wlogin(Z, 'g-vend'); assert.equal(b2.r.status, 200, j(b2.r.body));
+    c = Z.calls;
+    const e2 = await Z.core.wrapperRevokeAccount({ idToken: await tokenFor(Z, 'g-vend') });
+    assert.equal(e2.status, 200, j(e2.body)); assert.equal(Z.calls - c, 0, '계정 폐기가 패스키를 물었다');
+    assert.deepEqual((await Z.kv.keys()).filter((k) => String(k).startsWith('sk:')), [], '세션 키 암호문이 남았다');
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();

@@ -10,12 +10,12 @@
 //     create 는 window.__webauthnCreateIndex(없으면 0)번 secret 으로 만들고, 그 credId 가 excludeCredentials 에 있으면 InvalidStateError.
 //     (secret 이 하나뿐이면 excludeCredentials·allowCredentials 를 예전처럼 무시한다.)
 //     get 은 allowCredentials 가 있으면 맞는 secret 으로, 맞는 것이 없으면 NotAllowedError. allowCredentials 가 없으면 0번.
-//   createStub 옵션: prf=false 면 PRF 를 주지 않는 인증기, cancel=true 면 사용자가 창을 닫은 것처럼 NotAllowedError.
-export function buildWebAuthnStub({ secretHex, prf = true, cancel = false, extraSecrets = [] }) {
+//   createStub 옵션: prf=false 면 PRF 를 주지 않는 인증기, prf2=false 면 둘째 PRF 출력(eval.second)을 주지 않는 인증기(2026-12-03 — 금고 키·사본 열쇠의 뿌리), cancel=true 면 사용자가 창을 닫은 것처럼 NotAllowedError.
+export function buildWebAuthnStub({ secretHex, prf = true, prf2 = true, cancel = false, extraSecrets = [] }) {
   for (const h of [secretHex, ...extraSecrets]) if (!/^[0-9a-f]{64}$/.test(h)) throw new Error('secretHex 는 32바이트 16진');
   return `(() => {
   const SECRETS = ${JSON.stringify([secretHex, ...extraSecrets])}.map((hex) => Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16)));
-  const PRF = ${prf ? 'true' : 'false'}, CANCEL = ${cancel ? 'true' : 'false'};
+  const PRF = ${prf ? 'true' : 'false'}, PRF2 = ${prf2 ? 'true' : 'false'}, CANCEL = ${cancel ? 'true' : 'false'};
   const enc = new TextEncoder();
   const bytes = (v) => v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
   const hit = (k, rpId, pk) => { try { if (typeof window.__webauthnHit === 'function') window.__webauthnHit(k, rpId, { kind: k, hints: pk?.hints ?? null, transports: pk?.allowCredentials?.[0]?.transports ?? null }); } catch {} };
@@ -46,8 +46,8 @@ export function buildWebAuthnStub({ secretHex, prf = true, cancel = false, extra
     const rawId = await credIdOf(SECRET);
     const dup = SECRETS.length > 1 && (publicKey?.excludeCredentials ?? []).some((c) => sameBytes(bytes(c.id), new Uint8Array(rawId)));
     if (dup) return Promise.reject(new DOMException('이미 이 인증기에 있는 credential(스텁)', 'InvalidStateError'));
-    const first = publicKey?.extensions?.prf?.eval?.first;
-    const out = PRF && first ? { enabled: true, results: { first: await prfOf(first, SECRET) } } : { enabled: PRF };
+    const first = publicKey?.extensions?.prf?.eval?.first, second = publicKey?.extensions?.prf?.eval?.second;
+    const out = PRF && first ? { enabled: true, results: { first: await prfOf(first, SECRET), ...(second && PRF2 ? { second: await prfOf(second, SECRET) } : {}) } } : { enabled: PRF };
     if (phone(publicKey)) return { rawId, id: '', type: 'public-key', response: { getTransports: () => ['hybrid', 'internal'], getAuthenticatorData: authData }, authenticatorAttachment: 'cross-platform', getClientExtensionResults: () => ({ prf: out }) };
     return { rawId, id: '', type: 'public-key', response: {}, authenticatorAttachment: 'platform', getClientExtensionResults: () => ({ prf: out }) };
   };
@@ -55,8 +55,8 @@ export function buildWebAuthnStub({ secretHex, prf = true, cancel = false, extra
     hit('get', publicKey?.rp?.id ?? publicKey?.rpId ?? null, publicKey); if (CANCEL) return cancelled();
     const SECRET = await pickForGet(publicKey);
     if (!SECRET) return Promise.reject(new DOMException('맞는 credential 이 없다(스텁)', 'NotAllowedError'));
-    const first = publicKey?.extensions?.prf?.eval?.first;
-    const ext = PRF && first ? { prf: { results: { first: await prfOf(first, SECRET) } } } : {};
+    const first = publicKey?.extensions?.prf?.eval?.first, second = publicKey?.extensions?.prf?.eval?.second;
+    const ext = PRF && first ? { prf: { results: { first: await prfOf(first, SECRET), ...(second && PRF2 ? { second: await prfOf(second, SECRET) } : {}) } } } : {};
     if (phone(publicKey)) return { rawId: await credIdOf(SECRET), id: '', type: 'public-key', response: { authenticatorData: authData() }, authenticatorAttachment: 'cross-platform', getClientExtensionResults: () => ext };
     return { rawId: await credIdOf(SECRET), id: '', type: 'public-key', response: {}, authenticatorAttachment: 'platform', getClientExtensionResults: () => ext };
   };

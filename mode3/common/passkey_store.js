@@ -6,6 +6,9 @@
   // 유도식의 두 상수(P2). 바꾸면 모든 사용자의 salt·auid·PPID 가 바뀐다 — 바꾸지 않는다.
   const PRF_INPUT = enc.encode('zkd-s_u-v1');
   const SALT_DOMAIN = 'zkd-passkey-s_u-v1';
+  // 둘째 PRF 입력(2026-12-03 스펙 zkwrapper-session-key-vault §3.2·§9): 금고 키와 사본 열쇠의 뿌리 — salt 의 입력과 섞지 않는다. 한 번의 패스키 확인이 두 출력을 함께 준다.
+  // 래퍼 방식만 요청한다(호출자가 vault:true). 바꾸면 이 기기의 세션 키 암호문과 서버의 보관 사본을 열 수 없다 — 바꾸지 않는다.
+  const PRF_INPUT2 = enc.encode('zkd-vault-v1');
 
   const fail = (reason, message) => { throw Object.assign(new Error(message || reason), { reason }); };
   const toBytes = (v) => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : null);
@@ -48,6 +51,18 @@
     const base = await crypto.subtle.importKey('raw', prf, 'HKDF', false, ['deriveKey']);
     return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode('zkd-env-key-v1') }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
+  /** 둘째 PRF 출력(32바이트) → { vaultKey, copyKey, copyMat }. 금고 키(이 기기의 세션 키·blind_u 암호문)와 사본 열쇠(서버 보관 사본)는 같은 출력에서 HKDF info 만 달리해 만든다.
+   *  둘 다 추출 불가 AES-GCM 키다. copyMat(16진 64자)은 사본 열쇠의 재료 — 복구 봉투에 실어 다른 패스키의 기기도 같은 사본을 열게 한다(§9.3 가). 식은 lib/mode3_profile_vault.js copyKeyFromMat 과 같다. */
+  async function keysFromPrf2(prfSecond) {
+    const prf = toBytes(prfSecond);
+    if (!prf || prf.byteLength !== 32) fail('passkey_vault_unsupported', '둘째 PRF 출력이 32바이트가 아니다');
+    const base = await crypto.subtle.importKey('raw', prf, 'HKDF', false, ['deriveKey', 'deriveBits']);
+    const hk = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(info) });
+    const vaultKey = await crypto.subtle.deriveKey(hk('zkd-vault-key-v1'), base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const mat = new Uint8Array(await crypto.subtle.deriveBits(hk('zkd-copy-key-v1'), base, 256));
+    const copyKey = await crypto.subtle.importKey('raw', mat, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    return { vaultKey, copyKey, copyMat: [...mat].map((b) => b.toString(16).padStart(2, '0')).join('') };
+  }
   // 브라우저 오류 → 사유. 이미 사유가 붙은 오류는 그대로.
   function mapError(e) {
     if (e?.reason) return e;
@@ -74,7 +89,7 @@
   }
 
   /** 저장된(또는 고른) 패스키로 PRF 를 계산해 s_u 를 만든다. credentialId 가 없으면 고르기 창(이미 있는 패스키 쓰기). hints·transports 는 위 주석. */
-  async function derivePrf({ credentialId, rpId = DEFAULT_RP_ID, hints = null, transports = null } = {}) {
+  async function derivePrf({ credentialId, rpId = DEFAULT_RP_ID, hints = null, transports = null, vault = false } = {}) {
     precheck(rpId);
     const tr = pick(transports, TRANSPORTS);
     let a;
@@ -86,23 +101,26 @@
         challenge: rand(32), rpId, userVerification: 'required',
         ...(credentialId ? { allowCredentials: [{ type: 'public-key', id: fromB64url(credentialId), ...(tr.length ? { transports: tr } : {}) }] } : {}),
         ...hintOpt(hints),
-        extensions: { prf: { eval: { first: PRF_INPUT } } },
+        extensions: { prf: { eval: vault ? { first: PRF_INPUT, second: PRF_INPUT2 } : { first: PRF_INPUT } } },
       } });
     } catch (e) { throw mapError(e); }
     if (!a) fail('passkey_cancelled');
-    const first = a.getClientExtensionResults?.()?.prf?.results?.first;
+    const res = a.getClientExtensionResults?.()?.prf?.results, first = res?.first;
     if (!first) fail('passkey_prf_unsupported', '인증기가 PRF 값을 주지 않았다');
+    // 둘째 출력이 없으면 금고 키를 만들 수 없다 — 첫 출력에서 유도하지 않는다(결정 2026-12-03: 입력을 나누는 원칙을 지킨다)
+    if (vault && !res?.second) fail('passkey_vault_unsupported', '인증기가 둘째 PRF 값을 주지 않았다');
     const tc = now();
     const s_u = await saltFromPrf(first);
     const envKey = await envKeyFromPrf(first);
-    return { credentialId: b64url(a.rawId), s_u, envKey, info: infoOf(a), timing: { waitMs: tc - tw, calcMs: now() - tc } };
+    const k2 = vault ? await keysFromPrf2(res.second) : {};
+    return { credentialId: b64url(a.rawId), s_u, envKey, ...k2, info: infoOf(a), timing: { waitMs: tc - tw, calcMs: now() - tc } };
   }
 
   /** 새 패스키를 만들고(PRF 켬) 바로 한 번 계산해 같은 값이 나오는지 본다 — 백업 확인의 자리(스펙 §4.2). */
   // userName(2026-11-25): 패스키 창·비밀번호 관리자에 보이는 계정 이름 — zkWrapper 는 'zkWrapper' 를 넘긴다. 기본값은 예전 그대로.
   // verify(2026-11-30 사용자 결정 — "패스키를 만들었으면 그것으로 바로 로그인돼야 한다"): false 면 만들 때 인증기가 PRF 값을 함께 주었을 때 그 값으로 끝낸다(패스키 창 한 번).
   // 값을 주지 않는 인증기는 값을 얻으려면 한 번 더 물을 수밖에 없다 — 그때는 beforeVerify() 를 먼저 불러 화면이 까닭을 말하게 한다. 기본(true)은 예전처럼 늘 한 번 더 계산해 견준다.
-  async function createPasskey({ rpId = DEFAULT_RP_ID, rpName = 'zk 스냅', userName = 'zk-snap', hints = null, excludeCredentialIds = [], verify = true, beforeVerify = null } = {}) {
+  async function createPasskey({ rpId = DEFAULT_RP_ID, rpName = 'zk 스냅', userName = 'zk-snap', hints = null, excludeCredentialIds = [], verify = true, beforeVerify = null, vault = false } = {}) {
     precheck(rpId);
     let cred;
     try {
@@ -114,7 +132,7 @@
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         ...(excludeCredentialIds.length ? { excludeCredentials: excludeCredentialIds.map((id) => ({ type: 'public-key', id: fromB64url(id) })) } : {}),
         ...hintOpt(hints),
-        extensions: { prf: { eval: { first: PRF_INPUT } } },
+        extensions: { prf: { eval: vault ? { first: PRF_INPUT, second: PRF_INPUT2 } : { first: PRF_INPUT } } },
       } });
     } catch (e) { throw mapError(e); }
     if (!cred) fail('passkey_cancelled');
@@ -125,11 +143,12 @@
     const credentialId = b64url(cred.rawId);
     const atCreate = ext.prf?.results?.first ? await saltFromPrf(ext.prf.results.first) : null;
     const info = infoOf(cred);
-    if (verify === false && atCreate !== null) return { credentialId, s_u: atCreate, envKey: await envKeyFromPrf(ext.prf.results.first), info, prompts: 1 };
+    // 만들 때의 값으로 끝내려면(verify:false) 래퍼는 둘째 출력도 함께 와야 한다 — 없으면 아래에서 한 번 더 확인해 두 값을 받는다
+    if (verify === false && atCreate !== null && (!vault || ext.prf?.results?.second)) return { credentialId, s_u: atCreate, envKey: await envKeyFromPrf(ext.prf.results.first), ...(vault ? await keysFromPrf2(ext.prf.results.second) : {}), info, prompts: 1 };
     if (verify === false && typeof beforeVerify === 'function') { try { beforeVerify(); } catch { /* 안내를 못 그려도 계속한다 */ } }
-    const d = await derivePrf({ credentialId, rpId, hints, transports: info.transports });
+    const d = await derivePrf({ credentialId, rpId, hints, transports: info.transports, vault });
     if (atCreate !== null && atCreate !== d.s_u) fail('passkey_unstable', '만들 때와 다시 계산할 때 PRF 값이 다르다');
-    return { credentialId, s_u: d.s_u, envKey: d.envKey, info };
+    return { credentialId, s_u: d.s_u, envKey: d.envKey, ...(vault ? { vaultKey: d.vaultKey, copyKey: d.copyKey, copyMat: d.copyMat } : {}), info };
   }
 
   /**
@@ -220,5 +239,5 @@
     return { call, withSalt, agentState };
   }
 
-  window.Mode3Passkey = { PRF_INPUT, SALT_DOMAIN, saltFromPrf, createPasskey, derivePrf, createPasskeyStore, b64url };
+  window.Mode3Passkey = { PRF_INPUT, PRF_INPUT2, SALT_DOMAIN, saltFromPrf, keysFromPrf2, createPasskey, derivePrf, createPasskeyStore, b64url };
 })();

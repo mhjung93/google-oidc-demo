@@ -13,7 +13,9 @@ import { signOpenRequest } from '../lib/mode3_opening.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest } from '../lib/mode3_wrapper_auth.js';
 import { auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from '../lib/mode3_salt_envelope.js';
 import { signLinkProof, linkKeyOf } from '../lib/mode3_link_key.js';
-import { sealVault, openVault, sealDraft, openDraft, draftHash } from '../lib/mode3_profile_vault.js';
+import { sealVault, openVault, sealDraft, openDraft, draftHash, copyKeyFromMat } from '../lib/mode3_profile_vault.js';
+// 사본 열쇠(2026-12-03): 패스키의 둘째 PRF 출력에서 온다 — 서버 시험은 사람마다 고정된 재료로 흉내 낸다(서버는 암호문을 열지 않는다)
+const ck = async (s_u) => copyKeyFromMat(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`ck|${s_u}`))), (b) => b.toString(16).padStart(2, '0')).join(''));
 import { randomBytes } from 'node:crypto';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
 
@@ -553,7 +555,7 @@ try {
   /** 그 사람의 패스키(salt)로 서명한 사본 요청. s_u 를 바꾸면 다른 열쇠로 서명한다. put 은 임시 사본 { profile, attrs, t } 를 잠가 싣는다. */
   const vreq = async (who, op, { ts = String(Date.now()), s_u = who.s_u, profile = null, mut = null } = {}) => {
     const auid = who.auid.toString();
-    const ct = op === 'put' ? await sealDraft({ s_u: who.s_u, auid, data: { v: 1, profile, attrs: who.attrs.map(String), t: Number(ts) } }) : undefined;
+    const ct = op === 'put' ? await sealDraft({ key: await ck(who.s_u), auid, data: { v: 1, profile, attrs: who.attrs.map(String), t: Number(ts) } }) : undefined;
     const body = { op, auid, ts, ...(ct ? { ct } : {}), link_sig: await signLinkProof(s_u, op === 'put' ? { op: 'vault-put', auid, hash: await draftHash(ct), ts } : { op: `vault-${op}`, auid, ts }, AUD) };
     if (mut) mut(body);
     return { body, ct };
@@ -563,7 +565,7 @@ try {
   await t('보관 사본 — 읽기: 발급에 실은 암호문을 계정에 두고, 그 패스키의 서명에만 돌려준다(Google 토큰 없음) — 서버는 열지 못한다; 없는 계정·다른 salt·다른 auid·10분 넘게 어긋난 시각·다른 목적의 서명·폐기된 계정은 받지 못한다', async () => {
     const sam = await person('g-sam'), auid = sam.auid.toString();
     const data = { v: 1, uid: sam.uid.toString(), profile: { birthYear: '1990', country: 'KR' }, attrs: sam.attrs.map(String), blind_u: sam.blind_u.toString(), t: Date.now() };
-    const ct = await sealVault({ s_u: sam.s_u, auid, data });
+    const ct = await sealVault({ key: await ck(sam.s_u), auid, data });
     // 계정이 없으면 거절(폐기·다른 열쇠와 같은 답 — 서명 없이는 계정이 있는지 알려 주지 않는다). 모양이 틀린 사본은 400, 서명한 뒤 사본을 바꾼 발급은 거절
     await vrefuse((await vreq(sam, 'get')).body, 409, 'vault_refused');
     { const x = await wrapIssue(sam, S1, { mutate: (b) => { b.vault = 'short'; } }); assert.equal(x.r.status, 400, j(x.r.body)); assert.equal(x.r.body.reason, 'vault_bad'); }
@@ -575,8 +577,8 @@ try {
     const q = await vreq(sam, 'get'); assert.deepEqual(Object.keys(q.body).sort(), ['auid', 'link_sig', 'op', 'ts']);
     const g = await cia.post(VAULT, q.body); assert.equal(g.status, 200, j(g.body)); assert.equal(g.body.ct, ct); assert.equal(g.body.slot, iss.cred.slot); assert.equal(g.body.draft, null);
     assert.deepEqual((await cia.post(VAULT, q.body)).body, g.body);
-    assert.deepEqual(await openVault({ s_u: sam.s_u, auid, ct: g.body.ct }), data);
-    assert.equal(await openVault({ s_u: sam.s_u + 1n, auid, ct }), null, '다른 salt 로 열렸다');
+    assert.deepEqual(await openVault({ key: await ck(sam.s_u), auid, ct: g.body.ct }), data);
+    assert.equal(await openVault({ key: await ck(sam.s_u + 1n), auid, ct }), null, '다른 salt 로 열렸다');
     // 거절: 다른 salt 의 열쇠 · 서명한 뒤 auid·시각을 바꿈 · 다른 목적(지우기·계정 연결)의 서명 — 모두 같은 답. 시각이 10분 넘게 어긋나면 낡았다. 모양이 틀리면 400
     for (const body of [(await vreq(sam, 'get', { s_u: sam.s_u + 1n })).body, (await vreq(sam, 'get', { mut: (b) => { b.auid = (sam.auid + 1n).toString(); } })).body,
       (await vreq(sam, 'get', { mut: (b) => { b.ts = String(Number(b.ts) + 1); } })).body, { ...(await vreq(sam, 'clear')).body, op: 'get' },
@@ -585,7 +587,7 @@ try {
     for (const mut of [(b) => { b.op = 'read'; }, (b) => { delete b.op; }, (b) => { b.ts = 'soon'; }, (b) => { b.ts = Number(b.ts); }, (b) => { delete b.link_sig; }, (b) => { b.auid = 'x'; }, (b) => { b.ct = ct; }]) await vrefuse((await vreq(sam, 'get', { mut })).body, 400, 'vault_bad');
     // 사본 없이 발급하면 앞의 사본이 남고, 새 사본을 실으면 바뀐다
     assert.equal((await wrapIssue(sam, S1)).r.status, 200); assert.equal((await vget(sam)).body.ct, ct);
-    const ct2 = await sealVault({ s_u: sam.s_u, auid, data: { ...data, profile: { birthYear: '1990', country: 'JP' } } });
+    const ct2 = await sealVault({ key: await ck(sam.s_u), auid, data: { ...data, profile: { birthYear: '1990', country: 'JP' } } });
     assert.equal((await wrapIssue(sam, S1, { vault: ct2 })).r.status, 200); assert.equal((await vget(sam)).body.ct, ct2);
     // 폐기된 계정의 사본은 내주지 않는다
     assert.equal((await cia.adminPost('/cia/revoke', { uid: sam.uid.toString(), scope: 'account' })).status, 200);
@@ -594,7 +596,7 @@ try {
   await t('보관 사본 — 임시 사본(저장만 한 속성): put 으로 올리면 읽기에 draft 로 함께 온다 — 다른 열쇠·서명 뒤 바꾼 암호문은 거절, 다시 보낸 요청·어긋난 시각은 낡았다고 거절(min_ts); clear·발급 뒤에는 없고 옛 요청은 되살지 않는다; 사본이 없는 계정에는 두지 않는다', async () => {
     const dana = await person('g-dana'), auid = dana.auid.toString(), P = { birthYear: '1990', country: 'US' };
     await vrefuse((await vreq(dana, 'put', { profile: P })).body, 409, 'vault_refused'); assert.equal(await acctOf(dana.uid), null);
-    const vct = await sealVault({ s_u: dana.s_u, auid, data: { v: 1, uid: dana.uid.toString(), profile: { birthYear: '1990', country: 'KR' }, attrs: dana.attrs.map(String), blind_u: dana.blind_u.toString(), t: Date.now() } });
+    const vct = await sealVault({ key: await ck(dana.s_u), auid, data: { v: 1, uid: dana.uid.toString(), profile: { birthYear: '1990', country: 'KR' }, attrs: dana.attrs.map(String), blind_u: dana.blind_u.toString(), t: Date.now() } });
     assert.equal((await wrapIssue(dana, S1, { vault: vct })).r.status, 200);
     assert.equal((await vget(dana)).body.draft, null, '올리기 전에 임시 사본이 있다');
     // 시각: 서버 시각에서 10분 넘게 어긋나면 낡았다(아직 받은 요청이 없어 기준은 0 이다 — 이 거절은 시각 차 때문이다)
@@ -603,10 +605,10 @@ try {
     const d1 = await vreq(dana, 'put', { profile: { birthYear: '1990', country: 'JP' } });
     { const x = await cia.post(VAULT, d1.body); assert.equal(x.status, 200, j(x.body)); assert.equal(x.body.ok, true); assert.ok(!Number.isNaN(Date.parse(x.body.at))); }
     { const g = (await vget(dana)).body; assert.equal(g.ct, vct); assert.equal(g.draft.ct, d1.ct); assert.ok(Date.parse(g.draft.at) >= Date.parse(g.at), j([g.at, g.draft.at])); }
-    { const o = await openDraft({ s_u: dana.s_u, auid, ct: d1.ct }); assert.deepEqual(o.profile, { birthYear: '1990', country: 'JP' }); assert.equal(o.t, Number(d1.body.ts)); }
+    { const o = await openDraft({ key: await ck(dana.s_u), auid, ct: d1.ct }); assert.deepEqual(o.profile, { birthYear: '1990', country: 'JP' }); assert.equal(o.t, Number(d1.body.ts)); }
     // 사본과 임시 사본은 서로의 자리에서 열리지 않고, 다른 salt·다른 auid 로도 열리지 않는다
-    assert.equal(await openVault({ s_u: dana.s_u, auid, ct: d1.ct }), null); assert.equal(await openDraft({ s_u: dana.s_u, auid, ct: vct }), null);
-    assert.equal(await openDraft({ s_u: dana.s_u + 1n, auid, ct: d1.ct }), null); assert.equal(await openDraft({ s_u: dana.s_u, auid: (dana.auid + 1n).toString(), ct: d1.ct }), null);
+    assert.equal(await openVault({ key: await ck(dana.s_u), auid, ct: d1.ct }), null); assert.equal(await openDraft({ key: await ck(dana.s_u), auid, ct: vct }), null);
+    assert.equal(await openDraft({ key: await ck(dana.s_u + 1n), auid, ct: d1.ct }), null); assert.equal(await openDraft({ key: await ck(dana.s_u), auid: (dana.auid + 1n).toString(), ct: d1.ct }), null);
     assert.ok(!j(await acctOf(dana.uid)).includes(d1.ct), '관리자 계정 표에 임시 사본이 보인다');
     // 같은 요청 다시: 낡았다 — 다시 보낼 기준(min_ts)을 알려 준다(서명이 맞는 요청에만)
     assert.equal((await vrefuse(d1.body, 409, 'vault_stale')).min_ts, d1.body.ts);

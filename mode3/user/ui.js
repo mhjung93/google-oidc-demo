@@ -1354,10 +1354,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     pendingVerdict(out, 'working');
     try {
       // 2026-11-20(사용자 결정): "휴대폰 (QR)" 선택지를 화면에서 뺐다 — 힌트 없이 Chrome 의 기본 창으로 만든다(hint 는 늘 null). 인증기가 알려 준 공개 정보(붙는 방식·transports·동기화)는 그대로 연결에 둔다.
-      const { credentialId, s_u, info = null } = await get({});
+      const { credentialId, s_u, info = null, vaultKey = null, copyKey = null, copyMat = null } = await get({});
       const r = await core.passkeyConnect({ credentialId, s_u, info: { ...(info ?? {}), hint: null } });
       // 잠금 화면에서 만들거나 고른 패스키면 그 값으로 바로 연다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다)
-      if (r.status === 200 && openWrapView && document.body.dataset.wrapView === 'locked') { await refresh(); await openWrapView(s_u); }
+      if (r.status === 200 && openWrapView && document.body.dataset.wrapView === 'locked') { await refresh(); await openWrapView(s_u, { vaultKey, copyKey, copyMat }); }
       else if (r.status === 200) setVerdict(out, true, 'user_pk_connected');
       else setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
     } catch (e) {
@@ -1499,11 +1499,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (!isOpen()) return; const n = Date.now(); if (n - lastExt > 5000) { lastExt = n; setUntil(n + UNLOCK_MS); } }, { capture: true });
     setInterval(apply, 1000);
     keepWrapOpen = () => { if (isOpen()) setUntil(Date.now() + UNLOCK_MS); };
-    openWrapView = async (salt = null) => {
+    openWrapView = async (salt = null, keys = null) => {
       const btn = $('userUnlockBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
       try {
         // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
-        const r = await core.wrapperOpen(salt === null ? {} : { salt });
+        const r = await core.wrapperOpen(salt === null ? {} : { salt, keys });
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
         setUntil(Date.now() + UNLOCK_MS); apply();
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);

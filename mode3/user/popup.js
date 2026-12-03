@@ -653,7 +653,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     try {
       if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, ...googleFail(error) }); }
       const googleMs = Date.now() - t0;
-      let salt = null, envKey = null;
+      let salt = null, envKey = null, keys = null;
       /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
        *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
       // 2026-11-26(피드백 "휴대폰 인증도 될 수 있게"): 길이 둘이다 — 처음이면 만들고, 이미 계정이 있으면(다른 기기·휴대폰·동기화된 패스키) 그 패스키를 고른다. 고르기 창은 브라우저의 것이다(다른 기기는 QR 로 잇는다).
@@ -694,6 +694,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           const c = await core.passkeyConnect({ credentialId: made.credentialId, s_u: made.s_u, info: made.info ?? null });
           if (c.status !== 200) { step('패스키 연결 실패'); log(errText(c.status, c.body)); return { fail: fail(c, 'passkey_setup_failed') }; }
           salt = made.s_u;   // 방금 만든·고른 패스키의 값 — 이 로그인에 바로 쓴다(창의 메모리에만 있다)
+          keys = { vaultKey: made.vaultKey ?? null, copyKey: made.copyKey ?? null, copyMat: made.copyMat ?? null };   // 같은 확인에서 온 금고 키·사본 열쇠(2026-12-03) — 코어가 이 로그인의 메모로만 쓴다
           envKey = made.envKey ?? null;   // 그 패스키의 봉투 열쇠(추출 불가 CryptoKey) — auid_pinned 뒤 복구가 이 기기 봉투를 만든다(다시 묻지 않는다 [I5])
           return {};
         }
@@ -706,7 +707,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const rec = await attrRecord();
       for (;;) {
         say('user_wrap_logging_in', '패스키를 확인하고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).');
-        const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null, recordAt: rec?.at ?? null }));
+        const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, keys, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null, recordAt: rec?.at ?? null }));
         if (lg.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (lg.status === 200) {
           const toRp = toService(lg.body);
