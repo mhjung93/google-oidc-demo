@@ -659,7 +659,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const account = factoryAddress ? await chain.accountAddressOf(factoryAddress, PPID.toString()) : null;
     // 개인키를 먼저 금고에 넣고 공개 레코드를 쓴다 — 레코드가 있는데 키가 없는 순간을 만들지 않는다.
     await updateSecrets((s) => { s.sessionKeys[rsKey] = session.wallet.privateKey; });
+    // 래퍼(2026-12-03 사용자 결정): 같은 서비스에 새로 로그인하면 그 서비스의 옛 세션은 지갑에서 지운다 — 서비스는 브라우저 하나에 세션 하나만 쓰므로
+    // 옛 것은 이미 쓸 수 없고, 남겨 두면 /user 에 같은 이름의 상자가 로그인할 때마다 하나씩 늘었다(서비스가 지웠다고 답할 때까지). 세션 키도 함께 버린다.
+    const replaced = [];
     await updateSessions((all) => {
+      if (wrapper) for (const [k, e] of Object.entries(all)) if (k !== rsKey && String(e.arid) === String(arid)) { delete all[k]; replaced.push(k); }
       all[rsKey] = {
         arid, PPID: PPID.toString(), pk_trace: { x: pk_trace.x.toString(), y: pk_trace.y.toString() }, factoryAddress, attrGateAddress, allowAgent,
         r_rp: r_rp.toString(), auid_s: req.auid_s.toString(), arid_s: req.arid_s.toString(),
@@ -672,6 +676,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         policy: sanitizePolicy(policy),
       };
     });
+    if (replaced.length) await updateSecrets((sec) => { for (const k of replaced) delete sec.sessionKeys[k]; });
     return { r, demo: ov ? 'override:issue' : undefined };
   }
   /** 에이전트 proveSession 의 등가. 세션의 성명으로 현재 (revRoot, regRoot) 에 대한 π 를 만든다(캐시, disclosure 별 — 세션마다 항목 하나).

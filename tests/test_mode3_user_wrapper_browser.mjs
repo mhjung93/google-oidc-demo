@@ -1679,7 +1679,10 @@ try {
       // ④ 로그인·로그아웃을 세 번 되풀이: /user 의 그 서비스 세션이 쌓이는가
       for (let i = 0; i < 3; i++) { const { rpPage: p2 } = await startLogin(R.ctx, rp); await waitText(p2, '#verdict', '로그인 성공', 120_000); await p2.close(); }
       { const up = await openUser(await R.ctx.newPage()); await up.waitForTimeout(2500);
-        const n = await up.$$eval('#sessionActions > div', (l) => l.length); NOTE(`로그인·로그아웃 되풀이 뒤 /user 의 세션 상자 ${n}개 · 보낼 세션 선택지 ${await up.$$eval('#txSession option', (l) => l.filter((o) => o.value).length)}개`);
+        const n = await up.$$eval('#sessionActions > div', (l) => l.length), opts = await up.$$eval('#txSession option', (l) => l.filter((o) => o.value).length);
+        // 2026-12-03(사용자 결정): 같은 서비스에 새로 로그인하면 그 서비스의 옛 세션은 지갑에서 지운다 — 로그인할 때마다 같은 이름의 상자가 늘지 않는다
+        assert.deepEqual([n, opts], [1, 1], `같은 서비스의 세션이 쌓였다: 상자 ${n}개 · 선택지 ${opts}개`);
+        { const d = await idbDump(up); assert.equal(Object.keys(d.sessions ?? {}).length, 1, j(Object.keys(d.sessions ?? {}))); }
         await shot(up, 'odd3_sessions_piled'); await up.close(); }
       // ⑤ 입금 연타 · 1 wei 구매
       rpPage = (await startLogin(R.ctx, rp)).rpPage; await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
