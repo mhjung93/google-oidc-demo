@@ -252,6 +252,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     btn.disabled = true; pendingVerdict(outEl, 'working');
     try {
       const profile = Object.fromEntries(attrCardSlots().map((s) => [s.name, $(`wa_${s.name}`).value.trim()]));
+      // 앞날의 출생연도는 스키마(1900~2100)는 받지만 값으로는 말이 안 된다 — 저장 전에 말한다(2026-12-02)
+      if (/^[0-9]{4}$/.test(profile.birthYear ?? '') && Number(profile.birthYear) > new Date().getFullYear()) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'attr_future_year' }); return; }
       const r = await core.wrapperAttrRecord({ profile });
       if (r.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) }); return; }
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
@@ -1212,6 +1214,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
 
   // 주 동작이 먼저(2026-12-01 — 다른 카드는 채운 버튼이 앞이다: [ETH 구매] [잔액 새로고침]). 래퍼만 — 다른 방식의 화면 순서는 그대로
   if (WRAP) $('txBtn').after(' ', $('claimBtn'));
+  // 엔터 키(래퍼, 2026-12-02): 속성 칸에서 엔터는 저장 — 칸을 채우고 엔터를 눌러도 아무 일이 없었다
+  if (WRAP) $('attrCardFields')?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.tagName === 'INPUT') { ev.preventDefault(); $('attrSaveBtn').click(); } });
   $('txBtn').addEventListener('click', async () => {
     if ($('txBtn').dataset.busy === '1') return;   // 처리 중 재클릭만 무시(2026-10-16)
     $('txBtn').dataset.busy = '1'; $('txLog').textContent = '';

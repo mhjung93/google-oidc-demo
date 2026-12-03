@@ -1190,6 +1190,8 @@
       if (!/^[0-9]+(\.[0-9]{1,18})?$/.test(amt) || Number(amt) <= 0) { setVerdict(LV(), false, 'request_failed', { reason: 'bad_amount' }); return; }
       ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: won(rb.costKrw), krw: won(rb.balance?.ledger?.KRW), ethBal: rb.balance?.ledger?.ETH ?? '-' }) || ledgerLine(rb) });
     });
+    // 엔터 키(2026-12-02): 수량·금액 칸에서 엔터는 그 줄의 버튼과 같다 — 칸을 채우고 엔터를 눌러도 아무 일이 없었다
+    for (const [inp, btn] of [['buyAmount', 'buyBtn'], ['txValue', 'txBtn'], ['txTo', 'txBtn']]) $(inp)?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $(btn).click(); } });
     /** 로그인·출금 뒤 잔액을 조용히(판정 카드 없이) 다시 읽는다. 실패는 전문가 로그에만 남는다. */
     const refreshLedger = async () => {
       // web 모드는 요청마다 사용자 창의 승인이 필요하다 — 자동 조회가 승인 창을 불쑥 띄우지 않게 한다(잔액 새로고침 버튼으로).

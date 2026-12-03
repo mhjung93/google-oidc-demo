@@ -603,7 +603,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 모든 execute 가 revert 해 이미 넣은 자산이 영구 동결된다(주소가 이 인자들로 결정돼 다른 값으로 재배포할 수 없다).
         if (BigInt(fra) < FACTORY_MAX_ROOT_AGE_BAND.min || BigInt(fra) > FACTORY_MAX_ROOT_AGE_BAND.max) return R(409, { reason: 'bad_factory', detail: 'maxRootAge out of band' });
         if (BigInt(flt) < FACTORY_MAX_LIFETIME_BAND.min || BigInt(flt) > FACTORY_MAX_LIFETIME_BAND.max) return R(409, { reason: 'bad_factory', detail: 'maxLifetime out of band' });
-      } catch (e) { return R(409, { reason: 'bad_factory', detail: e.shortMessage ?? e.message }); }
+      } catch (e) {
+        // 체인에 닿지 못한 것과 값이 틀린 것을 나눈다(2026-12-02) — 체인이 내려가 있을 때 "팩토리를 믿을 수 없습니다" 라고 했다
+        const net = ['NETWORK_ERROR', 'SERVER_ERROR', 'TIMEOUT', 'UNKNOWN_ERROR'].includes(e?.code) || /fetch|network|ECONNREFUSED|missing response|could not detect network/i.test(String(e?.shortMessage ?? e?.message ?? ''));
+        return net ? R(503, { reason: 'chain_unavailable', detail: e.shortMessage ?? e.message }) : R(409, { reason: 'bad_factory', detail: e.shortMessage ?? e.message });
+      }
     }
     return null;
   }
@@ -641,7 +645,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     // 인증 코드(CIA_ISSUE_AUTH=code, passkey-web W5): 인증 창이 낸 1회용 발급 코드를 그대로 싣는다(저장·기록하지 않는다).
     if (auth_code) req.body.auth_code = auth_code;
     const ti = tick();
-    const r = await idp.post('/cia/issue', req.body);
+    // 서버에 닿지 못한 것(연결 끊김)은 사유를 붙여 돌려준다 — 그전에는 던져져 "예상치 못한 오류" 로 보였다(2026-12-02)
+    let r; try { r = await idp.post('/cia/issue', req.body); } catch (e) { r = { status: 502, body: { reason: 'cia_unavailable', detail: e?.message ?? null } }; }
     flowStep('issue', tick() - ti);
     if (r.status !== 200) return { r, demo: ov ? 'override:issue' : undefined };
     if (oidc?.registration || wrapper) await updateReg((x) => { x.pendingIdp = false; delete x.accountRevokedAt; const l = wrapper ? cleanLogins(r.body?.logins) : null; if (l) x.logins = l; });   // IdP 가 등록을 받았다(래퍼 방식은 첫 발급이 곧 등록이다). logins: 이 신원의 Google 계정 목록(2026-11-26)

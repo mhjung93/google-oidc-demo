@@ -665,7 +665,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             const existing = mk('authWrapExistingBtn', tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인', 'existing', !onlyExisting);
             // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다.
             // 원하던 계정이 아니면 여기서만 고르기 화면으로 다시 간다(패스키를 만들기 전이라 잘못 만든 계정·패스키가 남지 않는다)
-            const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted';
+            const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted'; who.style.overflowWrap = 'anywhere';   // 긴 이메일이 창을 옆으로 밀지 않게(2026-12-02)
             who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
             e.replaceChildren(document.createTextNode(note ?? (tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.')), document.createElement('br'),
               ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', existing]), document.createElement('br'), who);

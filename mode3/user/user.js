@@ -29,13 +29,20 @@ const Demo = window.Demo ?? {
 };
 
 /** 시작하지 못하는 오류(설정·저장소) — 사유 카드를 보이고 멈춘다. 팝업이면 첫 요청에 실패를 돌려주고 닫는다. */
-function fatal(reason, detail) {
+function fatal(reason, detail, wrapper = false) {
   const { setVerdict } = textKit(Demo);
   if (IS_AUTHORIZE) {
     $('authTitle').textContent = Demo.reason(reason)?.title ?? reason;
     $('authStep').textContent = detail;
     failPopup({ reason, detail });
     return;
+  }
+  // 래퍼 방식(2026-12-02): 결과 칸이 있는 카드(내 신원)가 이 방식에는 보이지 않고, 화면 나누기도 아직 안 됐다 — 다른 방식의 카드가 그대로 보였다.
+  // 카드를 모두 감추고 까닭만 한 장으로 보인다(저장소가 막힌 브라우저 등)
+  if (wrapper) {
+    const main = $('mainView'); for (const sec of main.querySelectorAll(':scope > section')) sec.hidden = true;
+    const card = document.createElement('section'); card.className = 'card span2'; card.id = 'fatalCard'; const v = document.createElement('div'); card.append(v); main.prepend(card); main.hidden = false;
+    setVerdict(v, false, 'error_title', { reason, detail }); return;
   }
   setVerdict($('registerResult'), false, 'error_title', { reason, detail });   // 버튼은 그대로 활성(2026-10-16) — 다시 눌러 재시도할 수 있다
 }
@@ -56,7 +63,7 @@ async function main() {
   if (!IS_AUTHORIZE) { try { navigator.storage?.persist?.()?.catch?.(() => {}); } catch { /* 미지원 */ } }
   let kv;
   try { kv = await openIdbKv(); }
-  catch (e) { return fatal(e?.reason ?? 'storage_unavailable', e?.message ?? String(e)); }
+  catch (e) { return fatal(e?.reason ?? 'storage_unavailable', e?.message ?? String(e), config?.wrapper === true); }
   // passkey-web(2026-11-17 계획 R-5): 체인 RPC 는 같은 오리진 프록시(/rpc/app·/rpc/rev) — 상대 경로라 절대 주소로 푼다(ethers 는 http(s) 주소만 받는다).
   const absUrl = (u) => (typeof u === 'string' && u.startsWith('/') ? new URL(u, location.origin).href : u);
   const rpcUrl = absUrl(config.rpcUrl), revRpcUrl = absUrl(config.revRpcUrl);

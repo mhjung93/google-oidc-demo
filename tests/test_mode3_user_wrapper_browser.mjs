@@ -1546,6 +1546,108 @@ try {
       assert.equal(sess0 >= 0, true); await tabA.close(); await tabB.close();
     } finally { google.setSignedIn(true); await V.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidV }).catch(() => {}); }
   });
+  // 2026-12-02(둘째 묶음): 조건에 맞지 않는 속성 · 패스키 취소 · 네트워크 끊김/지연 · 이메일이 없거나 긴 Google 계정 · 저장소 차단 · 엔터 키 · 연타 · 이미 계정이 있는 Google 계정 더하기
+  const cancelOnce = (ctx) => ctx.addInitScript(() => { const g = navigator.credentials.get.bind(navigator.credentials); navigator.credentials.get = (o) => { let c = null; try { c = localStorage.getItem('__cancelOnce'); if (c) localStorage.removeItem('__cancelOnce'); } catch { c = null; } return c ? Promise.reject(new DOMException('취소(테스트)', 'NotAllowedError')) : g(o); }; });
+  const settle = (pg, sel = '#verdict', ms = 120_000) => pg.waitForFunction((x) => { const v = document.querySelector(x); return v && (v.classList.contains('bad') || v.classList.contains('ok')); }, sel, { timeout: ms });
+  const flat = async (pg, sel) => (await text(pg, sel)).replace(/\s+/g, ' ').trim();
+  await t('특이한 상황 2(로그인): 이메일이 없는 Google 계정·아주 긴 이메일; 다시 로그인할 때 패스키를 취소 → 같은 창에서 다시; 발급 서버가 끊김 → 까닭, 다시 누르면 됨; 발급이 느림 → 창이 진행을 말한다; 체인을 못 읽음 → 까닭', async () => {
+    const W = await newBrowserWith('d6'.repeat(32)), uidW = uidOf(google.provider, 'google-user-W'); await cancelOnce(W.ctx);
+    const long = `${'very.long.account.name.for.layout.check.'.repeat(2)}w@subdomain.example-university.ac.kr`;
+    const X = await newBrowserWith('d7'.repeat(32)), uidX = uidOf(google.provider, 'google-user-X');
+    try {
+      // ① 이메일 클레임이 없는 Google 계정으로 첫 로그인
+      google.setNextSub('google-user-X'); google.setNextClaims({});
+      { const { rpPage, popup } = await startLogin(X.ctx, rp);
+        await Promise.race([popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }).then(() => popup.click('#authWrapPasskeyBtn')).catch(() => {}), settle(rpPage)]);
+        await settle(rpPage); NOTE(`이메일 없는 Google 계정의 첫 로그인 → ${(await flat(rpPage, '#verdict')).slice(0, 150)}`);
+        if ((await text(rpPage, '#verdict')).includes('로그인 성공')) { const up = await openUser(await X.ctx.newPage()); await up.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 1, null, { timeout: 15_000 }); NOTE(`  /user 로그인 계정 줄 → ${await flat(up, '#loginsList')}`); assert.ok(!/undefined|null|\[object/.test(await text(up, '#loginsCard')), await text(up, '#loginsCard')); await up.close(); }
+        await rpPage.close(); }
+      // ② 아주 긴 이메일: 승인 창·/user 가 옆으로 넘치지 않는다
+      google.setNextSub('google-user-W'); google.setNextClaims({ email: long, email_verified: true });
+      let { rpPage, popup } = await startLogin(W.ctx, rp);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
+      const over = (pg) => pg.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok((await over(popup)) <= 2, `긴 이메일에 승인 창이 옆으로 ${await over(popup)}px 넘친다`); await shot(popup, 'odd2_long_email_popup');
+      await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close();
+      { const up = await openUser(await W.ctx.newPage()); await up.waitForFunction(() => document.querySelectorAll('#loginsList li').length === 1, null, { timeout: 15_000 });
+        await up.setViewportSize({ width: 390, height: 800 }); await up.waitForTimeout(300);
+        assert.ok((await over(up)) <= 2, `긴 이메일에 /user(좁은 화면)가 옆으로 ${await over(up)}px 넘친다`); await up.$eval('#loginsCard', (e) => e.scrollIntoView()); await shot(up, 'odd2_long_email_user'); await up.close(); }
+      // ③ 다시 로그인할 때 패스키 창을 취소: 승인 창이 같은 자리에서 다시 묻는다(Google 을 다시 다녀오지 않는다)
+      ({ rpPage, popup } = await startLogin(W.ctx, rp));
+      { const up = await W.ctx.newPage(); await up.goto(`${wallet.base}/`); await up.evaluate(() => localStorage.setItem('__cancelOnce', '1')); await up.close(); }
+      await popup.waitForFunction(() => Boolean(document.querySelector('#authStatus button')) || /로그인 성공/.test(document.body.innerText), null, { timeout: 60_000 }).catch(() => {});
+      NOTE(`다시 로그인의 패스키 취소 → 창: ${(await visibleText(popup).catch(() => '(닫힘)')).replace(/\s+/g, ' ').slice(60, 240)} | 서비스: ${(await flat(rpPage, '#verdict')).slice(0, 80)}`);
+      await shot(popup, 'odd2_relogin_cancel').catch(() => {});
+      { const b = await popup.$('#authStatus button').catch(() => null); if (b) { const trips0 = google.loginPages.length; await b.click(); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); assert.equal(google.loginPages.length, trips0); } else await settle(rpPage); }
+      await rpPage.close();
+      // ④ 발급 서버가 응답하지 않음(/cia/issue 끊김): 까닭을 말하고, 다시 누르면 된다
+      await W.ctx.route('**/cia/issue', (r) => r.abort('connectionrefused'));
+      ({ rpPage, popup } = await startLogin(W.ctx, rp)); await settle(rpPage);
+      NOTE(`발급 서버 끊김 → ${(await flat(rpPage, '#verdict')).slice(0, 220)}`); await shot(rpPage, 'odd2_issue_down');
+      assert.ok((await text(rpPage, '#verdict')).includes('zkIdP 서버에 닿지 못했습니다'), await flat(rpPage, '#verdict'));
+      await W.ctx.unroute('**/cia/issue');
+      { const [p2] = await Promise.all([W.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p2.close().catch(() => {}); }
+      await rpPage.close();
+      // ⑤ 발급이 느림(6초): 그동안 승인 창이 무엇을 하는지 말한다
+      await W.ctx.route('**/cia/issue', async (r) => { await new Promise((res) => setTimeout(res, 6000)); await r.continue(); });
+      ({ rpPage, popup } = await startLogin(W.ctx, rp)); await popup.waitForTimeout(4500);
+      NOTE(`발급이 느릴 때 승인 창 → ${(await visibleText(popup).catch(() => '(닫힘)')).replace(/\s+/g, ' ').slice(60, 220)}`); await shot(popup, 'odd2_issue_slow').catch(() => {});
+      await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await W.ctx.unroute('**/cia/issue'); await rpPage.close();
+      // ⑥ 체인을 읽지 못함: 까닭을 말한다
+      const c = (await wallet.get('/user/config')).body;
+      await W.ctx.route(`${c.chainRpcUrl}/**`, (r) => r.abort('connectionrefused')); await W.ctx.route(c.chainRpcUrl, (r) => r.abort('connectionrefused'));
+      ({ rpPage, popup } = await startLogin(W.ctx, rp)); await settle(rpPage);
+      NOTE(`체인을 못 읽음 → ${(await flat(rpPage, '#verdict')).slice(0, 220)}`); await shot(rpPage, 'odd2_chain_down');
+      assert.ok((await text(rpPage, '#verdict')).includes('체인에 연결할 수 없습니다'), await flat(rpPage, '#verdict'));
+      await W.ctx.unroute(`${c.chainRpcUrl}/**`); await W.ctx.unroute(c.chainRpcUrl); await rpPage.close();
+    } finally { await W.ctx.close(); await X.ctx.close(); for (const u of [uidW, uidX]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
+  });
+  await t('특이한 상황 2(/user·조건): 조건에 맞지 않는 속성으로 조건 서비스에 로그인 → 까닭; 저장 연타 → 한 번; 엔터 키; 범위를 벗어난 출생연도; 이미 자기 계정이 있는 Google 계정 더하기 → 까닭; 저장소가 막힌 브라우저', async () => {
+    const Y = await newBrowserWith('d8'.repeat(32)), uidY = uidOf(google.provider, 'google-user-Y');
+    const Z2 = await newBrowserWith('d9'.repeat(32)), uidZ2 = uidOf(google.provider, 'google-user-Z9');
+    try {
+      const asY = () => { google.setNextSub('google-user-Y'); google.setNextClaims({ email: 'yun@example.com', email_verified: true }); };
+      asY(); { const { rpPage, popup } = await startLogin(Y.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+      const up = await openUser(await Y.ctx.newPage()); await up.waitForSelector('#wa_country');
+      // ① 범위를 벗어난 출생연도·엔터 키로 저장
+      for (const y of ['1800', '2999', '19.5', '-1990']) { await up.fill('#wa_birthYear', y); await up.selectOption('#wa_country', 'KR'); await up.click('#attrSaveBtn'); await up.waitForFunction(() => document.getElementById('attrCardVerdict').textContent.trim().length > 0, null, { timeout: 10_000 }); NOTE(`출생연도 ${y} 저장 → ${(await flat(up, '#attrCardVerdict')).slice(0, 110)}`); await up.$eval('#attrCardVerdict', (e) => { e.textContent = ''; e.className = ''; }); }
+      // 앞날의 출생연도·엔터 키로 저장
+      await up.fill('#wa_birthYear', '2090'); await up.selectOption('#wa_country', 'KR'); await up.press('#wa_birthYear', 'Enter'); await waitText(up, '#attrCardVerdict', '앞날', 10_000);
+      // ② 미성년(2015)·허용 국가가 아닌 값으로 저장하고 조건 서비스(zkTWO: 만 19세·KR/JP)에 로그인
+      const saveAttr = async (y, cty) => { await up.bringToFront(); await up.fill('#wa_birthYear', y); await up.selectOption('#wa_country', cty); const puts0 = Y.reqs.filter((r) => r.url.includes('/cia/wrapper/vault')).length; await up.evaluate(() => { const b = document.getElementById('attrSaveBtn'); b.click(); b.click(); b.click(); }); await up.waitForFunction((yy) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.birthYear === yy, y, { timeout: 20_000 }); await up.waitForTimeout(1200); return Y.reqs.filter((r) => r.url.includes('/cia/wrapper/vault') && /"op":"put"/.test(r.body)).length; };
+      const p0 = Y.reqs.filter((r) => r.url.includes('/cia/wrapper/vault') && /"op":"put"/.test(r.body)).length;
+      const p1 = await saveAttr('2015', 'KR'); NOTE(`저장 연타(세 번) → 서버 저장 요청 ${p1 - p0}번`); assert.ok(p1 - p0 <= 1, `저장 연타에 서버 저장이 ${p1 - p0}번 갔다`);
+      for (const [y, cty, what] of [['2015', 'KR', '미성년'], ['1990', 'US', '허용 국가 아님']]) {
+        await saveAttr(y, cty); asY();
+        const { rpPage, popup } = await startLogin(Y.ctx, rp2); await settle(rpPage);
+        NOTE(`${what}(${y}·${cty})로 zkTWO 로그인 → ${(await flat(rpPage, '#verdict')).slice(0, 230)}`);
+        assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공'), `${what}인데 로그인됐다`); await shot(rpPage, `odd2_unmet_${cty}`);
+        await popup.close().catch(() => {}); await rpPage.close();
+      }
+      // 조건에 맞게 고치면 로그인된다
+      await saveAttr('1990', 'JP'); asY(); { const { rpPage } = await startLogin(Y.ctx, rp2); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+      // ③ 엔터 키: 서비스의 구매 수량·출금 금액 칸에서 엔터
+      { asY(); const { rpPage } = await startLogin(Y.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+        await rpPage.fill('#buyAmount', '0.01'); await rpPage.press('#buyAmount', 'Enter');
+        await waitText(rpPage, '#ledgerVerdict', '모자랍니다', 20_000);   // 엔터가 "ETH 구매" 와 같다(입금 전이라 KRW 가 모자란다)
+        await rpPage.close(); }
+      // ④ 이미 자기 계정이 있는 Google 계정을 더하려 함
+      google.setNextSub('google-user-Z9'); google.setNextClaims({ email: 'zen@example.com', email_verified: true });
+      { const { rpPage, popup } = await startLogin(Z2.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+      asY(); google.setNextPick({ sub: 'google-user-Z9', claims: { email: 'zen@example.com', email_verified: true } });
+      await up.bringToFront(); await up.click('#loginsAddBtn');
+      await up.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+      await up.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await settle(up, '#loginsVerdict', 30_000);
+      NOTE(`자기 계정이 있는 Google 계정 더하기 → ${(await flat(up, '#loginsVerdict')).slice(0, 220)}`); await shot(up, 'odd2_link_has_account');
+      assert.ok(!(await text(up, '#loginsVerdict')).includes('더했습니다')); await up.close();
+      // ⑤ 저장소(IndexedDB)가 막힌 브라우저: 빈 화면이 아니라 까닭을 말한다
+      const Q = await browser.newContext(); await Q.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { configurable: true, get() { return { open() { throw new DOMException('막힘(테스트)', 'SecurityError'); } }; } }); });
+      const q = await Q.newPage(); await q.goto(`${wallet.base}/user`); await q.waitForTimeout(4000);
+      NOTE(`저장소가 막힌 브라우저의 /user → ${(await visibleText(q)).replace(/\s+/g, ' ').slice(0, 220)}`); await shot(q, 'odd2_storage_blocked');
+      { const body = await visibleText(q); assert.ok(body.includes('저장소를 쓸 수 없습니다'), body.slice(0, 200)); assert.ok(!/미등록|내 신원|uid pwd/.test(body), `다른 방식의 카드가 보인다: ${body.replace(/\s+/g, ' ').slice(0, 160)}`); }
+      await Q.close();
+    } finally { await Y.ctx.close(); await Z2.ctx.close(); for (const u of [uidY, uidZ2]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
+  });
   // 2026-11-30(걸음 줄이기): 운영자 가입은 가입한 그 자리에서 로그인까지 한다(래퍼 화면만) — 방금 정한 비밀번호를 곧바로 다시 넣게 하지 않는다
   await t('운영자: 가입하면 바로 로그인돼 서비스 만들기가 보인다 — 비밀번호를 다시 넣지 않는다', async () => {
     const c = (await wallet.get('/user/config')).body;
