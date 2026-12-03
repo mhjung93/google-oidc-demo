@@ -186,6 +186,15 @@ const WRAPPER = process.env.CIA_WRAPPER === '1';
 const WRAPPER_OIDC = WRAPPER ? { authorizeUrl: envStr('MODE3_OIDC_AUTHORIZE_URL', 'https://accounts.google.com/o/oauth2/v2/auth'), redirectUri: envStr('MODE3_OIDC_REDIRECT_URI', null) } : null;
 // 서비스들이 쓰는 Google 클라이언트 ID 목록(쉼표) — 래퍼와 패스키 가입은 이 ID 들과 같은 ID 로는 열지 않는다(스펙 zkwrapper §10 C2).
 const RP_GOOGLE_DENY = String(process.env.MODE3_RP_GOOGLE_CLIENT_ID_DENY ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+// IdP 허용 목록(2026-12-03, zkLogin 분석 논문 권고 2 — 스펙 trace-variants-and-zklogin-comparison "IdP 허용 목록" R2·R4): 목록의 IdP 는 한 줄 { provider, issuer, jwksUrl } 이다.
+// uid = H(provider | sub) 이므로 이름(provider)과 issuer·JWKS 주소가 서로 다른 IdP 의 것이면 한 IdP 의 sub 가 다른 IdP 의 이름공간에 들어간다. 환경 변수 셋을 따로 덮어
+// 어긋난 조합을 만들 수 없게 한다: 셋 가운데 하나라도 목록의 줄과 같으면 셋이 모두 그 줄이어야 한다(목록에 없는 IdP 는 셋이 모두 달라야 한다 — 테스트 대역).
+const OIDC_IDP_TABLE = Object.freeze([GOOGLE_DEFAULTS]);
+const idpRowMismatch = () => {
+  const row = OIDC_IDP_TABLE.find((r) => r.provider === OIDC.provider || r.issuer === OIDC.issuer || r.jwksUrl === OIDC.jwksUrl);
+  if (!row) return null;
+  return ['provider', 'issuer', 'jwksUrl'].filter((k) => row[k] !== OIDC[k]).map((k) => `${k} 가 ${row.provider} 의 것이 아니다`).join(', ') || null;
+};
 if (WRAPPER) {
   // 래퍼의 Google 클라이언트 ID 는 전용이어야 한다(스펙 §10 C2): 서비스가 같은 ID 로 Google 로그인을 하면, 그 서비스가 자기 요청 키의 nonce 로 사용자의 토큰을 받아 낼 수 있다.
   const deny = RP_GOOGLE_DENY;
@@ -194,7 +203,8 @@ if (WRAPPER) {
   const why = !OIDC.enabled || explicitId === null ? 'MODE3_OIDC_CLIENT_ID 가 없다 — 래퍼 방식은 래퍼 전용 Google 클라이언트 ID 를 직접 줘야 한다(GOOGLE_CLIENT_ID 로 떨어지지 않는다)'
     : sharedId !== null && sharedId === explicitId ? 'MODE3_OIDC_CLIENT_ID 가 GOOGLE_CLIENT_ID(Mode 1 공유 ID)와 같다 — 래퍼는 전용 클라이언트 ID 가 필요하다'
     : WRAPPER_OIDC.redirectUri === null ? 'MODE3_OIDC_REDIRECT_URI 가 없다 — Google 에서 돌아올 주소'
-    : deny.includes(OIDC.clientId) ? '서비스와 같은 Google 클라이언트 ID 를 쓴다 — 래퍼는 전용 클라이언트 ID 가 필요하다(MODE3_RP_GOOGLE_CLIENT_ID_DENY 에 든 값)' : null;
+    : deny.includes(OIDC.clientId) ? '서비스와 같은 Google 클라이언트 ID 를 쓴다 — 래퍼는 전용 클라이언트 ID 가 필요하다(MODE3_RP_GOOGLE_CLIENT_ID_DENY 에 든 값)'
+    : idpRowMismatch() ? `MODE3_OIDC_PROVIDER·MODE3_OIDC_ISSUER·MODE3_OIDC_JWKS_URL 이 한 IdP 의 것이 아니다(${idpRowMismatch()}) — 허용 목록의 IdP 는 이름·issuer·JWKS 주소가 한 줄로만 온다` : null;
   if (why) { console.error(`[cia] 래퍼 방식으로 뜰 수 없다: ${why}`); process.exit(1); }
   console.log('[cia] 래퍼 방식(CIA_WRAPPER): Google ID 토큰으로 발급한다 — 계정·비밀번호·π_IdP 경로는 닫는다');
 }

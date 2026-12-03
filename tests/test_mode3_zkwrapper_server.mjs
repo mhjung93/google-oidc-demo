@@ -89,5 +89,12 @@ await t('기동 검사: 공개 주소가 IP 면 뜨지 않는다(패스키는 �
   catch (e) { assert.match(e.message, /IP 가 아닌 호스트/); return; }
   await started.stop(); assert.fail('IP 오리진인데 떴다');
 });
+// 2026-12-03(IdP 허용 목록 R2·R4): provider·issuer·JWKS 주소는 한 IdP 의 한 줄이다 — 이름만 google 이고 issuer·JWKS 가 다른 곳이면 뜨지 않는다(google 의 sub 이름공간에 다른 IdP 의 sub 가 들어간다)
+await t('기동 검사: provider 가 google 인데 issuer·JWKS 주소가 Google 의 것이 아니면 뜨지 않는다', async () => {
+  let started = null;
+  try { started = await startIsolatedCia({ wrapper: true, entry: 'mode3_zkwrapper.js', readyTimeoutMs: 8000, env: { ...ENV, MODE3_OIDC_PROVIDER: 'google' } }); }
+  catch (e) { assert.match(e.message, /한 IdP 의 것이 아니다/); return; }
+  await started.stop(); assert.fail('어긋난 IdP 설정인데 떴다');
+});
 console.log(fails ? `\n${fails} 실패` : '\n모두 통과');
 process.exit(fails ? 1 : 0);
