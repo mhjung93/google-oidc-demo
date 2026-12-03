@@ -45,6 +45,16 @@ try {
     await expectReason(v.verify(await stub.mint({ sub: 's', nonce: undefined }), { noncePrefix: 'reg:' }), 'oidc_nonce_mismatch');
     await expectReason(v.verify(await stub.mint({ sub: '', nonce: 'reg:n' }), { noncePrefix: 'reg:' }), 'oidc_invalid', /sub/);
   });
+  // 2026-12-03(zkLogin 분석 논문 권고 1): azp 가 있으면 이 클라이언트여야 한다 — aud 에 여러 클라이언트가 든 토큰이 다른 클라이언트에게 난 것일 때를 막는다
+  await t('azp: 다르면 oidc_invalid(azp) — aud 에 이 클라이언트가 들어 있어도; 같거나 없으면 통과', async () => {
+    const v = createOidcVerifier({ issuer: stub.issuer, jwksUrl: stub.jwksUrl, clientId: 'cid-1' });
+    await expectReason(v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: 'cid-1', extra: { azp: 'cid-other' } }), { noncePrefix: 'reg:' }), 'oidc_invalid', /azp/);
+    await expectReason(v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: ['cid-1', 'cid-other'], extra: { azp: 'cid-other' } }), { noncePrefix: 'reg:' }), 'oidc_invalid', /azp/);
+    await expectReason(v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: 'cid-1', extra: { azp: '' } }), { noncePrefix: 'reg:' }), 'oidc_invalid', /azp/);
+    assert.equal((await v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: 'cid-1', extra: { azp: 'cid-1' } }), { noncePrefix: 'reg:' })).sub, 's');
+    assert.equal((await v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: ['cid-1', 'cid-other'], extra: { azp: 'cid-1' } }), { noncePrefix: 'reg:' })).sub, 's');
+    assert.equal((await v.verify(await stub.mint({ sub: 's', nonce: 'reg:n', aud: 'cid-1' }), { noncePrefix: 'reg:' })).sub, 's');
+  });
   await t('로컬 JWKS 주입(jwks 인자)과 JWKS 서버 불가(oidc_unavailable)', async () => {
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
