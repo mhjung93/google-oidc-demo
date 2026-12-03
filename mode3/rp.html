@@ -650,11 +650,16 @@
       const recheck = stale && !sessionEndedReason && info?.walletKind === 'zkwrapper';
       for (const [id, a, b] of [['sessionBarTitle', 'rp_session_bar_title_recheck', 'rp_session_bar_title'], ['sessionBarBtn', 'rp_session_bar_btn_recheck', 'rp_session_bar_btn']]) { const el = $(id), k = recheck ? a : b; if (el.dataset.i18n !== k) { el.dataset.i18n = k; el.textContent = tt(k) || el.textContent; } }
       if (stale && !sessionEndedReason) d.textContent = tt('rp_session_stale') || '이 로그인은 닫혔습니다.';
+      // 래퍼: 만료·폐기도 "무슨 일이 있었고 무엇을 누르면 되는가" 를 한 문장으로(제목 "세션이 끝났습니다" 뒤에 "세션이 만료됐습니다" 만 되풀이했다 — 2026-12-03)
+      else if (info?.walletKind === 'zkwrapper' && ['session_expired', 'expired'].includes(sessionEndedReason)) d.textContent = tt('rp_session_bar_expired') || '유효 블록이 지나 만료됐습니다.';
+      else if (info?.walletKind === 'zkwrapper' && ['revoked', 'revoked_session'].includes(sessionEndedReason)) d.textContent = tt('rp_session_bar_revoked') || '폐기됐습니다.';
+      else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'no_session') d.textContent = tt('rp_session_bar_gone') || '이 브라우저에서 그 세션이 사라졌습니다.';
       else if (sessionEndedReason === 'ended') d.textContent = tt('rp_session_bar_ended') || '세션이 이 서비스에서 끝났습니다(만료·로그아웃·폐기).';
       else d.textContent = Demo.reason(sessionEndedReason)?.title ?? sessionEndedReason;
     }
     /** 세션 거절 사유를 보고 끝난 세션이면 바를 띄운다(출금·잔액 요청 실패 직후). */
-    const SESSION_ENDED_REASONS = new Set(['session_expired', 'revoked', 'revoked_session', 'expired']);
+    // no_session(2026-12-03): 지갑에서 그 세션이 사라졌다(사용자 페이지의 "모두 지우기" 등) — 서비스는 아직 로그인된 화면이라 다시 로그인할 버튼이 없었다. 띠의 "세션 복구" 를 보인다
+    const SESSION_ENDED_REASONS = new Set(['session_expired', 'revoked', 'revoked_session', 'expired', 'no_session']);
     function noteSessionReason(reason) { if (SESSION_ENDED_REASONS.has(reason)) { sessionEndedReason = reason; renderSessionBar(); } }
     // "세션 복구" — 실제로는 새 zkIdP 로그인(새 세션). 바는 새 세션이 잡히면 setSession 이 지운다.
     // 2026-11-25: 실패 사유는 startIdpLogin 이 로그인 카드의 #verdict 에 그리는데 닫힌 로그인에서는 그 카드가 숨어 있다 — 이 버튼이 시작한 로그인이
@@ -1000,7 +1005,8 @@
           require: { countrySet: true, minAge: true },
         } : null;
         let t0 = Date.now();
-        const ch = await (await post('/api/mode3/challenge')).json().catch(() => ({}));
+        // 서비스 서버에 닿지 못하면(연결 끊김) 본문 없는 실패로 본다 — 그전에는 던져져 "Failed to fetch" 가 그대로 보였다(2026-12-03)
+        const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
         // 503(factory_constants_unavailable·registration_pending)에는 r_s 가 없다 — 바로 구조분해해 slice 하면
         // 사유 대신 "Cannot read properties of undefined" 만 보인다(2026-09-23 최종 리뷰 M3). 본문의 reason 을 보여 주고 멈춘다.
         if (!ch.ok || !ch.r_s) {

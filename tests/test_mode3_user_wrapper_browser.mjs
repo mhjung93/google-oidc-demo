@@ -1648,6 +1648,74 @@ try {
       await Q.close();
     } finally { await Y.ctx.close(); await Z2.ctx.close(); for (const u of [uidY, uidZ2]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
+  // 2026-12-03(셋째 묶음): 서비스 서버가 답하지 않음 · 마지막 제출에서 서비스가 실패 · 로그인 도중 서비스 화면을 새로 고침 · 로그인/로그아웃 되풀이 · 입금 연타·아주 작은 구매 ·
+  // 다른 Google 계정으로 돌아옴 · 지갑을 지운 뒤 서비스에서 출금 · 시계가 틀린 브라우저
+  await t('특이한 상황 3(서비스·승인 창): 서비스 서버 끊김, 제출 실패, 로그인 도중 새로 고침, 로그인·로그아웃 되풀이, 입금 연타·1 wei 구매, 다른 Google 계정으로 돌아옴, 지갑을 지운 뒤 출금, 시계가 틀린 브라우저', async () => {
+    const R = await newBrowserWith('e1'.repeat(32)), uidR = uidOf(google.provider, 'google-user-R');
+    const asR = () => { google.setNextSub('google-user-R'); google.setNextClaims({ email: 'ria@example.com', email_verified: true }); };
+    try {
+      asR();
+      // ① 서비스 서버가 챌린지를 주지 않음
+      let rpPage = await openRp(R.ctx, rp);
+      await R.ctx.route('**/api/mode3/challenge', (r) => r.abort('connectionrefused'));
+      await rpPage.click('#loginBtn'); await settle(rpPage, '#verdict', 30_000);
+      NOTE(`서비스 서버 끊김(챌린지) → ${(await flat(rpPage, '#verdict')).slice(0, 200)}`); await shot(rpPage, 'odd3_challenge_down');
+      assert.ok((await text(rpPage, '#verdict')).includes('서비스 서버에 닿지 못했습니다') && !/Failed to fetch/.test(await text(rpPage, '#verdict')), await flat(rpPage, '#verdict'));
+      await R.ctx.unroute('**/api/mode3/challenge');
+      // ② 정상 첫 로그인 뒤, 마지막 제출(/api/mode3/login)에서 서비스가 500
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
+      await rpPage.close(); rpPage = await openRp(R.ctx, rp);
+      let once = true; await R.ctx.route('**/api/mode3/login', (r) => (once ? (once = false, r.fulfill({ status: 500, contentType: 'application/json', body: '{"ok":false,"reason":"internal"}' })) : r.continue()));
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await settle(rpPage); await popup.close().catch(() => {}); }
+      NOTE(`마지막 제출에서 서비스 500 → ${(await flat(rpPage, '#verdict')).slice(0, 200)}`); await shot(rpPage, 'odd3_submit_500');
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await popup.close().catch(() => {}); }
+      await R.ctx.unroute('**/api/mode3/login'); await rpPage.close();
+      // ③ 로그인 도중(승인 창이 Google 로그인 화면) 서비스 화면을 새로 고침
+      google.setSignedIn(false);
+      { const { rpPage: p1, popup } = await startLogin(R.ctx, rp); await popup.waitForSelector('#stubNext', { timeout: 30_000 }); await p1.reload(); await p1.waitForSelector('#loginBtn'); await popup.click('#stubNext'); await p1.waitForTimeout(9000);
+        NOTE(`로그인 도중 서비스 화면 새로 고침 → 승인 창: ${popup.isClosed() ? '(닫힘)' : (await visibleText(popup)).replace(/\s+/g, ' ').slice(0, 200)} | 서비스: 로그인 버튼 ${await p1.$eval('#loginBtn', (b) => (b.hidden ? '없음(로그인됨)' : '있음'))} · ${(await flat(p1, '#verdict')).slice(0, 80)}`);
+        if (!popup.isClosed()) { await shot(popup, 'odd3_opener_reloaded'); await popup.close(); } await p1.close(); }
+      google.setSignedIn(true);
+      // ④ 로그인·로그아웃을 세 번 되풀이: /user 의 그 서비스 세션이 쌓이는가
+      for (let i = 0; i < 3; i++) { const { rpPage: p2 } = await startLogin(R.ctx, rp); await waitText(p2, '#verdict', '로그인 성공', 120_000); await p2.close(); }
+      { const up = await openUser(await R.ctx.newPage()); await up.waitForTimeout(2500);
+        const n = await up.$$eval('#sessionActions > div', (l) => l.length); NOTE(`로그인·로그아웃 되풀이 뒤 /user 의 세션 상자 ${n}개 · 보낼 세션 선택지 ${await up.$$eval('#txSession option', (l) => l.filter((o) => o.value).length)}개`);
+        await shot(up, 'odd3_sessions_piled'); await up.close(); }
+      // ⑤ 입금 연타 · 1 wei 구매
+      rpPage = (await startLogin(R.ctx, rp)).rpPage; await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const krw = () => rpPage.$eval('.balance-list li[data-asset="KRW"] .bal-amt', (e) => Number(e.textContent.replace(/[^0-9]/g, '')));
+      await rpPage.evaluate(() => { const b = document.getElementById('depositBtn'); b.click(); b.click(); b.click(); }); await rpPage.waitForTimeout(4000);
+      NOTE(`입금 연타(세 번) → KRW ${await krw()}`);
+      await rpPage.fill('#buyAmount', '0.000000000000000001'); await rpPage.click('#buyBtn'); await settle(rpPage, '#ledgerVerdict', 30_000);
+      NOTE(`1 wei 구매 → ${(await flat(rpPage, '#ledgerVerdict')).slice(0, 160)}`);
+      await rpPage.fill('#buyAmount', '99999999999'); await rpPage.click('#buyBtn'); await settle(rpPage, '#ledgerVerdict', 30_000);
+      NOTE(`아주 큰 구매 → ${(await flat(rpPage, '#ledgerVerdict')).slice(0, 160)}`); await shot(rpPage, 'odd3_buy_edges');
+      await rpPage.close();
+      // ⑥ 다시 로그인하는데 Google 이 다른 계정으로 돌아옴
+      google.setNextSub('google-user-R-other'); google.setNextClaims({ email: 'other-ria@example.com', email_verified: true });
+      { const { rpPage: p3, popup } = await startLogin(R.ctx, rp); await Promise.race([settle(p3), popup.waitForSelector('#authWrapOtherGoogleBtn', { timeout: 60_000 }).catch(() => {})]);
+        NOTE(`다른 Google 계정으로 돌아옴 → 서비스: ${(await flat(p3, '#verdict')).slice(0, 220)} | 승인 창: ${popup.isClosed() ? '(닫힘)' : (await visibleText(popup)).replace(/\s+/g, ' ').slice(60, 260)}`);
+        await shot(p3, 'odd3_account_mismatch'); if (!popup.isClosed()) await shot(popup, 'odd3_account_mismatch_popup'); await popup.close().catch(() => {}); await p3.close(); }
+      asR();
+      // ⑦ 서비스에 로그인한 채 지갑을 모두 지우고 서비스에서 출금
+      rpPage = (await startLogin(R.ctx, rp)).rpPage; await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      { const up = await openUser(await R.ctx.newPage()); await up.click('#wipeBtn'); await up.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 20_000 }); await up.close(); }
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 60_000);
+      NOTE(`지갑을 지운 뒤 서비스에서 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 230)} | 띠=${await rpPage.$eval('#sessionBar', (b) => (b.hidden ? '없음' : b.innerText.replace(/\s+/g, ' ').slice(0, 90)))}`);
+      await shot(rpPage, 'odd3_wiped_then_withdraw');
+      // 서비스는 아직 로그인된 화면이다 — 띠의 "세션 복구" 로 다시 로그인할 수 있어야 한다(그전에는 다시 로그인할 버튼이 없었다)
+      assert.equal(await rpPage.$eval('#sessionBar', (b) => b.hidden), false, '지갑에서 세션이 사라졌는데 다시 로그인할 길이 없다');
+      assert.ok((await text(rpPage, '#sessionBar')).includes('사라졌습니다'), await flat(rpPage, '#sessionBar'));
+      { const g = R.hits.get; await rpPage.click('#sessionBarBtn'); await rpPage.waitForFunction(() => document.getElementById('sessionBar').hidden, null, { timeout: 120_000 }); assert.equal(R.hits.get - g, 1, `세션 복구는 패스키 한 번: ${j(R.hits)}`); }
+      await rpPage.close();
+      // ⑧ 시계가 세 시간 빠른 브라우저의 첫 로그인
+      const K = await newBrowserWith('e2'.repeat(32)); await K.ctx.addInitScript(() => { const real = Date.now.bind(Date), off = 3 * 3600_000; Date.now = () => real() + off; const D = Date; window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(real() + off); } static now() { return real() + off; } }; });
+      google.setNextSub('google-user-K'); google.setNextClaims({ email: 'kai@example.com', email_verified: true });
+      { const { rpPage: p4, popup } = await startLogin(K.ctx, rp); await Promise.race([popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 40_000 }).then(() => popup.click('#authWrapPasskeyBtn')).catch(() => {}), settle(p4)]); await settle(p4);
+        NOTE(`시계가 3시간 빠른 브라우저의 첫 로그인 → ${(await flat(p4, '#verdict')).slice(0, 230)}`); await shot(p4, 'odd3_clock_ahead'); await p4.close(); }
+      await K.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-K') }).catch(() => {});
+    } finally { google.setSignedIn(true); await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidR }).catch(() => {}); }
+  });
   // 2026-11-30(걸음 줄이기): 운영자 가입은 가입한 그 자리에서 로그인까지 한다(래퍼 화면만) — 방금 정한 비밀번호를 곧바로 다시 넣게 하지 않는다
   await t('운영자: 가입하면 바로 로그인돼 서비스 만들기가 보인다 — 비밀번호를 다시 넣지 않는다', async () => {
     const c = (await wallet.get('/user/config')).body;
@@ -1679,6 +1747,51 @@ try {
     await p.fill('#opSignupPwd', 'operator-wr-1'); await p.fill('#opSignupPwd2', 'operator-wr-1'); await p.click('#opSignupBtn');
     await waitText(p, '#opSignupVerdict', '이미 쓰고 있습니다', 10_000); await shot(p, 'odd_operator_signup');
     await p.close();
+  });
+  // 2026-12-03(셋째 묶음, 맨 끝 — 체인을 진행시키고 서비스 인증서를 회수하므로 뒤에 다른 사례를 두지 않는다)
+  await t('특이한 상황 3(관리자·만료): 관리자 비밀번호 틀림; 로그인한 사용자의 계정을 관리자가 삭제; 블록이 흘러 세션이 만료 → 세션 복구; 서비스의 인증서를 회수 → 서비스 화면', async () => {
+    const M = await newBrowserWith('e3'.repeat(32)), uidM = uidOf(google.provider, 'google-user-M');
+    const N = await newBrowserWith('e4'.repeat(32)), uidN = uidOf(google.provider, 'google-user-N');
+    const c = (await wallet.get('/user/config')).body;
+    try {
+      // ① 관리자 비밀번호 틀림
+      const adm = await M.ctx.newPage(); await adm.goto(`${c.ciaUrl}/admin`);
+      await adm.fill('#adminGate .gate-pwd', 'wrong-password'); await adm.click('#adminGate .gate-form button[type=submit]'); await adm.waitForTimeout(1500);
+      NOTE(`관리자 비밀번호 틀림 → ${(await visibleText(adm)).replace(/\s+/g, ' ').slice(0, 160)}`); await shot(adm, 'odd3_admin_wrong_pwd');
+      assert.equal(await adm.$eval('#adminGate', (e) => e.hidden), false, '틀린 비밀번호로 들어갔다');
+      await adm.fill('#adminGate .gate-pwd', cia.adminSecret); await adm.click('#adminGate .gate-form button[type=submit]'); await adm.waitForFunction(() => document.getElementById('adminGate').hidden, null, { timeout: 15_000 });
+      // ② 로그인한 사용자의 계정을 관리자가 삭제
+      google.setNextSub('google-user-N'); google.setNextClaims({ email: 'noa@example.com', email_verified: true });
+      let { rpPage, popup } = await startLogin(N.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const up = await openUser(await N.ctx.newPage());
+      assert.equal((await cia.adminPost('/cia/account/delete', { uid: uidN })).status, 200);
+      await up.waitForTimeout(5000);
+      NOTE(`계정이 삭제된 뒤 /user → ${(await visibleText(up)).replace(/\s+/g, ' ').slice(40, 300)}`); await shot(up, 'odd3_deleted_user');
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000);
+      NOTE(`계정이 삭제된 뒤 서비스에서 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 230)}`); await shot(rpPage, 'odd3_deleted_withdraw');
+      // 다시 로그인하면: 같은 패스키로 새로 등록된다
+      await rpPage.close(); ({ rpPage, popup } = await startLogin(N.ctx, rp)); await settle(rpPage);
+      NOTE(`계정이 삭제된 뒤 다시 로그인 → ${(await flat(rpPage, '#verdict')).slice(0, 160)}`); await up.close();
+      // ③ 블록이 흘러 세션이 만료
+      await chainRead.send('hardhat_mine', ['0x258']);   // 600 블록
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000);
+      NOTE(`세션 만료 뒤 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 200)} | 띠=${await rpPage.$eval('#sessionBar', (b) => (b.hidden ? '없음' : b.innerText.replace(/\s+/g, ' ').slice(0, 120)))}`);
+      await shot(rpPage, 'odd3_expired');
+      assert.ok((await text(rpPage, '#sessionBar')).includes('만료됐습니다'), await flat(rpPage, '#sessionBar'));
+      // 블록을 한꺼번에 600개 넘긴 것은 테스트의 일이다(실제로는 zkIdP 가 주기적으로 게시한다) — 게시를 한 번 시킨 뒤 "세션 복구" 가 되는지 본다
+      await cia.adminPost('/cia/publish', {}).catch(() => {});
+      await rpPage.click('#sessionBarBtn'); await rpPage.waitForFunction(() => document.getElementById('sessionBar').hidden, null, { timeout: 120_000 }).catch(() => {});
+      NOTE(`세션 복구 뒤 → 띠 ${await rpPage.$eval('#sessionBar', (b) => (b.hidden ? '없음(복구됨)' : '남음'))} · ${(await flat(rpPage, '#sessionBarVerdict').catch(() => '')).slice(0, 160)}`);
+      await rpPage.close();
+      // ④ 관리자가 zkTWO 의 인증서를 회수 → 서비스 화면
+      await adm.bringToFront(); await adm.click('#rpsBtn'); await adm.waitForFunction(() => [...document.querySelectorAll('#rps tr')].some((tr) => tr.textContent.includes('zkTWO')), null, { timeout: 15_000 });
+      await adm.evaluate(() => { const tr = [...document.querySelectorAll('#rps tr')].find((x) => x.textContent.includes('zkTWO')); [...tr.querySelectorAll('button')].find((b) => /회수/.test(b.textContent)).click(); });
+      await adm.waitForTimeout(2500); NOTE(`인증서 회수 뒤 관리자 화면 → ${(await flat(adm, '#adminVerdict')).slice(0, 160)}`);
+      const p2 = await N.ctx.newPage(); await p2.goto(`${rp2.base}/`); await p2.waitForTimeout(9000);
+      NOTE(`인증서가 회수된 서비스 화면 → ${(await visibleText(p2)).replace(/\s+/g, ' ').slice(0, 260)}`); await shot(p2, 'odd3_cert_revoked');
+      if (await p2.$eval('#loginBtn', (b) => !b.hidden && !b.disabled).catch(() => false)) { await p2.click('#loginBtn').catch(() => {}); await p2.waitForTimeout(6000); NOTE(`회수된 서비스에서 로그인을 누름 → ${(await flat(p2, '#verdict')).slice(0, 200)}`); await shot(p2, 'odd3_cert_revoked_login'); }
+      await p2.close(); await adm.close();
+    } finally { await M.ctx.close(); await N.ctx.close(); for (const u of [uidM, uidN]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
   await A.ctx.close();
 } finally {
