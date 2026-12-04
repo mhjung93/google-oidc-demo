@@ -1,6 +1,7 @@
 // tests/test_mode3_user_core_wrapper.mjs — 웹 코어의 래퍼 로그인(스펙 2026-11-20 zkwrapper §2.2, 계획 Task 3)을 Node 에서(메모리 kv·진짜 snarkjs) 격리 발급 서버(CIA_WRAPPER)·
 // Google 대역·RP 에 대고 돌린다. 패스키는 대역(derive 호출 수를 센다 — credential 여럿·envKey·excludeCredentialIds 를 흉내 낸다, salt 봉투 계획 Task 4). wrapperBegin(요청 키) → Google 토큰 → wrapperLogin(패스키 한 번 → 발급 → π_RP) → 서비스 검증. :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
+import { ethers } from 'ethers';
 import { execFileSync } from 'node:child_process';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
@@ -13,6 +14,7 @@ import { wrapperNonce } from '../lib/mode3_wrapper_auth.js';
 import { envKeyFromPrf, newRecoveryCode } from '../lib/mode3_salt_envelope.js';
 import { keysFromPrf2, openVault, sealVault } from '../lib/mode3_profile_vault.js';
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
+import { linkWalletFromMat, linkProofMessage, signLinkProof } from '../lib/mode3_link_key.js';
 import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import * as snarkjs from 'snarkjs';
@@ -614,8 +616,23 @@ try {
     const n = await wlogin(V2, 'g-vault'); assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.PPID, up.PPID);
     assert.equal((await V2.kv.get('registration')).profile.birthYear, '1988', '속성이 돌아오지 않았다');
     assert.equal((await V2.kv.get('registration')).userCred.Cf_u, (await V.kv.get('registration')).userCred.Cf_u, '새 C_u 를 받았다(교체) — 사본의 자격증명을 쓰지 않았다');
+    // salt 와 Google 계정을 함께 쥐었어도 그 패스키가 아니면(2026-12-04 스펙 §11): 연결 열쇠가 달라 서버가 사본을 내주지 않고, 발급도 link_salt_proof 로 막는다 — 원래 기기의 C_u·세션은 그대로다
+    const cfBefore = (await V.kv.get('registration')).userCred.Cf_u;
     const X = browser(V.salt, V.cid, Date.now, { prf: rnd32() }); await X.core.passkeyConnect({ credentialId: X.cid, s_u: X.salt });
-    const bad = await wlogin(X, 'g-vault'); assert.equal(bad.r.status, 503, j(bad.r.body)); assert.equal(bad.r.body.reason, 'vault_unavailable'); assert.equal(X.issues().length, 0);
+    const bad = await wlogin(X, 'g-vault'); assert.equal(bad.r.status, 409, j(bad.r.body)); assert.equal(bad.r.body.reason, 'link_salt_proof');
+    assert.equal(X.recv.filter((x) => x.url.endsWith('/cia/wrapper/vault')).at(-1)?.body?.reason, 'vault_refused', '다른 열쇠에 사본을 내줬다');
+    const still = await wlogin(V, 'g-vault'); assert.equal(still.r.status, 200, j(still.r.body)); assert.equal((await V.kv.get('registration')).userCred.Cf_u, cfBefore, '막힌 발급이 원래 기기의 C_u 를 바꿨다');
+  });
+  await t('연결 열쇠는 salt 에서 나오지 않는다(스펙 §11): 발급에 실린 주소는 패스키 재료의 것 — salt 만으로 만든 옛 열쇠로는 사본을 받지도, 임시 사본을 덮거나 지우지도 못한다', async () => {
+    const aud = (await cia.get('/cia/public_keys')).body.wrapperAud, auid = (await auidOf({ s_u: BigInt(V.salt) })).toString();
+    const mine = await linkWalletFromMat((await V.keys2()).copyMat);
+    assert.equal(V.issues().at(-1).body.link_key, mine.address, '발급 본문의 연결 열쇠 주소');
+    const v1 = new ethers.Wallet(ethers.sha256(ethers.toUtf8Bytes('zkwrapper-link-key-v1|' + BigInt(V.salt).toString())));
+    assert.notEqual(v1.address, mine.address);
+    const call = async (signer, op, extra = {}) => { const ts = String(Date.now()).padStart(13, '0'); return cia.post('/cia/wrapper/vault', { op, auid, ts, ...extra, link_sig: await signer.signMessage(linkProofMessage({ op: `vault-${op}`, auid, ts }, aud)) }); };
+    for (const op of ['get', 'clear']) { const r = await call(v1, op); assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'vault_refused', `salt 의 옛 열쇠로 ${op} 가 됐다`); }
+    const ok = await call(mine, 'get'); assert.equal(ok.status, 200, j(ok.body)); assert.equal(typeof ok.body.ct, 'string');
+    assert.equal(await signLinkProof(mine, { op: 'vault-get', auid, ts: '1700000000000' }, aud), await mine.signMessage(linkProofMessage({ op: 'vault-get', auid, ts: '1700000000000' }, aud)));
   });
   let vOwn = null, CODE_V = null;
   await t('복구(봉투에 사본 열쇠의 재료): 다른 패스키의 기기가 복구 코드로 돌아오면 속성이 그대로다 — 백업 패스키·복구에서 묻는 패스키에는 둘째 PRF 값을 요구하지 않는다', async () => {

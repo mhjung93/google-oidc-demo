@@ -1693,7 +1693,7 @@ async function issueWrapper(req, res) {
   // 계정당 auid 는 첫 발급 때 고정한다 — 다른 auid(다른 salt)로는 발급하지 않는다. "Google 계정 하나 = salt 하나 = 서비스마다 PPID 하나".
   if (acct?.auid && acct.auid !== auidStr) return await auidPinned(res, uid);
   // 패스키(R1 "로그인 = Google + 패스키", 2026-11-29 점검 M2): auid 는 바뀌지 않는 공개값이라 Google 계정과 auid 만으로 발급을 낼 수 있었다 — 서비스에는 못 들어가도(π_RP 를 못 만든다)
-  // 그 발급이 속성 사본을 덮고 C_u 를 바꿔 다른 기기의 세션을 끊었다. 다른 길과 같게 연결 열쇠(salt 에서 유도)의 서명을 본다: 등록된 계정은 고정한 열쇠로, 첫 발급은 지금 고정할 열쇠로.
+  // 그 발급이 속성 사본을 덮고 C_u 를 바꿔 다른 기기의 세션을 끊었다. 다른 길과 같게 연결 열쇠(패스키의 재료에서 유도)의 서명을 본다: 등록된 계정은 고정한 열쇠로, 첫 발급은 지금 고정할 열쇠로.
   // 서명은 이 발급의 1회용 요청 키에 묶인다(그 키의 서명이 본문 전체를 덮는다). 토큰을 쓰기 전에 본다 — 거절된 요청의 토큰은 남는다.
   const lk = acct?.auid ? acct.linkKey : link_key;
   if (!isLinkKey(lk)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
@@ -1737,7 +1737,7 @@ async function envelopeWrapper(req, res) {
   // salt 를 아는가 — 봉투 id·한도를 보기 전에 본다(Google 계정만 가진 사람이 목록을 바꾸지 못하게). 응답에 계정의 auid 를 싣지 않는다.
   if (BigInt(auid).toString() !== acct.auid) return res.status(409).json({ error: 'auid does not match this account', reason: 'envelope_auid_mismatch' });
   // salt 를 **지금** 갖고 있는가(2026-11-29 — 로그인 계정 더하기·떼기와 같은 규칙: 붙이는 일은 Google + 패스키): auid 는 바뀌지 않는 공개값이라 한 번 읽히면 Google 계정만으로
-  // 백업을 지우거나 끼울 수 있었다. 등록 때 고정한 연결 열쇠(salt 에서 유도)가 이 요청(무엇을·어느 계정에·이 1회용 요청 키로)에 한 서명을 본다. 토큰을 쓰기 전에 본다.
+  // 백업을 지우거나 끼울 수 있었다. 등록 때 고정한 연결 열쇠(패스키의 재료에서 유도)가 이 요청(무엇을·어느 계정에·이 1회용 요청 키로)에 한 서명을 본다. 토큰을 쓰기 전에 본다.
   if (!isLinkKey(acct.linkKey)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
   if (!linkProofOk(acct.linkKey, { op: 'envelope', what: op, auid: acct.auid, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return res.status(409).json({ error: 'passkey proof does not match this account', reason: 'link_salt_proof' });
   const list = acct.envelopes ?? [];
@@ -1789,7 +1789,7 @@ async function linkWrapper(req, res) {
   if (acct.disabled) return bad(403, 'account_disabled', 'account disabled');
   // salt 를 아는가 — Google 계정만 가진 사람이 로그인 수단을 붙이거나 떼지 못하게(봉투 경로의 I-1 과 같다). 응답에 계정의 auid 를 싣지 않는다.
   if (BigInt(auid).toString() !== acct.auid) return bad(409, 'link_auid_mismatch', 'auid does not match this account');
-  // salt 를 **지금** 갖고 있는가(보안 검토 I-1): auid 는 바뀌지 않는 값이라 한 번 읽히면 패스키 없이 되풀이해 낼 수 있다. 등록 때 고정한 연결 열쇠(salt 에서 유도)로
+  // 패스키를 **지금** 갖고 있는가(보안 검토 I-1): auid 는 바뀌지 않는 값이라 한 번 읽히면 패스키 없이 되풀이해 낼 수 있다. 등록 때 고정한 연결 열쇠(패스키의 재료에서 유도)로
   // 이 요청의 내용(begin: next, remove: 뗄 uid — 둘 다 이 요청의 1회용 요청 키와 함께라 한 번 본 서명을 다른 요청에 다시 쓰지 못한다)에 한 서명을 본다 — lib/mode3_link_key.js. 열쇠가 없는 계정(이 기능 전에 등록)은 연결을 쓰지 못한다.
   if (!isLinkKey(acct.linkKey)) return bad(409, 'link_key_missing', 'this account has no link key');
   if (!linkProofOk(acct.linkKey, { op, ...(op === 'begin' ? { next } : { uid: target }), key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
@@ -1812,7 +1812,7 @@ async function linkWrapper(req, res) {
   return res.json({ logins: loginsPublic(au.uid) });
 }
 /** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear', auid, ts, link_sig, ct(put 만) }.
- *  **읽기·쓰기 모두 연결 열쇠(salt 에서 유도 — 등록 때 고정한 주소)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
+ *  **읽기·쓰기 모두 연결 열쇠(패스키의 재료에서 유도 — 등록 때 고정한 주소. 2026-12-04 부터 salt 에서 만들지 않는다: 스펙 zkwrapper-session-key-vault §11)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
  *  · get   사본(발급 때 올라온 것 — 속성·blind_u)과 임시 사본(저장만 한 속성)을 준다: { ct | null, slot, at, draft: { ct, at } | null }. 상태를 바꾸지 않는다.
  *  · put   임시 사본을 둔다(서명이 암호문의 해시까지 덮는다). 사본이 없는 계정에는 두지 않는다(브라우저가 쓰지 못한다).
  *  · clear 임시 사본을 지운다(저장한 값이 이미 반영된 값과 같다).

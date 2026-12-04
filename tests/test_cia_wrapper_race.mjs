@@ -9,7 +9,11 @@ import { createRegistration, createSessionKey, buildWrapperIssueBody } from '../
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { randomScalar } from '../lib/mode3_credential.js';
 import { generateRequestKey, wrapperNonce, signIssue } from '../lib/mode3_wrapper_auth.js';
-import { signLinkProof } from '../lib/mode3_link_key.js';
+import { signLinkProof, linkWalletFromMat } from '../lib/mode3_link_key.js';
+// 연결 열쇠(2026-12-04 스펙 zkwrapper-session-key-vault §11): salt 가 아니라 패스키의 재료(copyMat)에서 나온다 — 서버 시험은 사람(salt)마다 고정된 재료로 흉내 낸다.
+// 약속을 그대로 돌려준다(signLinkProof 가 기다린다) — await 를 쓸 수 없는 자리에서도 부를 수 있게.
+const LKS = new Map();
+const lk = (s_u) => { const k = BigInt(s_u).toString(); if (!LKS.has(k)) LKS.set(k, (async () => linkWalletFromMat(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`lk|${k}`))), (b) => b.toString(16).padStart(2, '0')).join('')))()); return LKS.get(k); };
 import { TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -57,11 +61,11 @@ async function makeIssue(who, { key = null, id_token = null, blind_u = who.blind
   const k = key ?? await generateRequestKey();
   const tok = id_token ?? await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
   const max_height = BigInt(await provider.getBlockNumber()) + 300n;
-  const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, blind_u, attrs: who.attrs, arid: 33333333333333333333n, r_rp, r_s: randomScalar(), session: createSessionKey(), chainid: 31337n, allowAgent: 0n, max_height });
+  const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, linkKey: (await lk(who.s_u)).address, blind_u, attrs: who.attrs, arid: 33333333333333333333n, r_rp, r_s: randomScalar(), session: createSessionKey(), chainid: 31337n, allowAgent: 0n, max_height });
   // mutate: 서명 전에 본문을 바꾼다(악의적인 클라이언트 — 남의 auid_s·C_u 를 낸다). 서명은 바뀐 본문 위에 한다.
   if (mutate) built.body = mutate({ ...built.body });
   // link_sig(2026-11-29): 발급도 연결 열쇠(salt 에서 유도)의 서명을 싣는다 — 본문의 auid 와 이 요청 키에 묶인다
-  const link_sig = await signLinkProof(who.s_u, { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice('wrap:'.length) }, AUD);
+  const link_sig = await signLinkProof(lk(who.s_u), { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice('wrap:'.length) }, AUD);
   return { key: k, id_token: tok, body: { id_token: tok, pk_e: k.pkE, sig: await signIssue(k.privateKey, built.body, AUD), link_sig, ...built.body }, built };
 }
 const credCount = async () => (await cia.get('/cia/state')).body.credCount;

@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { sealVault, openVault, sealDraft, openDraft, copyKeyFromMat, newCopyMat, isCopyMat, keysFromPrf2, isVaultCt } from '../lib/mode3_profile_vault.js';
 import { envKeyFromPrf, sealSalt, openSalt, splitSalt, isEnvelope } from '../lib/mode3_salt_envelope.js';
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
+import { linkWalletFromMat, signLinkProof, linkProofOk, linkProofSigner } from '../lib/mode3_link_key.js';
+import { ethers } from 'ethers';
 import { createMemKv } from '../mode3/user/core/kv_mem.js';
 import { encryptJson } from '../lib/browser/secret_box.js';
 
@@ -125,6 +127,34 @@ await t('옛 자동 금고 옮기기: 풀 수 없으면(키가 없다·덩어리
     await old.setup(null); await old.writeSecrets({ blind_u: '1', sessionKeys: { 5: '0xee' } });
     await pv.putSessionKey(a, '5', '0xnew'); await pv.putBlind(a, '2');
     assert.equal(await pv.migrate(a, ['5']), true); assert.equal(await pv.sessionKey(a, '5'), '0xnew'); assert.equal(await pv.blind(a), '2'); }
+});
+
+// 연결 열쇠(2026-12-04 스펙 §11 안 A): salt 가 아니라 사본 열쇠와 같은 재료(copyMat)에서 나온다 — 서버에 "패스키를 갖고 있다" 고 말하는 서명 열쇠.
+await t('연결 열쇠: 재료에서 HKDF(info zkd-link-key-v2)로 — 같은 재료면 같은 주소(고정값), 다른 재료면 다른 주소, 옛 식(salt)의 주소와 다르다', async () => {
+  const mat = '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
+  const w = await linkWalletFromMat(mat), w2 = await linkWalletFromMat(mat), o = await linkWalletFromMat(newCopyMat());
+  assert.equal(w.address, w2.address); assert.notEqual(w.address, o.address);
+  // 고정값: 식(재료의 바이트 · 빈 salt · info)이 바뀌면 이미 등록한 계정이 모두 막힌다 — 여기서 잡는다. Node 의 HKDF 로 따로 계산한 값과 견준다
+  const { hkdfSync } = await import('node:crypto');
+  const want = new ethers.Wallet('0x' + Buffer.from(hkdfSync('sha256', Buffer.from(mat, 'hex'), Buffer.alloc(0), Buffer.from('zkd-link-key-v2'), 32)).toString('hex')).address;
+  assert.equal(w.address, want);
+  const v1 = new ethers.Wallet(ethers.sha256(ethers.toUtf8Bytes('zkwrapper-link-key-v1|' + SALT.toString()))).address;
+  assert.notEqual(w.address, v1);
+  // PRF 둘째 출력 → 재료 → 열쇠: 원래 패스키의 기기와 봉투에서 재료를 얻은 기기가 같은 열쇠를 만든다
+  const k = await keysFromPrf2(prf(9));
+  assert.equal((await linkWalletFromMat(k.copyMat)).address, (await linkWalletFromMat(splitSalt(`${SALT}|${k.copyMat}`).copyMat)).address);
+  for (const bad of [null, 'zz', mat.slice(1), mat.toUpperCase(), SALT]) await assert.rejects(linkWalletFromMat(bad), (e) => e.reason === 'malformed', String(bad));
+});
+await t('연결 열쇠의 서명: 고정한 주소로 확인되고, 다른 재료·salt 에서 만든 옛 열쇠의 서명은 맞지 않는다 — 약속을 넘겨도 서명한다', async () => {
+  const AUD = 'https://idp.example', req = { op: 'vault-get', auid: AUID, ts: '1700000000000' };
+  const w = await linkWalletFromMat(newCopyMat());
+  const sig = await signLinkProof(w, req, AUD);
+  assert.equal(linkProofOk(w.address, req, AUD, sig), true); assert.equal(linkProofSigner(req, AUD, sig), w.address.toLowerCase());
+  assert.equal(linkProofOk(w.address, req, AUD, await signLinkProof(linkWalletFromMat(newCopyMat()), req, AUD)), false);
+  const v1 = new ethers.Wallet(ethers.sha256(ethers.toUtf8Bytes('zkwrapper-link-key-v1|' + SALT.toString())));
+  assert.equal(linkProofOk(w.address, req, AUD, await v1.signMessage(`zkwrapper|link-proof|${AUD}|vault-get|${AUID}|1700000000000`)), false, 'salt 에서 만든 옛 열쇠의 서명이 통했다');
+  await assert.rejects(signLinkProof(SALT, req, AUD), (e) => e.reason === 'malformed', 'salt 를 그대로 받았다');
+  await assert.rejects(signLinkProof(null, req, AUD), (e) => e.reason === 'malformed');
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
