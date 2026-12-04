@@ -261,7 +261,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
       writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
-      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [tt(copy === 'applied' || (r.body.registered && r.body.same) ? 'user_attr_saved_same' : !r.body.registered ? 'user_attr_saved_first' : 'user_attr_saved_changed'), copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
+      // 2026-12-04(사용자 지시): 저장 뒤에는 "저장되었습니다" 만 — "다음 로그인부터 반영됩니다" 를 붙이지 않는다. 덧붙이는 것은 둘뿐이다: 바뀐 것이 없을 때와, 서버에 올리지 못했을 때(되찾지 못할 수 있다)
+      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [copy === 'applied' || (r.body.registered && r.body.same) ? tt('user_attr_saved_same') : '', copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
     finally { btn.disabled = false; }
   });

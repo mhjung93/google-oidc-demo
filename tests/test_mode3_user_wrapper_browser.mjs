@@ -952,7 +952,7 @@ try {
         const pg = await openUser(await B.ctx.newPage()); await pg.waitForSelector('#wa_country'); B.reqs.length = 0;
         await pg.fill('#wa_birthYear', year); await pg.selectOption('#wa_country', country); await pg.click('#attrSaveBtn');
         await pg.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 });
-        await waitText(pg, '#attrCardVerdict', '저장했습니다', 15_000);
+        await waitText(pg, '#attrCardVerdict', '저장되었습니다', 15_000);
         const out = { verdict: await text(pg, '#attrCardVerdict'), copy: await pg.evaluate(() => localStorage.getItem('mode3_attr_copy_v1')), posts: vaultPosts(B).filter((b) => b.op !== 'get') };
         await pg.close(); return out;
       };
@@ -1343,7 +1343,7 @@ try {
       await new Promise((res) => setTimeout(res, 2500)); assert.equal(await vis('#pkRecoverCard'), false, '래퍼에 없는 "계정 복구(zkIdP 인증 창)" 카드가 보인다'); assert.deepEqual(bannedIn(await visibleText(page)).filter((x) => !x.startsWith('비밀번호')), []); assert.equal((await accounts()).length, before, '서버 계정이 생겼다');
       assert.ok(!B.reqs.some((r) => r.url.startsWith(google.issuer)), 'Google 로 갔다');
       // 등록 전에도 속성을 저장할 수 있다 — 첫 로그인이 그 속성으로 등록한다
-      const g1 = B.hits.get; await page.fill('#wa_birthYear', '1985'); await page.selectOption('#wa_country', 'JP'); await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '다음 로그인부터 반영됩니다', 20_000); assert.equal(B.hits.get - g1, 0, `방금 패스키로 연 화면의 저장이 패스키를 또 물었다: ${j(B.hits)}`);
+      const g1 = B.hits.get; await page.fill('#wa_birthYear', '1985'); await page.selectOption('#wa_country', 'JP'); await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장되었습니다', 20_000); assert.equal(B.hits.get - g1, 0, `방금 패스키로 연 화면의 저장이 패스키를 또 물었다: ${j(B.hits)}`);
       assert.ok(!(await text(page, '#attrCardVerdict')).includes('세션은 끝납니다'), '등록 전인데 세션이 끝난다고 말한다');
       await page.click('#userLockBtn'); await page.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 5_000 }); assert.equal(await vis('#userNoPk'), false);
       await page.close();
