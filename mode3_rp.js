@@ -595,7 +595,8 @@ app.post('/api/mode3/login', async (req, res) => {
     // 추적 기록(2026-11-26): 이 PPID 의 기록이 등록부에 있어야 로그인된다 — 없으면 이 요청에 실려 온 기록(trace)을 릴레이어가 올린다(registerTrace). 체인을 못 읽으면 닫는다.
     if (TRACE_REGISTRY) {
       const registry = traceRegistryAt(TRACE_REGISTRY, provider);
-      let has = null; try { has = await registry.has(v.PPID); } catch { has = null; }
+      // 2026-12-04: 등록부의 키는 계정 주소다(이 서비스의 팩토리가 계산한 값) — PPID 값이 아니다
+      let has = null; try { has = await registry.has(await accountOf(v.PPID.toString())); } catch { has = null; }
       if (has === null) return res.status(503).json({ ok: false, reason: 'chain_unavailable' });
       if (!has) { const tr = await registerTrace(registry, v.PPID.toString(), req.body.trace); if (tr) return res.status(tr.status).json({ ok: false, ...tr.body }); }
     }
@@ -855,15 +856,19 @@ const dec = (v) => typeof v === 'string' && /^[0-9]{1,80}$/.test(v);
  *  t = { ppid, c1x, c1y, c2, a, b, c }(브라우저가 만든 것). 성공(또는 그 사이 누가 올렸으면) null, 실패 { status, body }. */
 async function registerTrace(registry, ppid, t) {
   if (!t || typeof t !== 'object') return { status: 409, body: { reason: 'trace_required' } };
+  // 2026-12-04(등록부 = 계정 주소 기준): 기록은 그 PPID 의 계정 주소에 붙는다 — 증명도 그 주소에 묶여 있다(공개 입력 [8]). 계정이 아직 없으면 등록 거래가 팩토리에 배포를 부탁한다
+  // (그래서 계정은 첫 출금이 아니라 첫 로그인 때 배포된다). 브라우저가 다른 주소에 묶은 증명을 보내면 컨트랙트가 InvalidProof 로 막는다.
+  const account = await accountOf(ppid);
+  if (!account) return { status: 503, body: { reason: 'chain_unavailable' } };
   const { c1x, c1y, c2, a, b, c } = t;
   const pair = (x) => Array.isArray(x) && x.length === 2 && x.every((y) => typeof y === 'string' && /^(0x[0-9a-fA-F]{1,64}|[0-9]{1,80})$/.test(y));
   if (t.ppid !== ppid || ![c1x, c1y, c2].every(dec) || !pair(a) || !pair(c) || !Array.isArray(b) || b.length !== 2 || !b.every(pair)) return { status: 400, body: { reason: 'trace_bad_request' } };
-  const relayer = await provider.getSigner(RELAYER_INDEX), args = [ppid, String(reg.arid), c1x, c1y, c2, a, b, c];
+  const relayer = await provider.getSigner(RELAYER_INDEX), args = [account, reg.factoryAddress, ppid, String(reg.arid), c1x, c1y, c2, a, b, c];
   try { await registry.connect(relayer).register.staticCall(...args); }
   catch (e) { if (e?.revert?.name === 'AlreadyRegistered') return null; return { status: 400, body: { reason: 'trace_bad_proof', detail: e?.revert?.name ?? e?.shortMessage ?? null } }; }
   const r = await sendAndWait(() => registry.connect(relayer).register(...args));
   if (r.state === 'success') return null;
-  if (await registry.has(ppid).catch(() => false)) return null;
+  if (await registry.has(account).catch(() => false)) return null;
   return { status: 502, body: { reason: 'trace_register_failed', ...(r.tx ? { txHash: r.tx.hash } : {}) } };
 }
 app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
@@ -872,14 +877,17 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
     const { PPID, reason } = req.body ?? {};
     if (!dec(PPID) || typeof reason !== 'string' || !reason.trim() || reason.length > 200) return res.status(400).json({ ok: false, reason: 'trace_bad_request' });
     const registry = traceRegistryAt(TRACE_REGISTRY, provider);
-    if (!(await registry.has(PPID))) return res.status(404).json({ ok: false, reason: 'trace_not_registered' });
-    if ((await registry.recordOf(PPID)).arid.toString() !== String(reg?.arid)) return res.status(403).json({ ok: false, reason: 'trace_not_mine' });
+    // 서비스 관리자는 자기 장부의 PPID 로 고른다 — 체인에는 그 계정 주소로 요청한다(2026-12-04: 등록부의 키가 계정 주소다). 이 서비스의 팩토리가 계산한 주소라 남의 서비스 계정일 수 없다
+    const account = await accountOf(PPID);
+    if (!account || !(await registry.has(account))) return res.status(404).json({ ok: false, reason: 'trace_not_registered' });
+    const rec = await registry.recordOf(account);
+    if (rec.arid.toString() !== String(reg?.arid) || rec.ppid.toString() !== String(PPID)) return res.status(403).json({ ok: false, reason: 'trace_not_mine' });
     const relayer = await provider.getSigner(RELAYER_INDEX);
-    const r = await sendAndWait(() => registry.connect(relayer).requestOpen(PPID, ethers.id(reason)));
+    const r = await sendAndWait(() => registry.connect(relayer).requestOpen(account, ethers.id(reason)));
     if (r.state !== 'success') return res.status(502).json({ ok: false, reason: 'trace_open_failed', ...(r.tx ? { txHash: r.tx.hash } : {}) });
     const ev = r.rc.logs.map((l) => { try { return registry.interface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'OpenRequested');
-    console.log(`[trace] 개봉 요청 #${ev ? Number(ev.args.id) : '?'} · PPID ${PPID} · 사유: ${JSON.stringify(reason)}`);
-    res.json({ ok: true, txHash: r.tx.hash, id: ev ? Number(ev.args.id) : null, requester: await relayer.getAddress() });
+    console.log(`[trace] 개봉 요청 #${ev ? Number(ev.args.id) : '?'} · 계정 ${account} · PPID ${PPID} · 사유: ${JSON.stringify(reason)}`);
+    res.json({ ok: true, txHash: r.tx.hash, id: ev ? Number(ev.args.id) : null, account, requester: await relayer.getAddress() });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 
@@ -913,7 +921,7 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     if (expected.toLowerCase() !== to.toLowerCase()) return res.status(400).json({ ok: false, reason: 'relay_bad_target' });
     if (!(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) return res.status(400).json({ ok: false, reason: 'relay_bad_proof' });
     // 추적 기록(2026-11-26 검토 M-1): 로그인을 건너뛰고 릴레이만 불러 기록 없는 계정으로 거래하지 못하게 — 로그인과 같은 검사
-    if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(ppid))) return res.status(409).json({ ok: false, reason: 'trace_required' });
+    if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return res.status(409).json({ ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
     const key = to.toLowerCase(), now = Date.now();
     const hits = (relayHits.get(key) ?? []).filter((t) => now - t < 60_000);
     if (hits.length >= RELAY_RATE) { relayHits.set(key, hits); return res.status(429).json({ ok: false, reason: 'relay_rate_limited' }); }

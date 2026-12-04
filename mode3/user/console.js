@@ -48,7 +48,7 @@ const pubName = (i) => { let hit = null; for (const [start, name] of PUB_STARTS)
 const isTx = (v) => Boolean(v) && typeof v === 'object' && Array.isArray(v.pub) && Array.isArray(v.a) && v.payload && typeof v.account === 'string';
 const isRoots = (v) => Boolean(v) && typeof v === 'object' && 'revRootNow' in v && 'revRootInProof' in v;
 const isSent = (v) => Boolean(v) && typeof v === 'object' && typeof v.hash === 'string' && typeof v.status === 'string';
-const isTraceRecord = (v) => Boolean(v) && typeof v === 'object' && 'c1x' in v && 'c2' in v && 'ppid' in v;
+const isTraceRecord = (v) => Boolean(v) && typeof v === 'object' && 'c1x' in v && 'c2' in v && 'ppid' in v;   // 2026-12-04: 기록의 키는 계정 주소(account)이고 PPID 는 그 안의 값
 const json = (v) => JSON.stringify(v, (k, x) => (typeof x === 'bigint' ? x.toString() : x), 2);
 
 /** 긴 값 — 줄여 보이고 전체는 title 과 복사 버튼에. */
@@ -177,7 +177,7 @@ function renderValue(v, { head, assigned, ctx }) {
   }
   if (isTraceRecord(v)) {
     const card = el('div', 'con-card'); card.append(el('h4', '', T('console_trace_title') || '추적 기록'), kv([
-      ['PPID', val(v.ppid, { copy: true })], ['arid', val(v.arid)], ['c1', [val(v.c1x), val(v.c1y)]], ['c2', val(v.c2)],
+      ...(v.account ? [[T('console_tx_account') || '계정 주소', val(v.account, { copy: true }), 'key']] : []), ['PPID', val(v.ppid, { copy: true })], ['arid', val(v.arid)], ['c1', [val(v.c1x), val(v.c1y)]], ['c2', val(v.c2)],
       ...(v.registeredAt ? [[T('console_tx_block') || '블록', document.createTextNode(String(v.registeredAt))]] : []),
     ]));
     return [card, el('p', 'con-note', T('console_trace_locked'))];

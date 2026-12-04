@@ -50,15 +50,19 @@ await t('JSON 으로 옮겨도 같다(점·부분 복호)', async () => {
   assert.deepEqual(back, part); assert.equal(await verifyPartial(key.shares[0].X, ptFromJson(JSON.parse(JSON.stringify(ptToJson(ct.c1)))), back), true);
   assert.throws(() => ptFromJson({ x: 'a', y: '1' }));
 });
-await t('회로 입력: 공개 입력 8개가 정해진 순서이고 PPID·auid 가 자격증명 쪽 식과 같다 — rho 를 주면 같은 암호문', async () => {
+await t('회로 입력: 공개 입력 9개가 정해진 순서이고 PPID·auid 가 자격증명 쪽 식과 같다 — rho 를 주면 같은 암호문', async () => {
   const arid = 1234n, chainid = 31337n;
-  const w = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk });
+  const w = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk, account: '0x00000000000000000000000000000000000A11ce' });
   assert.equal(w.publicSignals.length, TRACE_PUB_INDEX.COUNT); assert.equal(w.PPID, await ppid({ s_u, arid, chainid })); assert.equal(w.auid, auid);
   assert.deepEqual([w.publicSignals[TRACE_PUB_INDEX.PPID], w.publicSignals[TRACE_PUB_INDEX.ARID], w.publicSignals[TRACE_PUB_INDEX.CHAINID]], [w.PPID.toString(), '1234', '31337']);
   assert.deepEqual([w.publicSignals[TRACE_PUB_INDEX.PK_AUD_X], w.publicSignals[TRACE_PUB_INDEX.PK_AUD_Y]], [key.pk.x.toString(), key.pk.y.toString()]);
   assert.deepEqual([w.publicSignals[TRACE_PUB_INDEX.C1_X], w.publicSignals[TRACE_PUB_INDEX.C1_Y], w.publicSignals[TRACE_PUB_INDEX.C2]], [w.c1.x.toString(), w.c1.y.toString(), w.c2.toString()]);
-  assert.deepEqual(Object.keys(w.input).sort(), ['PPID', 'arid', 'c1_x', 'c1_y', 'c2', 'chainid', 'pk_aud_x', 'pk_aud_y', 'rho', 's_u']);
-  const again = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk, rho: BigInt(w.input.rho) });
+  // 계정 주소(2026-12-04): 공개 입력의 마지막 — uint160 의 10진. 주소 문자열·정수 어느 쪽으로 줘도 같고, 0 이나 160비트를 넘는 값은 받지 않는다
+  assert.equal(TRACE_PUB_INDEX.COUNT, 9); assert.equal(w.publicSignals[TRACE_PUB_INDEX.ACCOUNT], BigInt('0x00000000000000000000000000000000000A11ce').toString());
+  assert.equal((await traceWitness({ s_u, arid, chainid, pk_aud: key.pk, account: BigInt('0x00000000000000000000000000000000000A11ce'), rho: BigInt(w.input.rho) })).publicSignals[TRACE_PUB_INDEX.ACCOUNT], w.publicSignals[TRACE_PUB_INDEX.ACCOUNT]);
+  for (const bad of [0n, 1n << 160n, undefined, 'alice']) await assert.rejects(traceWitness({ s_u, arid, chainid, pk_aud: key.pk, account: bad }), `account ${String(bad)}`);
+  assert.deepEqual(Object.keys(w.input).sort(), ['PPID', 'account', 'arid', 'c1_x', 'c1_y', 'c2', 'chainid', 'pk_aud_x', 'pk_aud_y', 'rho', 's_u']);
+  const again = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk, account: '0x00000000000000000000000000000000000A11ce', rho: BigInt(w.input.rho) });
   assert.equal(samePublicSignals(again.publicSignals, w.publicSignals), true); assert.equal(samePublicSignals(w.publicSignals.slice(1), w.publicSignals), false);
   // 그 암호문을 두 조각으로 열면 그 auid 다
   const pa = await partialDecryptTrace(key.shares[0], w.c1), pb = await partialDecryptTrace(key.shares[2], w.c1);

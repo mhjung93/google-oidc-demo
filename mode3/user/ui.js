@@ -989,8 +989,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     traceDrawn = sig;
     const ul = $('traceList'); ul.replaceChildren();
     for (const q of lastTrace.alerts ?? []) {
-      const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `PPID ${q.ppid}`;
-      const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? `PPID ${Demo.short(q.ppid)}`;
+      const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account}${q.ppid ? ` · PPID ${q.ppid}` : ''}`;   // 2026-12-04: 요청은 계정 주소로 온다
+      const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? Demo.short(q.account);
       li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: Demo.short(q.requester), n: String((q.shares ?? []).length) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}… · 감사자 응답 ${(q.shares ?? []).length}/3`}`));
       ul.append(li);
     }

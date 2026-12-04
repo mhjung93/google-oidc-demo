@@ -33,11 +33,12 @@ async function t(name, fn) { try { await fn(); console.log(`ok   ${name}`); } ca
 
 const info = compile();
 const key = await dealAuditorKey(), s_u = randomScalar(), arid = 777n, chainid = 31337n;
-const w = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk });
+const ACCOUNT = '0x00000000000000000000000000000000000A11ce';   // 기록이 붙는 계정 주소(2026-12-04) — 회로는 계산하지 않고 묶기만 한다
+const w = await traceWitness({ s_u, arid, chainid, pk_aud: key.pk, account: ACCOUNT });
 const bump = (v) => (BigInt(v) + 1n).toString();
 
-await t('컴파일: 공개 입력 8개·비공개 2개, 제약 수가 수천 개 안이다', () => {
-  assert.equal(info.pub, 8); assert.equal(info.priv, 2); assert.ok(info.constraints > 2000 && info.constraints < 8000, `${info.constraints}`);
+await t('컴파일: 공개 입력 9개(2026-12-04: 계정 주소)·비공개 2개, 제약 수가 수천 개 안이다', () => {
+  assert.equal(info.pub, 9); assert.equal(info.priv, 2); assert.ok(info.constraints > 2000 && info.constraints < 8000, `${info.constraints}`);
   console.log(`     비선형 제약 ${info.constraints.toLocaleString()}개`);
 });
 await t('양성: 정상 입력의 witness 가 계산되고, 공개 입력이 정해진 순서로 나온다', async () => {
@@ -48,7 +49,7 @@ for (const [name, field] of [['PPID', 'PPID'], ['arid', 'arid'], ['chainid', 'ch
   await t(`음성: ${name} 를 바꾸면 witness 가 만들어지지 않는다`, async () => { await assert.rejects(() => witness({ ...w.input, [field]: bump(w.input[field]) })); });
 }
 await t('음성: 남의 auid 를 암호화한 암호문은 이 PPID 의 기록이 될 수 없다', async () => {
-  const other = await traceWitness({ s_u: randomScalar(), arid, chainid, pk_aud: key.pk, rho: BigInt(w.input.rho) });
+  const other = await traceWitness({ s_u: randomScalar(), arid, chainid, pk_aud: key.pk, account: ACCOUNT, rho: BigInt(w.input.rho) });
   await assert.rejects(() => witness({ ...w.input, c2: other.input.c2 }));
 });
 await t('음성: rho = 0 은 거절한다(c1 이 항등원이면 암호문이 평문을 가리지 못한다)', async () => {
@@ -63,9 +64,10 @@ if (fs.existsSync(zkey) && fs.existsSync(vkeyPath) && fs.existsSync(wasm)) {
     const vkey = JSON.parse(fs.readFileSync(vkeyPath, 'utf8'));
     const t0 = Date.now(), { proof, publicSignals } = await snarkjs.groth16.fullProve(w.input, wasm, zkey);
     console.log(`     증명 ${Date.now() - t0} ms`);
-    assert.deepEqual(publicSignals, w.publicSignals); assert.equal(vkey.nPublic, 8);
+    assert.deepEqual(publicSignals, w.publicSignals); assert.equal(vkey.nPublic, 9);
     assert.equal(await snarkjs.groth16.verify(vkey, publicSignals, proof), true);
-    for (const i of [TRACE_PUB_INDEX.PPID, TRACE_PUB_INDEX.C2, TRACE_PUB_INDEX.PK_AUD_Y]) { const p = [...publicSignals]; p[i] = bump(p[i]); assert.equal(await snarkjs.groth16.verify(vkey, p, proof), false, `공개 입력 ${i}`); }
+    // ACCOUNT(2026-12-04): 계정 주소도 증명에 묶여 있다 — 다른 주소를 붙이면 검증되지 않는다(묶이지 않은 공개 입력은 아무 값이나 통과한다)
+    for (const i of [TRACE_PUB_INDEX.PPID, TRACE_PUB_INDEX.C2, TRACE_PUB_INDEX.PK_AUD_Y, TRACE_PUB_INDEX.ACCOUNT]) { const p = [...publicSignals]; p[i] = bump(p[i]); assert.equal(await snarkjs.groth16.verify(vkey, p, proof), false, `공개 입력 ${i}`); }
     const pa = await partialDecryptTrace(key.shares[1], w.c1), pb = await partialDecryptTrace(key.shares[2], w.c1);
     assert.equal(await combineTrace(w.c2, pa, pb), await auidOf({ s_u }));
   });

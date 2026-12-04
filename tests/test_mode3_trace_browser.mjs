@@ -13,6 +13,7 @@ import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { traceRegistryAt, registryPk } from '../lib/mode3_trace_chain.js';
+import { FACTORY_ABI } from '../lib/mode3_onchain.js';
 
 const j = (o) => JSON.stringify(o);
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
@@ -71,7 +72,9 @@ try {
     return page;
   };
   const A = await newBrowser('a1'.repeat(32));
-  let ppidA = null;
+  let ppidA = null, acctA = null;
+  // 2026-12-04(등록부 = 계정 주소 기준): 기록은 그 서비스의 팩토리가 PPID 로 계산한 계정 주소에 붙는다
+  const accountOf = async (svc, ppid) => new ethers.Contract((await svc.get('/api/mode3/rp_info')).body.factoryAddress, FACTORY_ABI, registry.runner).computeAddress(BigInt(ppid));
 
   await t('설정: 지갑 설정과 서비스 정보가 같은 등록부 주소를 알리고, 지갑 설정에는 감사자 키가 고정돼 있다(zkWrapper 서버가 자기 노드에서 읽은 값 — 검토 I-2)', async () => {
     const cfg = await (async () => { for (let i = 0; i < 20; i++) { const c = (await wallet.get('/user/config')).body.trace; if (c?.pk) return c; await new Promise((r) => setTimeout(r, 500)); } return (await wallet.get('/user/config')).body.trace; })();
@@ -82,8 +85,10 @@ try {
     const logins = () => A.reqs.filter((x) => x.body !== null && x.url === `${rp.base}/api/mode3/login`).map((x) => JSON.parse(x.body));
     const r1 = await login(A, 'google-user-T', 'tee@example.com', { first: true });
     assert.ok(r1.verdict.includes('로그인 성공'), r1.verdict); ppidA = r1.PPID; assert.ok(ppidA, 'PPID');
-    assert.equal(await registry.has(ppidA), true, '체인에 기록이 없다');
-    assert.equal(logins().length, 1); assert.equal(logins()[0].trace?.ppid, ppidA, '첫 로그인에 기록이 실리지 않았다');
+    acctA = await accountOf(rp, ppidA);
+    assert.equal(await registry.has(acctA), true, '체인에 그 계정 주소의 기록이 없다');
+    assert.notEqual(await registry.runner.getCode(acctA), '0x', '기록을 남길 때 계정이 배포되지 않았다(첫 로그인에 배포된다)');
+    assert.equal(logins().length, 1); assert.equal(logins()[0].trace?.ppid, ppidA, '첫 로그인에 기록이 실리지 않았다'); assert.equal(String(logins()[0].trace?.account).toLowerCase(), acctA.toLowerCase(), '기록이 묶인 계정 주소');
     assert.equal((await rp.post('/api/mode3/trace/register', {})).status, 404, '따로 열린 등록 길이 남아 있다');
     // "로그인 전체 플로우" 에 추적 기록 단계가 시간과 함께 보인다(처음 로그인) — 브라우저에서 잰 π_trace 시간을 참고로 찍는다
     { const up = await openUser(A); await up.evaluate(() => { const d = document.getElementById('flowDetails'); if (d) d.open = true; });
@@ -96,7 +101,7 @@ try {
     const r3 = await login(A, 'google-user-T', 'tee@example.com');
     assert.ok(r3.verdict.includes('로그인 성공'), r3.verdict);
     assert.equal(logins().length, 3); assert.equal(logins()[2].trace, undefined, '체인에서 기록을 확인한 뒤에도 다시 실었다');
-    const rec = await registry.recordOf(ppidA); assert.equal(rec.arid.toString(), String((await rp.get('/api/mode3/rp_info')).body.arid));
+    const rec = await registry.recordOf(acctA); assert.equal(rec.arid.toString(), String((await rp.get('/api/mode3/rp_info')).body.arid)); assert.equal(rec.ppid.toString(), ppidA, '기록 안의 PPID');
   });
   let userPage = null;
   await t('/user "개봉 알림": 요청이 없을 때는 없다고 말하고 지켜보는 계정 수를 보인다', async () => {
@@ -122,7 +127,7 @@ try {
     // 로그인 기록 줄의 "개봉 요청" 버튼도 체인의 요청으로 간다
     promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child button');
     await waitText(p, '#openVerdict', '요청 #0'); await shot(p, 'trace-2-rp-admin'); await p.close();
-    const q0 = await registry.requestOf(0); assert.equal(q0.ppid.toString(), ppidA); assert.equal(q0.reasonHash, ethers.id('테스트 사유'));
+    const q0 = await registry.requestOf(0); assert.equal(q0.account, acctA, '요청은 계정 주소로 나간다'); assert.equal(q0.reasonHash, ethers.id('테스트 사유'));
   });
   await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호, 감사자 둘이 응답하면 2/3', async () => {
     await userPage.waitForFunction(() => document.querySelectorAll('#traceList li').length === 1, null, { timeout: 30_000 });
@@ -159,7 +164,7 @@ try {
       assert.ok(!r2.verdict.includes('로그인 성공') && r2.verdict.includes('증명이 맞지 않습니다'), r2.verdict);
       await B.ctx.unroute('**/api/mode3/login');
       const r3 = await login(B, 'google-user-U', 'you@example.com');
-      assert.ok(r3.verdict.includes('로그인 성공'), r3.verdict); assert.equal(await registry.has(r3.PPID), true);
+      assert.ok(r3.verdict.includes('로그인 성공'), r3.verdict); assert.equal(await registry.has(await accountOf(rp, r3.PPID)), true);
     } finally { await B.ctx.close(); }
   });
   await t('추적 기록 전용: 발급 기록으로 찾는 개봉은 닫혀 있고(서비스·zkWrapper 모두 opening_disabled), zkWrapper 는 로그인의 가명(auid_s·arid_s)을 계정에 남기지 않는다 — 화면도 그렇게 말한다', async () => {
@@ -177,10 +182,12 @@ try {
     await waitText(p, '#secOpenings .desc', '꺼져 있습니다'); await p.waitForSelector('#traceBox:not([hidden])');
     assert.equal(await p.$eval('#openings', (e) => e.children.length), 0); await p.close();
   });
-  await t('남의 서비스의 계정은 요청하지 못한다(trace_not_mine) — 서비스는 자기 arid 의 기록만 개봉을 요청한다', async () => {
+  // 2026-12-04: 서비스는 자기 팩토리로 계정 주소를 계산해 요청한다 — 남의 서비스의 PPID 를 넣어도 자기 팩토리의 (기록 없는) 주소가 나올 뿐이다
+  await t('남의 서비스의 계정은 요청하지 못한다 — 서비스는 자기 팩토리가 계산한 계정 주소로만 요청하므로 남의 PPID 는 기록 없는 주소가 된다(trace_not_registered)', async () => {
     const other = stack.rps[1];
     const n0 = Number(await registry.requestCount());
-    assert.equal((await other.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' }, other.adminHeaders)).body.reason, 'trace_not_mine');
+    assert.notEqual((await accountOf(other, ppidA)).toLowerCase(), acctA.toLowerCase());
+    assert.equal((await other.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' }, other.adminHeaders)).body.reason, 'trace_not_registered');
     assert.equal(Number(await registry.requestCount()), n0, '남의 계정의 요청이 체인에 나갔다');
   });
   if (userPage) await userPage.close();

@@ -1851,8 +1851,9 @@ app.get('/cia/admin/trace/requests', requireAdmin, async (req, res) => {
     const svc = (arid) => state.rps[arid]?.name ?? null;
     const out = [];
     for (const q of await listOpenRequests(registry)) {
-      let arid = null; try { arid = (await registry.recordOf(q.ppid)).arid.toString(); } catch { arid = null; }
-      out.push({ ...q, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: state.traceOpenings?.[q.id] ?? null });
+      // 2026-12-04: 요청은 계정 주소로 온다 — PPID·arid 는 그 계정의 기록에 있다(화면은 둘 다 보인다)
+      let arid = null, ppid = null; try { const rec = await registry.recordOf(q.account); arid = rec.arid.toString(); ppid = rec.ppid.toString(); } catch { arid = null; ppid = null; }
+      out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: state.traceOpenings?.[q.id] ?? null });
     }
     res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, requests: out });
   } catch (err) { res.status(502).json({ error: err.message, reason: 'trace_unavailable' }); }
@@ -1864,7 +1865,7 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
     const registry = traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN));
     let q, rec;
-    try { q = await registry.requestOf(id); rec = await registry.recordOf(q.ppid); } catch { return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' }); }
+    try { q = await registry.requestOf(id); rec = await registry.recordOf(q.account); } catch { return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' }); }
     let pkj, sh;
     try {
       const a = await auditorGet('/pk'), b = await auditorGet(`/shares/${id}`);
@@ -1880,7 +1881,7 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     } catch (e) { if (e?.reason) return res.status(409).json({ error: e.reason, reason: e.reason }); throw e; }
     const auid = opened.auid.toString();
     const hit = Object.entries(state.accounts).find(([, a]) => a.auid === auid);
-    const out = { id, ppid: q.ppid.toString(), arid: rec.arid.toString(), requester: q.requester, used: opened.used, resolved: Boolean(hit), uid: hit ? hit[0] : null,
+    const out = { id, account: q.account, ppid: rec.ppid.toString(), arid: rec.arid.toString(), requester: q.requester, used: opened.used, resolved: Boolean(hit), uid: hit ? hit[0] : null,
       logins: hit ? loginsPublic(hit[0]) : [], disabled: hit ? Boolean(hit[1].disabled) : null, openedAt: new Date().toISOString() };
     (state.traceOpenings ??= {})[id] = out;
     persist();

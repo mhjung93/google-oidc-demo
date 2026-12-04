@@ -55,13 +55,13 @@ for NAME in "${NAMES[@]}"; do
     # 2026-11-19(스펙 trace-without-tag T3): 공개 입력 29개(pk_trace·tag 를 뺐다 — 전에는 34)
     grep -q 'uint\[29\] calldata _pubSignals' contracts/PiCredVerifier.sol || { echo "PiCredVerifier 의 공개 입력이 29개가 아니다 — circuits/pi_cred.circom 을 확인" >&2; exit 1; }
   fi
-  # pi_trace 도 온체인 검증기를 같은 반복 안에서 뽑는다(contracts/TraceRegistry.sol 이 부른다). 공개 입력 8개.
+  # pi_trace 도 온체인 검증기를 같은 반복 안에서 뽑는다(contracts/TraceRegistry.sol 이 부른다). 공개 입력 9개(2026-12-04: 계정 주소가 더해졌다).
   if [ "$NAME" = "pi_trace" ]; then
     echo "=== solidity verifier (pi_trace) ==="
     npx snarkjs zkey export solidityverifier "$OUT/pi_trace_final.zkey" contracts/TraceVerifier.sol
     sed -i -E 's/contract (Groth16Verifier|Verifier) /contract TraceVerifier /' contracts/TraceVerifier.sol
     grep -q 'contract TraceVerifier' contracts/TraceVerifier.sol || { echo "TraceVerifier 이름 치환 실패" >&2; exit 1; }
-    grep -q 'uint\[8\] calldata _pubSignals' contracts/TraceVerifier.sol || { echo "TraceVerifier 의 공개 입력이 8개가 아니다 — circuits/pi_trace.circom 을 확인" >&2; exit 1; }
+    grep -q 'uint\[9\] calldata _pubSignals' contracts/TraceVerifier.sol || { echo "TraceVerifier 의 공개 입력이 9개가 아니다 — circuits/pi_trace.circom 을 확인" >&2; exit 1; }
   fi
 done
 

@@ -54,7 +54,7 @@ async function respond(id, i) {
   if (have[i]) return have[i];
   const q = await registry.requestOf(id);   // 없는 번호면 던진다 — 체인의 요청 없이는 조각을 쓰지 않는다
   if (CONF > 0 && Number(q.requestedAt) + CONF > await provider.getBlockNumber()) throw new Error('not final yet');
-  const r = await registry.recordOf(q.ppid);
+  const r = await registry.recordOf(q.account);   // 2026-12-04: 요청·기록의 키는 계정 주소
   const part = partToJson(await partialDecryptTrace(shares[i], { x: r.c1x, y: r.c1y }, traceCtx({ chainId: CHAIN_ID, registry: REGISTRY, id })));
   if (!((Number(q.shareBits) >> (i - 1)) & 1)) { const tx = await registry.connect(await signerOf(i)).noteShare(id, ethers.id(JSON.stringify(part))); await tx.wait(); }
   have[i] = part; parts.set(id, have);

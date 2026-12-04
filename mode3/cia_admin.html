@@ -571,7 +571,7 @@
       traceSig = sig; ul.replaceChildren();
       if (!r.body.requests.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = Demo.t('admin_trace_none') || '체인에 개봉 요청이 없습니다.'; ul.append(li); return; }
       for (const q of r.body.requests) {
-        const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `PPID ${q.ppid}`;
+        const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account ?? ''} · PPID ${q.ppid ?? '-'}`;   // 2026-12-04: 요청은 계정 주소로 온다(PPID 는 그 기록 안의 값)
         li.append(document.createTextNode(`${Demo.t('admin_trace_row', { id: String(q.id), service: q.service ?? `arid ${String(q.arid ?? '').slice(0, 10)}…`, n: String(Math.max(q.shares.length, q.ready.length)) }) || `요청 #${q.id}`} `));
         if (q.opened) {
           const s = document.createElement('span'); s.className = 'badge ok';

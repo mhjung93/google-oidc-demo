@@ -457,7 +457,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  등록부 주소와 감사자 키는 **이 지갑의 설정**(config.trace — zkWrapper 서버가 자기 노드에서 읽은 값)만 믿는다. 서비스나 브라우저의 RPC 가 준 키로 잠그면 그쪽이 auid 를 읽는다(검토 I-2).
    *  체인에는 "이 PPID 의 기록이 있나" 를 **처음에만** 묻는다 — 있다고 확인하면 kv tracePpids 에 적고 다음부터는 묻지 않는다(노드가 이 IP 와 PPID 를 잇는 것은 서비스마다 많아야 두 번, 검토 M-7·M-8).
    *  → { trace: null }(꺼짐·이미 있음) | { trace: { ppid, c1x, c1y, c2, a, b, c } } | { err: { status, body } }. */
-  async function buildTrace({ arid, origin, serviceName = null, s_u }) {
+  // 2026-12-04(등록부 = 계정 주소 기준): 기록은 그 서비스의 계정 주소(팩토리가 PPID 로 계산한 값)에 붙고, 증명도 그 주소에 묶는다(π_trace 의 공개 입력 [8]) —
+  // 체인에 공개된 내 증명을 남이 다른 주소 아래에 다시 내지 못한다. kv tracePpids 의 항목에 그 주소(account)를 함께 적는다 — 개봉 알림은 그 주소로 온 요청을 거른다.
+  async function buildTrace({ arid, origin, serviceName = null, s_u, factoryAddress = null }) {
     const addr = config.trace?.registry;
     if (!addr) return { trace: null };
     const t0 = tick();
@@ -465,20 +467,22 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const chainid = await chain.chainId();
       const PPID = await ppid({ s_u: BigInt(s_u), arid: BigInt(arid), chainid });
       const noted = (await kv.get('tracePpids')) ?? {};
-      if (noted[PPID.toString()]) return { trace: null };
-      if (await traceRegistryAt(addr, provider).has(PPID)) {
-        await kv.set('tracePpids', { ...noted, [PPID.toString()]: { arid: String(arid), origin: origin ?? null, serviceName, at: new Date(now()).toISOString() } });
+      if (noted[PPID.toString()]?.account) return { trace: null };
+      const account = factoryAddress ? await chain.accountAddressOf(factoryAddress, PPID.toString()) : null;
+      if (!account) return { err: R(503, { reason: 'trace_unavailable', detail: 'account' }) };
+      if (await traceRegistryAt(addr, provider).has(account)) {
+        await kv.set('tracePpids', { ...noted, [PPID.toString()]: { arid: String(arid), origin: origin ?? null, serviceName, account, at: new Date(now()).toISOString() } });
         return { trace: null };
       }
       const pin = config.trace.pk;
       if (!pin || !/^[0-9]+$/.test(String(pin.x)) || !/^[0-9]+$/.test(String(pin.y))) return { err: R(503, { reason: 'trace_unavailable', detail: 'pk_aud' }) };
       if (typeof fullProve?.trace !== 'function') return { err: R(503, { reason: 'zk_assets_unavailable', detail: 'pi_trace' }) };
-      const w = await traceWitness({ s_u: BigInt(s_u), arid: BigInt(arid), chainid, pk_aud: { x: BigInt(pin.x), y: BigInt(pin.y) } });
+      const w = await traceWitness({ s_u: BigInt(s_u), arid: BigInt(arid), chainid, pk_aud: { x: BigInt(pin.x), y: BigInt(pin.y) }, account });
       const { proof, publicSignals } = await fullProve.trace(w.input);
       if (!samePublicSignals(publicSignals, w.publicSignals)) return { err: R(500, { reason: 'trace_unavailable', detail: 'public signals' }) };
       const { a, b, c } = await proofToCalldata(proof, publicSignals);
       flowStep('trace', tick() - t0);
-      return { trace: { ppid: PPID.toString(), c1x: w.c1.x.toString(), c1y: w.c1.y.toString(), c2: w.c2.toString(), a, b, c } };
+      return { trace: { ppid: PPID.toString(), account, c1x: w.c1.x.toString(), c1y: w.c1.y.toString(), c2: w.c2.toString(), a, b, c } };
     } catch (e) { return { err: R(503, { reason: e?.reason ?? 'chain_unavailable', detail: e?.message ?? null }) }; }
   }
   /** 래퍼 서버를 한 번 부른다 — 닿지 못하면 502 cia_unavailable, 200 이 아니면 서버의 사유 그대로. 성공 { r }, 실패 { err }. 세션 끝내기·계정 폐기·백업·로그인 계정이 같은 모양으로 쓴다. */
@@ -1215,7 +1219,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         flowStep('publish_wait', tick() - tpw);
       }
       // 추적 기록(2026-11-26): 서비스가 로그인에서 "이 PPID 의 기록이 있다" 를 요구한다 — 없으면 지금 만들어 로그인 응답에 싣는다(서비스마다 한 번, 증명 한 번 — 거래는 서비스가 낸다)
-      const tr = await buildTrace({ arid, origin, serviceName, s_u: src.registration().s_u });
+      const tr = await buildTrace({ arid, origin, serviceName, s_u: src.registration().s_u, factoryAddress });
       if (tr.err) return R(tr.err.status, { ...tr.err.body, timings });
       let out;
       try { out = await proveSession(rs.toString(), synced, timings, disclosure, src); }
@@ -1843,15 +1847,18 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       });
     },
     /** 개봉 알림(스펙 2026-11-26 ppid-account-trace §5): 등록부의 개봉 요청 가운데 **이 브라우저의 PPID** 에 온 것. 체인을 직접 읽는다 — 요청 전체를 받아 여기서 거른다
-     *  (어느 PPID 를 지켜보는지 노드에 알리지 않는다). 내 PPID 는 체인에서 기록을 확인하고 적어 둔 것(kv tracePpids)과 지금 세션의 것이다 — 이 브라우저로 로그인한 적 없는 서비스의 PPID 는 보지 못한다. 꺼져 있으면 { enabled: false }. */
+     *  (어느 계정을 지켜보는지 노드에 알리지 않는다). 내 계정 주소는 체인에서 기록을 확인하고 적어 둔 것(kv tracePpids 의 account)과 지금 세션의 것이다 — 이 브라우저로 로그인한 적 없는 서비스의 PPID 는 보지 못한다. 꺼져 있으면 { enabled: false }. */
     async traceAlerts() {
       const addr = config.trace?.registry;
       if (!addr) return R(200, { enabled: false, alerts: [] });
-      const mine = { ...((await kv.get('tracePpids')) ?? {}) };
-      for (const x of Object.values(await getSessions())) if (x?.PPID && !mine[String(x.PPID)]) mine[String(x.PPID)] = { arid: String(x.arid ?? ''), origin: x.origin ?? null, serviceName: x.serviceName ?? null, at: null };
+      // 2026-12-04: 개봉 요청은 계정 주소로 온다 — 내 계정 주소(적어 둔 것·지금 세션의 것)로 거른다. 소문자로 맞춘다(체인이 주는 표기와 저장한 표기가 다를 수 있다)
+      const mine = new Map();
+      for (const [p, v] of Object.entries((await kv.get('tracePpids')) ?? {})) if (typeof v?.account === 'string') mine.set(v.account.toLowerCase(), { ppid: p, serviceName: v.serviceName ?? null, origin: v.origin ?? null });
+      for (const x of Object.values(await getSessions())) if (typeof x?.account === 'string' && !mine.has(x.account.toLowerCase())) mine.set(x.account.toLowerCase(), { ppid: x.PPID ? String(x.PPID) : null, serviceName: x.serviceName ?? null, origin: x.origin ?? null });
       try {
         const all = await listOpenRequests(traceRegistryAt(addr, provider));
-        return R(200, { enabled: true, registry: addr, watching: Object.keys(mine).length, alerts: all.filter((q) => mine[q.ppid]).map((q) => ({ ...q, service: mine[q.ppid].serviceName ?? null, origin: mine[q.ppid].origin ?? null })) });
+        const hit = (q) => mine.get(String(q.account).toLowerCase());
+        return R(200, { enabled: true, registry: addr, watching: mine.size, alerts: all.filter(hit).map((q) => ({ ...q, ppid: hit(q).ppid, service: hit(q).serviceName, origin: hit(q).origin })) });
       } catch (e) { return R(503, { reason: 'chain_unavailable', detail: e.message }); }
     },
     /** 이 브라우저가 아는 로그인 계정 목록 — 발급·연결 응답으로 받은 것. 아직 받은 적이 없으면 이 브라우저가 등록한 계정 하나(이메일 모름). */

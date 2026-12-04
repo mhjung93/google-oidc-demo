@@ -12,8 +12,8 @@ import { traceWitness, openFromParts, partFromJson, ptFromJson } from '../lib/mo
 import http from 'node:http';
 import { createConsoleHelpers } from '../lib/mode3_console.mjs';
 import { traceRegistryAt, registryPk, listOpenRequests, traceCtx } from '../lib/mode3_trace_chain.js';
-import { proofToCalldata } from '../lib/mode3_onchain.js';
-import { randomScalar } from '../lib/mode3_credential.js';
+import { proofToCalldata, deployFactory, FACTORY_ABI } from '../lib/mode3_onchain.js';
+import { randomScalar, ppid as ppidOf } from '../lib/mode3_credential.js';
 
 const RPC = 'http://127.0.0.1:8545', WASM = 'build/mode3/pi_trace_js/pi_trace.wasm', ZKEY = 'build/mode3/pi_trace_final.zkey';
 if (!fs.existsSync(ZKEY)) { console.log('BLOCKED: build/mode3/pi_trace_* 가 없다 — bash scripts/build_mode3_circuit.sh pi_trace'); process.exit(1); }
@@ -35,7 +35,18 @@ try {
   const setup = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
   const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)?.[1];
   const registry = traceRegistryAt(REG, provider), chainid = (await provider.getNetwork()).chainId, ARID = 9001n;
-  const user = async () => { const s_u = randomScalar(); const w = await traceWitness({ s_u, arid: ARID, chainid, pk_aud: await registryPk(registry) }); const { proof, publicSignals } = await snarkjs.groth16.fullProve(w.input, WASM, ZKEY); const { a, b, c } = await proofToCalldata(proof, publicSignals); return { w, args: [w.PPID, ARID, w.c1.x, w.c1.y, w.c2, a, b, c] }; };
+  // 2026-12-04(등록부 = 계정 주소 기준): 기록은 그 서비스의 팩토리가 계산한 계정 주소에 붙고, 증명도 그 주소에 묶인다 — 등록 거래가 계정이 없으면 팩토리에 배포를 부탁한다.
+  // 팩토리는 실제 컨트랙트다(계정의 검증기·로그 주소는 이 테스트에서 쓰이지 않는다 — 거래를 내지 않는다).
+  const dummy = await (await provider.getSigner(6)).getAddress();
+  const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy });
+  const factory = new ethers.Contract(FACTORY, FACTORY_ABI, provider);
+  const NOBODY = '0x000000000000000000000000000000000000dEaD';   // 기록이 없는 주소
+  const user = async () => {
+    const s_u = randomScalar(), account = await factory.computeAddress(await ppidOf({ s_u, arid: ARID, chainid }));
+    const w = await traceWitness({ s_u, arid: ARID, chainid, pk_aud: await registryPk(registry), account });
+    const { proof, publicSignals } = await snarkjs.groth16.fullProve(w.input, WASM, ZKEY); const { a, b, c } = await proofToCalldata(proof, publicSignals);
+    return { w, account, args: [account, FACTORY, w.PPID, ARID, w.c1.x, w.c1.y, w.c2, a, b, c] };
+  };
   const relayer = await provider.getSigner(3), service = await provider.getSigner(4);
   const alice = await user();
 
@@ -48,7 +59,7 @@ try {
   });
   await t('기록: 중계자가 사용자의 증명으로 등록한다 → has, 같은 PPID 는 다시 안 된다', async () => {
     await (await registry.connect(relayer).register(...alice.args)).wait();
-    assert.equal(await registry.has(alice.w.PPID), true);
+    assert.equal(await registry.has(alice.account), true);
     await assert.rejects(() => registry.connect(relayer).register.staticCall(...alice.args));
   });
   let aud;
@@ -56,7 +67,7 @@ try {
     aud = await startAuditors({ MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: '5391' });
     assert.equal((await getJson('http://127.0.0.1:5391/shares/0')).status, 404);
     assert.equal((await getJson('http://127.0.0.1:5391/respond/0')).status, 404, 'GET 으로는 응답시키지 못한다');
-    await (await registry.connect(service).requestOpen(alice.w.PPID, ethers.id('테스트 사유'))).wait();
+    await (await registry.connect(service).requestOpen(alice.account, ethers.id('테스트 사유'))).wait();
     const got = await waitFor(async () => { const r = await getJson('http://127.0.0.1:5391/shares/0'); return r.status === 200 && r.body.parts.length === 2 ? r.body : null; });
     assert.deepEqual(got.parts.map((p) => p.index).sort(), [1, 2]);
     const reqs = await listOpenRequests(registry); assert.equal(reqs.length, 1); assert.deepEqual(reqs[0].shares, [1, 2]); assert.equal(reqs[0].requester, await service.getAddress());
@@ -75,7 +86,7 @@ try {
     const pkj = (await getJson('http://127.0.0.1:5391/pk')).body, sh = (await getJson('http://127.0.0.1:5391/shares/0')).body;
     assert.ok(!JSON.stringify(pkj).includes('"x":"' + JSON.parse(fs.readFileSync(path.join(dir, 'auditor2.json'), 'utf8')).x + '"'), '/pk 에 조각');
     const shareXs = Object.fromEntries(pkj.shares.map((s) => [s.index, ptFromJson(s.X)])), parts = sh.parts.map(partFromJson);
-    const r = await registry.recordOf(alice.w.PPID), base = { pk: await registryPk(registry), shareXs, c1: { x: r.c1x, y: r.c1y }, c2: r.c2 };
+    const r = await registry.recordOf(alice.account), base = { pk: await registryPk(registry), shareXs, c1: { x: r.c1x, y: r.c1y }, c2: r.c2 };
     const ctx = traceCtx({ chainId: chainid, registry: REG, id: 0 }); base.ctx = ctx;
     const opened = await openFromParts({ ...base, parts });
     assert.equal(opened.auid, alice.w.auid); assert.deepEqual(opened.used.sort(), [1, 2]);
@@ -88,26 +99,27 @@ try {
   });
   await t('기록이 없는 PPID 는 요청 자체가 되지 않고, 다른 사용자의 요청은 그 사람의 auid 로 열린다(서로 섞이지 않는다)', async () => {
     const bob = await user();
-    await assert.rejects(() => registry.connect(service).requestOpen.staticCall(bob.w.PPID, ethers.ZeroHash));
+    await assert.rejects(() => registry.connect(service).requestOpen.staticCall(bob.account, ethers.ZeroHash));
     await (await registry.connect(relayer).register(...bob.args)).wait();
-    await (await registry.connect(service).requestOpen(bob.w.PPID, ethers.ZeroHash)).wait();
+    await (await registry.connect(service).requestOpen(bob.account, ethers.ZeroHash)).wait();
     const sh = await waitFor(async () => { const r = await getJson('http://127.0.0.1:5391/shares/1'); return r.status === 200 && r.body.parts.length === 2 ? r.body : null; });
-    const pkj = (await getJson('http://127.0.0.1:5391/pk')).body, r = await registry.recordOf(bob.w.PPID);
+    const pkj = (await getJson('http://127.0.0.1:5391/pk')).body, r = await registry.recordOf(bob.account);
     const opened = await openFromParts({ pk: await registryPk(registry), shareXs: Object.fromEntries(pkj.shares.map((s) => [s.index, ptFromJson(s.X)])), c1: { x: r.c1x, y: r.c1y }, c2: r.c2, parts: sh.parts.map(partFromJson), ctx: traceCtx({ chainId: chainid, registry: REG, id: 1 }) });
     assert.equal(opened.auid, bob.w.auid); assert.notEqual(opened.auid, alice.w.auid);
   });
   await t('체인 콘솔의 도우미: 기록을 체인에 있는 그대로 읽고(잠긴 값뿐 — auid 가 없다), 콘솔의 계정으로 개봉 요청 거래를 내면 요청 목록에 요청자와 함께 남는다; 기록 없는 PPID·빈 사유는 내지 않는다', async () => {
     const con = await provider.getSigner(19), h = createConsoleHelpers({ provider, signer: con, explorer: 'http://explorer.test', traceRegistry: REG });
-    const rec = await h.traceRecord(alice.w.PPID);
-    assert.deepEqual({ ppid: rec.ppid, arid: rec.arid, c1x: rec.c1x, c2: rec.c2 }, { ppid: alice.w.PPID.toString(), arid: ARID.toString(), c1x: alice.w.c1.x.toString(), c2: alice.w.c2.toString() });
+    const rec = await h.traceRecord(alice.account);   // 2026-12-04: 계정 주소로 찾는다 — 기록 안에 PPID 가 있다
+    assert.deepEqual({ account: rec.account, ppid: rec.ppid, arid: rec.arid, c1x: rec.c1x, c2: rec.c2 }, { account: alice.account, ppid: alice.w.PPID.toString(), arid: ARID.toString(), c1x: alice.w.c1.x.toString(), c2: alice.w.c2.toString() });
     assert.ok(!JSON.stringify(rec).includes(alice.w.auid.toString()), '기록에 auid 가 보인다');
-    assert.deepEqual(await h.traceRecord({ pub: [alice.w.PPID.toString()] }), rec, '거래(x)로 줘도 같다');
-    assert.equal(await h.traceRecord(123456789n), null);
+    assert.deepEqual(await h.traceRecord({ account: alice.account.toLowerCase(), pub: [alice.w.PPID.toString()] }), rec, '거래(x — 그 거래가 간 계정)로 줘도 같다');
+    assert.equal(await h.traceRecord(NOBODY), null);
+    await assert.rejects(() => h.traceRecord(alice.w.PPID), /계정 주소/, 'PPID 값으로는 찾지 않는다');
     const n0 = (await h.traceRequests()).length;
-    const sent = await h.traceRequest(alice.w.PPID, '콘솔 시연');
+    const sent = await h.traceRequest(alice.account, '콘솔 시연');
     assert.equal(sent.status, 'success'); assert.equal(sent.id, n0); assert.equal(sent.requester, await con.getAddress()); assert.equal(sent.link, `http://explorer.test/tx/${sent.hash}`);
-    const list = await h.traceRequests(); assert.equal(list.length, n0 + 1); assert.equal(list[n0].ppid, alice.w.PPID.toString()); assert.equal(list[n0].requester, await con.getAddress());
-    await assert.rejects(() => h.traceRequest(123456789n, '사유'), /추적 기록이 없다/); await assert.rejects(() => h.traceRequest(alice.w.PPID, '  '), /사유/);
+    const list = await h.traceRequests(); assert.equal(list.length, n0 + 1); assert.equal(list[n0].account, alice.account); assert.equal(sent.account, alice.account); assert.equal(list[n0].requester, await con.getAddress());
+    await assert.rejects(() => h.traceRequest(NOBODY, '사유'), /추적 기록이 없다/); await assert.rejects(() => h.traceRequest(alice.account, '  '), /사유/);
     assert.equal((await h.traceRequests()).length, n0 + 1);
     assert.equal(createConsoleHelpers({ provider, signer: con }).traceRecord, undefined, '등록부 주소가 없으면 trace 도우미가 없다');
   });

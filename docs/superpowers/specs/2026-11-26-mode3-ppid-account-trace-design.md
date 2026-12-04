@@ -163,3 +163,31 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 **재지 않은 것**: 서비스 쪽 `register` 거래를 기다리는 시간까지 넣은 첫 로그인 전체 시간.
 
 **테스트**(모두 통과): 라이브러리 단위 7(`tests/test_mode3_trace_record.mjs`), 회로 증인·증명 15(`tests/test_pi_trace_witness.mjs`), 컨트랙트 7(`test/TraceRegistry.test.mjs` — 실제 증명), 라이브러리 단위는 검토 반영 뒤 9, 체인 끝에서 끝 8(`tests/test_mode3_trace_flow.mjs` — 토큰·기동 검사·콘솔 도우미 포함), 브라우저 8(`tests/test_mode3_trace_browser.mjs` — 첫 로그인의 기록·개봉 요청·알림·관리자 열기·기록을 떼거나 바꾸면 로그인 거절·남의 서비스 계정 요청 거절). 릴레이의 기록 검사(M-1)와 확정 대기 옵션은 테스트가 없다. 컨트랙트 전체 143, 래퍼 브라우저 42 도 그대로 통과.
+
+## 11. 등록부를 계정 주소 기준으로 (2026-12-04, 사용자 지시 — "주소 기준으로 컨트랙트 바꿔줘", 안 A)
+
+§4.3 의 등록부는 PPID **값**이 키였다. 탐색기에서 PPID 스마트 계정의 주소로는 기록을 찾을 수 없었다(주소는 팩토리가 PPID 로 계산한 값이고, 주소에서 PPID 로는 되돌아가지 못한다).
+이제 **계정 주소가 키다.** 기록 안에 PPID 가 함께 들어 있다.
+
+**키만 주소로 바꾸면 안 되는 까닭.** 등록할 때 낸 증명은 체인에 공개된다. 주소가 증명에 묶여 있지 않으면, 같은 PPID 라고 답하는 가짜 계정 컨트랙트를 세우고 남의 증명을 그 주소 아래에 다시 낼 수 있다 —
+그 주소로 개봉을 요청하면 감사자는 주인의 암호문을 풀지만, 주인의 화면은 자기 계정 주소만 지켜보므로 알림이 가지 않는다(PPID 가 키일 때는 "이미 등록됨" 으로 막혔다). 그래서 둘을 함께 본다:
+
+1. **증명이 계정 주소에 묶인다.** π_trace 의 공개 입력에 `account`(uint160)를 더했다([8] — 회로는 그 값을 계산하지 않고 묶기만 한다: 주소는 팩토리의 CREATE2 라 회로 밖이다).
+   남의 증명을 다른 주소 아래에 내면 `InvalidProof`. 회로 재빌드: 제약 3,780 → **3,781**, 공개 입력 8 → **9**, `contracts/TraceVerifier.sol` 재생성. `pi_cred`·`pi_idp` 의 키와 `PiCredVerifier.sol` 은 바뀌지 않았다(빌드 전후 해시 대조).
+2. **그 주소의 계정이 스스로 말하는 PPID·arid 가 증명의 것과 같아야 한다**(`Mode3Wallet.ppid()`·`arid()`). 자기 증명을 남의 계정 주소에 묶어 내면 `NotThatAccount` — 남의 자리를 먼저 차지하지 못한다.
+   계정이 배포돼 있어야 물을 수 있으므로 **등록 거래가 계정이 없으면 팩토리에 배포를 부탁한다**(`register(account, factory, …)`). 팩토리는 믿지 않는다 — 돌려준 값은 쓰지 않고 계정에게 직접 묻는다.
+
+**바뀐 것**
+- `contracts/TraceRegistry.sol`: `records[account]`, `register(account, factory, ppid, arid, c1x, c1y, c2, a, b, c)`, `has(account)`, `recordOf(account) → (ppid, arid, c1, c2, registeredAt)`, `requestOpen(account, reasonHash)`,
+  이벤트 `TraceRegistered(account indexed, ppid indexed, arid indexed)`·`OpenRequested(id indexed, account indexed, requester indexed, reasonHash)`, 오류 `NotThatAccount(account)`. 요청(`requestOf`)의 첫 값도 계정 주소다.
+- **계정이 배포되는 때**: 첫 출금이 아니라 그 서비스의 **첫 로그인**(기록을 남길 때). 서비스의 릴레이어가 내는 등록 거래가 배포까지 한다 — 가스가 첫 로그인에 몰린다. 등록부가 꺼진 구성(`TRACE=0`)은 예전처럼 첫 출금에 배포된다.
+- 서비스(`mode3_rp.js`): 로그인·릴레이의 검사가 `has(계정 주소)`, 등록은 `register(계정 주소, 자기 팩토리, …)`. 개봉 요청은 관리자가 PPID 로 고르면 서버가 **자기 팩토리로** 계정 주소를 계산해 체인에 낸다 —
+  남의 서비스의 PPID 를 넣어도 자기 팩토리의 (기록 없는) 주소가 나올 뿐이다(`trace_not_registered`).
+- 지갑(`user_core.js`): 기록을 만들 때 그 서비스의 팩토리로 계정 주소를 계산해 증명에 묶고(`trace.account`), 개봉 알림은 **내 계정 주소**(적어 둔 것·지금 세션의 것)로 온 요청을 거른다.
+- 감사자·zkIdP 관리자: 요청의 계정 주소로 기록을 읽는다. 관리자 화면의 목록은 계정 주소와 PPID 를 함께 보인다.
+- 체인 콘솔: `traceRecord(x)`·`traceRequest(x, '사유')` 는 그 거래가 간 계정 주소(또는 `'0x…'` 주소)로 찾는다. PPID 값으로는 찾지 않는다.
+
+**막지 않는 것**: 가짜 계정 컨트랙트로 **자기** PPID 의 기록을 자기 주소에 남기는 것(그 salt 를 아는 사람만 그 주소에 묶은 증명을 만든다). 그 주소는 어느 서비스의 계정도 아니고, 서비스는 자기 팩토리가 계산한 주소만 본다.
+
+**테스트**: `test/TraceRegistry.test.mjs` 11건(남의 증명을 가짜 계정 주소에 다시 내기 → InvalidProof · 자기 증명을 남의 계정 주소에 → NotThatAccount · 거짓말하는 팩토리 · 다른 서비스의 팩토리 · 배포까지 하는 등록),
+`tests/test_pi_trace_witness.mjs` 14·`tests/test_mode3_trace_record.mjs` 9(계정 주소를 바꾸면 검증 실패), `tests/test_mode3_trace_flow.mjs` 8, `tests/test_mode3_trace_browser.mjs` 9(첫 로그인에 계정이 배포되고 그 주소에 기록이 남는다).
