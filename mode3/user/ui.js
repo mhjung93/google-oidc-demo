@@ -1007,11 +1007,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (attrCardDirty) return;
     const mine = attrRec && String(attrRec.auid ?? '') === String(auid ?? '') ? attrRec : null;   // 다른 패스키의 기록은 없는 것으로 친다
     const newer = !mine || (attr.pending && Number.isFinite(attr.at) && Number.isFinite(mine.at) && attr.at > mine.at);
-    if (!newer || (mine && sameProfile(mine.profile, attr.record.profile))) return;
-    try { writeAttrRecord(localStorage, attr.record, attr.at, attr.pending ? 'stored' : 'applied'); }
-    catch (e) { setVerdict(el, false, 'user_attr_load_failed', { reason: 'storage_unavailable', detail: e?.message }); return; }
-    await loadAttrRec();
-    setVerdict(el, true, 'user_attr_loaded', () => ({ summary: tt(attr.pending ? 'user_attr_loaded_pending' : 'user_attr_loaded_applied') || '저장해 둔 속성을 불러왔습니다.' }));
+    const same = Boolean(mine) && sameProfile(mine.profile, attr.record.profile);
+    if (!newer && !same) return;   // 이 브라우저의 값이 더 새것이고 다르다 — 그대로 둔다(불러온 것이 아니다)
+    if (!same) {
+      try { writeAttrRecord(localStorage, attr.record, attr.at, attr.pending ? 'stored' : 'applied'); }
+      catch (e) { setVerdict(el, false, 'user_attr_load_failed', { reason: 'storage_unavailable', detail: e?.message }); return; }
+      await loadAttrRec();
+    }
+    // 2026-12-04(사용자 지시): 패스키로 열어 서버의 값을 읽어 왔으면 "저장해 둔 속성을 불러왔습니다" 만 말한다("저장되었습니다" 와 짝) — 이 브라우저에 같은 값이 이미 있어도
+    // (패스키 연결만 끊었다 다시 고른 경우) 말한다: 그전에는 값은 보이는데 아무 말이 없었다. 다음 로그인에 무엇이 바뀌는지의 설명은 붙이지 않는다(카드의 상태 줄이 말한다).
+    setVerdict(el, true, 'user_attr_loaded');
   }
   $('refreshBtn').addEventListener('click', () => refresh(true));
   if (WRAP) $('refreshBtn').closest('p').hidden = true;   // 이 카드는 2초마다 스스로 다시 읽는다 — 누를 일이 없는 버튼(2026-12-01)

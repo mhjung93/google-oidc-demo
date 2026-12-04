@@ -206,7 +206,7 @@ try {
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
     const { rpPage, popup: waiting } = await startLogin(A.ctx, rp2);
     await waiting.waitForSelector('#authAttrStopBtn', { timeout: 30_000 }); await page.bringToFront();
-    await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '지금 열린 서비스 세션은 끝납니다', 20_000);
+    await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장되었습니다', 20_000);
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
     assert.equal(A.hits.get - g0, 2, `패스키는 저장에 한 번, 이어진 로그인에 한 번: ${j(A.hits)}`);
     const v = await rec(); assert.deepEqual(Object.keys(v).sort(), ['attrs', 'auid', 'commit', 'createdAt', 'profile', 'schema', 'version']); assert.equal(v.version, 6); assert.equal(v.auid, String(reg.auid)); assert.deepEqual(v.profile, { birthYear: '1990', country: 'KR' });
@@ -974,7 +974,6 @@ try {
       await wipe(F);
       {
         const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR']);
-        assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 로그인했을 때의 속성'), await text(pg, '#attrCardVerdict'));
         assert.deepEqual(vaultPosts(F).map((b) => b.op), ['get']); assert.ok(!F.reqs.some((r) => r.nav && !r.url.startsWith(wallet.base)), 'Google 로 갔다');
         assert.deepEqual(Object.keys(vaultPosts(F)[0]).sort(), ['auid', 'link_sig', 'op', 'ts'], '읽기 요청의 칸 — ID 토큰이 없다');
         const rec = await record(pg); assert.equal(rec.version, 6); assert.ok(!('s_u' in rec) && !('blind_u' in rec), '기록에 비밀이 있다'); assert.deepEqual(rec.profile, { birthYear: '1992', country: 'KR' });
@@ -998,7 +997,7 @@ try {
 
       // ②③④ 저장만 한 값은 기기를 넘는다: 기기 1 이 JP 로 저장만 한다 → 기기 2 의 /user 에 그 값이 "아직 반영되지 않은 값" 으로 보이고 → 기기 2 의 로그인이 반영한다(새 C_u)
       assert.equal((await saveOnly(F, '1992', 'JP')).copy, 'stored');
-      { const pg = await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), await text(pg, '#attrCardVerdict')); await pg.close(); }
+      { const pg = await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); await pg.close(); }
       assert.equal(await login(F2, rp2), ppid2);
       const cf1 = (await acct()).activeCf_u; assert.notEqual(cf1, cf0, '저장했던 속성이 다른 기기의 로그인에 반영되지 않았다');
       { const pg = await openUser(await F2.ctx.newPage()); assert.deepEqual((await idbDump(pg)).registration.profile, { birthYear: '1992', country: 'JP' }); await pg.close(); }
@@ -1011,7 +1010,7 @@ try {
       // 저장만 하고 지워도 돌아온다: JP 로 저장만 → 모두 지우기(서버에 있는 값이라 경고가 없다) → 패스키로 열면 "마지막으로 저장한" JP
       assert.equal((await saveOnly(F, '1992', 'JP')).copy, 'stored');
       assert.ok(!(await wipe(F)).includes('되찾을 수 없습니다'), '서버에 올라간 값인데 잃는다고 물었다');
-      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), await text(pg, '#attrCardVerdict')); await pg.close(); }
+      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'JP']); await pg.close(); }
       assert.equal(await login(F, rp2), ppid2);
       const cf3 = (await acct()).activeCf_u; assert.notEqual(cf3, cf2, '되찾은 저장값이 로그인에 반영되지 않았다');
       // 로그인이 사본을 읽지 못하면 서버의 값을 덮지 않는다(검토 I-1) — 등록된 브라우저: 이 브라우저의 기록대로 로그인하되 그 발급에 사본을 싣지 않아, 다른 기기가 저장만 해 둔 값이 남는다
@@ -1021,7 +1020,7 @@ try {
       assert.equal(await login(F, rp2), ppid2); assert.equal((await acct()).activeCf_u, cf3, '사본을 못 읽은 로그인이 C_u 를 바꿨다');
       { const iss = F.reqs.filter((r) => r.method === 'POST' && r.url.endsWith('/cia/issue')).map((r) => JSON.parse(r.body)); assert.equal(iss.length, 1); assert.equal(iss[0].vault, undefined, '사본을 못 읽었는데 발급에 사본을 실었다(서버의 사본·임시 사본을 덮는다)'); }
       await F.ctx.unroute(`**${VAULT}`);
-      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR']); assert.ok((await text(pg, '#attrCardVerdict')).includes('마지막으로 저장한 속성'), '다른 기기가 저장만 해 둔 값이 그 로그인 뒤에 사라졌다'); await pg.close(); }
+      { const pg = await openWith(F, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR']); await pg.close(); }
       // 그 값(KR)으로 로그인해 반영한다 — 기기 2 의 등록(JP)은 이제 낡았다
       assert.equal(await login(F, rp2), ppid2);
       const cf4 = (await acct()).activeCf_u; assert.notEqual(cf4, cf3);
