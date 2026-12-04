@@ -295,6 +295,8 @@ try {
     await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
     await p.waitForFunction(() => document.getElementById('secAccounts')?.offsetParent !== null, null, { timeout: 15_000 });
     assert.equal(await p.$$eval('.section-menu a[href="#secAccounts"]', (l) => l.length), 1, '메뉴에 계정 항목이 없다');
+    // 체인 콘솔 링크(2026-12-04): 절 메뉴의 오른쪽 끝, 새 탭으로
+    assert.deepEqual(await p.$eval('#consoleLink', (a) => [a.getAttribute('href'), a.target, a.textContent.trim()]), ['/common/console.html', '_blank', '체인 콘솔 (새 탭)']);
     // 발급자 그림의 zkWrapper 판(2026-11-29, 등록부 없이 띄운 구성에서만 보인다): 받은 것은 Google ID 토큰·요청 키의 서명이고 π_IdP 가 없다 — 검증 목록도 래퍼가 실제로 보는 것이다
     { await p.waitForSelector('#auidMap button[data-figure-uid]', { timeout: 15_000 });
       await p.evaluate(() => document.querySelector('#auidMap button[data-figure-uid]').click()); await p.waitForSelector('#issueFigure:not([hidden]) .flow-fig', { timeout: 10_000 });
@@ -340,6 +342,52 @@ try {
     // 바로 다음 블록이 아닐 수 있다 — 앞 사례의 게시를 서버가 거울에 중계하는 거래가 사이에 낄 수 있다
     assert.ok(sent.block > h0, `블록에 실리지 않았다: ${sent.block} ≤ ${h0}`); assert.equal((await chainRead.getTransactionReceipt(sent.hash)).status, 0);
     assert.equal((await chainRead.getTransaction(sent.hash)).from, await signer.getAddress());
+  });
+  // 2026-12-04(사용자 요청 "브라우저에서 버튼 누르면 콘솔 뜨게"): 같은 도우미를 브라우저의 콘솔 페이지(/common/console.html)에서 쓴다 — 왼쪽의 줄은 입력 칸에 넣기만 하고 실행은 Enter 다.
+  // 입력한 줄은 eval 하지 않는다(지갑 오리진의 CSP 그대로 — 페이지 오류·콘솔 오류가 없어야 한다).
+  await t('체인 콘솔 화면: 거래 해시로 꺼내 → 그대로 검사 true → root 만 바꾸면 false(무엇이 달라졌는지 말한다) → 다시 보내면 되돌려짐·NonceMismatch — 줄은 입력 칸에 넣기만 하고 Enter 로 실행한다', async () => {
+    assert.ok(execHash, '앞 사례의 거래가 없다');
+    const c = (await wallet.get('/user/config')).body;
+    const p = await A.ctx.newPage(); const errs = [];
+    p.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`)); p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); });
+    await p.goto(`${c.walletOrigin}/common/console.html?tx=${execHash}`);
+    await p.waitForFunction(() => window.__zkdConsole?.ready === true, null, { timeout: 30_000 });
+    const idle = () => p.waitForFunction(() => !document.querySelector('#cmd').disabled && !document.querySelector('.con-wait'), null, { timeout: 60_000 });
+    const last = () => p.$eval('.con-entry:last-child', (e) => e.innerText);
+    assert.match(await p.$eval('#status', (e) => e.innerText), /블록 \d+/); assert.equal(await p.$eval('#status', (e) => e.classList.contains('ok')), true);
+    assert.deepEqual(await p.$$eval('.con-step.next', (l) => l.map((e) => e.dataset.step)), ['tx'], '처음에는 첫 단계가 다음 차례다');
+    // 주소의 ?tx= 가 해시 칸에 들어와 있다 — "이 해시로 넣기" 는 입력 칸에 넣기만 한다(아직 실행하지 않는다)
+    assert.equal(await p.inputValue('#hashIn'), execHash);
+    await p.click('#hashPut');
+    assert.equal(await p.inputValue('#cmd'), `x = await tx('${execHash}')`); assert.equal(await p.$$eval('.con-entry .con-cmd', (l) => l.length), 0, '넣기만 했는데 실행됐다');
+    await p.press('#cmd', 'Enter'); await idle();
+    assert.ok((await last()).includes('출금 거래') && (await last()).includes('x 에 담았습니다'), await last());
+    assert.equal(await p.$eval('.con-entry:last-child .con-kv dd span[title]', (e) => e.title), execHash, '카드의 거래 해시(전체 값은 title)');
+    assert.deepEqual(await p.$$eval('.con-var b', (l) => l.map((e) => e.textContent)), ['x']);
+    // 왼쪽의 줄: 넣고 Enter
+    const step = async (id) => { await p.click(`.con-step[data-step="${id}"] .con-put`); assert.notEqual(await p.inputValue('#cmd'), ''); await p.press('#cmd', 'Enter'); await idle(); return last(); };
+    assert.match(await step('show'), /\[ 6\] REV_ROOT/); assert.equal(await p.$$eval('.con-entry:last-child .con-pre .hl', (l) => l.length), 1, 'REV_ROOT 줄을 짚지 않았다');
+    assert.ok((await step('roots')).includes('폐기 목록 root'));
+    { const v = await step('verify'); assert.match(v, /^zkd›\s*await verify\(x\)\s*true/); assert.ok(v.includes('검증 컨트랙트가 이 증명을 받았습니다')); }
+    // root 만 바꾼다 — 거울이 아직 옛 root 일 수 있으므로(위 사례의 주석) 게시된 root 를 직접 넣는다(시연 문서의 대안 줄과 같다)
+    const published = '0x' + BigInt(await new ethers.Contract(c.logAddress, ['function revRoot() view returns (bytes32)'], chainRead).revRoot()).toString(16);
+    await p.fill('#cmd', `y = withRoot(x, '${published}')   // 증명은 그대로`); await p.press('#cmd', 'Enter'); await idle();
+    { const v = await last(); assert.ok(v.includes('x 와 견주면 증명 a·b·c 는 같습니다') && v.includes('[6] REV_ROOT') && v.includes('바뀜'), v); }
+    { const v = await step('verify2'); assert.match(v, /await verify\(y\)\s*false/); assert.ok(v.includes('검증 컨트랙트가 거절했습니다')); }
+    { const v = await step('send'); assert.ok(v.includes('되돌려졌습니다') && v.includes('NonceMismatch(') && v.includes('nonce 를 먼저 봅니다'), v); }
+    assert.deepEqual(await p.$$eval('#steps .con-step.done', (l) => l.map((e) => e.dataset.step)), ['tx', 'show', 'roots', 'verify', 'swap', 'verify2', 'send']);
+    // 틀린 줄은 까닭과 자리를 말하고, 콘솔은 계속 쓴다. 도우미 밖의 것은 부르지 못한다(eval 이 아니다)
+    for (const [line, want] of [['await nope(1)', '모르는 이름입니다: nope'], ['await verify(z)', 'z 가 아직 없습니다'], ['fetch("/user/config")', '모르는 이름입니다: fetch'], ['x.constructor', '이 이름은 쓸 수 없습니다'], ['1 + 1', '읽을 수 없는 글자입니다']]) {
+      await p.fill('#cmd', line); await p.press('#cmd', 'Enter'); await idle();
+      const v = await last(); assert.ok(v.includes('실행하지 못했습니다') && v.includes(want), `${line} → ${v}`);
+    }
+    await p.fill('#cmd', 'help()'); await p.press('#cmd', 'Enter'); await idle(); assert.ok((await last()).includes('쓸 수 있는 명령'));
+    // ↑ 는 앞서 쓴 명령, 해시가 틀리면 넣지 않고 까닭을 말한다
+    await p.press('#cmd', 'ArrowUp'); assert.equal(await p.inputValue('#cmd'), 'help()'); await p.press('#cmd', 'Escape'); assert.equal(await p.inputValue('#cmd'), '');
+    await p.fill('#hashIn', '0x1234'); await p.click('#hashPut'); assert.equal(await p.inputValue('#cmd'), ''); assert.equal(await p.$eval('#hashNote', (e) => e.hidden), false);
+    await shot(p, 'console_done');
+    assert.deepEqual(errs, [], `페이지 오류·콘솔 오류: ${errs.join(' | ')}`);
+    await p.close();
   });
   // 2026-11-30(사용자 결정 — 출금에 승인 버튼을 두지 않는다): 패스키 확인이 곧 승인이다. 승인 창이 그렇게 말하고 진행을 보이며, 패스키 창을 닫아도 창이 닫히지 않고 그 자리에서 다시 확인하거나 그만둘 수 있다
   await t('서비스 출금의 승인 창: 승인 버튼 없이 "패스키로 확인하면 보냅니다" — 패스키 창을 닫으면 같은 창에서 다시 확인해 보내거나, 그만두면 아무것도 보내지 않는다', async () => {

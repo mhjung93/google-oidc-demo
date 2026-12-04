@@ -48,6 +48,7 @@ UNIT=(
   tests/test_mode3_zkwrapper_env.mjs
   tests/test_mode3_salt_envelope.mjs
   tests/test_mode3_wrapper_vault.mjs
+  tests/test_mode3_console_lang.mjs
   tests/test_mode3_rp_challenge_ttl.mjs
   # 로컬 Blockscout 자동 검증의 순수 함수(2026-11-18) — hardhat 산출물(artifacts/)만 읽는다(없으면 BLOCKED: npx hardhat compile)
   tests/test_blockscout_verify.mjs

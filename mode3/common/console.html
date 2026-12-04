@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="same-origin" />
+  <title>zkIdP — 체인 콘솔</title>
+  <!-- 체인 콘솔(2026-12-04, 사용자 요청 "브라우저에서 버튼 누르면 콘솔 뜨게"): 터미널의 scripts/mode3_console.mjs 와 같은 도우미(lib/mode3_console.mjs)를 브라우저에서 쓴다.
+       지갑 오리진의 정적 페이지다(/common/console.html — /common/flow.html 과 같은 자리). 스크립트는 번들 /dist/console.js 하나(인라인 스크립트 없음 — 지갑 오리진 CSP).
+       입력한 줄은 eval 하지 않는다 — lib/mode3_console_lang.js 의 작은 해석기가 도우미 호출과 대입만 읽는다(CSP 를 풀지 않는다). 사용자 키는 쓰지 않는다:
+       체인에 남은 값과, 보낼 때는 노드의 개발 계정(19번)뿐이다. 왼쪽의 줄은 "입력 칸에 넣기" 만 한다 — 실행은 시연자가 Enter 로 한다(버튼 딸깍으로 보이지 않게, 2026-11-26 피드백). -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1d3a'/%3E%3Ctext x='16' y='22' font-size='15' font-family='sans-serif' font-weight='700' text-anchor='middle' fill='white'%3Ezk%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/common/demo.css" />
+  <link rel="stylesheet" href="/common/idp.css" />
+  <link rel="stylesheet" href="/common/console.css" />
+  <script src="/common/strings.js"></script>
+  <script src="/common/demo.js"></script>
+</head>
+<body data-page="console">
+  <header id="demoBar"></header>
+  <nav class="idp-nav"><div class="nav-inner">
+    <span class="brand" data-i18n="idp_brand">zkIdP</span>
+    <span class="nav-here" data-i18n="console_title">체인 콘솔</span>
+  </div></nav>
+  <main class="con">
+    <aside class="con-guide" aria-labelledby="guideTitle">
+      <h1 id="guideTitle" data-i18n="console_guide_title">옛 증명 보이기</h1>
+      <p class="con-lead" data-i18n="console_lead">체인에 남은 거래에서 증명을 직접 꺼내 보고, 검사하고, 다시 보냅니다. 사용자 키는 쓰지 않습니다.</p>
+      <details class="con-prep" id="prep">
+        <summary data-i18n="console_prep_title">먼저 해 둘 것</summary>
+        <ul>
+          <li><span data-i18n="console_prep_1">서비스에서 출금을 한 번 합니다(0 ETH 도 됩니다).</span> <span id="prepServices"></span></li>
+          <li><span data-i18n="console_prep_2">사용자 페이지에서 다른 서비스의 세션을 끝내 폐기 목록의 root 를 바꿉니다.</span> <a href="/user" target="_blank" rel="noopener" data-i18n="console_prep_user">사용자 페이지 열기</a></li>
+        </ul>
+      </details>
+      <p class="con-how" data-i18n="console_guide_desc">위에서부터 한 줄씩 입력 칸에 넣고 Enter 로 실행합니다.</p>
+      <ol class="con-steps" id="steps"></ol>
+      <section id="traceGroup" hidden>
+        <h2 data-i18n="console_trace_title">추적 기록</h2>
+        <p class="con-how" data-i18n="console_trace_desc">체인에 있는 것은 감사자 키로 잠근 값뿐이고, 여는 길은 요청 거래에서 시작합니다.</p>
+        <ol class="con-steps" id="traceSteps"></ol>
+      </section>
+    </aside>
+    <section class="con-term" aria-label="체인 콘솔" data-i18n-aria-label="console_title">
+      <div class="con-status" id="status" role="status"><span class="con-dot" id="statusDot"></span><span id="statusText" data-i18n="console_status_connecting">체인에 연결하는 중…</span></div>
+      <div class="con-log" id="log" tabindex="0" aria-live="polite"></div>
+      <div class="con-vars" id="vars"><span class="con-vars-label" data-i18n="console_vars">변수</span><span id="varList" class="con-vars-list"><span class="con-vars-none" data-i18n="console_vars_none">아직 없습니다</span></span></div>
+      <form class="con-input" id="form" autocomplete="off">
+        <label class="con-prompt" for="cmd" aria-hidden="true">zkd›</label>
+        <input id="cmd" type="text" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="명령 입력" data-i18n-aria-label="console_input_label" placeholder="명령을 입력하고 Enter" data-i18n-placeholder="console_input_placeholder" />
+        <button id="runBtn" type="submit" data-i18n="console_run">실행</button>
+      </form>
+      <div class="con-foot"><span data-i18n="console_keys">Enter 실행 · ↑↓ 앞서 쓴 명령 · Esc 지우기</span><button id="clearBtn" type="button" class="btn-ghost con-small" data-i18n="console_clear">기록 지우기</button></div>
+    </section>
+  </main>
+  <script type="module" src="/dist/console.js"></script>
+</body>
+</html>

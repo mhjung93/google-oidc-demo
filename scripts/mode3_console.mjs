@@ -2,6 +2,7 @@
 // 응용 체인에 바로 붙는 JS 콘솔(2026-11-26) — 버튼 대신 시연자가 직접 거래를 꺼내 보고, 증명을 복사해 root 만 바꿔 검사하고, 실제 거래로 보낸다.
 //   node scripts/mode3_console.mjs                       # RPC=http://127.0.0.1:8547 EXPLORER=http://127.0.0.1:4000 SIGNER_INDEX=19
 //   TRACE_REGISTRY=0x… node scripts/mode3_console.mjs    # 추적 기록 등록부(2026-11-26) — 안 주면 지갑 서버의 공개 설정(WALLET_URL/user/config)에서 읽는다. 못 읽으면 trace 도우미 없이 뜬다
+// 같은 도우미를 브라우저에서 쓰는 화면이 있다(2026-12-04 — /common/console.html, 관리자 화면의 "체인 콘솔"). 이 터미널 콘솔은 Node REPL 이라 ethers·provider 까지 무엇이든 부를 수 있다.
 // 쓰는 법(입력할 줄)은 docs/MODE3_DEMO_SCRIPT.md 의 "체인 콘솔로 옛 증명 보이기". 도우미는 lib/mode3_console.mjs — ethers·provider·me 도 함께 올라온다.
 // 보낼 때 쓰는 계정은 노드의 개발 계정이다(서비스 중계자는 0·1·2 번을 쓴다 — 겹치지 않게 19 번). 사용자 키는 쓰지 않는다.
 import repl from 'node:repl';

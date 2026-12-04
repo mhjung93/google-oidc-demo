@@ -936,6 +936,11 @@
       for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
+      // 체인 콘솔(2026-12-04): 터미널을 띄우지 않고 브라우저에서 — 새 탭으로 연다(/common/console.html). 절 메뉴의 오른쪽 끝에 둔다(절로 가는 링크가 아니라 도구다)
+      if (menu && !menu.querySelector('a.menu-tool')) {
+        const c = document.createElement('a'); c.href = '/common/console.html'; c.target = '_blank'; c.rel = 'noopener'; c.className = 'menu-tool'; c.id = 'consoleLink'; c.dataset.i18n = 'console_admin_link';
+        const s = Demo.t('console_admin_link'); c.textContent = s && s !== 'console_admin_link' ? s : '체인 콘솔 (새 탭)'; menu.append(c);
+      }
     }).catch(() => {});
 
     Demo.init({ page: 'admin' });

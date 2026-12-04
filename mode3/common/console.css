@@ -1,0 +1,147 @@
+/* 체인 콘솔(/common/console.html, 2026-12-04). demo.css 의 토큰(--card·--line·--accent·--ok·--bad)과 idp.css 의 --navy 를 그대로 쓴다.
+   화면은 둘로 나뉜다: 왼쪽은 다른 화면과 같은 밝은 카드(순서), 오른쪽은 상단 바와 같은 남색의 콘솔 — "직접 입력하는 자리" 가 한눈에 갈린다.
+   글꼴: 명령·값은 고정폭(코드와 16진 값이라 자리가 맞아야 읽힌다), 설명은 본문 글꼴. 콘솔 안의 색은 남색 위에서 읽히게 따로 둔다(--con-*). */
+:root {
+  --con-bg: #0b1f3d; --con-panel: #13294d; --con-line: rgba(255, 255, 255, .13); --con-ink: #e9eefb; --con-dim: #a3b3d1;
+  --con-accent: #9dbcff; --con-ok: #7fdd9f; --con-bad: #ffa39b; --con-warn: #ffd083;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "D2Coding", "Noto Sans Mono CJK KR", monospace;
+}
+.idp-nav .nav-here { color: rgba(255, 255, 255, .82); font-size: 15px; font-weight: 600; padding-left: 14px; border-left: 1px solid rgba(255, 255, 255, .28); }
+
+main.con { max-width: 1360px; margin: 0 auto; padding: 18px 20px 24px; display: grid; grid-template-columns: minmax(300px, 372px) minmax(0, 1fr); gap: 18px; align-items: start; }
+
+/* ---- 왼쪽: 순서 ---- */
+.con-guide { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 18px 14px; position: sticky; top: 14px; max-height: calc(100vh - 28px); overflow: auto; }
+.con-guide h1 { margin: 0 0 6px; font-size: 19px; line-height: 1.3; }
+.con-guide h2 { margin: 18px 0 2px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 16px; }
+.con-lead { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.con-how { margin: 10px 0 8px; color: var(--muted); font-size: 13px; }
+.con-prep { border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; background: #fafbfd; font-size: 14px; }
+.con-prep summary { cursor: pointer; padding: 9px 0; font-weight: 600; }
+.con-prep ul { margin: 0; padding: 0 0 10px 18px; display: grid; gap: 6px; }
+.con-prep a { white-space: nowrap; }
+
+.con-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; counter-reset: step; }
+.con-step { counter-increment: step; display: grid; grid-template-columns: 26px minmax(0, 1fr); column-gap: 10px; padding: 10px 8px 10px 6px; border-radius: 10px; border: 1px solid transparent; }
+.con-step > * { grid-column: 2; min-width: 0; }
+.con-step::before { content: counter(step); grid-column: 1; grid-row: 1 / span 3; width: 24px; height: 24px; margin-top: 1px; border-radius: 50%; background: #e9edf5; color: var(--ink); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.con-step.next { border-color: #cdd9f3; background: #f5f8ff; }
+.con-step.next::before { background: var(--accent); color: #fff; }
+.con-step.done::before { content: '✓'; background: #e3f4e8; color: var(--ok); }
+.con-step.done > p { display: none; }   /* 끝낸 단계는 줄만 남겨 목록이 짧아진다 — 다음 단계가 화면에 들어온다 */
+.con-step.done { padding-top: 6px; padding-bottom: 6px; }
+.con-step h3 { margin: 0; font-size: 15px; line-height: 1.45; }
+.con-step p { margin: 2px 0 6px; color: var(--muted); font-size: 13px; }
+.con-line { display: flex; gap: 6px; align-items: stretch; }
+.con-line + .con-line { margin-top: 6px; }
+.con-code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; background: #f1f4fa; border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; overflow-wrap: anywhere; color: var(--ink); }
+.con-put { flex: none; padding: 4px 10px; font-size: 12.5px; line-height: 1.35; border-radius: 8px; white-space: nowrap; }
+.con-hash { flex: 1; min-width: 0; width: 100%; font-family: var(--mono); font-size: 12.5px; }
+.con-hash-note { margin: 4px 0 0; font-size: 12.5px; color: var(--bad); }
+.con-hash::placeholder { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; }
+
+/* ---- 오른쪽: 콘솔 ---- */
+.con-term { background: var(--con-bg); color: var(--con-ink); border-radius: var(--radius); display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; height: calc(100vh - 56px - 42px); min-height: 520px; overflow: hidden; }
+.con-status { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--con-line); font-size: 13px; color: var(--con-dim); }
+.con-status b { color: var(--con-ink); font-weight: 600; font-family: var(--mono); font-size: 12.5px; }
+.con-status a { color: var(--con-accent); }
+.con-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--con-warn); flex: none; }
+.con-status.ok .con-dot { background: var(--con-ok); } .con-status.bad .con-dot { background: var(--con-bad); }
+.con-status .grow { flex: 1; }
+#statusText { display: contents; }   /* 상태 줄의 항목들이 줄의 간격(gap)을 그대로 받게 */
+
+.con-log { overflow: auto; padding: 16px 18px 8px; outline: none; }
+.con-log:focus-visible { box-shadow: inset 0 0 0 2px var(--con-accent); }
+.con-entry { margin: 0 0 16px; }
+.con-cmd { display: flex; gap: 9px; font-family: var(--mono); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.con-cmd .p { color: var(--con-dim); flex: none; user-select: none; }
+.con-cmd .c { color: #fff; min-width: 0; }
+.con-out { margin: 6px 0 0 0; padding-left: 14px; border-left: 2px solid var(--con-line); display: grid; gap: 8px; }
+.con-out.bad { border-left-color: var(--con-bad); }
+.con-out > table, .con-out > .con-card { justify-self: start; }   /* 표·카드는 내용만큼만 — 칸이 화면 끝까지 벌어지지 않게 */
+.con-out > .con-card { width: min(100%, 760px); }
+.con-note { margin: 0; font-size: 14px; color: var(--con-dim); }
+.con-note strong { color: var(--con-ink); font-weight: 600; }
+.con-saved { justify-self: start; font-size: 12.5px; color: var(--con-dim); }
+.con-saved code { font-family: var(--mono); color: var(--con-accent); }
+
+.con-welcome h2 { margin: 0 0 4px; font-size: 16px; }
+.con-welcome p { margin: 0; color: var(--con-dim); font-size: 14px; max-width: 62ch; }
+
+.con-wait { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--con-dim); }
+.con-wait::before { content: ''; width: 12px; height: 12px; border: 2px solid var(--con-accent); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+
+/* 값 — demo.css 의 pre(밝은 바탕)를 콘솔 안에서는 지운다 */
+.con-term pre { background: transparent; border: 0; padding: 0; border-radius: 0; max-height: none; }
+.con-pre { margin: 0; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--con-ink); }
+.con-pre .hl { display: block; background: rgba(157, 188, 255, .16); box-shadow: -8px 0 0 rgba(157, 188, 255, .16), 8px 0 0 rgba(157, 188, 255, .16); color: #fff; }
+.con-bool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.con-bool .v { font-family: var(--mono); font-size: 26px; font-weight: 700; line-height: 1.1; }
+.con-bool.t .v { color: var(--con-ok); } .con-bool.f .v { color: var(--con-bad); }
+
+.con-card { background: var(--con-panel); border: 1px solid var(--con-line); border-radius: 10px; padding: 12px 14px; max-width: 760px; }
+.con-card h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.con-card h4 a { margin-left: auto; font-size: 12.5px; font-weight: 400; color: var(--con-accent); }
+.con-kv { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; font-size: 13px; }
+.con-kv dt { color: var(--con-dim); }
+.con-kv dd { margin: 0; min-width: 0; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; }
+.con-kv dd .sub { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; color: var(--con-dim); font-size: 12px; }
+.con-kv dd.key { color: #fff; }
+.con-card details { margin-top: 10px; border-top: 1px solid var(--con-line); padding-top: 8px; }
+.con-card summary { cursor: pointer; font-size: 13px; color: var(--con-dim); }
+.con-card summary:hover { color: var(--con-ink); }
+.con-pub { margin: 8px 0 0; width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+.con-pub td { padding: 2px 10px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+.con-pub td:first-child { color: var(--con-dim); white-space: nowrap; width: 1%; }
+.con-pub td:nth-child(2) { color: var(--con-dim); white-space: nowrap; width: 1%; }
+.con-pub tr.hl td { color: #fff; background: rgba(157, 188, 255, .16); }
+.con-pub tr.zero td:last-child { color: var(--con-dim); }
+
+.con-roots { border-collapse: collapse; font-size: 13px; max-width: 760px; }
+.con-roots th { text-align: left; font-weight: 400; color: var(--con-dim); padding: 0 16px 4px 0; font-size: 12.5px; }
+.con-roots td { padding: 5px 16px 5px 0; border-top: 1px solid var(--con-line); font-family: var(--mono); font-size: 12.5px; vertical-align: middle; }
+.con-roots td.n { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; font-size: 13px; color: var(--con-ink); white-space: nowrap; }
+.con-tag { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; white-space: nowrap; }
+.con-tag.same { background: rgba(255, 255, 255, .1); color: var(--con-dim); }
+.con-tag.diff, .con-tag.bad { background: rgba(255, 163, 155, .16); color: var(--con-bad); }
+.con-tag.ok { background: rgba(127, 221, 159, .16); color: var(--con-ok); }
+.con-tag.warn { background: rgba(255, 208, 131, .16); color: var(--con-warn); }
+.con-term .copy-btn { color: var(--con-dim); font-size: 12.5px; padding: 1px 5px; }
+.con-term .copy-btn:hover { color: var(--con-ink); }
+.con-out a { color: var(--con-accent); }
+.con-err-title { margin: 0; font-weight: 600; color: var(--con-bad); font-size: 14px; }
+.con-caret { margin: 0; font-family: var(--mono); font-size: 13px; color: var(--con-dim); white-space: pre; overflow-x: auto; }
+.con-caret b { color: var(--con-bad); }
+.con-help { border-collapse: collapse; font-size: 13px; }
+.con-help td { padding: 3px 28px 3px 0; vertical-align: top; }
+.con-help td:first-child { font-family: var(--mono); font-size: 12.5px; color: #fff; white-space: nowrap; }
+.con-help td:last-child { color: var(--con-dim); }
+.con-help button { all: unset; cursor: pointer; }
+.con-help button:hover, .con-help button:focus-visible { color: var(--con-accent); text-decoration: underline; }
+
+/* 변수·입력 */
+.con-vars { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 18px; border-top: 1px solid var(--con-line); font-size: 12.5px; color: var(--con-dim); min-height: 38px; }
+.con-vars-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.con-var { all: unset; cursor: pointer; display: inline-flex; gap: 7px; align-items: baseline; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--con-line); font-size: 12.5px; }
+.con-var b { font-family: var(--mono); color: var(--con-accent); font-weight: 600; }
+.con-var:hover, .con-var:focus-visible { border-color: var(--con-accent); color: var(--con-ink); }
+.con-input { display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px 18px; border-top: 1px solid var(--con-line); background: rgba(0, 0, 0, .18); }
+.con-prompt { font-family: var(--mono); font-size: 15px; color: var(--con-accent); user-select: none; }
+.con-input input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: #fff; font-family: var(--mono); font-size: 15px; line-height: 1.6; padding: 4px 0; caret-color: var(--con-accent); }
+.con-input input::placeholder { color: rgba(163, 179, 209, .75); font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif; font-size: 14px; }
+.con-input:focus-within { box-shadow: inset 0 2px 0 var(--con-accent); }
+.con-input button { background: var(--con-accent); border-color: var(--con-accent); color: #0b1f3d; font-weight: 600; padding: 6px 16px; }
+.con-input button:focus-visible, .con-foot button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.con-input.flash { animation: con-flash .5s ease-out; }
+@keyframes con-flash { from { background: rgba(157, 188, 255, .3); } to { background: rgba(0, 0, 0, .18); } }
+.con-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 14px 8px 18px; font-size: 12px; color: var(--con-dim); background: rgba(0, 0, 0, .18); }
+.con-small { padding: 2px 10px; font-size: 12px; border-color: var(--con-line); color: var(--con-dim); }
+.con-small:hover { color: var(--con-ink); border-color: var(--con-dim); }
+
+@media (max-width: 980px) {
+  main.con { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .con-guide { position: static; max-height: none; }
+  .con-term { height: 78vh; min-height: 460px; }
+  .con-kv { grid-template-columns: minmax(0, 1fr); gap: 0 0; } .con-kv dt { margin-top: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .con-input.flash { animation: none; } .con-wait::before { animation-duration: 2.4s; } }

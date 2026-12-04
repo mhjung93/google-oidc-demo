@@ -17,6 +17,8 @@
 .section-menu .menu-inner { max-width: 1100px; margin: 0 auto; padding: 0 var(--gap); display: flex; gap: 4px 18px; flex-wrap: wrap; align-items: center; }
 .section-menu a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; padding: 11px 0; border-bottom: 2px solid transparent; }
 .section-menu a:hover { color: var(--ink); } .section-menu a.current { color: var(--accent); border-bottom-color: var(--accent); }
+/* 절 메뉴의 도구 링크(체인 콘솔, 2026-12-04) — 절로 가는 링크와 갈라 오른쪽 끝에 */
+.section-menu a.menu-tool { margin-left: auto; color: var(--accent); }
 main.cards > section[id] { scroll-margin-top: 56px; }   /* 절 메뉴 아래에 제목이 가려지지 않게 */
 
 /* ---- 로그인·가입 화면(한 장짜리 카드) — /user·/rp 공통 ---- */

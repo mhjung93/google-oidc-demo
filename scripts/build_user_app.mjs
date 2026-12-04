@@ -17,16 +17,17 @@ const nodeShims = {
 };
 const outdir = path.join(ROOT, 'mode3', 'user', 'dist');
 const result = await esbuild.build({
-  entryPoints: { user: path.join(ROOT, 'mode3/user/user.js'), prover_worker: path.join(ROOT, 'mode3/user/prover_worker.js') },
+  // console(2026-12-04): 체인 콘솔 페이지(/common/console.html)의 스크립트 — 지갑 코드와 따로 묶는다(지갑의 저장소·키를 읽는 코드가 들어가지 않는다)
+  entryPoints: { user: path.join(ROOT, 'mode3/user/user.js'), prover_worker: path.join(ROOT, 'mode3/user/prover_worker.js'), console: path.join(ROOT, 'mode3/user/console.js') },
   bundle: true, format: 'esm', platform: 'browser', target: ['es2022'], outdir, sourcemap: true, logLevel: 'warning', metafile: true,
   plugins: [nodeShims],
   inject: [path.join(ROOT, 'lib/browser/globals_shim.js')],
   define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
 });
 const kb = (f) => Math.round(fs.statSync(path.join(outdir, f)).size / 1024);
-console.log(`built mode3/user/dist/user.js (${kb('user.js')} KB), prover_worker.js (${kb('prover_worker.js')} KB)`);
+console.log(`built mode3/user/dist/user.js (${kb('user.js')} KB), prover_worker.js (${kb('prover_worker.js')} KB), console.js (${kb('console.js')} KB)`);
 // 남아 있는 node: 참조는 번들이 브라우저에서 import 실패로 죽는다는 뜻이다 — 여기서 잡는다.
-for (const f of ['user.js', 'prover_worker.js']) {
+for (const f of ['user.js', 'prover_worker.js', 'console.js']) {
   const src = fs.readFileSync(path.join(outdir, f), 'utf8');
   if (/from\s*["']node:/.test(src) || /require\(["']node:/.test(src)) { console.error(`${f}: node: 모듈 참조가 남아 있다`); process.exit(1); }
 }

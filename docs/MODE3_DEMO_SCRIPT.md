@@ -190,11 +190,34 @@ await traceRequests()               // 체인의 요청들과 응답한 감사�
    await verify(y)                             // false — root 만 바꿔도 증명이 맞지 않는다
    await send(x)                               // 그대로 다시 보내면 블록에 실리고 NonceMismatch(…) — Blockscout 링크가 함께 나온다
    ```
+**브라우저에서(2026-12-04)**: 터미널 대신 관리자 화면(`/admin`) 절 메뉴 오른쪽 끝의 **"체인 콘솔 (새 탭)"** — `https://zkwrapper.zkd.test:5100/common/console.html`. 같은 도우미·같은 줄이다.
+왼쪽의 순서에서 "입력 칸에 넣기" 를 누르면 그 줄이 아래 입력 칸에 들어가고(실행은 하지 않는다), **Enter 로 실행한다.** 직접 쳐도 되고 위 줄을 주석째 붙여 넣어도 된다.
+결과는 읽기 좋게 그린다 — 거래 카드(증명 a·b·c, `[6]` 폐기 목록 root), root 견주기 표(같다/다르다), `true`·`false` 와 한 줄 설명, 사본이 원본과 무엇이 다른지("증명 a·b·c 는 같습니다 · 달라진 칸: [6] REV_ROOT"), 되돌림 사유와 탐색기 링크.
+거래 해시로 시작하려면 1단계의 해시 칸에 붙이거나 주소에 `?tx=0x…` 를 붙인다. 거울이 아직 옛 root 면(아래) `y = withRoot(x, '0x…')` 를 직접 친다. 입력한 줄은 도우미 호출과 대입만 읽는다(연산자·함수 만들기 없음 — `eval` 을 쓰지 않는다).
 말할 것: 증명은 만들 때의 공개 입력(root·nonce 등)과 함께만 맞는다 — 폐기 목록이 바뀐 뒤 그 증명에 새 root 를 붙여 쓸 수 없고, 같은 거래를 다시 내면 계정 컨트랙트의 nonce 가 먼저 막는다.
 계정 컨트랙트는 nonce → 세션키 서명 → root 창 → 증명 순서로 본다 — 그래서 `send(y)` 도 nonce 에서 먼저 막히고, root 를 바꾼 효과는 `verify` 로 보인다. 콘솔은 사용자 키를 쓰지 않는다(체인에 남은 값과 노드의 개발 계정뿐).
 `roots(x)` 의 `revRootNow` 는 응용 체인 거울(Mode3Mirror)의 값이다 — 게시한 root 가 아직 거울에 중계되지 않았으면 증명 안의 값과 같게 나온다. 그때는 :4001 의 `Revoked` 이벤트에 찍힌 새 root(16진 그대로)를 `withRoot(x, '0x…')` 에 넣는다.
 `last()` 는 가장 최근에 성공한 `execute` 거래를 찾는다(해시를 복사하지 못했을 때). "출금 출처" 선택칸은 없다 — 출금은 내 계정(PPID)에서 나간다.
 세션 수명 기본은 5블록이다(자연 만료 시연용) — 다른 서비스의 배포·출금으로 블록이 쌓이면 먼저 로그인한 서비스가 만료로 풀린다. 두 서비스를 오가며 보일 때는 `TTL_BLOCKS=300` 으로 띄운다.
+
+## 다른 컴퓨터(윈도우 노트북)에서 — Tailscale (2026-12-01)
+
+교내망에 들어오는 문을 열지 않으려고 Tailscale 을 쓴다(이 PC 는 VMware 가상 머신이라 밖에서 바로 닿지도 않는다). 데모 주소가 127.0.0.1 로 잡혀 있어(Google 이 돌아오는 `https://127.0.0.1:5100/google-relay`) 노트북은 자기 127.0.0.1 의 포트들을 이 PC 의 Tailscale 주소로 넘긴다.
+
+- 이 PC: `node scripts/demo_tailnet_forward.mjs` 를 켜 둔다(Tailscale 주소에서만 듣는다 — :3100·:3101 은 서비스 VM, :4000·:4001 은 탐색기로 잇는다. :5100·:8547·:8548 은 이미 그 주소에서 닿는다). 끄기: Ctrl+C 또는 `pkill -f demo_tailnet_forward.mjs`. 이 PC 의 Tailscale 주소는 `tailscale ip -4`.
+- 노트북(한 번, 관리자 PowerShell):
+  1. Tailscale 을 설치하고 같은 계정으로 로그인한다.
+  2. 포트 넘기기 — `$pc` 는 이 PC 의 Tailscale 주소:
+     ```powershell
+     $pc = "100.x.y.z"
+     foreach ($p in 5100,8547,8548,3100,3101,4000,4001) { netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$p connectaddress=$pc connectport=$p }
+     netsh interface portproxy show v4tov4
+     ```
+  3. hosts 한 줄: `Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "127.0.0.1 zkwrapper.zkd.test zkone.zkd.test zktwo.zkd.test"`
+  4. 데모 CA 의 공개 인증서(`.local/zkd-ca/ca.crt`, 이름 `zkd demo CA` — 키가 아니다)를 신뢰하는 루트로: `certutil -addstore -f Root ca.crt` → Chrome 을 완전히 닫았다 연다.
+  5. `https://zkone.zkd.test:3100` → "zkIdP 로 로그인".
+- 되돌리기(노트북): `netsh interface portproxy reset`, hosts 의 그 줄 지우기, `certutil -delstore Root "zkd demo CA"`.
+- 휴대폰은 브라우저가 아니라 패스키로만 쓴다(노트북에서 "이미 있는 패스키로 로그인" → 다른 기기·QR — 노트북의 블루투스가 켜져 있어야 한다).
 
 ## 다시 로그인
 
