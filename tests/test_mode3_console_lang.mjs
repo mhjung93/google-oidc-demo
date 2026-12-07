@@ -15,10 +15,11 @@ const helpers = () => {
     tx: async (h) => { calls.push(['tx', h]); await sleep(1); return { ...X, hash: h }; },
     last: async (o) => { calls.push(['last', o]); return X; },
     show: (x) => x.pub.map((v, i) => `[${i}] ${v}`).join('\n'),
-    roots: async (x) => ({ revRootNow: '99', revRootInProof: x.pub[6] }),
+    roots: async (x) => ({ regRootNow: '99', regRootInProof: x.pub[6], epoch: '3' }),   // 2026-12-07(스펙 no-rcl): 등록부 root 하나
     verify: async (x) => x.pub[6] === '7',
     withRoot: (x, root) => { const pub = [...x.pub]; pub[6] = BigInt(root).toString(); return { ...x, pub }; },
     send: async () => { throw Object.assign(new Error('RPC 꺼짐'), { code: 'NETWORK' }); },
+    session: async (x) => { calls.push(['session', x.account ?? null]); return { account: x.account, pk_i: x.pub?.[2] ?? x.pk_i, nonce: '2', bound: '2', ended: true, endedAtNonce: '1' }; },
     help: () => 'help!',
   } };
 };
@@ -27,14 +28,18 @@ await t('시연 문서의 줄을 그대로 읽는다 — 대입, await, 끝의 �
   const h = helpers(), lang = createConsoleLang({ globals: h.globals });
   const r1 = await lang.run("x = await tx('0x53ea')                         // 1 의 거래 — 증명 a·b·c");
   assert.equal(r1.assigned, 'x'); assert.equal(r1.value.hash, '0x53ea'); assert.deepEqual(h.calls, [['tx', '0x53ea']]);
-  const r2 = await lang.run('console.log(show(x))                        // [6] REV_ROOT');
+  const r2 = await lang.run('console.log(show(x))                        // [6] REG_ROOT');
   assert.equal(r2.assigned, null); assert.equal(r2.value, undefined); assert.equal(r2.logs.length, 1); assert.match(r2.logs[0][0], /^\[0\] 1\n/);
-  assert.deepEqual((await lang.run('await roots(x)')).value, { revRootNow: '99', revRootInProof: '7' });
+  assert.deepEqual((await lang.run('await roots(x)')).value, { regRootNow: '99', regRootInProof: '7', epoch: '3' });
   assert.equal((await lang.run('await verify(x);')).value, true);
-  const r5 = await lang.run('y = withRoot(x, (await roots(x)).revRootNow) // 증명은 그대로 복사, root 만 지금 값으로');
+  const r5 = await lang.run('y = withRoot(x, (await roots(x)).regRootNow) // 증명은 그대로 복사, root 만 지금 값으로');
   assert.equal(r5.assigned, 'y'); assert.equal(r5.value.pub[6], '99'); assert.equal(lang.scope.get('x').pub[6], '7', '원본이 바뀌었다');
   assert.equal((await lang.run('await verify(y)')).value, false);
   assert.deepEqual(lang.names().vars, ['x', 'y']);
+  // 2026-12-07(스펙 no-rcl §9): 세션 키의 counter — 거래 하나(x)나 { account, pk_i } 를 받는다
+  assert.deepEqual((await lang.run('await session(x)              // 그 거래의 계정 nonce 와 counter')).value, { account: '0xdef', pk_i: '3', nonce: '2', bound: '2', ended: true, endedAtNonce: '1' });
+  assert.equal((await lang.run("await session({ account: '0xdef', pk_i: '5' })")).value.pk_i, '5');
+  assert.deepEqual(h.calls.slice(-2).map((c) => c[0]), ['session', 'session']);
 });
 await t('const·let 을 붙여도, 따옴표 종류가 달라도, 인자 객체·배열·색인도 읽는다', async () => {
   const h = helpers(), lang = createConsoleLang({ globals: h.globals });

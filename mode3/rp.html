@@ -292,7 +292,7 @@
     // 2026-11-17: 끝난 세션의 상단 바 사유 — 'ended'(목록에서 사라짐: 만료·다른 곳의 로그아웃·폐기) | 세션 거절 사유(session_expired·revoked·revoked_session) | null.
     // 닫힌 로그인(sessionStale)도 같은 바로 보인다. 새 로그인(setSession(새 r_s))과 로그아웃 버튼이 지운다.
     let sessionEndedReason = null;
-    let sessionStale = false;               // 2026-11-14: zkIdP 로그인이 서버에서 닫혔다(폐기 목록이 새로 게시됐다) — 화면은 두고 안내만 보인다(checkZkidStale)
+    let sessionStale = false;               // 2026-11-14: zkIdP 로그인이 서버에서 닫혔다(등록부가 새로 게시됐다) — 화면은 두고 안내만 보인다(checkZkidStale)
     const progress = { used: false, disclosed: false, opened: false, login2: false };   // 이 페이지가 아는 완료 신호(세션 중 메모리)
     // U6(2026-10-14): 지갑 health 의 rpOrigins(/mode3/health, Demo.stack 가 이미 폴링 중)에서 내 오리진이 첫 번째가
     // 아니면 "두 번째 RP"다 — login2 단계(두 번째 RP 로그인) 말풍선·"다른 창에서" 카드 판정에 쓴다.
@@ -470,7 +470,6 @@
             { key: 'arid_s', name: 'arid_s', value: seen.arid_s, note: T('flow_rp_arid_s'), head: true },
             { key: 'pk_i', name: 'pk_i', value: r.pk_i, note: T('flow_rp_pki') },
             { key: 'max_height', name: 'max_height', value: r.max_height, note: T('flow_rp_height') },
-            { key: 'root', name: 'revRoot', value: r.root, note: T('flow_rp_root') },
             { key: 'regRoot', name: 'regRoot', value: r.regRoot, note: T('flow_rp_regroot') },
             { key: 'r_s', name: 'r_s', value: r.r_s, note: T('flow_rp_rs') },
             { key: 'sig', name: T('flow_rp_sig'), value: 'σ_i', note: T('flow_rp_sig_note') },
@@ -534,9 +533,14 @@
       renderSeenFigure(seen);
     }
     /** 쿠키 세션(2026-11-10) — /api/rp/me. 401 이면 null. 계정이 바뀌면 화면을 다시 그리고 잔액을 읽는다. */
+    // 로그아웃 세대(2026-12-07): 로그아웃 앞에 나간 /api/rp/me 가 로그아웃 뒤에 200 으로 돌아오면 화면이 다시 로그인 상태가 됐다 — 쿠키 세션 확인이 체인에서
+    // 세션 끝남(sessionBound)까지 읽어 응답이 늦어지며 드러났다. 로그아웃이 세대를 올리고, 그 전에 나간 응답은 버린다.
+    let meGen = 0;
     async function refreshMe() {
+      const gen = meGen;
       let me = null;
       try { const r = await fetch('/api/rp/me'); if (r.ok) me = await r.json(); } catch { me = null; }
+      if (gen !== meGen) return rpMe;
       const changed = (me?.account ?? null) !== (rpMe?.account ?? null);
       if (changed) lastCustody = null;   // 다른 계정의 주소를 남기지 않는다
       rpMe = me;
@@ -595,7 +599,7 @@
       lastPPID = saved.PPID ?? null; lastAccount = saved.account ?? null; lastDisclosure = 'disclosure' in saved ? saved.disclosure : undefined;
       setSession(saved.r_s, saved.allowAgent ?? null);
     }
-    // 세션 생존 확인(2026-10-21): 사용자 페이지에서 이 세션을 폐기·로그아웃하면 RP 가 세션을 잊는다 — 탭이 보일 때 2초마다 서버 목록과 대조해
+    // 세션 생존 확인(2026-10-21): 사용자 페이지에서 이 세션을 끝내거나 로그아웃하면 RP 가 세션을 잊는다 — 탭이 보일 때 2초마다 서버 목록과 대조해
     // 없어졌으면 로그아웃 상태로 바꾸고 사유를 보인다(restoreSession 과 같은 대조). 로그인 직후는 서버가 먼저 알므로 경쟁이 없다.
     let aliveChecking = false;
     async function checkSessionAlive() {
@@ -612,12 +616,12 @@
           if (reset) { sessionEndedReason = null; renderSessionBar(); refreshMe(); return; }
           sessionEndedReason = 'ended'; renderSessionBar();   // 2026-11-17: 맨 위 상단 바 — "세션 복구" 로 새 로그인
           refreshMe();   // 2026-11-10: zkIdP 로 만든 쿠키 세션은 r_s 와 함께 끝난다(서버) — 소셜 세션이면 그대로 남는다
-          setVerdict($('verdict'), false, 'rp_session_ended_title', () => ({ summary: tt('rp_session_ended') || '이 세션이 끝났습니다 — 사용자 페이지에서 폐기하거나 로그아웃했습니다. 다시 로그인하세요.' }));
+          setVerdict($('verdict'), false, 'rp_session_ended_title', () => ({ summary: tt('rp_session_ended') || '이 세션이 끝났습니다 — 사용자 페이지에서 끝냈거나 로그아웃했습니다. 다시 로그인하세요.' }));
         }
       } catch { /* RP 서버를 못 읽으면 그대로 둔다 */ } finally { aliveChecking = false; }
     }
     setInterval(checkSessionAlive, 2000);
-    // 닫힌 zkIdP 로그인(2026-11-14 화면 리뷰 3차): zkIdP 가 폐기를 게시해 root 가 바뀌면 서버는 r_s 세션의 요청을 재검증 전까지 받지 않고(revalidate_required) 그 쿠키 세션도
+    // 닫힌 zkIdP 로그인(2026-11-14 화면 리뷰 3차): zkIdP 가 등록부를 게시해 root 가 바뀌면 서버는 r_s 세션의 요청을 재검증 전까지 받지 않고(revalidate_required) 그 쿠키 세션도
     // 닫는다(zkidCookieAlive). 그런데 r_s 세션은 목록(/api/mode3/sessions)에 남아 위 대조를 지나므로, 상단은 로그인 상태인데 "내 계정" 은 "연결 안 됨"·버튼 없음으로 남았다.
     // 재검증 화면은 없으므로(11-11) 다시 로그인하게 안내한다 — /api/rp/me 가 401 이면 "닫힌 로그인" 으로 표시하고(sessionStale) 내 자산 위에 안내와 "로그아웃하고 다시 로그인" 을 보인다.
     // 화면을 로그아웃 상태로 바꾸지는 않는다: 시연 Race (2)는 세션을 폐기한 직후의 출금 결과를 이 화면에 보여 주는데, 자동 로그아웃은 그 결과 카드를 지웠다(같은 날 MetaMask 점검 중 확인).
@@ -652,7 +656,9 @@
       if (stale && !sessionEndedReason) d.textContent = tt('rp_session_stale') || '이 로그인은 닫혔습니다.';
       // 래퍼: 만료·폐기도 "무슨 일이 있었고 무엇을 누르면 되는가" 를 한 문장으로(제목 "세션이 끝났습니다" 뒤에 "세션이 만료됐습니다" 만 되풀이했다 — 2026-12-03)
       else if (info?.walletKind === 'zkwrapper' && ['session_expired', 'expired'].includes(sessionEndedReason)) d.textContent = tt('rp_session_bar_expired') || '유효 블록이 지나 만료됐습니다.';
-      else if (info?.walletKind === 'zkwrapper' && ['revoked', 'revoked_session'].includes(sessionEndedReason)) d.textContent = tt('rp_session_bar_revoked') || '폐기됐습니다.';
+      else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'revoked') d.textContent = tt('rp_session_bar_revoked') || '폐기됐습니다.';
+      // 2026-12-07(스펙 no-rcl): revoked_session = PPID 계정에 이 세션 키가 끝난 세션으로 적혀 있다(사용자 페이지의 "이 세션 끝내기") — 목록에서 사라진 세션과 같은 말로
+      else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'revoked_session') d.textContent = tt('rp_session_bar_ended') || '세션이 끝났습니다.';
       else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'no_session') d.textContent = tt('rp_session_bar_gone') || '이 브라우저에서 그 세션이 사라졌습니다.';
       else if (sessionEndedReason === 'ended') d.textContent = tt('rp_session_bar_ended') || '세션이 이 서비스에서 끝났습니다(만료·로그아웃·폐기).';
       else d.textContent = Demo.reason(sessionEndedReason)?.title ?? sessionEndedReason;
@@ -1294,9 +1300,11 @@
     // (U5 때는 화면만 지웠다 — 세션이 RP·지갑에 남아 혼란스러웠다.) zkIdP 폐기 트리는 건드리지 않는다.
     $('cardLoginBtn').addEventListener('click', () => $('loginBtn').click());   // 로그인 카드 안의 버튼 = 상단 버튼(2026-11-05)
     $('logoutBtn').addEventListener('click', async () => {
+      meGen++;   // 앞서 나간 /api/rp/me 응답을 버린다(refreshMe)
       const r_s = currentSession; rpMe = null; setSession(null); sessionEndedReason = null; renderSessionBar();
       if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { /* 서버가 죽어 있어도 화면은 로그아웃 */ } }
       try { await post('/api/rp/logout', {}); } catch { /* 2026-11-10 쿠키 세션 — 화면은 이미 비웠다 */ }
+      meGen++; rpMe = null;   // 로그아웃 도중에 나간 응답(쿠키가 아직 살아 있던 때)도 버린다
       renderAccountView();
     });
 

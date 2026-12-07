@@ -241,7 +241,7 @@
     const r = await post('/cia/user/profile', { name: $('profileName').value });
     $('profileSaveBtn').disabled = false;
     verdict($('profileVerdict'), r.status === 200, r.status === 200 ? 'idp_profile_saved' : 'idp_profile_failed', r.status === 200 ? () => ({ summary: !r.body?.profile ? (tt('idp_profile_cleared_summary') || '프로필을 비웠습니다.')
-      : (r.body.retired || r.body.revokedSessions) ? (tt('idp_profile_attr_changed_summary', { n: r.body.revokedSessions ?? 0 }) || `속성 변경으로 저장 — 기존 세션 ${r.body.revokedSessions ?? 0}개 폐기`)
+      : r.body.retired ? (tt('idp_profile_attr_changed_summary') || '속성 변경으로 저장 — 사용자 자격증명을 은퇴시켰습니다')   // 2026-12-07: 응답에 revokedSessions 가 없다 — zkIdP 는 세션을 끝내지 않는다
       : (tt('idp_profile_saved_summary') || '프로필을 저장했습니다.') }) : { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: r.body });
     await refreshMe();
   });

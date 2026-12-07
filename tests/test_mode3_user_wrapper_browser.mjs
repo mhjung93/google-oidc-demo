@@ -14,6 +14,7 @@ import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { attrCommit } from '../lib/mode3_attr_commit.js';
 import { ethers } from 'ethers';
 import { createConsoleHelpers } from '../lib/mode3_console.mjs';
+import { PUB_INDEX } from '../lib/mode3_onchain.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -34,10 +35,11 @@ execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
 const browser = await launchBrowser();
 // 지갑 자리와 발급 서버가 한 서버(mode3_zkwrapper.js)다 — 기본. MODE3_TEST_SPLIT=1 이면 Task 4 의 배치(지갑 정적 서버 + 따로 뜬 발급 서버)로 같은 사례를 돈다.
 const SPLIT = process.env.MODE3_TEST_SPLIT === '1';
-const KIND = 'zkwrapper';   // 서비스가 아는 지갑 종류 — 데모 스크립트처럼 래퍼 방식이면 배치와 관계없이 zkwrapper(서비스 페이지가 지갑 서버를 부르지 않는다)
+const KIND = 'zkwrapper';
+const EXPLORER = 'http://explorer.test';   // 2026-12-07: 탐색기 주소(가짜 — 링크의 href 만 본다). 세션 끝내기 결과·증명 기록의 거래 링크가 이 주소로 간다   // 서비스가 아는 지갑 종류 — 데모 스크립트처럼 래퍼 방식이면 배치와 관계없이 zkwrapper(서비스 페이지가 지갑 서버를 부르지 않는다)
 const stack = await startIsolatedMode3Stack({ userMode: SPLIT ? 'web' : 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
   walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: KIND },
-  ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay' },
+  ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER },
   extraRps: [{ name: 'zkTWO', env: { MODE3_WALLET_KIND: KIND, MODE3_ALLOWED_COUNTRIES: 'KR,JP', MODE3_REQUIRE_DISCLOSURE: '1' } }] });
 const { cia, wallet, rp } = stack;
 const rp2 = stack.rps[1], google = stack.oidc;
@@ -286,9 +288,22 @@ try {
     { const x = (await idbDump(userPage)).txs.at(-1); const ss = Object.values((await idbDump(userPage)).sessions).find((y) => String(y.arid) === String(x.arid)); assert.ok(x.serviceName, j(x)); assert.equal(x.serviceName, ss?.serviceName); assert.equal(x.origin, info1.origin); }
     execHash = await rpPage.$eval('#txHashCode', (e) => e.title); assert.match(execHash, /^0x[0-9a-f]{64}$/);
     await rpPage.close();
+    // 2026-12-07(스펙 no-rcl): 출금은 로그인 때의 증명을 그대로 싣는다 — 그 증명 기록에 거래 해시가 붙고, /user 의 증명 창이 탐색기 링크로 보인다
+    const recs = ((await idbDump(userPage)).proofs ?? []).filter((x) => x.kind === 'pi_cred');
+    const hit = recs.find((x) => (x.txHashes ?? []).includes(execHash)); assert.ok(hit, `거래가 붙은 증명 기록이 없다: ${j(recs.map((x) => x.txHashes ?? x.txHash ?? null))}`);
+    const up = await openUser(await A.ctx.newPage());
+    await up.evaluate(() => { const f = document.getElementById('proofsFold'); if (f) f.open = true; });
+    const idx = recs.slice().reverse().findIndex((x) => x.id === hit.id);   // 화면의 목록은 최신이 위
+    await up.waitForFunction((n) => document.querySelectorAll('#proofsList .proof-view').length > n, idx, { timeout: 15_000 });
+    await up.evaluate((n) => document.querySelectorAll('#proofsList .proof-view')[n].click(), idx);
+    await up.waitForSelector('#proofTxRow:not([hidden])', { timeout: 15_000 });
+    assert.ok((await up.$$eval('#proofTxList a.proof-tx-link', (l) => l.map((a) => a.href))).includes(`${EXPLORER}/tx/${execHash}`), await text(up, '#proofTxRow'));
+    assert.ok((await up.$$eval('#proofTxList code', (l) => l.map((c) => c.title))).includes(execHash));
+    await up.close();
   });
   // 2026-11-23(사용자 요청): zkWrapper 의 관리자 화면에는 폐기할 곳이 없었다(계정 카드는 11-11 에 숨겼다) — zkWrapper 일 때만 계정 카드를 다시 보인다.
-  await t('관리자 화면(zkWrapper): 계정 카드·메뉴가 보이고, 세션 표의 "폐기" → 게시로 root 가 바뀐다', async () => {
+  // 2026-12-07(스펙 no-rcl): zkIdP 는 세션을 끝내지 않는다 — 관리자 화면에 세션 표·세션 폐기가 없다. 옛 증명 시연의 root 바꾸기는 다른 사용자의 가입(등록부 칸 하나)으로 한다.
+  await t('관리자 화면(zkIdP): 계정 카드·메뉴가 보이고 세션 표는 없다 — 등록부 상태를 보이고, 다른 사용자가 가입하면 등록부 root 가 바뀐다', async () => {
     const root0 = (await cia.get('/mode3/health')).body.root;
     const c = (await wallet.get('/user/config')).body;
     const p = await A.ctx.newPage(); await p.goto(`${c.ciaUrl}/admin`);
@@ -305,19 +320,27 @@ try {
       for (const w of ['π_IdP', 'zkWrapper']) assert.ok(!fig.includes(w), `발급자 그림에 래퍼에 없는 "${w}" 가 있다`);
       await shot(p, 'admin_issue_figure'); }
     await p.waitForFunction((head) => [...document.querySelectorAll('#accounts tr')].some((tr) => tr.textContent.includes(head)), UID_A.slice(0, 12), { timeout: 15_000 });
-    await p.evaluate((head) => [...document.querySelectorAll('#accounts tr')].find((tr) => tr.textContent.includes(head)).querySelector('button').click(), UID_A.slice(0, 12));
-    await p.waitForFunction(() => [...document.querySelectorAll('#accounts button')].some((b) => b.textContent.trim() === '폐기'), null, { timeout: 15_000 })
-      .catch(async () => { throw new Error(`세션 폐기 버튼이 없다: ${(await text(p, '#accounts')).replace(/\s+/g, ' ').slice(0, 400)}`); });
-    // 가장 먼저 발급된(첫 로그인) 세션을 폐기한다 — 지금 시연 중인 zkONE 세션은 남긴다. bound 는 기본값 0 그대로.
-    await p.evaluate(() => { window.prompt = (_m, d) => d; [...document.querySelectorAll('#accounts button')].find((b) => b.textContent.trim() === '폐기').click(); });
-    await waitText(p, '#adminVerdict', '폐기', 15_000);
-    // 이 방식의 폐기는 그 자리에서 게시된다 — 결과가 그렇게 말한다(그전에는 "게시해야 …" 라고 해 헛도는 "게시" 를 누르게 했다, 2026-11-30)
-    await waitText(p, '#adminVerdict', '바로 게시했습니다', 15_000);
-    await p.click('#publishBtn');
-    await p.waitForFunction(() => (document.getElementById('publishVerdict')?.textContent ?? '').length > 0, null, { timeout: 30_000 });
-    const root1 = (await cia.get('/mode3/health')).body.root;
-    assert.notEqual(root1, root0, '게시했는데 root 가 그대로다');
+    // 계정 줄에 세션을 펴는 버튼이 없다(세션 표·세션 폐기는 Task 3 에서 뺐다)
+    assert.equal(await p.evaluate((head) => [...[...document.querySelectorAll('#accounts tr')].find((tr) => tr.textContent.includes(head)).querySelectorAll('button')].some((b) => /세션/.test(b.textContent)), UID_A.slice(0, 12)), false, '계정 줄에 세션 버튼이 있다');
+    // 등록부 게시 카드: 이름과 상태 표가 등록부를 말한다 — 폐기 목록·리프 줄이 없다
+    assert.equal((await text(p, '#secRcl h3')).trim(), '등록부 게시');
+    await p.click('#stateBtn'); await p.waitForFunction(() => (document.getElementById('stateKv')?.textContent ?? '').includes('등록부 칸'), null, { timeout: 15_000 });
+    { const kv = (await text(p, '#stateKv')).replace(/\s+/g, ' '); assert.ok(kv.includes('등록부 버전') && kv.includes('게시 대기 등록부 칸') && !/폐기|리프|undefined|null/.test(kv), kv); }
+    await waitText(p, '#adminVerdict', '등록부 상태', 15_000);   // 결과 카드는 처리 중을 거쳐 그려진다
+    { const v = (await text(p, '#adminVerdict')).replace(/\s+/g, ' '); assert.ok(v.includes('등록부 칸') && !/undefined/.test(v), v); }
+    await shot(p, 'admin_registry_state');
     await p.close();
+    // 다른 사용자(Q)가 가입한다 — 첫 발급이 등록부 칸 하나를 채우고 바로 게시한다. Q 는 지우지 않는다: 지우면 그 칸이 0 으로 돌아가 root 도 처음 값으로 돌아간다.
+    // 이메일 클레임이 없는 계정이라 뒤 사례의 계정 수(accounts — 이메일 아이디만 센다)를 바꾸지 않는다.
+    const Q = await newBrowserWith('b7'.repeat(32));
+    try {
+      google.setNextSub('google-user-Q'); google.setNextClaims({});
+      const { rpPage, popup } = await startLogin(Q.ctx, rp);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
+      await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close();
+    } finally { await Q.ctx.close(); }
+    const root1 = (await cia.get('/mode3/health')).body.root;
+    assert.notEqual(root1, root0, '다른 사용자가 가입했는데 등록부 root 가 그대로다');
   });
   await t('체인 콘솔: 앞 출금 거래의 증명을 복사해 검사하면 true, root 만 지금 것으로 바꾸면 false — 그대로 다시 보내면 블록에 실리고 NonceMismatch', async () => {
     assert.ok(execHash, '앞 사례의 거래가 없다');
@@ -326,15 +349,16 @@ try {
     const x = await H.tx(execHash);
     assert.equal(x.account.toLowerCase(), (await accountAddr(info1.factoryAddress, ppid1)).toLowerCase(), '내 계정으로 간 거래가 아니다');
     assert.equal((await H.last({ account: x.account }))?.hash, execHash, 'last() 가 그 거래를 찾지 못했다');
-    assert.ok(H.show(x).includes('REV_ROOT') && H.show(x).split('\n').length === 29, H.show(x).slice(0, 200));
+    assert.ok(H.show(x).includes('REG_ROOT') && !H.show(x).includes('REV_ROOT') && H.show(x).split('\n').length === PUB_INDEX.COUNT, H.show(x).slice(0, 200));
     assert.equal(await H.verify(x), true, '증명 그대로면 true');
-    // roots() 의 revRootNow 는 응용 체인 거울의 값이다 — 게시한 root 가 아직 중계되지 않았으면 증명 안의 값과 같을 수 있다. 그래서 게시된 root(폐기 체인 — zkWrapper 의 상태)를 넣는다.
-    const logAddr = (await wallet.get('/user/config')).body.logAddress;   // 테스트 스택은 폐기 로그(Mode3Log)도 같은 체인에 있다 — /mode3/health 의 root 는 화면용으로 잘린 값이다
-    const r = await H.roots(x), published = BigInt(await new ethers.Contract(logAddr, ['function revRoot() view returns (bytes32)'], chainRead).revRoot()).toString();
-    assert.equal(r.revRootInProof, x.pub[6]); assert.notEqual(published, r.revRootInProof, '앞 사례의 게시로 root 가 바뀌었어야 한다');
+    // roots() 의 regRootNow 는 응용 체인 거울의 값이다 — 게시한 root 가 아직 중계되지 않았으면 증명 안의 값과 같을 수 있다. 그래서 게시된 root(등록부 체인 — zkIdP 의 상태)를 넣는다.
+    const logAddr = (await wallet.get('/user/config')).body.logAddress;   // 테스트 스택은 등록부 로그(Mode3Log)도 같은 체인에 있다 — /mode3/health 의 root 는 화면용으로 잘린 값이다
+    const R = PUB_INDEX.REG_ROOT, r = await H.roots(x), published = BigInt(await new ethers.Contract(logAddr, ['function regRoot() view returns (bytes32)'], chainRead).regRoot()).toString();
+    assert.deepEqual(Object.keys(r).sort(), ['epoch', 'regRootInProof', 'regRootNow'], '폐기 root 칸이 없다'); assert.match(r.epoch, /^[0-9]+$/);
+    assert.equal(r.regRootInProof, x.pub[R]); assert.notEqual(published, r.regRootInProof, '앞 사례의 가입으로 등록부 root 가 바뀌었어야 한다');
     const y = H.withRoot(x, published);
-    assert.deepEqual(y.a, x.a); assert.equal(y.pub[6], published); assert.equal(x.pub[6], r.revRootInProof, '원본을 바꿨다');
-    assert.equal(H.withRoot(x, '0x' + BigInt(published).toString(16)).pub[6], published, '16진(탐색기에서 복사한 값)도 받는다');
+    assert.deepEqual(y.a, x.a); assert.equal(y.pub[R], published); assert.equal(x.pub[R], r.regRootInProof, '원본을 바꿨다');
+    assert.equal(H.withRoot(x, '0x' + BigInt(published).toString(16)).pub[R], published, '16진(탐색기에서 복사한 값)도 받는다');
     assert.equal(await H.verify(y), false, 'root 만 바꾼 증명이 통과했다');
     const h0 = await chainRead.getBlockNumber();
     const sent = await H.send(x);
@@ -342,6 +366,12 @@ try {
     // 바로 다음 블록이 아닐 수 있다 — 앞 사례의 게시를 서버가 거울에 중계하는 거래가 사이에 낄 수 있다
     assert.ok(sent.block > h0, `블록에 실리지 않았다: ${sent.block} ≤ ${h0}`); assert.equal((await chainRead.getTransactionReceipt(sent.hash)).status, 0);
     assert.equal((await chainRead.getTransaction(sent.hash)).from, await signer.getAddress());
+    // 2026-12-07(스펙 no-rcl §9): session(x) — 그 거래의 계정 nonce 와 세션 키의 counter. 끝내지 않았으면 counter 0
+    const ss = await H.session(x);
+    assert.deepEqual(Object.keys(ss).sort(), ['account', 'bound', 'ended', 'endedAtNonce', 'nonce', 'pk_i']);
+    assert.equal(ss.account, x.account); assert.equal(ss.pk_i, x.pub[PUB_INDEX.PK_I]); assert.equal(ss.bound, '0'); assert.equal(ss.ended, false); assert.equal(ss.endedAtNonce, null);
+    assert.ok(BigInt(ss.nonce) > BigInt(x.payload.nonce), `계정 nonce 가 그 거래 뒤로 오르지 않았다: ${ss.nonce}`);
+    assert.deepEqual(await H.session({ account: x.account, pk_i: x.pub[PUB_INDEX.PK_I] }), ss, '{ account, pk_i } 로도 같은 값');
   });
   // 2026-12-04(사용자 요청 "브라우저에서 버튼 누르면 콘솔 뜨게"): 같은 도우미를 브라우저의 콘솔 페이지(/common/console.html)에서 쓴다 — 왼쪽의 줄은 입력 칸에 넣기만 하고 실행은 Enter 다.
   // 입력한 줄은 eval 하지 않는다(지갑 오리진의 CSP 그대로 — 페이지 오류·콘솔 오류가 없어야 한다).
@@ -366,16 +396,21 @@ try {
     assert.deepEqual(await p.$$eval('.con-var b', (l) => l.map((e) => e.textContent)), ['x']);
     // 왼쪽의 줄: 넣고 Enter
     const step = async (id) => { await p.click(`.con-step[data-step="${id}"] .con-put`); assert.notEqual(await p.inputValue('#cmd'), ''); await p.press('#cmd', 'Enter'); await idle(); return last(); };
-    assert.match(await step('show'), /\[ 6\] REV_ROOT/); assert.equal(await p.$$eval('.con-entry:last-child .con-pre .hl', (l) => l.length), 1, 'REV_ROOT 줄을 짚지 않았다');
-    assert.ok((await step('roots')).includes('폐기 목록 root'));
+    { const v = await step('show'); assert.ok(v.includes(`[${String(PUB_INDEX.REG_ROOT).padStart(2)}] REG_ROOT`) && !v.includes('REV_ROOT'), v.slice(0, 300)); }
+    assert.equal(await p.$$eval('.con-entry:last-child .con-pre .hl', (l) => l.length), 1, 'REG_ROOT 줄을 짚지 않았다');
+    { const v = await step('roots'); assert.ok(v.includes('등록부 root') && v.includes('거울의 판(epoch)') && !v.includes('폐기'), v); }
     { const v = await step('verify'); assert.match(v, /^zkd›\s*await verify\(x\)\s*true/); assert.ok(v.includes('검증 컨트랙트가 이 증명을 받았습니다')); }
     // root 만 바꾼다 — 거울이 아직 옛 root 일 수 있으므로(위 사례의 주석) 게시된 root 를 직접 넣는다(시연 문서의 대안 줄과 같다)
-    const published = '0x' + BigInt(await new ethers.Contract(c.logAddress, ['function revRoot() view returns (bytes32)'], chainRead).revRoot()).toString(16);
+    const published = '0x' + BigInt(await new ethers.Contract(c.logAddress, ['function regRoot() view returns (bytes32)'], chainRead).regRoot()).toString(16);
     await p.fill('#cmd', `y = withRoot(x, '${published}')   // 증명은 그대로`); await p.press('#cmd', 'Enter'); await idle();
-    { const v = await last(); assert.ok(v.includes('x 와 견주면 증명 a·b·c 는 같습니다') && v.includes('[6] REV_ROOT') && v.includes('바뀜'), v); }
+    { const v = await last(); assert.ok(v.includes('x 와 견주면 증명 a·b·c 는 같습니다') && v.includes(`[${PUB_INDEX.REG_ROOT}] REG_ROOT`) && v.includes('바뀜'), v); }
     { const v = await step('verify2'); assert.match(v, /await verify\(y\)\s*false/); assert.ok(v.includes('검증 컨트랙트가 거절했습니다')); }
     { const v = await step('send'); assert.ok(v.includes('되돌려졌습니다') && v.includes('NonceMismatch(') && v.includes('nonce 를 먼저 봅니다'), v); }
     assert.deepEqual(await p.$$eval('#steps .con-step.done', (l) => l.map((e) => e.dataset.step)), ['tx', 'show', 'roots', 'verify', 'swap', 'verify2', 'send']);
+    // 세션 키의 counter(2026-12-07): 안내 한 줄을 넣고 Enter — 끝내지 않은 세션은 "살아 있음"·counter 0
+    { const v = await step('session'); assert.ok(v.includes('세션 키의 counter') && v.includes('살아 있음') && v.includes('counter 0') && !v.includes('undefined'), v); }
+    assert.deepEqual(await p.$$eval('#sessionSteps .con-step.done', (l) => l.map((e) => e.dataset.step)), ['session']);
+    await shot(p, 'console_session_live');
     // 틀린 줄은 까닭과 자리를 말하고, 콘솔은 계속 쓴다. 도우미 밖의 것은 부르지 못한다(eval 이 아니다)
     for (const [line, want] of [['await nope(1)', '모르는 이름입니다: nope'], ['await verify(z)', 'z 가 아직 없습니다'], ['fetch("/user/config")', '모르는 이름입니다: fetch'], ['x.constructor', '이 이름은 쓸 수 없습니다'], ['1 + 1', '읽을 수 없는 글자입니다']]) {
       await p.fill('#cmd', line); await p.press('#cmd', 'Enter'); await idle();
@@ -520,7 +555,7 @@ try {
     }
     assert.deepEqual(hits, []);
   });
-  // 2026-11-23(사용자 요청, C): 세션 끝내기는 Google 확인(1회용 요청 키에 묶인 토큰 + 그 키의 서명)으로 동작한다 — 세션마다 버튼이 있다.
+  // 2026-11-23(사용자 요청, C): 세션마다 "이 세션 끝내기" 버튼이 있다(2026-12-07 부터 패스키 — 세션 키의 서명으로 PPID 계정에 기록한다).
   // 계정 자기 폐기(π_IdP·비밀번호를 쓴다)는 여전히 없고 안내만 있다(최종 검토 I-1).
   // 2026-11-24(스펙 home-and-account-recovery 2부): 비밀번호를 묻는 옛 "계정 자기 폐기" 버튼은 없고, 그 자리에 Google 확인으로 하는 "내 계정 폐기" 가 있다
   await t('래퍼 방식의 /user: 세션마다 "이 세션 끝내기" 버튼이 있고, 비밀번호를 묻는 옛 계정 폐기 버튼 대신 "내 계정 폐기" 가 있다', async () => {
@@ -555,52 +590,65 @@ try {
     await page.evaluate((ks) => { for (const k of ks) localStorage.removeItem(k); }, KEYS);
     await page.close();
   });
-  // 홈의 "이 세션 끝내기(폐기)" — 이 탭이 Google 을 다녀와(패스키는 묻지 않는다) 그 세션 하나만 폐기를 요청한다. 옛 증명 시연의 root 바꾸기도 이 길로 한다:
-  // zkONE ① → 홈에서 zkTWO 세션 끝내기 → 게시 → zkONE ② = InvalidProof.
-  const adminSessions = async () => (await cia.adminGet(`/cia/admin/sessions?uid=${UID_A}`)).body.sessions;
+  // /user 의 "이 세션 끝내기"(2026-12-07 스펙 no-rcl §8): 확인 창 → 패스키 한 번(세션 키를 꺼낸다) → 서비스가 PPID 계정의 endSession 을 중계 → 결과. Google 에 가지 않는다.
   const endSessionOnHome = async (page, arid) => {
-    await openUser(page);
+    // 이미 열린 /user 면 다시 불러오지 않는다 — 사례가 그 페이지에 건 장치(패스키 취소 표시·진행 줄 기록)가 남게
+    const onUser = await page.evaluate(() => location.pathname === '/user' && document.body.dataset.wrapView === 'open').catch(() => false);
+    if (!onUser) await openUser(page);
     const d = await idbDump(page);
     const [r_s, s] = Object.entries(d.sessions ?? {}).find(([, v]) => String(v.arid) === String(arid)) ?? [];
     assert.ok(r_s, `홈에 그 서비스의 세션이 없다: ${j(Object.values(d.sessions ?? {}).map((v) => v.arid))}`);
     await page.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions dd code')].some((e) => e.title === pp), s.PPID, { timeout: 15_000 });
     await page.evaluate((pp) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === pp)); [...box.querySelectorAll('button')].find((b) => /세션 끝내기/.test(b.textContent)).click(); }, s.PPID);
-    return { r_s, Cf_s: String(s.credential.Cf_s) };
+    return { r_s, s };
   };
-  await t('홈의 세션 끝내기: 다른 Google 계정으로 돌아오면 폐기되지 않는다(세션은 그대로)', async () => {
-    const page = await A.ctx.newPage();
-    google.setNextSub('google-user-B'); google.setNextClaims({ email: 'other@example.com', email_verified: true });
-    const { Cf_s } = await endSessionOnHome(page, info2.arid);
-    await page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+  const consoleH = createConsoleHelpers({ provider: chainRead });
+  const googleTrips = (B, n0) => B.reqs.slice(n0).filter((r) => r.url.startsWith(google.authorizeUrl));
+  await t('세션 끝내기: 패스키 창을 닫으면 끝내지 않는다 — 결과 칸이 까닭을 말하고, 세션·세션 키가 남고 체인의 counter 도 0, Google 로 가지 않는다', async () => {
+    const page = await openUser(await A.ctx.newPage()), n0 = A.reqs.length;
+    await page.evaluate(() => localStorage.setItem('__cancelOnce', '1'));   // 다음 패스키 확인 한 번을 취소로(출금 사례가 이 브라우저에 건 장치)
+    const { r_s, s } = await endSessionOnHome(page, info2.arid);
     await waitText(page, '#sessionVerdict', '세션을 끝내지 못했습니다', 30_000);   // 버튼·확인 창·성공 문구와 같은 말("끝내기")로 실패도 말한다(2026-11-29)
-    const rec = (await adminSessions()).find((x) => x.Cf_s === Cf_s); assert.ok(rec, '서버에 그 세션이 없다'); assert.equal(rec.revokedAt, null, '다른 계정으로 폐기됐다');
-    assert.ok(Object.values((await idbDump(page)).sessions ?? {}).some((v) => String(v.arid) === String(info2.arid)), '실패했는데 지갑에서 세션이 지워졌다');
+    assert.ok(A.dialogs.at(-1)?.includes('zkTWO') && A.dialogs.at(-1)?.includes('되돌릴 수 없습니다') && !A.dialogs.at(-1)?.includes('Google'), `확인 창: ${A.dialogs.at(-1)}`);
+    assert.ok((await idbDump(page)).sessions?.[r_s], '끝내지 못했는데 지갑에서 세션이 지워졌다');
+    assert.equal((await consoleH.session({ account: s.account, pk_i: s.pk_i })).bound, '0', '체인에서 끝났다');
+    assert.deepEqual(googleTrips(A, n0), [], 'Google 로 갔다'); assert.equal(new URL(page.url()).pathname, '/user');
+    await shot(page, 'user_session_end_cancelled');
     await page.close();
   });
-  await t('홈의 세션 끝내기 → 바로 게시: 그 세션 하나만 폐기되고, 패스키는 묻지 않는다', async () => {
-    // 앞 사례들(openRp)이 zkONE 에서 로그아웃했다 — 다시 로그인한다
+  await t('세션 끝내기: 확인 창 → 패스키 한 번 → "체인에 기록하는 중" → 결과에 거래 해시(탐색기 링크) — 계정의 counter 가 적히고 다른 서비스의 세션은 그대로, 서비스 화면은 "세션이 끝났습니다", Google 에 가지 않는다', async () => {
+    // 앞 사례들(openRp)이 zkONE 에서 로그아웃했다 — 다시 로그인한다(끝낸 뒤에도 zkONE 세션이 남는지 본다)
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
     const { rpPage } = await startLogin(A.ctx, rp);
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
-    const before = await adminSessions(), root0 = (await cia.get('/mode3/health')).body.root;
-    const page = await openUser(await A.ctx.newPage()), g0 = A.hits.get;   // /user 를 여는 패스키 한 번은 세지 않는다
-    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
-    const { Cf_s } = await endSessionOnHome(page, info2.arid);
-    await page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
-    // 2026-11-23(화면 점검): 확인 창은 어느 서비스를 끝내는지 말하고, 결과는 서비스 이름으로 말한다 — H(C_s)·관리자 화면은 사용자 문구에 없다
-    assert.ok(A.dialogs.at(-1)?.includes('zkTWO'), `확인 창: ${A.dialogs.at(-1)}`);
-    await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 30_000);
+    const page = await openUser(await A.ctx.newPage()), g0 = A.hits.get, n0 = A.reqs.length;   // /user 를 여는 패스키 한 번은 세지 않는다
+    await page.evaluate(() => { const f = document.getElementById('sessionsCard'); f?.scrollIntoView(); });
+    await shot(page, 'user_session_end_before');
+    // 진행 줄을 눈으로 볼 수 있게 서비스의 응답만 1.5초 늦춘다(체인 기록을 기다리는 동안 보이는 화면)
+    await page.route('**/api/mode3/session/end', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+    // 결과 칸에 그려진 글을 차례로 모은다(그리는 함수를 감싼다 — 진행 줄이 빨리 바뀌어도 놓치지 않는다)
+    await page.evaluate(() => { window.__sv = []; const D = window.Demo, orig = D.renderVerdict.bind(D); D.renderVerdict = (el, a) => { orig(el, a); if (el.id === 'sessionVerdict' && window.__sv.at(-1) !== el.textContent) window.__sv.push(el.textContent); }; });
+    const { r_s, s } = await endSessionOnHome(page, info2.arid);
+    await waitText(page, '#sessionVerdict', '체인에 기록하는 중', 15_000); await shot(page, 'user_session_ending');
+    await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 60_000);
     await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
-    { const v = await text(page, '#sessionVerdict'); assert.ok(!v.includes('H(C_s)') && !v.includes('관리자'), v); }
-    assert.equal(A.hits.get - g0, 0, `패스키를 물었다: ${j(A.hits)}`);
-    const after = await adminSessions();
-    assert.ok(after.find((x) => x.Cf_s === Cf_s)?.revokedAt, '그 세션이 폐기되지 않았다');
-    const newlyRevoked = after.filter((x) => x.revokedAt && !before.find((y) => y.Cf_s === x.Cf_s)?.revokedAt).map((x) => x.Cf_s);
-    assert.deepEqual(newlyRevoked, [Cf_s], '다른 세션까지 폐기됐다');
-    assert.ok(!Object.values((await idbDump(page)).sessions ?? {}).some((v) => String(v.arid) === String(info2.arid)), '지갑에 폐기한 세션이 남았다');
-    // 2026-11-24(구조 점검 4번): 세션 끝내기는 바로 게시된다 — 관리자 게시 없이 root 가 바뀌었고, 결과 문구도 "바로" 라고 말한다
-    assert.notEqual((await cia.get('/mode3/health')).body.root, root0, '세션을 끝냈는데 root 가 바로 바뀌지 않았다');
-    assert.ok((await text(page, '#sessionVerdict')).includes('바로'), await text(page, '#sessionVerdict'));
+    // 확인 창은 어느 서비스를 끝내는지와 되돌릴 수 없다는 것을 말하고, Google 을 말하지 않는다
+    assert.equal(A.dialogs.at(-1), 'zkTWO 세션을 끝냅니다. 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.');
+    // 진행 줄: 패스키 → 체인 → 결과
+    { const seen = await page.evaluate(() => window.__sv); const i1 = seen.findIndex((x) => x.includes('패스키를 확인하는 중')), i2 = seen.findIndex((x) => x.includes('체인에 기록하는 중')), i3 = seen.findIndex((x) => x.includes('세션을 끝냈습니다')); assert.ok(i1 >= 0 && i2 > i1 && i3 > i2, j(seen)); }
+    const v = await text(page, '#sessionVerdict');
+    assert.ok(v.includes('계정이 이 세션 키의 거래를 더 받지 않습니다'), v); assert.ok(!/H\(C_s\)|관리자|폐기 목록|Google/.test(v), v);
+    const link = await page.$eval('#sessionVerdict a', (a) => ({ href: a.href, text: a.textContent, title: a.title, target: a.target }));
+    assert.match(link.title, /^0x[0-9a-f]{64}$/); assert.equal(link.href, `${EXPLORER}/tx/${link.title}`); assert.equal(link.target, '_blank'); assert.ok(link.text.length < link.title.length, '해시를 줄여 보이지 않았다');
+    const rc = await chainRead.getTransactionReceipt(link.title); assert.equal(rc?.status, 1, '결과의 거래가 체인에 없다');
+    assert.equal(A.hits.get - g0, 1, `패스키는 세션 키를 꺼내는 한 번: ${j(A.hits)}`);
+    assert.deepEqual(googleTrips(A, n0), [], 'Google 로 갔다'); assert.equal(new URL(page.url()).pathname, '/user');
+    // 지갑: 그 세션만 지웠다. 체인: 그 세션 키의 counter 가 적혔다(콘솔 도우미 session 이 읽는 값)
+    const d = await idbDump(page); assert.equal(d.sessions?.[r_s], undefined, '지갑에 끝낸 세션이 남았다');
+    assert.ok(Object.values(d.sessions ?? {}).some((x) => String(x.arid) === String(info1.arid)), 'zkONE 세션까지 지워졌다');
+    const account = s.account ?? (await accountAddr(info2.factoryAddress, s.PPID));
+    const ss = await consoleH.session({ account, pk_i: s.pk_i });
+    assert.equal(ss.ended, true, j(ss)); assert.equal(BigInt(ss.bound), BigInt(ss.endedAtNonce) + 1n); assert.ok(BigInt(ss.nonce) >= BigInt(ss.endedAtNonce));
     // 2026-11-23(화면 점검): 끝낸 서비스(zkTWO)를 다시 열면 말없이 로그아웃 화면이 아니라 "세션이 끝났다" 를 말한다
     const p2 = await A.ctx.newPage(); await p2.goto(`${rp2.base}/`);
     await waitText(p2, '#verdict', '세션이 끝났습니다', 15_000);
@@ -608,6 +656,14 @@ try {
     assert.ok(await p2.$eval('#sessionBar', (b) => !b.hidden), '상단 바가 없다');
     await shot(p2, 'rp_session_ended');
     await p2.close();
+    // 체인 콘솔 화면에서도 같은 값을 본다 — 끝난 세션 키는 "끝남" 과 끝낸 nonce
+    { const c = (await wallet.get('/user/config')).body, cp = await A.ctx.newPage();
+      await cp.goto(`${c.walletOrigin}/common/console.html`); await cp.waitForFunction(() => window.__zkdConsole?.ready === true, null, { timeout: 30_000 });
+      await cp.fill('#cmd', `await session({ account: '${account}', pk_i: '${s.pk_i}' })`); await cp.press('#cmd', 'Enter');
+      await cp.waitForFunction(() => !document.querySelector('#cmd').disabled && !document.querySelector('.con-wait'), null, { timeout: 60_000 });
+      const out = await cp.$eval('.con-entry:last-child', (e) => e.innerText);
+      assert.ok(out.includes('끝남') && out.includes(`계정 nonce ${ss.endedAtNonce} 에서 끝났습니다`), out);
+      await shot(cp, 'console_session_ended'); await cp.close(); }
     await page.close(); await rpPage.close();
   });
   // 2026-11-24(스펙 home-and-account-recovery T1, §6 Q1): 누구에게 로그인하는지 밝히는 이름 — "Google 로 로그인" 처럼
@@ -884,7 +940,7 @@ try {
       const asE = () => { google.setNextSub('google-user-E'); google.setNextClaims({ email: 'eve@example.com', email_verified: true }); };
       const ppidAt = (rpPage) => rpPage.evaluate(() => fetch('/api/rp/me').then((r) => r.json())).then((me) => String(me.seen.PPID));
       const acct = async () => (await accounts()).find((x) => String(x.uid) === uidE);
-      const sessions = async () => (await cia.adminGet(`/cia/admin/sessions?uid=${uidE}`)).body.sessions;
+      // 2026-12-07(스펙 no-rcl): zkIdP 는 세션을 기록·폐기하지 않는다(/cia/admin/sessions 없음) — 다른 기기의 세션이 사는지는 C_u(등록부 칸)가 그대로인지로 본다
       const login = async (B, svc, { first = false } = {}) => { asE(); const { rpPage, popup } = await startLogin(B.ctx, svc); if (first) { const b = first === 'existing' ? '#authWrapExistingBtn' : '#authWrapPasskeyBtn'; await popup.waitForSelector(b, { timeout: 30_000 }); await popup.click(b); } await waitText(rpPage, '#verdict', '로그인 성공', 120_000); const p = await ppidAt(rpPage); await rpPage.close(); return p; };
       const saveAttrs = async (B, year, country) => { const p = await openUser(await B.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.fill('#wa_birthYear', year); await p.selectOption('#wa_country', country); await p.click('#attrSaveBtn'); await p.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 }); await p.close(); };
       const attrsOn = async (B) => { const p = await openUser(await B.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.waitForFunction(() => document.getElementById('wa_birthYear')?.value !== '', null, { timeout: 15_000 }).catch(() => {}); const v = { year: await p.inputValue('#wa_birthYear'), country: await p.inputValue('#wa_country'), reg: (await idbDump(p)).registration.profile, all: `${j(await idbDump(p))}${j(await p.evaluate(() => [Object.entries(localStorage), Object.entries(sessionStorage)]))}` }; await p.close(); return v; };
@@ -893,14 +949,13 @@ try {
       await saveAttrs(E, '1991', 'KR');
       const ppid2 = await login(E, rp2);
       assert.equal(await login(E, rp), ppid1);
-      const cf0 = (await acct()).activeCf_u, live0 = (await sessions()).filter((x) => !x.revokedAt).map((x) => x.Cf_s); assert.ok(live0.length >= 2, j(live0));
+      const cf0 = (await acct()).activeCf_u;
       // 기기 2(같은 패스키, 빈 저장소): 조건을 거는 zkTWO 에 바로 — Google 로 가기 전에 멈추지 않고, 로그인 뒤 속성·PPID·C_u 가 기기 1 과 같다
       E2.reqs.length = 0;
       // 기기 2 는 새로 만들지 않고 "이미 있는 패스키로 로그인" 을 고른다(2026-11-26 — 다른 기기·휴대폰의 패스키를 쓰는 길). 만들지 않았다
       assert.equal(await login(E2, rp2, { first: 'existing' }), ppid2, '기기 2 의 PPID 가 다르다'); assert.equal(E2.hits.create, 0, `기기 2 가 패스키를 새로 만들었다: ${j(E2.hits)}`);
       assert.equal(E2.reqs.filter((r) => r.url.includes('/cia/wrapper/vault')).length, 1, '사본을 한 번 받는다');
-      assert.equal((await acct()).activeCf_u, cf0, 'C_u 가 바뀌었다 — 다른 기기의 세션이 폐기된다');
-      { const now = await sessions(); for (const c of live0) assert.ok(!now.find((x) => x.Cf_s === c)?.revokedAt, '기기 1 의 세션이 폐기됐다'); }
+      assert.equal((await acct()).activeCf_u, cf0, 'C_u 가 바뀌었다 — 다른 기기의 세션이 다시 확인해야 한다');
       { const v = await attrsOn(E2); assert.deepEqual([v.year, v.country], ['1991', 'KR'], '내 속성 카드에 되찾은 값이 없다'); assert.deepEqual(v.reg, { birthYear: '1991', country: 'KR' }); }
       // 서비스로 간 응답에 속성이 없다(창이 떼고 보낸다)
       assert.ok(!E2.reqs.some((r) => r.url.startsWith(rp2.base) && /birthYear|restoredAttr/.test(r.body)), '서비스로 속성이 갔다');
@@ -922,13 +977,11 @@ try {
       const asF = () => { google.setNextSub('google-user-F'); google.setNextClaims({ email: 'fay@example.com', email_verified: true }); };
       const ppidAt = (rpPage) => rpPage.evaluate(() => fetch('/api/rp/me').then((r) => r.json())).then((me) => String(me.seen.PPID));
       const acct = async () => (await accounts()).find((x) => String(x.uid) === uidF);
-      const sessions = async () => (await cia.adminGet(`/cia/admin/sessions?uid=${uidF}`)).body.sessions;
+      // 2026-12-07(스펙 no-rcl): zkIdP 는 세션을 기록·폐기하지 않는다(/cia/admin/sessions 없음) — 앞 세션이 사는지는 C_u(등록부 칸)가 그대로인지로 본다(아래 cf0 단언)
       const login = async (B, svc, { first = false } = {}) => { asF(); const { rpPage, popup } = await startLogin(B.ctx, svc); if (first) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); } await waitText(rpPage, '#verdict', '로그인 성공', 120_000); const pp = await ppidAt(rpPage); await rpPage.close(); return pp; };
       const record = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null'));
       const shown = async (page) => [await page.inputValue('#wa_birthYear'), await page.inputValue('#wa_country')];
       const vaultPosts = (B) => B.reqs.filter((r) => r.method === 'POST' && r.url.endsWith(VAULT)).map((r) => JSON.parse(r.body));
-      const liveNow = async () => (await sessions()).filter((x) => !x.revokedAt).map((x) => x.Cf_s);
-      const stillLive = async (list, why) => { const now = await sessions(); for (const c of list) assert.ok(!now.find((x) => x.Cf_s === c)?.revokedAt, why); };
       /** "모두 지우기": 기록·등록이 사라지고 화면이 다시 잠긴다(잠금 카드가 다시 열라고 말한다). 확인 창 문구를 돌려준다. */
       const wipe = async (B) => {
         const pg = await openUser(await B.ctx.newPage()); await pg.click('#wipeBtn'); await waitText(pg, '#storageVerdict', '속성 기록', 15_000);
@@ -961,14 +1014,13 @@ try {
       { const sv = await saveOnly(F, '1992', 'KR'); assert.equal(sv.copy, 'stored'); assert.equal(sv.posts.length, 1); assert.deepEqual(Object.keys(sv.posts[0]).sort(), ['auid', 'ct', 'link_sig', 'op', 'ts'], '저장 요청의 칸 — ID 토큰·속성 칸이 없다'); assert.equal(sv.posts[0].op, 'put'); }
       const ppid2 = await login(F, rp2);
       assert.equal(await login(F, rp), ppid1);
-      const cf0 = (await acct()).activeCf_u, live0 = await liveNow(); assert.ok(live0.length >= 2, j(live0));
+      const cf0 = (await acct()).activeCf_u;
 
       // 모두 지우기 → 서비스에서 바로 로그인: 로그인이 사본을 읽어 값·C_u 를 맞춘다(/user 를 열지 않아도)
       // 확인 창은 무엇이 돌아오고 무엇이 사라지는지 말한다. 로그인에 반영된 값만 있을 때는 속성을 잃는다고 하지 않는다
       { const d = await wipe(F); assert.ok(d.includes('계정 주소와 저장해 둔 속성은 돌아옵니다') && d.includes('세션과 기록'), d); assert.ok(!d.includes('되찾을 수 없습니다'), `로그인에 반영된 값만 있는데 잃는다고 물었다: ${d}`); }
       assert.equal(await login(F, rp2), ppid2, '모두 지운 뒤 다시 로그인한 PPID 가 다르다');
       assert.equal((await acct()).activeCf_u, cf0, '모두 지우고 다시 로그인했더니 C_u 가 바뀌었다');
-      await stillLive(live0, '다시 로그인했더니 앞 세션이 폐기됐다');
 
       // ③ 같은 브라우저: 모두 지우기 → 패스키로 열면 값이 보인다 — Google 에 가지 않고(지갑 밖으로 가는 이동이 없다) 등록도 만들지 않는다
       await wipe(F);
@@ -984,16 +1036,13 @@ try {
       // ④ 로그인: 같은 PPID·같은 C_u(교체 없음) — 앞 세션이 산다
       assert.equal(await login(F, rp2), ppid2, '불러온 뒤 로그인한 PPID 가 다르다');
       assert.equal((await acct()).activeCf_u, cf0, '불러온 뒤 로그인이 C_u 를 바꿨다(교체)');
-      await stillLive(live0, '불러온 뒤 로그인이 앞 세션을 폐기했다');
       // 등록된 브라우저를 다시 열면: 서버에 더 새 저장값이 없으니 카드는 그대로이고 결과 문구도 없다
       { const pg = await openWith(F, null, ['1992', 'KR']); assert.equal((await text(pg, '#attrCardVerdict')).trim(), ''); await pg.close(); }
 
       // 기기 둘(같은 패스키, 빈 저장소): 기기 2 가 /user 에서 패스키를 연결하고 열면 값이 보이고, 로그인해도 기기 1 의 세션이 폐기되지 않는다
-      const live1 = await liveNow();
       await (await openWith(F2, '저장해 둔 속성을 불러왔습니다', ['1992', 'KR'], '#lockPkExistingBtn')).close();
       assert.equal(await login(F2, rp2), ppid2, '기기 2 의 PPID 가 다르다'); assert.equal(F2.hits.create, 0, j(F2.hits));
       assert.equal((await acct()).activeCf_u, cf0, '기기 2 의 로그인이 C_u 를 바꿨다');
-      await stillLive(live1, '기기 2 의 로그인이 기기 1 의 세션을 폐기했다');
 
       // ②③④ 저장만 한 값은 기기를 넘는다: 기기 1 이 JP 로 저장만 한다 → 기기 2 의 /user 에 그 값이 "아직 반영되지 않은 값" 으로 보이고 → 기기 2 의 로그인이 반영한다(새 C_u)
       assert.equal((await saveOnly(F, '1992', 'JP')).copy, 'stored');
@@ -1414,7 +1463,7 @@ try {
   });
   // 2026-12-02(사용자 요청): Google 에 로그인돼 있지 않은 브라우저 — 인가 요청에 Google 의 로그인 화면이 먼저 뜬다(대역 setSignedIn(false): 이메일 칸·다음·취소).
   // 계정 고르기 화면을 요청하지 않게 된 뒤로 "화면 없이 지나간다" 만 확인해 왔다 — 화면이 뜨는 경우의 걸음·안내·취소·창 닫기를 본다.
-  await t('Google 에 로그인돼 있지 않을 때: 승인 창에 Google 로그인 화면이 뜨고 서비스는 진행 중으로 기다린다 — 로그인하면 패스키 한 번, 다시 로그인할 때는 이메일이 채워져 있다; 창을 닫거나 취소하면 서비스가 까닭을 말하고 다시 누를 수 있다; /user 의 세션 끝내기도 같다(취소하면 열린 채 그대로)', async () => {
+  await t('Google 에 로그인돼 있지 않을 때: 승인 창에 Google 로그인 화면이 뜨고 서비스는 진행 중으로 기다린다 — 로그인하면 패스키 한 번, 다시 로그인할 때는 이메일이 채워져 있다; 창을 닫거나 취소하면 서비스가 까닭을 말하고 다시 누를 수 있다; /user 의 세션 끝내기는 Google 에 가지 않는다(Google 에 로그인돼 있지 않아도 패스키 한 번으로 끝난다)', async () => {
     const S = await newBrowserWith('c9'.repeat(32)), uidS = uidOf(google.provider, 'google-user-S');
     google.setSignedIn(false); google.loginPages.length = 0;
     google.setNextSub('google-user-S'); google.setNextClaims({ email: 'sol@example.com', email_verified: true });
@@ -1453,24 +1502,15 @@ try {
         await p2.waitForSelector('#stubCancel', { timeout: 30_000 }); await p2.click('#stubCancel');
         await waitText(rpPage, '#verdict', 'Google 로그인을 마치지 않았습니다', 30_000); assert.ok(!(await text(rpPage, '#verdict')).includes('Google 콘솔'), '그만둔 사람에게 설정 안내를 보였다'); await shot(rpPage, 'rp_google_cancelled'); await p2.close().catch(() => {}); }
       assert.deepEqual([S.hits.create, S.hits.get], [1, 1], `닫기·취소에 패스키를 물었다: ${j(S.hits)}`);
-      // ⑤ /user 의 세션 끝내기(이 탭이 Google 로 간다): 로그인 화면에 계정이 채워져 있다. 취소하면 /user 로 돌아와 까닭을 말하고 — 열린 채, 세션은 그대로
+      // ⑤ /user 의 세션 끝내기(2026-12-07 — Google 에 가지 않는다): Google 에 로그인돼 있지 않아도 Google 화면 없이 패스키 한 번으로 끝난다
       { const [p3] = await Promise.all([S.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await p3.waitForSelector('#stubNext', { timeout: 30_000 }); await p3.click('#stubNext'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
       await rpPage.close();
-      const page = await S.ctx.newPage(), home = () => page.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
-      const opened = () => page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 });
+      const page = await openUser(await S.ctx.newPage()), g0 = S.hits.get, l0 = google.loginPages.length;
       await endSessionOnHome(page, info1.arid);
-      await page.waitForSelector('#stubCancel', { timeout: 30_000 }); assert.equal(await page.inputValue('#stubEmail'), 'sol@example.com');
-      await shot(page, 'google_signin_user_trip');
-      await page.click('#stubCancel'); await home(); await opened();
-      await waitText(page, '#sessionVerdict', 'Google 로그인을 마치지 않았습니다', 15_000);
-      assert.ok(Object.values((await idbDump(page)).sessions ?? {}).some((v) => String(v.arid) === String(info1.arid)), '취소했는데 세션이 지워졌다');
-      await shot(page, 'user_google_cancelled');
-      // 다시 눌러 로그인하면 끝난다 — 패스키는 묻지 않는다(끊는 일), 돌아온 화면은 열린 채다
-      const g0 = S.hits.get;
-      await endSessionOnHome(page, info1.arid);
-      await page.waitForSelector('#stubNext', { timeout: 30_000 }); await page.click('#stubNext'); await home(); await opened();
-      await waitText(page, '#sessionVerdict', '세션을 끝냈습니다', 30_000);
-      assert.equal(S.hits.get - g0, 0, `끊는 일인데 패스키를 물었다: ${j(S.hits)}`);
+      await waitText(page, '#sessionVerdict', '세션을 끝냈습니다', 60_000);
+      assert.equal(S.hits.get - g0, 1, `세션 키를 꺼내는 패스키는 한 번: ${j(S.hits)}`);
+      assert.equal(google.loginPages.length, l0, 'Google 로그인 화면이 떴다'); assert.equal(new URL(page.url()).pathname, '/user');
+      assert.ok(!Object.values((await idbDump(page)).sessions ?? {}).some((v) => String(v.arid) === String(info1.arid)), '끝냈는데 세션이 남았다');
       await page.close();
     } finally { google.setSignedIn(true); await S.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidS }).catch(() => {}); }
   });

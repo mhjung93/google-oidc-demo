@@ -3,6 +3,7 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
+import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 export const $ = (id) => document.getElementById(id);
 
@@ -95,7 +96,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const pk = document.getElementById('proofsKindBtn'); if (pk) pk.hidden = true;
     // 계정 자기 폐기는 비밀번호를 묻는다 — 래퍼 방식에는 비밀번호가 없다(최종 검토 I-1). 버튼 대신 안내를 둔다.
     const sr = document.getElementById('selfRevokeBtn');
-    // 2026-11-24(스펙 home-and-account-recovery 2부): 그 자리에 Google 확인으로 하는 "내 계정 폐기"(패스키 없음 — 세션 끝내기와 같은 왕복). 등록돼 있을 때만 보인다(renderIdentity).
+    // 2026-11-24(스펙 home-and-account-recovery 2부): 그 자리에 Google 확인으로 하는 "내 계정 폐기"(패스키 없음 — Google 왕복). 등록돼 있을 때만 보인다(renderIdentity).
     if (sr) {
       sr.hidden = true;
       const b = document.createElement('button'); b.type = 'button'; b.id = 'wrapRevokeAccountBtn'; b.className = 'danger'; b.hidden = true;
@@ -425,16 +426,18 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     host.appendChild(table);
   }
   // ---- 영지식 증명 카드(2026-11-18 사용자 요청): 이 브라우저가 만든 증명(코어 proofs())의 목록·공개 입력·검증·값 바꿔 보기 ----
-  // 공개 입력의 묶음 [첫 색인, 개수, 이름] — 회로의 공개 신호 순서 그대로다(circuits/pi_cred.circom·pi_idp.circom, lib/mode3_onchain.js PUB_INDEX).
+  // 공개 입력의 묶음 [첫 색인, 개수, 이름] — 회로의 공개 신호 순서 그대로다(circuits/pi_cred.circom·pi_idp.circom).
   // 설명은 사전의 user_pub_s_<이름>·user_pub_idp_<이름>. 화면에서 회로 pi_cred 의 증명은 π_RP 로 적는다(사용자 결정).
+  // π_RP 의 색인은 lib/mode3_onchain.js PUB_INDEX 에서 만든다(숫자를 따로 적지 않는다) — 2026-12-07(스펙 no-rcl): 27개, 폐기 root·counter 가 없다.
+  // [PUB_INDEX 의 이름, 화면의 이름] — 개수는 다음 묶음의 시작까지(PK_CIA_Y 는 pk_CIA 묶음 안).
+  const PUB_CRED = [['PPID', 'PPID'], ['ARID', 'arid'], ['PK_I', 'pk_i'], ['MAX_HEIGHT', 'max_height'], ['CHAINID', 'chainid'], ['ALLOW_AGENT', 'allowAgent'], ['REG_ROOT', 'regRoot'], ['PK_CIA_X', 'pk_CIA'],
+    ['DISC_MASK', 'disc_mask'], ['DISC_LO', 'disc_lo'], ['DISC_HI', 'disc_hi'], ['SET_SEL', 'set_sel'], ['SET_ROOT', 'set_root'], ['AUID_S', 'auid_s'], ['ARID_S', 'arid_s'], ['R_S', 'r_s']];
   const PUB_ROWS = {
-    // 2026-11-19(스펙 trace-without-tag T3): 29개 — pk_trace·tag 묶음이 없다(색인의 정본은 lib/mode3_onchain.js PUB_INDEX)
-    pi_cred: [[0, 1, 'PPID'], [1, 1, 'arid'], [2, 1, 'pk_i'], [3, 1, 'max_height'], [4, 1, 'chainid'], [5, 1, 'allowAgent'], [6, 1, 'revRoot'], [7, 1, 'regRoot'], [8, 2, 'pk_CIA'],
-      [10, 1, 'disc_mask'], [11, 6, 'disc_lo'], [17, 6, 'disc_hi'], [23, 1, 'set_sel'], [24, 1, 'set_root'], [25, 1, 'auid_s'], [26, 1, 'arid_s'], [27, 1, 'r_s'], [28, 1, 'counter']],
+    pi_cred: PUB_CRED.map(([k, name], i) => [PUB_INDEX[k], (i + 1 < PUB_CRED.length ? PUB_INDEX[PUB_CRED[i + 1][0]] : PUB_INDEX.COUNT) - PUB_INDEX[k], name]),
     pi_idp: [[0, 1, 'uid'], [1, 1, 'auid'], [2, 1, 'auid_s'], [3, 2, 'C_u'], [5, 2, 'C_s'], [7, 1, 'max_height'], [8, 1, 'ctx'], [9, 1, 'tag']],
   };
-  /** 버튼을 누르지 않아도 보이는 줄(사용자 결정): π_RP 은 번호 1~7(arid … regRoot)만. π_IdP 는 목록에서 이미 버튼 뒤에 있으므로 전부. */
-  const pubDefault = (kind, first) => kind !== 'pi_cred' || (first >= 1 && first <= 7);
+  /** 버튼을 누르지 않아도 보이는 줄(사용자 결정): π_RP 은 arid … regRoot 만. π_IdP 는 목록에서 이미 버튼 뒤에 있으므로 전부. */
+  const pubDefault = (kind, first) => kind !== 'pi_cred' || (first >= PUB_INDEX.ARID && first <= PUB_INDEX.REG_ROOT);
   const pubDescKey = (kind, name) => `user_pub_${kind === 'pi_cred' ? 's' : 'idp'}_${name}`;
   const locale = () => (Demo.lang === 'en' ? 'en-US' : 'ko-KR');
   let lastProofs = [], proofsShowIdp = false, lastProofsKey = null;
@@ -442,6 +445,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const proofKindLabel = (kind) => tt(`user_proof_kind_${kind}`) || kind;
   const proofPurposeLabel = (x) => tt(`user_proof_purpose_${x.purpose}`) || x.purpose || '-';
   const proofTarget = (x) => (x.kind === 'pi_idp' ? [tt('user_proof_target_idp') || 'zkIdP', x.arid ? rpLabel(x) : null].filter(Boolean).join(' · ') : rpLabel(x));
+  /** 그 증명이 실린 거래들(2026-12-07 — 한 증명이 등록부 root 가 같은 동안 여러 거래에 실린다). 옛 기록은 txHash 하나다. */
+  const proofTxs = (x) => (Array.isArray(x?.txHashes) ? x.txHashes : x?.txHash ? [x.txHash] : []);
   function renderProofs() {
     const host = $('proofsList'); if (!host) return;
     const list = lastProofs.filter((x) => proofsShowIdp || x.kind === 'pi_cred');
@@ -450,7 +455,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 0개면 "증명 0개 보기" 라는 빈 접기 대신 "아직 없습니다" 를 바로 보인다 — 생기면 다시 접어 둔다(2026-12-01)
     if (WRAP && fs) { const fold = fs.parentElement, empty = !list.length; fs.hidden = empty; if (empty) { fold.open = true; fold.dataset.emptyOpen = '1'; } else if (fold.dataset.emptyOpen === '1') { fold.open = false; delete fold.dataset.emptyOpen; } }
     // 2초 새로고침마다 표를 다시 그리지 않는다(거래 목록과 같다) — 줄·거래 해시·언어·보기 범위가 바뀔 때만.
-    const key = JSON.stringify([list.map((x) => [x.id, x.txHash ?? null, proofTarget(x)]), proofsShowIdp, Demo.lang]);
+    const key = JSON.stringify([list.map((x) => [x.id, proofTxs(x), proofTarget(x)]), proofsShowIdp, Demo.lang]);
     if (key === lastProofsKey) return;
     lastProofsKey = key;
     const kb = $('proofsKindBtn'); kb.dataset.i18n = proofsShowIdp ? 'user_proofs_hide_idp' : 'user_proofs_show_idp'; kb.textContent = tt(kb.dataset.i18n) || kb.textContent;
@@ -504,7 +509,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       request: [it('arid', f?.arid), it('r_s', v.r_s), it('r_rp', v.r_rp)],
       check_service: [it(tt('user_flow_item_origin') || 'origin', f?.origin)],
       passkey: [{ name: 's_u', value: tt('user_flow_secret') || '(secret)' }],
-      sync: [it('revRoot', v.revRoot), it('regRoot', v.regRoot)],
+      sync: [it('regRoot', v.regRoot)],
       session_key: [it('pk_i', v.pk_i)],
       commit: [it('C_u', v.Cf_u), it('C_s', v.Cf_s), it('max_height', v.max_height)],
       pseudonym: [it('auid_s', v.auid_s), it('arid_s', v.arid_s)],
@@ -561,7 +566,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function syncOpenProof() {
     if (!proofOpen) return;
     const cur = lastProofs.find((x) => x.id === proofOpen.rec.id);
-    if (cur && (cur.txHash ?? null) !== (proofOpen.rec.txHash ?? null)) { proofOpen.rec = cur; renderProofModal(); }
+    if (cur && proofTxs(cur).join() !== proofTxs(proofOpen.rec).join()) { proofOpen.rec = cur; renderProofModal(); }
   }
   const proofChanged = () => (proofOpen ? proofOpen.values.filter((v, i) => v !== proofOpen.rec.publicSignals[i]).length : 0);
   function renderProofModal() {
@@ -569,9 +574,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const { rec, all, edit, values } = proofOpen;
     $('proofTitle').textContent = `${proofKindLabel(rec.kind)} · ${proofPurposeLabel(rec)}`;
     $('proofMeta').textContent = [proofTarget(rec), new Date(rec.at).toLocaleString(locale()), fmtMs(Number(rec.ms))].join(' · ');
-    // 출금 증명: 그 증명이 실린 거래(코어 recordTx 가 붙인 해시). 탐색기 주소(설정 explorerUrl)가 있으면 링크도.
-    $('proofTxRow').hidden = !rec.txHash; $('proofTxHash').textContent = rec.txHash ?? '';
-    const link = $('proofTxLink'); link.hidden = !(rec.txHash && cfg.explorerUrl); if (!link.hidden) link.href = `${cfg.explorerUrl}/tx/${rec.txHash}`;
+    // 그 증명이 실린 거래들(코어 recordTx 가 붙인 해시) — 한 증명이 여러 거래에 실린다(2026-12-07). 해시는 줄여 보이고 전체는 title, 탐색기 주소(설정 explorerUrl)가 있으면 링크도.
+    const hashes = proofTxs(rec), txList = $('proofTxList');
+    $('proofTxRow').hidden = !hashes.length; txList.replaceChildren();
+    hashes.forEach((h, i) => {
+      if (i) txList.append(' · ');
+      const c = document.createElement('code'); c.className = 'proof-tx-hash'; c.textContent = Demo.short(h); c.title = h; txList.append(c);
+      if (cfg.explorerUrl) { const a = document.createElement('a'); a.className = 'proof-tx-link'; a.href = `${cfg.explorerUrl}/tx/${h}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; txList.append(' ', a); }
+    });
     const rows = PUB_ROWS[rec.kind] ?? [];
     const shown = rows.filter(([first]) => all || pubDefault(rec.kind, first));
     $('proofInputsTitle').textContent = tt('user_proof_inputs_title', { shown: shown.reduce((n, r) => n + r[1], 0), total: values.length }) || '공개 입력';
@@ -623,7 +633,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (s) $('status').textContent = JSON.stringify(s, null, 2);
     else if (statusError) $('status').textContent = tt('wallet_status_failed', { err: statusError }) || `상태 조회 실패: ${statusError}`;
     $('mirrorInfo').textContent = s ? tt('wallet_mirror_line', { mirror: s.mirror?.epoch ?? '-', canonical: s.canonical?.epoch ?? '-' }) : '';
-    $('chainInfo').textContent = s ? tt('wallet_chain_info', { head: s.head ?? '-', log: s.logAddress ?? '-', root: s.lastRoot ?? '-', regRoot: s.lastRegRoot ?? '-' }) : '';
+    $('chainInfo').textContent = s ? tt('wallet_chain_info', { head: s.head ?? '-', log: s.logAddress ?? '-', regRoot: s.lastRegRoot ?? '-' }) : '';
 
     const sel = $('txSession');
     const prev = sel.value;
@@ -678,9 +688,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'danger';
-      btn.textContent = tt('wallet_end_session') || '이 세션 끝내기(폐기)';
-      // 래퍼 방식(2026-11-23 사용자 요청): 세션 끝내기는 Google 확인(1회용 요청 키에 묶인 토큰 + 그 키의 서명)으로 한다 — π_IdP·패스키를 쓰지 않는다.
-      btn.addEventListener('click', () => (config.wrapper === true ? wrapperEndSession(r_s, c, btn) : revokeSession(r_s, c, btn)));
+      btn.textContent = tt('wallet_end_session') || '이 세션 끝내기';
+      // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
+      btn.addEventListener('click', () => endSession(r_s, c, btn));
       box.append(dl, btn);
       acts.appendChild(box);
     }
@@ -824,26 +834,35 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     Demo[k] = (v) => { orig(v); renderModeTexts(); renderProofInfo(); renderZk(); renderIdentity(); renderAttrCard(); renderSessions(); renderTxs(); renderProofs(); renderFlow(); renderProofModal(); renderPasskey(); renderBackups(true); renderVault(); };
   }
 
-  // V8 세션 폐기(설계 2026-09-24 §4): 인증 증명은 코어가 금고의 s_u 로 만든다(잠겨 있으면 잠금 해제 창).
-  async function revokeSession(r_s, c, btn) {
+  // 세션 끝내기(2026-12-07 스펙 no-rcl §8): 확인 창(되돌릴 수 없다 — R5) → 패스키(래퍼: 세션 키를 꺼낸다) → 서비스가 PPID 계정의 endSession 을 중계 → 결과.
+  // Google 에 가지 않는다. 진행 줄과 결과는 세션 카드의 결과 칸(#sessionVerdict)에 — 패스키 확인 중 → 체인 기록 중 → 끝냄(거래 해시·탐색기 링크).
+  // 실패하면 코어가 세션을 지우지 않는다 — 같은 버튼으로 다시 하면 된다.
+  async function endSession(r_s, c, btn) {
     if (btn.dataset.busy === '1') return;   // 처리 중 재클릭만 무시(버튼은 비활성화하지 않는다, 2026-10-16)
-    if (!Demo.confirmDanger('confirm_revoke')) return;
-    const out = (m) => { $('sessionLog').textContent = m; };
+    const svc = serviceNameOf(c);
+    if (!window.confirm(tt('confirm_end_session', { svc: svc || '이' }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
     btn.dataset.busy = '1';
-    pendingVerdict($('sessionVerdict'), 'working');
+    const el = $('sessionVerdict'), fail = 'wallet_session_revoke_failed';
+    const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');
+    pendingVerdict(el, stepKey(WRAP ? 'passkey' : 'chain'));
     try {
-      const { status, body: b } = await withUnlock(() => core.revokeSession({ r_s }));
+      const { status, body: b } = await withUnlock(() => core.endSession({ r_s, onStep: (k) => pendingVerdict(el, stepKey(k)) }));
       if (status === 200) {
-        out(`세션 폐기 요청 완료 (r_s=${r_s.slice(0, 12)}…): inserted=${b.inserted}, pending=${b.pending} — 다음 게시부터 효력`);
         progress.revoked = true;
-        setVerdict($('sessionVerdict'), true, 'revoked_ok', () => ({ summary: tt('wallet_session_revoked') || '이 세션만 폐기를 요청했습니다 — 다음 게시부터 효력이 있습니다.', detail: safeDetail(b) }));
-      } else {
-        out(`세션 폐기 실패 — ${errText(status, b)}`);
-        setVerdict($('sessionVerdict'), false, 'wallet_session_revoke_failed', { reason: b.reason ?? `HTTP ${status}`, detail: safeDetail(b) });
+        $('sessionLog').textContent = `세션 끝냄 (r_s=${r_s.slice(0, 12)}…): txHash=${b.txHash ?? '-'} atNonce=${b.atNonce} already=${b.already}`;
+        await refresh();   // 끝낸 세션의 상자를 먼저 걷는다 — 결과가 뜬 뒤에도 그 상자가 잠깐 남아 끝나지 않은 것처럼 보였다
+        const hash = b.txHash;
+        // 제목이 어느 서비스의 세션인지 말하고, 요약은 그 뒤에 일어난 일만 말한다(2026-11-30). 이미 끝나 있었으면(already — 앞 시도의 응답을 잃었다) 거래 해시가 없다
+        setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.',
+          ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) }));
+      } else if (b?.reason === 'rp_unreachable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unreachable') || '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다.' }));
+      else if (b?.reason === 'session_end_failed' && b?.detail === 'unconfirmed') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unconfirmed') || '체인에서 아직 확인되지 않았습니다 — 세션은 그대로입니다.' }));
+      else {
+        $('sessionLog').textContent = `세션 끝내기 실패 — ${errText(status, b ?? {})}`;
+        setVerdict(el, false, fail, { reason: b?.reason ?? `HTTP ${status}`, detail: safeDetail(b) });
       }
     } catch (e) {
-      out(`세션 폐기 실패: ${e.message}`);
-      setVerdict($('sessionVerdict'), false, 'wallet_session_revoke_failed', { reason: 'internal', detail: e.message });
+      setVerdict(el, false, fail, { reason: 'internal', detail: e.message });
     } finally { delete btn.dataset.busy; refresh(); }
   }
   /** 사람이 알아보는 서비스 이름 — 세션 끝내기 확인 창·결과 문구에 쓴다(2026-11-23 화면 점검). */
@@ -852,12 +871,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     try { return new URL(c.origin).host; } catch { return ''; }
   }
   // ---- /user 에서 Google 을 다녀오는 동작(래퍼 방식) — 한 벌(2026-11-28: 동작마다 따로 있던 출발·결과 표시를 합쳤다) ----
-  // 규칙 1: 끊는 일(세션 끝내기·계정 폐기)은 Google 만(패스키를 잃어도 끊을 수 있어야 한다), 붙이는 일(로그인 계정·백업)은 Google + 패스키. 보기와 내 속성은 패스키만(Google 에 가지 않는다).
-  // R5(스펙 profile-vault): 떠나기 전 확인 창은 되돌릴 수 없는 동작(끝내기·폐기·떼기·지우기)에만 둔다 — 더하는 동작은 바로 떠난다(설명은 카드에 있다).
+  // 규칙 1: 계정 폐기는 Google 만(패스키를 잃어도 끊을 수 있어야 한다), 세션 끝내기는 패스키(세션 키의 서명 — Google 에 가지 않는다, 위 endSession, 2026-12-07 스펙 no-rcl),
+  // 붙이는 일(로그인 계정·백업)은 Google + 패스키. 보기와 내 속성은 패스키만(Google 에 가지 않는다).
+  // R5(스펙 profile-vault): 떠나기 전 확인 창은 되돌릴 수 없는 동작(폐기·떼기·지우기)에만 둔다 — 더하는 동작은 바로 떠난다(설명은 카드에 있다).
   // 출발은 googleTrip 하나: 요청 키 → Google(로그인돼 있으면 화면 없이). 돌아오면 popup.js 의 귀로(WRAP_RETURN[req.type])가 일을 끝내고 결과를 { trip, … } 로 남긴 뒤 /user 로 돌려보낸다.
   // 결과는 showWrapResult 가 한 번 보이고 지운다 — 종류마다 보일 자리(TRIPS)와 성공 문구(TRIP_OK)만 다르다.
   const TRIPS = {
-    end: { el: () => $('sessionVerdict'), fail: 'wallet_session_revoke_failed' },
     account: { el: () => storageVerdict(), fail: 'wallet_wrap_account_revoke_failed' },
     backup: { el: () => $('backupVerdict'), fail: 'user_backup_failed' },
     link: { el: () => $('loginsVerdict'), fail: 'user_logins_failed' },
@@ -893,12 +912,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     } finally { delete btn.dataset.busy; }
   }
   const TRIP_OK = {
-    end: (el, r) => {
-      progress.revoked = true;
-      $('sessionLog').textContent = `세션 폐기 요청 완료 (H(C_s)=${String(r.Cf_s ?? '').slice(0, 12)}…): inserted=${r.inserted}, pending=${r.pending} — ${r.published ? '바로 게시됨' : '다음 게시부터 효력'}`;
-      // 제목이 어느 서비스의 세션인지 말하고, 요약은 그 뒤에 일어난 일만 말한다(제목과 요약이 같은 말을 되풀이했다 — 2026-11-30)
-      setVerdict(el, true, 'wallet_session_ended', () => ({ ...(r.svc ? { title: tt('wallet_session_ended_svc', { svc: r.svc }) || `${r.svc} 세션을 끝냈습니다` } : {}), summary: tt(r.published ? 'wallet_session_revoked_now' : 'wallet_session_revoked', { svc: r.svc || '이', cfs: Demo.short(r.Cf_s ?? '') }) || '이 세션을 끝냈습니다 — 다음 폐기 목록 갱신(게시) 때부터 효력이 있습니다.', detail: r }));
-    },
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '모든 서비스의 로그인이 끝났습니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
     link: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_logins_removed' : 'user_logins_added', () => ({ summary: r.op === 'remove' ? (tt('user_logins_removed_summary') || '그 Google 계정을 뗐습니다.') : (tt('user_logins_added_summary', { who: r.email ?? (tt('user_logins_no_email') || 'Google 계정') }) || 'Google 계정을 더했습니다.') })),
@@ -915,11 +928,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 돌아온 화면은 맨 위다 — 결과가 뜬 카드(로그인 계정은 세 번째, 계정 폐기는 맨 아래)로 간다
     if (WRAP && !wrapLoaded && document.body.dataset.wrapView !== 'locked') wrapResultEl = el;   // 카드가 아직 안 보인다 — 첫 상태를 그린 뒤에 간다
     else requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
-  }
-  /** 세션 끝내기(2026-11-23): 그 세션 하나를 끊는다 — 패스키는 묻지 않는다. 확인 창이 서비스 이름을 말한다. */
-  function wrapperEndSession(r_s, c, btn) {
-    const svc = serviceNameOf(c);
-    return googleTrip(btn, 'end', { type: 'mode3-end-session', r_s, svc }, tt('confirm_end_session', { svc: svc || '이' }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?');
   }
   // ---- 백업(salt 봉투, 계획 2026-11-24 salt-envelope Task 5 — 래퍼 방식의 /user): 백업 패스키·복구 코드 목록과 더하기·지우기 ----
   // 더하기·지우기는 모두 Google 확인(1회용 요청 키) 왕복이다 — popup.js finishWrapperBackupAdd·finishWrapperBackupRemove 가 잇고 결과를 남긴 뒤 /user 로 돌아온다.
@@ -1161,7 +1169,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       return;
     }
     const b = p.body;
-    txLog(`PPID 계정 주소=${b.walletAddr}  nonce=${b.nonce}  배포 필요=${b.deployNeeded}  캐시 히트=${b.cacheHit}  root=${b.root}\ntimings=${JSON.stringify(b.timings)}`);
+    txLog(`PPID 계정 주소=${b.walletAddr}  nonce=${b.nonce}  배포 필요=${b.deployNeeded}  캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\ntimings=${JSON.stringify(b.timings)}`);
     // 릴레이는 그 세션을 만든 RP 의 것이다(세션 레코드의 origin). 옛 세션에 origin 이 없으면 첫 RP 로 본다.
     const rpOrigin = (await meta.session(f.r_s))?.origin ?? cfg.rpOrigins?.[0] ?? null;
     const relayUrl = `${rpOrigin}${cfg.relayPath ?? '/api/mode3/relay'}`;
@@ -1189,7 +1197,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     // 존재 신호(txs·disclosedTxs)를 결과 카드보다 먼저 맞춘다 — RP·상태 패널이 성공을 보자마자 health 를 읽을 수 있다.
     await postPresence(core);
-    showTxResult({ ...rec.body, timings: b.timings, cacheHit: b.cacheHit }, `txHash=${rec.body.txHash}${relay.deployTxHash ? `\n배포 txHash=${relay.deployTxHash}` : ''}\n캐시 히트=${b.cacheHit}  root=${b.root}\n`, Boolean(relay.deployed));
+    showTxResult({ ...rec.body, timings: b.timings, cacheHit: b.cacheHit }, `txHash=${rec.body.txHash}${relay.deployTxHash ? `\n배포 txHash=${relay.deployTxHash}` : ''}\n캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\n`, Boolean(relay.deployed));
   }
 
   // "Selective disclosure proof 보내기"(U4): to/data 를 이 세션의 AttrGate 로 채우고, 조건이 비어 있으면 내 속성으로 늘 만족되는 값으로 채운다.
@@ -1439,7 +1447,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       setVerdict($('pkSetupVerdict'), false, 'user_pk_setup_title', { reason: 'passkey_wrong_origin' });
     }
     showRecoverResult();
-    showWrapResult();   // /user 에서 Google 을 다녀온 동작의 결과(세션 끝내기·계정 폐기·백업·로그인 계정) — 한 번 보이고 지운다
+    showWrapResult();   // /user 에서 Google 을 다녀온 동작의 결과(계정 폐기·백업·로그인 계정) — 한 번 보이고 지운다
     // 처음 쓰는 사람 안내(2026-11-20): zkIdP 가 패스키 가입을 열어 두었으면 그 페이지로 가는 줄을 보인다 — 못 읽으면 숨긴 채.
     core.idp.publicKeys().then((k) => { if (k?.status !== 200 || !k.body?.oidc?.signup) return; const a = $('pkFirstLink'); a.href = `${cfg.ciaUrl}/user`; a.textContent = a.href; $('pkFirstRow').hidden = false; }).catch(() => {});
   }

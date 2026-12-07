@@ -394,26 +394,11 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     location.assign(url);
   }
   // ---- /user 에서 Google 을 다녀온 동작의 귀로(래퍼 방식) — 종류마다 일을 끝내고 결과를 한 키에 { trip, … } 로 남긴 뒤 /user 로 돌아간다(2026-11-28 한 벌로 합침). ----
-  // 규칙: 끊는 일(세션 끝내기·계정 폐기)은 패스키를 묻지 않고, 붙이는 일(백업·로그인 계정)은 돌아온 화면의 버튼으로 패스키를 한 번 확인한다. 결과·주소에 토큰은 남지 않는다.
+  // 규칙: 계정 폐기는 패스키를 묻지 않고, 붙이는 일(백업·로그인 계정)은 돌아온 화면의 버튼으로 패스키를 한 번 확인한다. 결과·주소에 토큰은 남지 않는다.
+  // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 이 왕복을 쓰지 않는다 — /user 가 패스키로 세션 키를 꺼내 서명하고 서비스가 PPID 계정에 기록한다(ui.js endSession).
   // 종류는 trip 칸에 싣는다(백업의 결과에는 kind — passkey·code — 가 따로 있다)
   const finishTrip = (trip, out) => { try { sessionStorage.setItem(WRAP_RESULT_KEY, JSON.stringify({ ...out, trip })); } catch { /* 결과를 못 남기면 /user 가 지금 상태로만 보인다 */ } location.replace('/user'); };
-  /** 세션 끝내기의 귀로(2026-11-23 사용자 요청): /user 탭이 Google 을 다녀왔다 — 그 토큰(1회용 요청 키에 묶였다)으로 그 세션의 폐기를 요청하고
-   *  결과를 남긴 뒤 /user 로 돌아간다. 패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
-  async function finishWrapperEnd({ pend, idToken, error }) {
-    let out;
-    fixedTitle = ['user_trip_end_title', '세션 끝내기']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');   // 바로 게시를 기다리는 수 초 동안 이 화면이 보인다
-    step('세션 폐기 요청 중…');
-    try {
-      if (!idToken) out = { ok: false, ...googleFail(error) };
-      else {
-        const r = await core.wrapperRevokeSession({ r_s: pend.req.r_s, idToken });
-        out = r.status === 200 ? { ok: true, svc: typeof pend.req.svc === 'string' ? pend.req.svc : '', Cf_s: r.body.Cf_s, inserted: r.body.inserted ?? null, pending: r.body.pending ?? null, published: r.body.published === true }
-          : failOut(r);
-      }
-    } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
-    finishTrip('end', out);
-  }
-  /** /user 의 "내 계정 폐기" 귀로(2026-11-24 스펙 home-and-account-recovery 2부): 세션 끝내기와 같다 — 그 토큰으로 계정 폐기를 요청하고 결과를 남긴 뒤 /user 로 돌아간다.
+  /** /user 의 "내 계정 폐기" 귀로(2026-11-24 스펙 home-and-account-recovery 2부): 그 토큰으로 계정 폐기를 요청하고 결과를 남긴 뒤 /user 로 돌아간다.
    *  패스키는 묻지 않는다. 결과·주소에 토큰은 남지 않는다. */
   async function finishWrapperAccount({ idToken, error }) {
     let out;
@@ -751,7 +736,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   if (wback) {
     history.replaceState(null, '', `${location.pathname}?authorize=1`);
     // 요청의 종류(req.type — /user 가 떠나기 전에 남긴 것)마다 귀로 하나. 없으면 서비스의 로그인이다.
-    const WRAP_RETURN = { 'mode3-end-session': finishWrapperEnd, 'mode3-revoke-account': finishWrapperAccount, 'mode3-envelope-add': finishWrapperBackupAdd, 'mode3-envelope-remove': finishWrapperBackupRemove,
+    const WRAP_RETURN = { 'mode3-revoke-account': finishWrapperAccount, 'mode3-envelope-add': finishWrapperBackupAdd, 'mode3-envelope-remove': finishWrapperBackupRemove,
       'mode3-link-begin': finishWrapperLinkBegin, 'mode3-link-finish': finishWrapperLinkFinish, 'mode3-link-remove': finishWrapperLinkRemove };
     (WRAP_RETURN[wback.pend?.req?.type] ?? finishWrapper)(wback);
     return;

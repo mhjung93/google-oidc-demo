@@ -83,7 +83,7 @@ t('ui 에 안내 바·토글·공통 버튼 키가 있다', () => {
 });
 // 상태 패널(설계 2026-09-25 §2) — 점 라벨·판정 문구. Demo.stack.judge 가 돌려주는 key 는 전부 여기 있어야 한다.
 t('ui 에 상태 패널 키가 있다', () => {
-  for (const k of ['stack_aa', 'stack_rp', 'stack_wallet', 'stack_chain', 'stack_unknown', 'stack_no_response', 'stack_chain_none', 'stack_root_stale', 'stack_root_warn', 'stack_pending_leaves', 'stack_rp_pending', 'stack_rp_inactive', 'stack_wallet_unregistered', 'stack_wallet_cia_down', 'stack_ok', 'stack_panel_title', 'stack_head']) assert.ok(S.ui[k], k);
+  for (const k of ['stack_aa', 'stack_rp', 'stack_wallet', 'stack_chain', 'stack_unknown', 'stack_no_response', 'stack_chain_none', 'stack_root_stale', 'stack_root_warn', 'stack_pending_slots', 'stack_rp_pending', 'stack_rp_inactive', 'stack_wallet_unregistered', 'stack_wallet_cia_down', 'stack_ok', 'stack_panel_title', 'stack_head']) assert.ok(S.ui[k], k);
 });
 // V10(2026-10-02) 상태 카드의 거울 줄 — 관리자·RP·지갑 페이지가 쓴다.
 t('ui 에 거울 상태 줄 키가 있다', () => {
@@ -110,14 +110,33 @@ t('steps 에 체험 모드 말풍선 문구(tour)와 대상 요소(target)가 �
 t('ui 에 체험 모드 키가 있다', () => {
   for (const k of ['tour_on', 'tour_off', 'tour_lock_login', 'tour_lock_register', 'tour_elsewhere', 'tour_done_title', 'tour_done_body', 'tour_next']) assert.ok(S.ui[k], k);
 });
-// 관리자 "사용자 자격증명 — 활성 목록"·"세션 — 폐기 목록" 두 표(2026-10-14 U1).
-t('ui 에 관리자 자격증명·세션 폐기 목록 키가 있다', () => {
+// 관리자 "사용자 자격증명 — 활성 목록" 표(2026-10-14 U1). 2026-12-07(스펙 no-rcl): "세션 — 폐기 목록" 표와 세션 표는 없다 — zkIdP 는 세션을 끝내지 않는다(PPID 계정의 endSession).
+t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐기 목록·세션 열)의 키는 없다', () => {
   for (const k of ['admin_creds_title', 'admin_creds_desc', 'admin_creds_empty',
-    'admin_revoked_sessions_title', 'admin_revoked_sessions_desc', 'admin_revoked_sessions_empty',
     'admin_col_uid', 'admin_col_slot', 'admin_col_cfu', 'admin_col_issued', 'admin_col_state', 'admin_col_published',
-    'admin_col_cfs', 'admin_col_chain', 'admin_col_maxh', 'admin_col_revoked_at',
     'admin_state_active', 'admin_state_retired', 'admin_state_disabled', 'admin_state_tampered',
     'admin_pub_yes', 'admin_pub_pending']) assert.ok(S.ui[k], k);
+  for (const k of ['admin_revoked_sessions_title', 'admin_revoked_sessions_desc', 'admin_revoked_sessions_empty', 'admin_col_cfs', 'admin_col_chain', 'admin_col_maxh', 'admin_col_revoked_at',
+    'admin_col_session', 'admin_col_expiry', 'admin_col_bound']) assert.equal(k in S.ui, false, k);
+});
+// 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 확인 창 → 패스키 → 체인 기록이다 — Google 을 말하지 않고, 서비스의 사유와 결과 문구가 ko·en 에 있다(영어에 아포스트로피 없음).
+t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Google 을 말하지 않는다; 진행·결과·사유가 ko·en 에 있다; 폐기 목록·Google 왕복 문구가 없다', () => {
+  const ui = S.ui, R = S.reasons;
+  assert.equal(ui.confirm_end_session.ko, '{svc} 세션을 끝냅니다. 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.');
+  for (const l of ['ko', 'en']) assert.equal(/Google/.test(S.text(ui.confirm_end_session, l)), false, l);
+  for (const k of ['wallet_session_end_passkey', 'wallet_session_end_chain', 'wallet_session_end_summary', 'wallet_session_end_tx', 'wallet_session_end_unreachable', 'wallet_session_end_unconfirmed', 'wallet_session_ended_svc']) { assert.ok(ui[k]?.ko, k); assert.ok(ui[k]?.en, k); assert.equal(/['’]/.test(ui[k].en), false, `${k}.en 에 아포스트로피`); }
+  assert.equal(ui.wallet_session_end_passkey.ko, '패스키를 확인하는 중…'); assert.equal(ui.wallet_session_end_chain.ko, '체인에 기록하는 중…');
+  assert.equal(ui.wallet_session_end_summary.ko, '계정이 이 세션 키의 거래를 더 받지 않습니다.');
+  assert.equal(ui.wallet_session_end_unreachable.ko, '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다. 다시 시도하거나, 급하면 계정을 폐기합니다.');
+  for (const k of ['session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) { assert.ok(R[k]?.[l]?.[f], `${k}.${l}.${f}`); if (l === 'en') assert.equal(/['’]/.test(R[k].en[f]), false, `${k}.en.${f} 에 아포스트로피`); }
+  assert.match(R.session_no_origin.ko.cause, /서비스 주소가 없어/); assert.match(R.session_no_origin.ko.action, /계정 폐기/);
+  for (const k of ['wallet_session_revoked_now', 'user_trip_end_title', 'flow_rp_root', 'user_pub_s_revRoot', 'user_pub_s_counter']) assert.equal(k in ui, false, k);
+  assert.equal('ko_wr' in ui.wallet_session_revoked, false, '래퍼 화면은 그 문구를 쓰지 않는다');
+  // 래퍼 화면에 보이는 문구에는 폐기 목록·폐기 체인이 없다(남은 것은 스냅·에이전트 화면의 문구다)
+  S.wrapper = true;
+  try { for (const k of ['wallet_mirror_line', 'admin_mirror_line', 'admin_mirror_line_same', 'confirm_publish', 'confirm_relay', 'rp_session_stale', 'admin_rcl_title', 'admin_rcl_desc', 'flow_rp_c4', 'user_flow_s_sync_m', 'admin_state_title', 'account_note']) for (const l of ['ko', 'en']) assert.equal(/폐기 목록|폐기 체인|revocation (list|chain|root)/i.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
+  finally { S.wrapper = false; }
+  assert.match(R.revoked_session.ko.title, /끝났습니다/); assert.equal(/폐기 목록/.test(JSON.stringify(R.revoked_session)), false);
 });
 // 지갑 "공개할 속성 조건" 새 폼(국가 선택·예비 체크박스) + AttrGate claim 버튼(2026-10-14 U2~U4).
 t('ui 에 지갑 공개 조건 폼·claim 버튼 키가 있다', () => {

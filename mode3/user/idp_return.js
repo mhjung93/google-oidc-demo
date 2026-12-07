@@ -4,7 +4,7 @@
 export const PENDING_KEY = 'mode3.authorize.pending';
 export const PENDING_MAX_AGE_MS = 600_000;
 export const RECOVER_RESULT_KEY = 'mode3_recover_result';
-/** /user 에서 Google 을 다녀온 동작(세션 끝내기·계정 폐기·백업·로그인 계정)의 귀로가 남기는 결과 — { trip: 'end' | 'account' | 'backup' | 'link', ok, … }. 공개값·사유뿐이다(토큰 없음).
+/** /user 에서 Google 을 다녀온 동작(계정 폐기·백업·로그인 계정)의 귀로가 남기는 결과 — { trip: 'account' | 'backup' | 'link', ok, … }(2026-12-07: 세션 끝내기는 Google 에 가지 않는다). 공개값·사유뿐이다(토큰 없음).
  *  /user 가 한 번 보이고 지운다(ui.js showWrapResult). 동작마다 키를 따로 두던 것을 하나로 합쳤다(2026-11-28). */
 export const WRAP_RESULT_KEY = 'mode3_wrap_result';
 

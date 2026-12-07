@@ -1,7 +1,8 @@
 // mode3/user/console.js — 체인 콘솔 페이지(/common/console.html)의 번들 엔트리(2026-12-04). scripts/build_user_app.mjs 가 mode3/user/dist/console.js 로 낸다.
 // 터미널의 scripts/mode3_console.mjs 와 같은 도우미(lib/mode3_console.mjs)를 브라우저에서 쓴다 — 체인은 이 브라우저가 직접 읽는다(지갑과 같은 RPC 주소, /user/config).
 // 입력한 줄은 lib/mode3_console_lang.js 가 읽는다(eval 없음 — 지갑 오리진의 CSP 를 풀지 않는다). 사용자 키·지갑의 저장소는 건드리지 않는다.
-// 화면: 왼쪽의 줄은 "입력 칸에 넣기" 만 한다(실행은 Enter). 결과는 값의 모양을 보고 읽기 좋게 그린다 — 출금 거래 카드, root 견주기 표, 참·거짓, 되돌림 사유.
+// 화면: 왼쪽의 줄은 "입력 칸에 넣기" 만 한다(실행은 Enter). 결과는 값의 모양을 보고 읽기 좋게 그린다 — 출금 거래 카드, root 견주기 표, 참·거짓, 되돌림 사유, 세션 키의 counter 카드.
+// 2026-12-07(스펙 no-rcl §9, RCL 제거): 증명이 묶인 root 는 등록부 root(REG_ROOT) 하나다. 세션 끝내기는 계정의 counter 로 보인다(session).
 import { ethers } from 'ethers';
 import { createConsoleHelpers } from '../../lib/mode3_console.mjs';
 import { createConsoleLang, ConsoleSyntaxError, stripLine } from '../../lib/mode3_console_lang.js';
@@ -20,9 +21,12 @@ const STEPS = [
   { id: 'show', line: 'console.log(show(x))', done: /(^|\W)show\(x\)/ },
   { id: 'roots', line: 'await roots(x)', done: /^await\s+roots\(x\)/ },
   { id: 'verify', line: 'await verify(x)', done: /^await\s+verify\(x\)/ },
-  { id: 'swap', line: 'y = withRoot(x, (await roots(x)).revRootNow)', done: /^(?:(?:const|let|var)\s+)?y\s*=\s*withRoot\(/ },
+  { id: 'swap', line: 'y = withRoot(x, (await roots(x)).regRootNow)', done: /^(?:(?:const|let|var)\s+)?y\s*=\s*withRoot\(/ },
   { id: 'verify2', line: 'await verify(y)', done: /^await\s+verify\(y\)/ },
   { id: 'send', line: 'await send(x)', done: /^await\s+send\(/ },
+];
+const SESSION_STEPS = [
+  { id: 'session', line: 'await session(x)', done: /(^|\W)session\(/ },
 ];
 const TRACE_STEPS = [
   { id: 'trec', line: 'r = await traceRecord(x)', done: /traceRecord\(/ },
@@ -32,7 +36,8 @@ const TRACE_STEPS = [
 const HELP = [
   ["x = await tx('0x…')", 'console_help_tx', null], ['x = await last()', 'console_help_last', 'x = await last()'], ['console.log(show(x))', 'console_help_show', 'console.log(show(x))'],
   ['await roots(x)', 'console_help_roots', 'await roots(x)'], ['await verify(x)', 'console_help_verify', 'await verify(x)'],
-  ['y = withRoot(x, root)', 'console_help_withroot', 'y = withRoot(x, (await roots(x)).revRootNow)'], ['await send(x)', 'console_help_send', 'await send(x)'],
+  ['y = withRoot(x, root)', 'console_help_withroot', 'y = withRoot(x, (await roots(x)).regRootNow)'], ['await send(x)', 'console_help_send', 'await send(x)'],
+  ['await session(x)', 'console_help_session', 'await session(x)'],
 ];
 const HELP_TRACE = [
   ['r = await traceRecord(x)', 'console_help_trec', 'r = await traceRecord(x)'], ["await traceRequest(x, '사유')", 'console_help_treq', "await traceRequest(x, '콘솔 시연')"],
@@ -46,7 +51,8 @@ const pubName = (i) => { let hit = null; for (const [start, name] of PUB_STARTS)
 
 // ---- 값 그리기 ----
 const isTx = (v) => Boolean(v) && typeof v === 'object' && Array.isArray(v.pub) && Array.isArray(v.a) && v.payload && typeof v.account === 'string';
-const isRoots = (v) => Boolean(v) && typeof v === 'object' && 'revRootNow' in v && 'revRootInProof' in v;
+const isRoots = (v) => Boolean(v) && typeof v === 'object' && 'regRootNow' in v && 'regRootInProof' in v;
+const isSession = (v) => Boolean(v) && typeof v === 'object' && 'pk_i' in v && 'bound' in v && 'endedAtNonce' in v;   // session(x) 의 결과
 const isSent = (v) => Boolean(v) && typeof v === 'object' && typeof v.hash === 'string' && typeof v.status === 'string';
 const isTraceRecord = (v) => Boolean(v) && typeof v === 'object' && 'c1x' in v && 'c2' in v && 'ppid' in v;   // 2026-12-04: 기록의 키는 계정 주소(account)이고 PPID 는 그 안의 값
 const json = (v) => JSON.stringify(v, (k, x) => (typeof x === 'bigint' ? x.toString() : x), 2);
@@ -69,7 +75,7 @@ function kv(rows) {
 function pubTable(pub, changed = []) {
   const t = el('table', 'con-pub');
   pub.forEach((v, i) => {
-    const tr = el('tr', i === PUB_INDEX.REV_ROOT || changed.includes(i) ? 'hl' : String(v) === '0' ? 'zero' : '');
+    const tr = el('tr', i === PUB_INDEX.REG_ROOT || changed.includes(i) ? 'hl' : String(v) === '0' ? 'zero' : '');
     const c = el('td'); c.append(val(v, { keep: String(v).length <= 22 }));
     tr.append(el('td', '', `[${i}]`), el('td', '', pubName(i)), c); t.append(tr);
   });
@@ -90,7 +96,7 @@ function txCard(x, ctx, changed = []) {
     [T('console_tx_nonce') || 'nonce', document.createTextNode(String(x.payload.nonce))],
     [T('console_tx_sig') || '세션 키 서명', val(x.sig)],
     [T('console_tx_proof') || '증명 a·b·c', [val(proof[0]), el('span', 'sub', T('console_tx_proof_note') || '숫자 8개 — Groth16 증명 하나')]],
-    [`[${PUB_INDEX.REV_ROOT}] ${T('console_tx_revroot') || '폐기 목록 root'}`, [val(x.pub[PUB_INDEX.REV_ROOT], { copy: true }), ...(changed.includes(PUB_INDEX.REV_ROOT) ? [el('span', 'con-tag warn', T('console_tx_changed') || '바뀜')] : [])], 'key'],
+    [`[${PUB_INDEX.REG_ROOT}] ${T('console_tx_regroot') || '등록부 root'}`, [val(x.pub[PUB_INDEX.REG_ROOT], { copy: true }), ...(changed.includes(PUB_INDEX.REG_ROOT) ? [el('span', 'con-tag warn', T('console_tx_changed') || '바뀜')] : [])], 'key'],
   ]));
   const dp = el('details'), sp = el('summary', '', T('console_tx_proof') || '증명 a·b·c'); dp.append(sp);
   const pre = el('pre', 'con-pre', [`a  ${x.a.join('\n   ')}`, `b  ${x.b.flat().join('\n   ')}`, `c  ${x.c.join('\n   ')}`].join('\n')); dp.append(pre);
@@ -115,13 +121,27 @@ function rootsTable(r) {
   const t = el('table', 'con-roots'), head = el('tr');
   head.append(el('th'), el('th', '', T('console_roots_now') || '지금 체인'), el('th', '', T('console_roots_proof') || '증명 안'), el('th'));
   t.append(head);
-  for (const [label, now, inProof] of [[T('console_roots_rev') || '폐기 목록 root', r.revRootNow, r.revRootInProof], [T('console_roots_reg') || '등록부 root', r.regRootNow, r.regRootInProof]]) {
+  for (const [label, now, inProof] of [[T('console_roots_reg') || '등록부 root', r.regRootNow, r.regRootInProof]]) {
     if (now === undefined) continue;
     const tr = el('tr'), same = String(now) === String(inProof);
     const a = el('td'), b = el('td'), c = el('td'); a.append(val(now, { copy: true })); b.append(val(inProof)); c.append(el('span', `con-tag ${same ? 'same' : 'diff'}`, same ? (T('console_roots_same') || '같다') : (T('console_roots_diff') || '다르다')));
     tr.append(el('td', 'n', label), a, b, c); t.append(tr);
   }
   return t;
+}
+/** session(x) 의 결과 — 계정 nonce 와 그 세션 키의 counter 를 나란히(2026-12-07). 끝났으면 끝낸 nonce 와 그 뜻을 한 줄로. */
+function sessionCard(v) {
+  const card = el('div', 'con-card'), h = el('h4', '', T('console_session_title') || '세션 키의 counter');
+  h.append(el('span', `con-tag ${v.ended ? 'diff' : 'same'}`, v.ended ? (T('console_session_ended') || '끝남') : (T('console_session_live') || '살아 있음')));
+  card.append(h, kv([
+    [T('console_tx_account') || '계정 주소', val(v.account, { copy: true })],
+    [T('console_session_pki') || '세션 키(pk_i)', val(v.pk_i, { copy: true })],
+    [T('console_session_nonce') || '계정 nonce(지금)', document.createTextNode(String(v.nonce))],
+    [T('console_session_bound') || 'counter(sessionBound)', document.createTextNode(String(v.bound)), 'key'],
+    [T('console_session_at') || '끝낸 nonce', document.createTextNode(v.endedAtNonce === null || v.endedAtNonce === undefined ? '-' : String(v.endedAtNonce))],
+  ]));
+  const note = v.ended ? T('console_session_ended_note', { c: v.endedAtNonce, n: v.nonce }) : T('console_session_live_note');
+  return [card, el('p', 'con-note', note)];
 }
 function sentCard(v, ctx) {
   const card = el('div', 'con-card'), h = el('h4');
@@ -147,7 +167,7 @@ function helpTable(ctx) {
 }
 function showPre(text) {
   const pre = el('pre', 'con-pre');
-  const mark = `[${String(PUB_INDEX.REV_ROOT).padStart(2)}] `;
+  const mark = `[${String(PUB_INDEX.REG_ROOT).padStart(2)}] `;
   for (const line of String(text).split('\n')) { if (line.startsWith(mark)) pre.append(el('span', 'hl', line)); else pre.append(`${line}\n`); }
   return pre;
 }
@@ -168,7 +188,8 @@ function renderValue(v, { head, assigned, ctx }) {
     return out;
   }
   if (isTx(v)) { const d = assigned ? diffWith(assigned, v, ctx.scope) : null; out.push(txCard(v, ctx, d?.slots ?? [])); if (d) out.push(d.note); return out; }
-  if (isRoots(v)) return [rootsTable(v)];
+  if (isRoots(v)) return [rootsTable(v), ...(v.epoch !== undefined ? [el('p', 'con-note', T('console_roots_epoch', { n: v.epoch }) || `epoch ${v.epoch}`)] : [])];
+  if (isSession(v)) return sessionCard(v);
   if (isSent(v)) {
     out.push(sentCard(v, ctx));
     if (head === 'send') { const n = /NonceMismatch/.test(String(v.reason ?? '')) ? 'console_send_nonce' : v.status === 'success' ? 'console_send_ok_note' : null; if (n) out.push(el('p', 'con-note', T(n))); }
@@ -288,6 +309,7 @@ async function main() {
     list.append(li); stepEls.set(s.id, li);
   };
   for (const s of STEPS) addStep($('steps'), s);
+  for (const s of SESSION_STEPS) addStep($('sessionSteps'), s);
   if (traceRegistry) { $('traceGroup').hidden = false; for (const s of TRACE_STEPS) addStep($('traceSteps'), s); }
   drawSteps();
 
@@ -297,7 +319,7 @@ async function main() {
     if (lang.scope.size === 0) { list.append(el('span', 'con-vars-none', T('console_vars_none') || '아직 없습니다')); return; }
     for (const [name, v] of lang.scope) {
       const b = el('button', 'con-var'); b.type = 'button';
-      const what = isTx(v) ? `${T('console_tx_card') || '출금 거래'} ${short(v.hash)}` : isTraceRecord(v) ? (T('console_trace_title') || '추적 기록') : v === null ? 'null' : Array.isArray(v) ? `[${v.length}]` : typeof v === 'object' ? '{…}' : short(String(v));
+      const what = isTx(v) ? `${T('console_tx_card') || '출금 거래'} ${short(v.hash)}` : isTraceRecord(v) ? (T('console_trace_title') || '추적 기록') : isSession(v) ? (T('console_session_title') || '세션 키의 counter') : v === null ? 'null' : Array.isArray(v) ? `[${v.length}]` : typeof v === 'object' ? '{…}' : short(String(v));
       b.append(el('b', '', name), what); b.title = T('console_put') || '입력 칸에 넣기';
       b.addEventListener('click', () => { const at = cmd.selectionStart ?? cmd.value.length; cmd.value = cmd.value.slice(0, at) + name + cmd.value.slice(cmd.selectionEnd ?? at); cmd.focus(); cmd.setSelectionRange(at + name.length, at + name.length); });
       list.append(b);
@@ -320,7 +342,7 @@ async function main() {
       out.append(...renderValue(r.value, { head: headOf(line), assigned: r.assigned, ctx }));
       if (r.assigned) { const s = el('span', 'con-saved'); const tpl = T('console_saved', { name: '\u0000' }) || '\u0000 에 담았습니다'; const [a, b] = tpl.split('\u0000'); s.append(a ?? '', el('code', '', r.assigned), b ?? ''); out.append(s); }
       if (!out.childNodes.length) out.remove();
-      for (const s of [...STEPS, ...TRACE_STEPS]) if (s.done.test(clean)) done.add(s.id);
+      for (const s of [...STEPS, ...SESSION_STEPS, ...TRACE_STEPS]) if (s.done.test(clean)) done.add(s.id);
     } catch (e) {
       wait.remove(); out.classList.add('bad'); out.append(...renderError(e, line));
     } finally {

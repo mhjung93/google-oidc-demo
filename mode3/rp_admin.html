@@ -161,7 +161,7 @@
         code.title = l.account ? `${l.account}\nPPID ${l.PPID}` : l.PPID;
         addr.appendChild(code);
         const rs = row.insertCell(); rs.className = 'expert'; rs.textContent = l.r_s ?? '';
-        const root = row.insertCell(); root.className = 'expert'; root.textContent = l.root ? `${l.root.slice(0, 18)}…` : ''; root.title = l.root ?? '';
+        const root = row.insertCell(); root.className = 'expert'; root.textContent = l.regRoot ? `${l.regRoot.slice(0, 18)}…` : ''; root.title = l.regRoot ?? '';   // 2026-12-07: 로그인 기록의 root 는 등록부 root(regRoot) 하나다
         row.insertCell().textContent = discSummary(l.disclosure);
         const act = row.insertCell();
         if (!l.PPID) { act.textContent = '-'; continue; }   // 소셜 로그인 줄 — 개봉할 트랜스크립트가 없다

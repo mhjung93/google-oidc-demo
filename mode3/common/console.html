@@ -30,11 +30,17 @@
         <summary data-i18n="console_prep_title">먼저 해 둘 것</summary>
         <ul>
           <li><span data-i18n="console_prep_1">서비스에서 출금을 한 번 합니다(0 ETH 도 됩니다).</span> <span id="prepServices"></span></li>
-          <li><span data-i18n="console_prep_2">사용자 페이지에서 다른 서비스의 세션을 끝내 폐기 목록의 root 를 바꿉니다.</span> <a href="/user" target="_blank" rel="noopener" data-i18n="console_prep_user">사용자 페이지 열기</a></li>
+          <li><span data-i18n="console_prep_2">다른 사용자가 가입하거나 속성을 저장해 등록부의 root 를 바꿉니다.</span> <a href="/user" target="_blank" rel="noopener" data-i18n="console_prep_user">사용자 페이지 열기</a></li>
         </ul>
       </details>
       <p class="con-how" data-i18n="console_guide_desc">위에서부터 한 줄씩 입력 칸에 넣고 Enter 로 실행합니다.</p>
       <ol class="con-steps" id="steps"></ol>
+      <!-- 2026-12-07(스펙 no-rcl §9): 세션 끝내기는 계정의 세션 키별 counter 로 보인다 — 그 거래의 계정 nonce 와 counter(sessionBound)를 나란히 -->
+      <section id="sessionGroup">
+        <h2 data-i18n="console_session_group">세션 끝내기 보기</h2>
+        <p class="con-how" data-i18n="console_session_group_desc">계정이 세션 키마다 적어 두는 counter 입니다. 사용자 페이지에서 그 세션을 끝낸 뒤 다시 부르면 끝낸 nonce 가 적혀 있습니다.</p>
+        <ol class="con-steps" id="sessionSteps"></ol>
+      </section>
       <section id="traceGroup" hidden>
         <h2 data-i18n="console_trace_title">추적 기록</h2>
         <p class="con-how" data-i18n="console_trace_desc">체인에 있는 것은 감사자 키로 잠근 값뿐이고, 여는 길은 요청 거래에서 시작합니다.</p>
