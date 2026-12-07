@@ -4,7 +4,8 @@
 // 배경: /cia/publish 가 tx 를 보낸 뒤 persist() 전에 죽으면 상태 파일이 체인보다 뒤처진다(크래시 복구) — 기동이 epoch 를 따라잡고
 // 이미 실린 pendingSlots 를 걷어내야 한다(다시 싣지 않는다). 반대로 로그를 재배포했으면(빈 새 로그) 등록부 전 칸을 다시 싣는다.
 // 2026-12-07(스펙 no-rcl-session-counter §6, RCL 제거): 전에는 폐기 트리의 "게시된 접두사" 를 온체인 폐기 root 와 맞춰 보고, 맞는 것이
-// 없으면 기동을 거부했다(로그 재배포·상태 파일 유실). 폐기 트리가 없어져 그 거부도 없다 — 등록부는 전 칸 재발행으로 복구한다.
+// 없으면 기동을 거부했다(로그 재배포·상태 파일 유실). 폐기 트리가 없어져 로그 재배포는 등록부 전 칸 재발행으로 복구하고, 상태 파일 유실(빈 상태
+// + 게시 기록이 있는 로그)만 등록부 규칙으로 따로 거부한다.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -96,6 +97,13 @@ try {
       const ev = await log3.queryFilter(log3.filters.SlotUpdated(), 0, 'latest');
       assert.ok(ev.some((e) => Number(e.args.index) === 0 && e.args.leaf === b32(leaf0)), '슬롯 0 을 다시 싣는 SlotUpdated 가 없다');
     } finally { await cia.stop(); }
+  });
+
+  // 2026-12-07(RCL 제거 뒤 검토 결정): 폐기 트리 대조가 하던 "상태 파일 유실" 거부를 등록부 규칙으로 다시 둔다 — 한 번도 게시하지 않았고 등록부도 빈
+  // 상태 파일인데 체인 로그에는 게시 기록이 있으면(epoch > 0) 기동하지 않는다. 빈 상태 + 새 로그(epoch 0)는 그대로 뜬다(아래 다른 사례들이 그렇게 뜬다).
+  await t('불일치 거부: 빈 상태 파일로 게시 기록이 있는 로그를 가리키면 기동하지 않는다(상태 파일 유실)', async () => {
+    const msg = await expectStartupRefused({ env: { CIA_LOG_ADDRESS: firstLog, CIA_ETH_PRIVATE_KEY: firstEthPrv } });
+    assert.match(msg, /상태 파일이 비어 있는데 로그/); assert.match(msg, new RegExp(`온체인 epoch ${directEpoch}`));
   });
 
   await t('V11: v11 이하 상태 파일(v4·v11)은 기동 거부 — 사유 한 줄에 "재시연 세트"', async () => {

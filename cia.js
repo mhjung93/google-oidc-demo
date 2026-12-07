@@ -424,6 +424,15 @@ async function loadState() {
     let chain = null;
     try { chain = await readChain(); }
     catch (e) { console.warn(`[cia] 기동 시 체인 확인 실패, root 대조 없이 계속 진행: ${e.message}`); }
+    // 상태 파일 유실(2026-12-07 RCL 제거 뒤 검토 결정): 한 번도 게시하지 않았고 등록부도 빈 상태인데 로그에는 게시 기록이 있으면 기동하지 않는다 —
+    // 그대로 게시하면 서명한 regRoot 가 체인의 SlotUpdated 재생 결과와 달라 전원이 막힌다. (전에는 폐기 트리 대조가 이 경우를 잡았다.)
+    // 빈 상태 + 새 로그(epoch 0)는 그대로 뜨고, 비어 있지 않은 상태 + 재배포한 로그는 아래 대조가 전 칸을 다시 싣는다. 게시 경로에는 두지 않는다.
+    const neverPublished = state.epoch === 0 && state.registry.next === 0 && !(state.signedEpochMax > 0) && state.lastPublication === null;
+    if (chain && neverPublished && chain.onchainEpoch > 0) {
+      console.error(`[cia] 기동 거부: 상태 파일이 비어 있는데 로그(${LOG_ADDRESS})에는 게시 기록이 있다(온체인 epoch ${chain.onchainEpoch}) — ` +
+        `상태 파일이 유실됐거나 다른 로그를 가리킨다. CIA_STATE_FILE 과 CIA_LOG_ADDRESS 를 확인할 것`);
+      process.exit(1);
+    }
     if (chain) await reconcileWithChain(chain, { fullRegistryRebuild: true });
   }
   try { selfChainId = (await ethWallet.provider.getNetwork()).chainId.toString(); }
