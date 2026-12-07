@@ -52,9 +52,16 @@ t('ctorArgsFromCreation: 생성 tx 입력에서 생성자 인자를 되돌린다
   const args = ethers.AbiCoder.defaultAbiCoder().encode(['address', 'uint256', 'uint256'], ['0x' + '11'.repeat(20), 7n, 19n]);
   assert.equal(ctorArgsFromCreation(by.AttrGate.bytecode + args.slice(2), by.AttrGate), args.slice(2));
   assert.equal(ctorArgsFromCreation(by.PiCredVerifier.bytecode, by.PiCredVerifier), '', '인자 없는 생성자');
-  // 폐기 체인의 로그: constructor(address cia, bytes32 emptyRevRoot, bytes32 emptyRegRoot)
-  const la = ethers.AbiCoder.defaultAbiCoder().encode(by.Mode3Log.abi.find((x) => x.type === 'constructor').inputs.map((i) => i.type), ['0x' + '11'.repeat(20), '0x' + '22'.repeat(32), '0x' + '33'.repeat(32)]);
+  // 등록부 체인의 로그: constructor(address cia, bytes32 emptyRegRoot) — 2026-12-07(스펙 no-rcl §5) 폐기 root 가 빠졌다
+  const logCtor = by.Mode3Log.abi.find((x) => x.type === 'constructor').inputs;
+  assert.deepEqual(logCtor.map((i) => [i.name, i.type]), [['cia_', 'address'], ['emptyRegRoot', 'bytes32']]);
+  const la = ethers.AbiCoder.defaultAbiCoder().encode(logCtor.map((i) => i.type), ['0x' + '11'.repeat(20), '0x' + '33'.repeat(32)]);
   assert.equal(ctorArgsFromCreation(by.Mode3Log.bytecode + la.slice(2), by.Mode3Log), la.slice(2)); assert.equal(ctorArgsFromCreation(by.Mode3Log.bytecode + la.slice(2), by.Mode3Mirror), null, '거울과 섞이지 않는다');
+  // 거울: constructor(address cia, uint256 canonicalChainId, address canonicalLog, bytes32 emptyRegRoot)
+  const mirCtor = by.Mode3Mirror.abi.find((x) => x.type === 'constructor').inputs;
+  assert.deepEqual(mirCtor.map((i) => i.type), ['address', 'uint256', 'address', 'bytes32']);
+  const ma = ethers.AbiCoder.defaultAbiCoder().encode(mirCtor.map((i) => i.type), ['0x' + '11'.repeat(20), 31338n, '0x' + '44'.repeat(20), '0x' + '33'.repeat(32)]);
+  assert.equal(ctorArgsFromCreation(by.Mode3Mirror.bytecode + ma.slice(2), by.Mode3Mirror), ma.slice(2));
   assert.equal(ctorArgsFromCreation('0x6080' + args.slice(2), by.AttrGate), null, '이 artifact 의 생성 코드가 아니다');
 });
 

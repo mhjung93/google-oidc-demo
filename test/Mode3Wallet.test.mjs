@@ -31,11 +31,11 @@ describe('Mode3Wallet', function () {
   }
 
   /** 픽스처의 등록부 root 로 Mode3Log 를 배포하고(초기 root = 픽스처 트리), 검증자·팩토리·지갑까지.
-   *  2026-12-07(스펙 no-rcl §3.2): 지갑은 폐기 root 를 보지 않는다 — 옛 Mode3Log 의 폐기 root 자리는 0 으로 채운다. */
+   *  2026-12-07(스펙 no-rcl §5): Mode3Log 는 빈 등록부 root 하나만 받는다(폐기 root 가 없다). */
   async function deployStack(st, { arid = st.fx.arid, maxRootAge = MAX_ROOT_AGE_DEFAULT, maxLifetime = MAX_LIFETIME_DEFAULT, rootWindow = ROOT_WINDOW_DEFAULT } = {}) {
     const [deployer, cia] = await ethers.getSigners();
     const Log = await ethers.getContractFactory('Mode3Log');
-    const log = await Log.deploy(cia.address, ethers.ZeroHash, rootToBytes32(BigInt(st.input().regRoot)));
+    const log = await Log.deploy(cia.address, rootToBytes32(BigInt(st.input().regRoot)));
     const Verifier = await ethers.getContractFactory('PiCredVerifier');
     const verifier = await Verifier.deploy();
     const Factory = await ethers.getContractFactory('Mode3WalletFactory');
@@ -48,11 +48,11 @@ describe('Mode3Wallet', function () {
     return { deployer, cia, log, verifier, factory, wallet, walletAddr, ppid };
   }
   const withInput = (st) => ({ ...st, input: () => st.fx.input });
-  /** 테스트용 게시 — 두 root 와 bound 배열을 cia 서명으로 올린다(2026-10-25: publish 에 boundKeys/boundValues 가 추가됐다). 리프·슬롯은 비운다. */
-  async function publishRoots(log, cia, { revRoot, regRoot, epoch, slotIdx = [], slotLeaves = [], boundKeys = [], boundValues = [] }) {
-    const p = { revRoot, regRoot, epoch, revLeaves: [], slotIdx, slotLeaves, boundKeys, boundValues };
+  /** 테스트용 게시 — 등록부 root 를 cia 서명으로 올린다(2026-12-07 스펙 no-rcl §5: 폐기 root·bound 배열이 빠졌다). */
+  async function publishRoots(log, cia, { regRoot, epoch, slotIdx = [], slotLeaves = [] }) {
+    const p = { regRoot, epoch, slotIdx, slotLeaves };
     const sig = await signPublicationV3(cia, { canonicalChainId: await chainId(), canonicalLogAddress: await log.getAddress(), ...p });
-    await (await log.publish(revRoot, regRoot, epoch, [], slotIdx, slotLeaves, boundKeys, boundValues, sig)).wait();
+    await (await log.publish(regRoot, epoch, slotIdx, slotLeaves, sig)).wait();
   }
 
   /** 다이제스트의 성명 쪽 다섯 필드(2026-09-25 리뷰 A-2) 기본값 — π 의 공개 입력 그대로. 음성 테스트는 opts 로 덮어쓴다. */
@@ -203,7 +203,7 @@ describe('Mode3Wallet', function () {
 
   it('rootWindow = 0 이면 최신 등록부 root 만 받는다(대체 다음 블록부터 StaleRegistryRoot)', async () => {
     const { wallet, log, cia } = await deployStack(ST, { rootWindow: 0n });
-    await publishRoots(log, cia, { revRoot: await log.revRoot(), regRoot: rootToBytes32(777n), epoch: 1n, slotIdx: [7], slotLeaves: [rootToBytes32(424242n)] });
+    await publishRoots(log, cia, { regRoot: rootToBytes32(777n), epoch: 1n, slotIdx: [7], slotLeaves: [rootToBytes32(424242n)] });
     const sp = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp.payload, sp.sig, ST.a, ST.b, ST.c, ST.pub)).to.be.revertedWithCustomError(wallet, 'StaleRegistryRoot');
   });
@@ -213,15 +213,14 @@ describe('Mode3Wallet', function () {
     await ethers.provider.send('hardhat_mine', ['0xb']);   // 11 블록
     const sp = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp.payload, sp.sig, ST.a, ST.b, ST.c, ST.pub)).to.be.revertedWithCustomError(wallet, 'RootTooOld');
-    const revRoot = await log.revRoot();
     const regRoot = await log.regRoot();
-    await publishRoots(log, cia, { revRoot, regRoot, epoch: 1n });
+    await publishRoots(log, cia, { regRoot, epoch: 1n });
     await expect(wallet.execute(sp.payload, sp.sig, ST.a, ST.b, ST.c, ST.pub)).to.not.be.reverted;
   });
 
   it('V9 + 창: 등록부 root 가 바뀌어도(다른 사용자의 등록·은퇴) 창 안이면 통과, 창이 닫히면 StaleRegistryRoot', async () => {
     const { wallet, log, cia } = await deployStack(ST, { rootWindow: 5n });
-    await publishRoots(log, cia, { revRoot: await log.revRoot(), regRoot: rootToBytes32(777n), epoch: 1n, slotIdx: [7], slotLeaves: [rootToBytes32(424242n)] });
+    await publishRoots(log, cia, { regRoot: rootToBytes32(777n), epoch: 1n, slotIdx: [7], slotLeaves: [rootToBytes32(424242n)] });
     const sp = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp.payload, sp.sig, ST.a, ST.b, ST.c, ST.pub)).to.not.be.reverted;
     await ethers.provider.send('hardhat_mine', ['0x6']);
@@ -233,14 +232,13 @@ describe('Mode3Wallet', function () {
   // 지갑은 거울의 root 만 보므로, 캐노니컬이 앞서가도(거울이 뒤처져도) 영향이 없고, 거울 자체가 전진해야
   // 거기 안 실린 옛 π 가 거절된다. 같은 IdP 서명이 캐노니컬 publish 와 거울 publish 양쪽에 유효한지도 같이 본다.
   it('V10: 거울 위의 지갑 — 거울 root 와 같은 π 는 통과, 캐노니컬만 전진해도 거울이 그대로면 영향 없음, 거울이 전진하면 옛 π 는 StaleRegistryRoot (rootWindow 0)', async () => {
-    // 2026-12-07(스펙 no-rcl §3.2): 지갑은 폐기 root 를 보지 않는다 — 거울에서 읽는 root 는 등록부 root 다. 폐기 root 자리는 0 그대로 둔다.
+    // 2026-12-07(스펙 no-rcl §3.2·§5): 지갑은 폐기 root 를 보지 않는다 — 로그·거울에는 등록부 root 만 있다.
     const [deployer, cia] = await ethers.getSigners();
-    const initRev = ethers.ZeroHash;
     const initReg = rootToBytes32(BigInt(ST.input().regRoot));
-    const log = await (await ethers.getContractFactory('Mode3Log')).deploy(cia.address, initRev, initReg);
+    const log = await (await ethers.getContractFactory('Mode3Log')).deploy(cia.address, initReg);
     const canonicalChainId = await chainId();
     const canonicalLogAddress = await log.getAddress();
-    const mirror = await (await ethers.getContractFactory('Mode3Mirror')).deploy(cia.address, canonicalChainId, canonicalLogAddress, initRev, initReg);
+    const mirror = await (await ethers.getContractFactory('Mode3Mirror')).deploy(cia.address, canonicalChainId, canonicalLogAddress, initReg);
     const verifier = await (await ethers.getContractFactory('PiCredVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(
       await verifier.getAddress(), ST.fx.arid, ST.fx.ciaPub.x, ST.fx.ciaPub.y, ST.fx.pk_trace.x, ST.fx.pk_trace.y,
@@ -258,15 +256,15 @@ describe('Mode3Wallet', function () {
     // 캐노니컬 로그만 새 epoch 로 전진시킨다(거울에는 아직 중계하지 않는다) — 거울은 여전히 옛 root 이므로
     // 지갑은 영향받지 않는다(거울이 뒤처져도 검증에는 영향 없다, V10 §3). π 는 nonce 를 묶지 않아 ST 를 그대로 쓴다.
     const newReg = rootToBytes32(777n);
-    const sigCanon = await signPublicationV3(cia, { canonicalChainId, canonicalLogAddress, revRoot: initRev, regRoot: newReg, epoch: 1n, revLeaves: [], slotIdx: [], slotLeaves: [], boundKeys: [], boundValues: [] });
-    await (await log.publish(initRev, newReg, 1n, [], [], [], [], [], sigCanon)).wait();
+    const sigCanon = await signPublicationV3(cia, { canonicalChainId, canonicalLogAddress, regRoot: newReg, epoch: 1n, slotIdx: [], slotLeaves: [] });
+    await (await log.publish(newReg, 1n, [], [], sigCanon)).wait();
     const sp2 = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp2.payload, sp2.sig, ST.a, ST.b, ST.c, ST.pub)).to.not.be.reverted;
 
     // 그 캐노니컬 게시를 거울로 중계한다(같은 서명이 거울에도 유효하다) — 거울의 root 가 바뀌었으므로,
     // 그 root 를 담지 않은 옛 π 는 이제 거절된다. 지갑은 캐노니컬이 아니라 거울만 본다는 확인.
-    const h = entryHashes({ revLeaves: [], slotIdx: [], slotLeaves: [] });
-    await (await mirror.publish(initRev, newReg, 1n, h.hLeaves, h.hIdx, h.hSlots, [], [], sigCanon)).wait();
+    const h = entryHashes({ slotIdx: [], slotLeaves: [] });
+    await (await mirror.publish(newReg, 1n, h.hIdx, h.hSlots, sigCanon)).wait();
     const sp3 = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp3.payload, sp3.sig, ST.a, ST.b, ST.c, ST.pub)).to.be.revertedWithCustomError(wallet, 'StaleRegistryRoot');
   });

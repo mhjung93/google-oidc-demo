@@ -23,9 +23,8 @@ async function main() {
   if (Boolean(foreignLog) !== Boolean(foreignChain)) {
     throw new Error("MODE3_CANONICAL_LOG_ADDRESS 와 MODE3_CANONICAL_CHAIN_ID 는 함께 줘야 합니다(거울만 배포).");
   }
-  const { createRevocationTree } = await import("../lib/mode3_revocation.js");
+  // 2026-12-07(스펙 no-rcl §5): 로그·거울은 빈 등록부 root 하나로 시작한다(폐기 root 는 없다).
   const { createRegistryTree } = await import("../lib/mode3_registry.js");
-  const emptyRoot = hre.ethers.zeroPadValue(hre.ethers.toBeHex((await createRevocationTree()).getRoot()), 32);
   const emptyReg = hre.ethers.zeroPadValue(hre.ethers.toBeHex((await createRegistryTree()).root()), 32);
   // IdP 는 게시·거울 중계 tx 를 자기 키로 보낸다 — hardhat 기본 계정에서 가스비를 채워 준다(이 네트워크 몫).
   const [funder] = await hre.ethers.getSigners();
@@ -44,18 +43,18 @@ async function main() {
     console.log(`캐노니컬(외부): chainId=${canonicalChainId}  Mode3Log=${logAddress}`);
   } else {
     const F = await hre.ethers.getContractFactory("Mode3Log");
-    const log = await F.deploy(cia, emptyRoot, emptyReg);
+    const log = await F.deploy(cia, emptyReg);
     await log.waitForDeployment();
     logAddress = await log.getAddress();
     canonicalChainId = chainId;
     console.log(`Mode3Log: ${logAddress}  (chainId=${chainId})`);
   }
   const M = await hre.ethers.getContractFactory("Mode3Mirror");
-  const mirror = await M.deploy(cia, canonicalChainId, logAddress, emptyRoot, emptyReg);
+  const mirror = await M.deploy(cia, canonicalChainId, logAddress, emptyReg);
   await mirror.waitForDeployment();
   const mirrorAddress = await mirror.getAddress();
   console.log(`Mode3Mirror: ${mirrorAddress}  (chainId=${chainId}, canonicalChainId=${canonicalChainId})`);
-  console.log(`  cia=${cia}  emptyRoot=${emptyRoot}  emptyReg=${emptyReg}`);
+  console.log(`  cia=${cia}  emptyReg=${emptyReg}`);
   console.log(`\n.env 에 추가:`);
   if (!foreignLog) console.log(`  CIA_LOG_ADDRESS=${logAddress}`);
   console.log(`  MODE3_MIRROR_ADDRESS=${mirrorAddress}`);

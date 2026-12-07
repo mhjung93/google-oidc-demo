@@ -56,13 +56,12 @@ export async function deployRevocationLog(ciaAddress, provider = getProvider()) 
   return { address: await contract.getAddress(), contract };
 }
 
-/** V9: Mode3Log 배포 — 빈 폐기 root + 빈 등록부 root. */
+/** V9: Mode3Log 배포 — 빈 등록부 root(2026-12-07 스펙 no-rcl §5: 폐기 root 는 없다). */
 export async function deployMode3Log(ciaAddress, provider = getProvider()) {
   const { abi, bytecode } = artifactV2();
-  const emptyRev = rootToBytes32((await createRevocationTree()).getRoot());
   const emptyReg = rootToBytes32((await createRegistryTree()).root());
   const factory = new ethers.ContractFactory(abi, bytecode, await getFunder(provider));
-  const contract = await factory.deploy(ciaAddress, emptyRev, emptyReg);
+  const contract = await factory.deploy(ciaAddress, emptyReg);
   await contract.waitForDeployment();
   return { address: await contract.getAddress(), contract };
 }
@@ -81,28 +80,27 @@ export async function canonOf(log, provider = getProvider()) {
  *  폐기 체인의 chainid(31338)를 준다 — 거울은 그 값을 digest 에 넣어 캐노니컬 서명을 그대로 받는다. */
 export async function deployMode3Mirror(ciaAddress, canonicalLogAddress, provider = getProvider(), canonicalChainId = null) {
   const { abi, bytecode } = artifactMirror();
-  const emptyRev = rootToBytes32((await createRevocationTree()).getRoot());
   const emptyReg = rootToBytes32((await createRegistryTree()).root());
   const factory = new ethers.ContractFactory(abi, bytecode, await getFunder(provider));
-  const contract = await factory.deploy(ciaAddress, canonicalChainId ?? (await provider.getNetwork()).chainId, canonicalLogAddress, emptyRev, emptyReg);
+  const contract = await factory.deploy(ciaAddress, canonicalChainId ?? (await provider.getNetwork()).chainId, canonicalLogAddress, emptyReg);
   await contract.waitForDeployment();
   return { address: await contract.getAddress(), contract };
 }
 
-/** V10 게시 헬퍼 — 테스트가 CIA 없이 캐노니컬 Mode3Log 에 두 root 를 올린다. 인자는 bigint, 서명은 ciaWallet.
- *  2026-10-25: boundKeys(bigint[])·boundValues(number[]) — 거울 공개 세션 counter. 돌려주는 p 에 그대로 들어 relayToMirror 가 넘긴다. */
-export async function publishV3(log, ciaWallet, { revRoot, regRoot, epoch, revLeaves = [], slotIdx = [], slotLeaves = [], boundKeys = [], boundValues = [] }) {
+/** V10 게시 헬퍼 — 테스트가 CIA 없이 캐노니컬 Mode3Log 에 등록부 root 를 올린다. 인자는 bigint, 서명은 ciaWallet.
+ *  2026-12-07(스펙 no-rcl §5): 폐기 root·리프와 bound 배열은 없다. 돌려주는 p 를 relayToMirror 가 그대로 넘긴다. */
+export async function publishV3(log, ciaWallet, { regRoot, epoch, slotIdx = [], slotLeaves = [] }) {
   const b = rootToBytes32;
-  const p = { revRoot: b(revRoot), regRoot: b(regRoot), epoch, revLeaves: revLeaves.map(b), slotIdx, slotLeaves: slotLeaves.map(b), boundKeys: boundKeys.map(BigInt), boundValues: boundValues.map(Number) };
+  const p = { regRoot: b(regRoot), epoch, slotIdx, slotLeaves: slotLeaves.map(b) };
   const sig = await signPublicationV3(ciaWallet, { ...(await canonOf(log, ciaWallet.provider)), ...p });
-  await (await log.connect(ciaWallet).publish(p.revRoot, p.regRoot, epoch, p.revLeaves, slotIdx, p.slotLeaves, p.boundKeys, p.boundValues, sig)).wait();
+  await (await log.connect(ciaWallet).publish(p.regRoot, epoch, slotIdx, p.slotLeaves, sig)).wait();
   return { sig, p };
 }
 
-/** V10: 캐노니컬에 이미 올라간 게시(p, sig)를 거울에 중계한다 — 같은 서명이 거울에도 그대로 유효하다. bound 배열은 그대로 넘긴다. */
+/** V10: 캐노니컬에 이미 올라간 게시(p, sig)를 거울에 중계한다 — 같은 서명이 거울에도 그대로 유효하다. */
 export async function relayToMirror(mirror, signer, { p, sig }) {
   const h = entryHashes(p);
-  await (await mirror.connect(signer).publish(p.revRoot, p.regRoot, p.epoch, h.hLeaves, h.hIdx, h.hSlots, p.boundKeys ?? [], p.boundValues ?? [], sig)).wait();
+  await (await mirror.connect(signer).publish(p.regRoot, p.epoch, h.hIdx, h.hSlots, sig)).wait();
 }
 
 // ---- 폐기 체인 노드(2026-10-03, 두 체인 각본) ----
