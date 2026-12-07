@@ -43,7 +43,8 @@ try {
    *  chainDownAfterIssue: 처음으로 발급이 200 으로 돌아온 뒤 이 브라우저의 체인 RPC 가 모두 실패한다(한 번만 걸린다, chainDown 을 false 로 돌리면 다시 된다) — 발급 뒤 단계의 실패를 흉내 낸다.
    *  throwAfterIssue(최종 검토 I-2): 처음으로 발급이 200 으로 돌아온 뒤 다음 증명이 던진다(한 번만) — login 이 값을 돌려주지 못하고 끝나는 경우(증명 중 창이 닫힘 등)를 흉내 낸다.
    *  blockIssue: 다음 /cia/issue 요청을 서버로 보내지 않고 fetch 가 실패한다(한 번만) — 발급이 받아들여지지 않은 실패. swapNext: 다음 derive 가 요청과 다른 그 credential 을 돌려준다(한 번만).
-   *  ends: 서비스의 세션 끝내기(/api/mode3/session/end)로 간 본문. endMode(한 번만): 'unreachable' 이면 서비스로 보내지 않고 fetch 가 실패하고, 'lose' 면 보낸 뒤 응답을 잃는다(fetch 가 실패).
+   *  ends: 서비스의 세션 끝내기(/api/mode3/session/end)로 간 본문. endMode(한 번만): 'unreachable' 이면 서비스로 보내지 않고 fetch 가 실패하고, 'lose' 면 보낸 뒤 응답을 잃는다(fetch 가 실패),
+   *  'fake' 면 서비스로 보내지 않고 체인에 아무것도 내지 않은 채 200 성공을 꾸며 답한다(거짓말하는 서비스).
    *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. */
   // 같은 패스키(같은 credential·같은 salt)는 어느 브라우저에서나 같은 PRF 를 낸다(2026-12-03: 사본 열쇠가 PRF 에서 오므로 대역도 그래야 "같은 패스키의 새 브라우저" 가 된다)
   const PRFS = new Map();
@@ -80,6 +81,7 @@ try {
         const mode = b.endMode; b.endMode = null;
         if (mode === 'unreachable') throw new TypeError('fetch failed(테스트 — 서비스에 닿지 못했다)');
         if (mode === 'lose') { await globalThis.fetch(url, init); throw new TypeError('fetch failed(테스트 — 응답을 잃었다)'); }
+        if (mode === 'fake') return new Response(JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), atNonce: '0', already: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
@@ -742,6 +744,7 @@ try {
     const r = await E.core.endSession({ r_s: rs });
     assert.equal(r.status, 200, j(r.body)); assert.equal(E.calls - c, 1, '세션 키를 꺼내는 패스키는 한 번');
     assert.equal(r.body.ended, true); assert.equal(r.body.already, false); assert.equal(r.body.rpNotified, true); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/); assert.match(r.body.atNonce, /^[0-9]+$/);
+    assert.equal((await provider.getTransactionReceipt(r.body.txHash))?.status, 1, '돌려준 거래 해시가 체인에 없다');
     assert.equal(E.sent.length, toCia, 'zkIdP 로 요청이 갔다');
     assert.deepEqual(Object.keys(E.ends.at(-1)).sort(), ['PPID', 'pk_i', 'sig']); assert.equal(E.ends.at(-1).pk_i, s.pk_i); assert.equal(E.ends.at(-1).PPID, s.PPID);
     assert.equal(await sessionOf(E, a.ch), undefined, '세션(과 그 증명 캐시)이 남았다'); assert.equal(await E.kv.get(`sk:${rs}`), undefined, '세션 키 암호문이 남았다');
@@ -759,6 +762,17 @@ try {
     assert.ok(await sessionOf(E, live.ch), '닿지 못했는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '닿지 못했는데 세션 키를 지웠다');
     assert.equal(await boundOf(s.account, s.pk_i), 0n);
     const rv = await revalidate(E, live.ch); assert.equal(rv.status, 200, j(rv.body));
+  });
+  await t('서비스가 200 성공이라 해도 체인에서 끝나지 않았으면(sessionBound 0) 502 session_end_failed(unconfirmed) — 세션·세션 키·증명 캐시가 남는다', async () => {
+    const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
+    assert.ok(s.proofCache, '시험 전제: 증명 캐시가 있다');
+    E.endMode = 'fake';
+    const r = await E.core.endSession({ r_s: rs });
+    assert.equal(r.status, 502, j(r.body)); assert.equal(r.body.reason, 'session_end_failed'); assert.equal(r.body.detail, 'unconfirmed');
+    const after = await sessionOf(E, live.ch);
+    assert.ok(after, '체인이 확인하지 않았는데 세션을 지웠다'); assert.deepEqual(after.proofCache, s.proofCache, '증명 캐시가 바뀌었다');
+    assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '체인이 확인하지 않았는데 세션 키를 지웠다');
+    assert.equal(await boundOf(s.account, s.pk_i), 0n);
   });
   await t('응답을 잃은 뒤(서비스는 끝냈다) 다시 하면 already: true 로 끝나고 지워진다 — 두 번째는 거래 없이', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);

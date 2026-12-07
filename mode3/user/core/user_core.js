@@ -1610,7 +1610,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의
      *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 그때의 nonce 를 적는다. zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
-     *  서비스가 200 으로 답할 때만(이미 끝나 있던 경우 already: true 포함) 세션·세션 키·π 캐시를 지운다. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
+     *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션·세션 키·π 캐시를 지운다 — 지갑은 서비스가 아니라
+     *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
      *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 세션을 지우지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다). */
     async endSession({ r_s } = {}) {
       if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
@@ -1639,9 +1640,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const reason = typeof body?.reason === 'string' ? body.reason : 'session_end_failed';
         return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(txHash ? { txHash } : {}) });
       }
+      // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
+      // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 서비스가 already: true 로 답하고 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
+      const bound = await chain.sessionBound(account, s.pk_i);
+      if (bound === null) return R(503, { reason: 'chain_unavailable' });
+      if (bound === 0n) return R(502, { reason: 'session_end_failed', detail: 'unconfirmed' });
       await deleteSession(rsKey);
       // rpNotified: 서비스가 끝내면서 그 세션을 잊었다(로그아웃과 같다) — 따로 알리지 않는다.
-      return R(200, { ended: true, txHash, atNonce: isDec(body.atNonce) ? body.atNonce : null, already: body.already === true, rpNotified: true });
+      return R(200, { ended: true, txHash, atNonce: (bound - 1n).toString(), already: body.already === true, rpNotified: true });
     },
     /** 래퍼 방식의 계정 자기 폐기(2026-11-24 스펙 home-and-account-recovery 2부): Google 을 다녀오는 왕복 — 1회용 요청 키에 묶인 Google 토큰 + "계정 폐기" 에 대한
      *  서명으로 /cia/account/self_revoke 를 부른다. 패스키는 쓰지 않는다(A2 — 기기를 잃었을 때 쓰는 기능이다). 토큰의 계정이 이 브라우저의 등록 계정과 다르면
