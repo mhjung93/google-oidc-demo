@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **작업 자리는 이 worktree 뿐이다**: `/home/node1phi/Desktop/google-oidc-demo/.claude/worktrees/no-rcl`(브랜치 `feat/mode3-no-rcl`). 원래 저장소 폴더(`/home/node1phi/Desktop/google-oidc-demo`)는 **라이브 데모**다 — 그 폴더로 `cd` 하지 않고, 그 안의 파일을 고치거나 그 안에서 빌드·테스트하지 않는다.
+- **작업 자리는 이 worktree 뿐이다**: `/home/node1phi/Desktop/google-oidc-demo/wt-no-rcl`(브랜치 `feat/mode3-no-rcl`). 원래 저장소 폴더(`/home/node1phi/Desktop/google-oidc-demo`)는 **라이브 데모**다 — 그 폴더로 `cd` 하지 않고, 그 안의 파일을 고치거나 그 안에서 빌드·테스트하지 않는다.
 - 회로 재빌드는 이 worktree 의 `build/mode3/` 에서만 한다(`bash scripts/build_mode3_circuit.sh pi_cred`). `pi_idp`·`pi_trace` 는 다시 빌드하지 않는다. `pot21_final.ptau`·`pot14_final.ptau`·`node_modules` 는 원래 폴더로 가는 심볼릭 링크다 — 지우거나 덮어쓰지 않는다.
 - 읽지도 출력하지도 않는 파일: `.env*`, `*_keys.json`, `cia_state.json*`, `mode3_wallet_state.json`, `mode3_rp_registration*.json`, `idp_state.json`, `role.env`, `.local/` 아래 전부, `mode3_rp*_custody_seed*.json`. hardhat 노드 로그는 출력하지 않는다.
 - 건드리지 않는 포트: 5100·3100·3101·8547·8548·5300·4000·4001(라이브). 테스트용 hardhat 은 :8545 가 비어 있을 때만 `setsid npx hardhat node > <log> 2>&1 < /dev/null &` 로 띄우고, 끝나면 내려서 :8545 가 비었는지 확인한다. `pkill -f` 로 이름 매칭 종료를 하지 않는다(자기가 띄운 PID 만).
