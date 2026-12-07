@@ -153,14 +153,43 @@ try {
     assert.equal((await post('http://evil.example')).headers.get('access-control-allow-origin'), null);
   });
 
-  await t('중계와 같은 계정별 창(MODE3_RELAY_RATE=1): 배포된 계정에 관계없는 키 둘 — 첫째는 그 키의 칸만 적히고 둘째는 429 relay_rate_limited', async () => {
-    await stack.restartRp({ MODE3_RELAY_RATE: '1' });
-    const k1 = createSessionKey(), k2 = createSessionKey();
-    const r1 = await end(await endBody(PPID, k1));
-    assert.equal(r1.status, 200, j(r1.body)); assert.equal(r1.body.already, false); assert.equal(r1.body.atNonce, '1');
-    const r2 = await end(await endBody(PPID, k2));
+  // 2026-12-07 검토 반영: 세션 끝내기 중계는 이 서비스에 로그인한 적 있는 (PPID, pk_i) 만 받는다 — 메모리의 세션 또는 로그인 로그의 색인.
+  // PPID 는 체인에 공개돼 있어(execute 의 공개 입력) 배포된 계정에 아무 키나 받으면 누구나 그 계정의 중계 한도와 중계 계정의 가스를 쓰게 할 수 있다.
+  let D, E;
+  await t('로그인 로그의 색인: 같은 PPID 의 새 로그인이 옛 세션을 대체하고 서비스가 재기동해도, 로그인한 적 있는 옛 세션 키는 끝낼 수 있다(미배포 계정이면 배포까지)', async () => {
+    D = await loginAtService(stack, u, { provider }); assert.equal(D.r.body.ok, true, j(D.r.body));
+    E = await loginAtService(stack, u, { provider }); assert.equal(E.r.body.ok, true, j(E.r.body));
+    assert.equal(await alive(D.r_s), false, '전제: 새 로그인이 옛 세션을 대체했다');
+    const al = userOf(await cia.registerUser('67890', 'alicepw'), '67890');
+    const S2 = await loginAtService(stack, al, { provider }); assert.equal(S2.r.body.ok, true, j(S2.r.body));
+    const S2b = await loginAtService(stack, al, { provider }); assert.equal(S2b.r.body.ok, true, j(S2b.r.body));
+    const acct2 = await factory.computeAddress(BigInt(S2.r.body.PPID));
+    assert.equal(await provider.getCode(acct2), '0x', '전제: 등록부 없는 구성이라 계정이 아직 없다');
+    await stack.restartRp({ MODE3_RELAY_RATE: '1' });   // 메모리의 세션이 모두 사라진다 — 남는 것은 로그인 로그뿐
+    const r = await end(await endBody(S2.r.body.PPID, S2.session));
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.already, false); assert.equal(r.body.atNonce, '0');
+    assert.notEqual(await provider.getCode(acct2), '0x');
+    assert.equal(await walletAt(acct2, provider).sessionBound(S2.session.pk_i), 1n);
+  });
+
+  await t('배포된 계정에 로그인한 적 없는 키: 서명이 맞아도 409 session_end_unknown — sessionBound·중계 nonce·그 계정의 중계 한도(MODE3_RELAY_RATE=1)가 그대로다', async () => {
+    assert.notEqual(await provider.getCode(account), '0x', '전제: 배포된 계정');
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 3; i++) {
+      const k = createSessionKey();
+      const r = await end(await endBody(PPID, k));
+      assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'session_end_unknown');
+      assert.equal(await walletAt(account, provider).sessionBound(k.pk_i), 0n);
+    }
+    assert.equal(await sentByRelayer(), n0, '모르는 키의 요청이 거래를 냈다');
+    // 한도가 그대로다: 분당 1 인데 그 계정의 실제 끝내기(로그인한 적 있는 옛 키 D — 대체됐고 재기동도 지났다)가 통과한다
+    const r = await end(await endBody(PPID, D.session));
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.already, false); assert.equal(r.body.atNonce, '1');
+    assert.equal(await walletAt(account, provider).sessionBound(D.session.pk_i), 2n);
+    // 그 한 자리를 쓴 뒤 같은 계정의 다음 요청(로그인한 키 E)은 429 — 중계와 같은 계정별 창
+    const r2 = await end(await endBody(PPID, E.session));
     assert.equal(r2.status, 429, j(r2.body)); assert.equal(r2.body.reason, 'relay_rate_limited');
-    assert.equal(await walletAt(account, provider).sessionBound(k2.pk_i), 0n);
+    assert.equal(await walletAt(account, provider).sessionBound(E.session.pk_i), 0n);
   });
 
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {

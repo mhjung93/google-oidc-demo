@@ -429,6 +429,10 @@ let disclosedLoginCount = 0;   // 공개 조건을 실은 로그인(mask ≠ 0 �
 // 2026-11-06: 재기동해도 관리자 화면의 로그인 기록이 비지 않게 로그 파일(LOGIN_LOG)에서 되살린다 — 전에는 메모리만이어서 재기동마다 비었다.
 // 조회 API 모양은 그대로(r_s 는 축약, 트랜스크립트·pk_i 는 내지 않는다). readLoginLog 는 함수 선언이라 여기서 불러도 된다.
 const logins = readLoginLog().map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null }));   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
+// 이 서비스에 로그인한 적 있는 (PPID, pk_i)(2026-12-07 검토 반영) — 세션 끝내기 중계(/api/mode3/session/end)의 문턱. 메모리 세션은 재기동·새 로그인의 대체로
+// 사라지므로 로그인 로그(zkid 줄의 PPID·pk_i)에서 기동 때 한 번 만들고, zkid 로그인이 성공할 때마다 더한다.
+const loginKey = (PPID, pk_i) => `${PPID}|${pk_i}`;
+const loggedInKeys = new Set(readLoginLog().filter((l) => (l.via ?? 'zkid') === 'zkid' && typeof l.PPID === 'string' && typeof l.pk_i === 'string').map((l) => loginKey(l.PPID, l.pk_i)));
 // 릴레이가 보낸 트랜잭션 기록(2026-10-21, RP 관리자 페이지) — 로그인 기록과 같이 메모리만. RP 가 원래 아는 것(계정·PPID·calldata 의 받는 주소·금액)만 담는다.
 const relayedTxs = [];   // { at, txHash, account, PPID, kind, target, value, deployTxHash, status, blockNumber }
 // r_s 전문은 내지 않는다 — (PPID, 시각) 과 함께 RP 의 사용자 활동 기록이다(설계 2026-09-16 §5).
@@ -635,6 +639,7 @@ app.post('/api/mode3/login', async (req, res) => {
     logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, regRoot: v.regRoot.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString() });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11)
     // §5 로그인 로그 — 전체 r_s 와 트랜스크립트(태그 포함). 개봉 요청의 재료다. 조회 API 로는 내지 않는다.
     fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
+    loggedInKeys.add(loginKey(v.PPID.toString(), v.pk_i.toString()));
     // wallet(2026-11-23): 이 PPID 의 스마트 계정 주소(CREATE2 라 배포 전에도 정해진다) — 화면이 로그인 직후부터 0x 주소를 보인다. 못 구하면 null(잔액 조회 때 다시).
     const wallet = await accountOfCached(v.PPID.toString()).catch(() => null);
     res.json({ ok: true, account: rpAccount, wallet, via: 'zkid', PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), r_s: rsStr, regRoot: v.regRoot.toString(), allowAgent: v.allowAgent.toString(), disclosure });
@@ -991,11 +996,12 @@ app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
 
 // ---- 세션 끝내기 중계(2026-12-07 스펙 no-rcl §3.1·§7) ----
 // 지갑(사용자 페이지)이 그 세션 키로 서명한 끝내기를 이 서비스의 중계 계정이 계정 컨트랙트의 endSession 으로 보낸다. 권한은 서명이다 — zkIdP 는 모른다.
-// 검사 순서: 활성 → 형식 → 서명(오프체인, 컨트랙트 _recover 와 같은 규칙 — 되돌려질 거래에 가스를 쓰지 않게) → 계정 코드
-//   → (미배포) 이 서비스가 그 (PPID, pk_i) 세션을 알 때만 이어 간다 / (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창)
-//   → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초) → 그 pk_i 의 서비스 세션을 잊는다.
-// 미배포 계정에서 모르는 키를 거절하는 까닭: 아무 키의 서명으로 계정 배포·저장 가스를 쓰게 하지 못하게. 등록부(추적 기록)가 켜진 구성은 첫 로그인에
-// 계정이 배포되므로 이 가지는 그것이 꺼진 구성에서만 생긴다. 배포된 계정에는 관계없는 키로도 부를 수 있다 — 그 키의 칸만 적힌다(컨트랙트와 같다).
+// 검사 순서: 활성 → 형식 → 서명(오프체인, 컨트랙트 _recover 와 같은 규칙 — 되돌려질 거래에 가스를 쓰지 않게)
+//   → 이 서비스에 로그인한 적 있는 (PPID, pk_i) 인가(메모리 세션 또는 로그인 로그의 색인 loggedInKeys — 모르면 session_end_unknown, 한도·배포·거래 없음)
+//   → (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창) → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초)
+//   → 그 pk_i 의 서비스 세션을 잊는다.
+// 로그인한 적 있는 키만 받는 까닭(2026-12-07 검토 반영): PPID 는 체인에 공개돼 있어(execute 의 공개 입력) 계약은 아무 키의 끝내기도 받지만, 서비스가 그것을
+// 중계하면 누구나 남의 계정의 중계 한도를 다 쓰고 중계 계정의 가스·계정의 저장 칸을 쓰게 할 수 있다 — 중계 경로처럼 남의 몫을 깎는 요청은 한도에 닿기 전에 거른다.
 const SESSION_END_WAIT_MS = 30_000;
 const isU256 = (v) => typeof v === 'string' && /^(0|[1-9][0-9]{0,77})$/.test(v) && BigInt(v) < 2n ** 256n;
 app.options('/api/mode3/session/end', relayCors);
@@ -1008,10 +1014,10 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     if (!verifySessionEndSig({ chainId, wallet: account, pk_i: BigInt(pk_i), sig })) return res.status(400).json({ ok: false, reason: 'session_end_bad_sig' });
     const boundOf = () => walletAt(account, provider).sessionBound(BigInt(pk_i));
     const already = (bound) => { forgetSessionsOf(PPID, pk_i); return res.json({ ok: true, txHash: null, atNonce: (bound - 1n).toString(), already: true }); };
+    const known = loggedInKeys.has(loginKey(PPID, pk_i)) || [...sessions.values()].some((s) => s.PPID === PPID && s.pk_i === pk_i);
+    if (!known) return res.status(409).json({ ok: false, reason: 'session_end_unknown' });
     const deployed = (await provider.getCode(account)) !== '0x';
-    if (!deployed) {
-      if (![...sessions.values()].some((s) => s.PPID === PPID && s.pk_i === pk_i)) return res.status(409).json({ ok: false, reason: 'session_end_unknown' });
-    } else {
+    if (deployed) {
       const bound = await boundOf();
       if (bound !== 0n) return already(bound);
     }
