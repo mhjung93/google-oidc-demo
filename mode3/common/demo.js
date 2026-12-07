@@ -113,7 +113,7 @@
     verdict(el, args) { el.__verdictArgs = args; D.renderVerdict(el, typeof args === 'function' ? args() : args); },
     /** 인자를 들고 있는 결과 카드를 전부 다시 그린다 — 페이지가 따로 기억할 필요가 없다. */
     rerenderVerdicts() { document.querySelectorAll('.verdict').forEach((el) => { if (el.__verdictArgs) D.verdict(el, el.__verdictArgs); }); },
-    renderVerdict(el, { ok, title, summary, reason, detail, pending, brief }) {
+    renderVerdict(el, { ok, title, summary, reason, detail, pending, brief, link }) {
       // 페이지가 붙여 둔 다른 클래스(레이아웃·browser 테스트가 잡는 것)를 지우지 않는다 — 판정 클래스만 갈아 끼운다.
       el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending'); el.classList.add(pending ? 'pending' : ok ? 'ok' : 'bad');
       const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = pending ? '…' : ok ? '✓' : '✕'; el.appendChild(badge);
@@ -122,6 +122,14 @@
       // brief(2026-11-13 화면 리뷰): 입력 검증처럼 뻔한 실패는 사유의 제목과 조치를 한 줄로 — 원인 줄을 따로 두지 않는다.
       const oneLine = Boolean(brief && r && !ok && !summary);
       if (summary || r) { const p = document.createElement('p'); p.className = 'summary'; p.textContent = summary ?? (oneLine ? `${r.title} — ${r.action}` : r.title); el.appendChild(p); }
+      // link(2026-12-07 세션 끝내기 결과): { label, text, title, href } 한 줄 — 거래 해시처럼 긴 값은 줄인 글자(text)와 전체(title). href 가 있으면 새 탭 링크, 없으면 글자만.
+      if (link?.text) {
+        const p = document.createElement('p'); p.className = 'summary verdict-link';
+        if (link.label) p.append(`${link.label} `);
+        const a = document.createElement(link.href ? 'a' : 'code'); a.textContent = link.text; if (link.title) a.title = link.title;
+        if (link.href) { a.href = link.href; a.target = '_blank'; a.rel = 'noopener'; }
+        p.append(a); el.appendChild(p);
+      }
       if (r && !ok && !oneLine) { const c = document.createElement('p'); c.className = 'cause'; c.textContent = r.cause; el.appendChild(c); const a = document.createElement('p'); a.className = 'action'; a.textContent = r.action; el.appendChild(a); }
       // 2026-11-05: 사유 코드·원문(detail)은 화면에 싣지 않는다(전문가 보기가 없어졌다) — 디버깅용으로 콘솔에만 남긴다.
       if (!ok && !pending && (reason || detail !== undefined)) { try { console.debug('[verdict]', title, reason ?? '', detail ?? ''); } catch { /* 콘솔 없음 */ } }
@@ -276,7 +284,7 @@
         if (progress.login2 || D.tour.condMet('two_rps')) done.push('login2');
         if (progress.used || D.tour.condMet('used')) done.push('use');
         if (progress.disclosed || D.tour.condMet('disclosed')) done.push('disclose');
-        if (progress.revoked || (l?.aa?.pendingLeaves ?? 0) > 0 || D.tour.epochRose) done.push('revoke');
+        if (progress.revoked || (l?.aa?.pendingSlots ?? 0) > 0 || D.tour.epochRose) done.push('revoke');
         if (progress.opened || D.tour.openingsDrained) done.push('open');
         const order = S.steps.map((s) => s.key);
         const current = order.find((k) => !done.includes(k)) ?? null;
@@ -451,7 +459,7 @@
       const aa = !last.aa ? (last.errors.aa ? lv('bad', 'stack_no_response') : lv('unknown', 'stack_unknown'))
         : (maxAge && last.aa.rootAge !== null && last.aa.rootAge >= maxAge) ? lv('bad', 'stack_root_stale')
           : (maxAge && ((last.aa.rootAge !== null && last.aa.rootAge >= maxAge / 2) || last.aa.heartbeatBlocks >= maxAge)) ? lv('warn', 'stack_root_warn', { age: last.aa.rootAge ?? '?' })
-            : last.aa.pendingLeaves > 0 ? lv('warn', 'stack_pending_leaves', { n: last.aa.pendingLeaves }) : lv('ok', 'stack_ok');
+            : last.aa.pendingSlots > 0 ? lv('warn', 'stack_pending_slots', { n: last.aa.pendingSlots }) : lv('ok', 'stack_ok');
       const rp = !last.rp ? (last.errors.rp ? lv('bad', 'stack_no_response') : lv('unknown', 'stack_unknown'))
         : !last.rp.active ? lv('bad', 'stack_rp_inactive') : last.rp.status !== 'approved' ? lv('warn', 'stack_rp_pending') : lv('ok', 'stack_ok');
       const wallet = !last.wallet ? (last.errors.wallet ? lv('bad', 'stack_no_response') : lv('unknown', 'stack_unknown'))

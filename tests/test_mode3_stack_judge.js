@@ -15,7 +15,7 @@ let fails = 0;
 function t(name, fn) { try { fn(); console.log('ok   -', name); } catch (e) { fails++; console.log('FAIL -', name, '\n      ', e.message); } }
 
 const EMPTY = { at: 0, aa: null, rp: null, wallet: null, errors: {} };
-const aaOk = { role: 'aa', chain: { id: '31337', head: '100' }, root: 'abc…', epoch: 3, lastPublishedBlock: '98', rootAge: 2, heartbeatBlocks: 20, pendingLeaves: 0, pendingRps: 0, pendingOpenings: 0, accounts: 2, walletOrigin: 'http://w', rpOrigins: ['http://r'] };
+const aaOk = { role: 'aa', chain: { id: '31337', head: '100' }, root: 'abc…', epoch: 3, lastPublishedBlock: '98', rootAge: 2, heartbeatBlocks: 20, pendingSlots: 0, pendingRps: 0, pendingOpenings: 0, accounts: 2, walletOrigin: 'http://w', rpOrigins: ['http://r'] };
 const rpOk = { role: 'rp', chain: { id: '31337', head: '100' }, status: 'approved', active: true, inactiveReason: null, maxRootAge: 60, rootAge: 2, sessions: 1, predicates: { countries: 3, minAge: 19 }, walletAgentOrigin: 'http://w', ciaUrl: 'http://a' };
 const walletOk = { role: 'wallet', chain: { id: '31337', head: '100' }, secrets: 'file', registered: true, hasCred: true, sessions: 1, ciaReachable: true, rpOrigin: 'http://r', ciaUrl: 'http://a' };
 /** 정상 묶음 위에 한 역할만 덮어써 한 규칙씩 본다. */
@@ -50,9 +50,9 @@ t('AA rootAge ≥ maxRootAge/2 면 노랑(나이 표시)', () => {
 t('AA heartbeatBlocks ≥ maxRootAge 면 노랑', () => {
   assert.deepEqual(lv(judge(last({ aa: { ...aaOk, heartbeatBlocks: 60 } })).aa), ['warn', 'stack_root_warn']);
 });
-t('AA pendingLeaves > 0 이면 노랑(건수 표시)', () => {
-  const j = judge(last({ aa: { ...aaOk, pendingLeaves: 2 } }));
-  assert.deepEqual(lv(j.aa), ['warn', 'stack_pending_leaves']);
+t('AA pendingSlots(게시 대기 등록부 칸) > 0 이면 노랑(건수 표시)', () => {
+  const j = judge(last({ aa: { ...aaOk, pendingSlots: 2 } }));
+  assert.deepEqual(lv(j.aa), ['warn', 'stack_pending_slots']);
   assert.equal(j.aa.vars.n, 2);
 });
 t('RP: 승인 대기는 노랑, 비활성은 빨강, approved+active 는 초록', () => {
@@ -95,7 +95,7 @@ t('judge 가 돌려주는 key 는 전부 사전에 있다', () => {
   const collect = (l) => { const j = judge(l); for (const r of ['aa', 'rp', 'wallet', 'chain']) seen.add(j[r].key); };
   collect(EMPTY);
   collect({ at: 1, aa: null, rp: null, wallet: null, errors: { aa: 'error', rp: 'error', wallet: 'error' } });
-  for (const over of [{}, { aa: { ...aaOk, rootAge: 60 } }, { aa: { ...aaOk, rootAge: 30 } }, { aa: { ...aaOk, pendingLeaves: 1 } },
+  for (const over of [{}, { aa: { ...aaOk, rootAge: 60 } }, { aa: { ...aaOk, rootAge: 30 } }, { aa: { ...aaOk, pendingSlots: 1 } },
     { rp: { ...rpOk, status: 'pending' } }, { rp: { ...rpOk, active: false } }, { wallet: { ...walletOk, ciaReachable: false } }, { wallet: { ...walletOk, registered: false } }]) collect(last(over));
   for (const k of seen) assert.ok(S.ui[k], `ui.${k} 없음`);
   assert.ok(seen.size >= 10, `판정 문구 ${seen.size}종만 나왔다`);

@@ -946,7 +946,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       });
     },
     /** 에이전트 GET /wallet/attr_schema 의 등가 — 지갑 화면이 이름 ↔ 코드를 바꾸는 데 쓰는 전체 스키마. */
-    /** 증명 기록(최신이 앞) — { id, at, kind: 'pi_idp'|'pi_cred', ms, purpose, arid?, origin?, serviceName?, r_s?, txHash?, proof, publicSignals }. 공개값뿐이다. */
+    /** 증명 기록(최신이 앞) — { id, at, kind: 'pi_idp'|'pi_cred', ms, purpose, arid?, origin?, serviceName?, r_s?, txHashes?(옛 기록은 txHash), proof, publicSignals }. 공개값뿐이다. */
     async proofs() { return R(200, { proofs: ((await kv.get('proofs')) ?? []).slice().reverse() }); },
     async attrSchema() {
       try { const s = await schemaFor(); return R(200, { schema: s.schema, hash: s.hash, source: s.source }); }
@@ -1599,11 +1599,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         await kv.set('txs', txs);
       }
       // 증명 기록: 이 거래에 실린 증명(공개 입력이 호출 데이터의 것과 글자 그대로 같다)에 거래 해시를 붙인다 — 화면이 탐색기 링크를 건다.
+      // 2026-12-07(스펙 no-rcl): 한 증명이 여러 거래에 실린다(등록부 root 가 같은 동안) — 기록 하나에 해시를 여럿 단다(txHashes). 옛 기록의 txHash 하나는 그 목록의 처음으로 옮긴다.
+      // 같은 공개 입력의 기록이 여럿이면(같은 root 로 다시 증명) 가장 최근 것에 붙인다 — 이미 그 해시가 붙은 기록이 있으면 그대로 둔다.
       if (dec) {
         const sig = dec.pub.map((v) => BigInt(v).toString()).join(',');
         const ps = (await kv.get('proofs')) ?? [];
-        const hit = ps.find((x) => x.kind === 'pi_cred' && !x.txHash && x.publicSignals.join(',') === sig);
-        if (hit) { hit.txHash = txHash; await kv.set('proofs', ps); }
+        const hashesOf = (x) => (Array.isArray(x.txHashes) ? x.txHashes : x.txHash ? [x.txHash] : []);
+        const same = ps.filter((x) => x.kind === 'pi_cred' && x.publicSignals.join(',') === sig);
+        const hit = same.some((x) => hashesOf(x).includes(txHash)) ? null : same.at(-1);
+        if (hit) { hit.txHashes = [...hashesOf(hit), txHash]; delete hit.txHash; await kv.set('proofs', ps); }
       }
       return R(200, result);
     },
@@ -1612,20 +1616,25 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 그때의 nonce 를 적는다. zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
      *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션·세션 키·π 캐시를 지운다 — 지갑은 서비스가 아니라
      *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
-     *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 세션을 지우지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다). */
-    async endSession({ r_s } = {}) {
+     *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 세션을 지우지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다).
+     *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다).
+     *  onStep(선택): 화면의 진행 줄 — 'passkey'(래퍼: 세션 키를 꺼내려고 패스키를 묻기 직전), 'chain'(서비스에 보내 체인 기록을 기다리기 직전). 던져도 동작은 계속한다. */
+    async endSession({ r_s, onStep = null } = {}) {
       if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey];
       if (!s) return R(404, { reason: 'no_session' });
+      if (typeof s.origin !== 'string' || !/^https?:\/\//.test(s.origin)) return R(409, { reason: 'session_no_origin' });
+      const step = (k) => { try { if (typeof onStep === 'function') onStep(k); } catch { /* 화면의 표시일 뿐이다 */ } };
       if (!WRAP && !(await vault.key())) return LOCKED();
+      if (WRAP) step('passkey');
       const priv = await sessionKeyOf(rsKey);   // 래퍼: 세션 키를 읽으려면 패스키를 확인한다(금고 키가 저장소에 없다)
       if (!priv) return R(404, { reason: 'no_session' });
       const account = s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
       if (!account) return R(503, { reason: 'chain_unavailable', detail: s.factoryAddress ? '계정 주소를 읽지 못했다' : '서비스가 로그인 때 factoryAddress 를 주지 않았다' });
       // 체인 id 는 이 세션의 자격증명이 묶인 체인(발급 때 chain.chainId() 로 정했다) — 계정이 있는 체인이다.
       const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i) });
-      if (typeof s.origin !== 'string' || !/^https?:\/\//.test(s.origin)) return R(502, { reason: 'rp_unreachable' });
+      step('chain');
       // 서비스는 거래 영수증을 기다린 뒤 답한다(최대 30초, 계정 배포가 함께면 더) — 넉넉히 기다리고, 넘기면 닿지 못한 것과 같이 둔다(다시 하면 already: true).
       const ctl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctl ? setTimeout(() => ctl.abort(), 60_000) : null;

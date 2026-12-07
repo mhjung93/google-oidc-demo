@@ -15,16 +15,18 @@ t('allowOrigin: 정확 일치만, 빈 항목 무시', () => {
   assert.equal(allowOrigin('http://a:1', [undefined, null]), false);
 });
 t('AA health: 역할별 필드와 민감 필드 부재', () => {
-  const base = { now, chain, root: '9'.repeat(70), epoch: 3, lastPublishedBlock: '800', heartbeatBlocks: 50, pendingLeaves: 1, pendingRps: 0, pendingOpenings: 2, accounts: 4, walletOrigin: 'http://w', rpOrigins: ['http://r'] };
+  const base = { now, chain, root: '9'.repeat(70), epoch: 3, lastPublishedBlock: '800', heartbeatBlocks: 50, pendingSlots: 1, pendingRps: 0, pendingOpenings: 2, accounts: 4, walletOrigin: 'http://w', rpOrigins: ['http://r'] };
   const h = buildAaHealth(base);
   assert.equal(h.role, 'aa'); assert.equal(h.ok, true); assert.equal(h.root, '999999999999…'); assert.equal(h.rootAge, 12);
   assert.deepEqual(h.rpOrigins, ['http://r']); assert.equal(h.chain.head, '812');
   for (const k of SENSITIVE_KEYS) assert.ok(!deepKeys(h).includes(k), k);
   assert.equal(h.attrSchema, null, 'attrSchema 를 안 주면 null');
+  // 2026-12-07(스펙 no-rcl): 게시를 기다리는 것은 등록부 칸뿐이다 — 칸 이름도 pendingSlots(옛 pendingLeaves 는 없다)
+  assert.equal(h.pendingSlots, 1); assert.equal('pendingLeaves' in h, false);
   assert.deepEqual(buildAaHealth({ ...base, attrSchema: { id: 'zkd-attrs', version: 1, hash: 'ab' } }).attrSchema, { id: 'zkd-attrs', version: 1, hash: 'ab' });
 });
 t('AA health: mirrors — 기본 [], 거울 항목은 문자열 epoch·숫자 rootAge/behind, 못 읽은 거울은 null 항목', () => {
-  const base = { now, chain, root: '1', epoch: 5, lastPublishedBlock: '800', heartbeatBlocks: 50, pendingLeaves: 0, pendingRps: 0, pendingOpenings: 0, accounts: 1, walletOrigin: '', rpOrigins: [] };
+  const base = { now, chain, root: '1', epoch: 5, lastPublishedBlock: '800', heartbeatBlocks: 50, pendingSlots: 0, pendingRps: 0, pendingOpenings: 0, accounts: 1, walletOrigin: '', rpOrigins: [] };
   assert.deepEqual(buildAaHealth(base).mirrors, []);
   const h = buildAaHealth({ ...base, mirrors: [
     { chainId: '31337', address: '0xabc', epoch: '4', lastPublishedBlock: '790', rootAge: 22, behind: 1, mismatch: false },
@@ -34,7 +36,7 @@ t('AA health: mirrors — 기본 [], 거울 항목은 문자열 epoch·숫자 ro
   assert.deepEqual(h.mirrors[1], { chainId: '10', address: '0xdef', epoch: null, lastPublishedBlock: null, rootAge: null, behind: null, mismatch: null });
   for (const k of SENSITIVE_KEYS) assert.ok(!deepKeys(h).includes(k), k);
 });
-t('AA health: 체인 없음 → chain null, rootAge null', () => { const h = buildAaHealth({ now, chain: null, root: '1', epoch: 0, lastPublishedBlock: '0', heartbeatBlocks: 0, pendingLeaves: 0, pendingRps: 0, pendingOpenings: 0, accounts: 0, walletOrigin: '', rpOrigins: [] }); assert.equal(h.chain, null); assert.equal(h.rootAge, null); });
+t('AA health: 체인 없음 → chain null, rootAge null', () => { const h = buildAaHealth({ now, chain: null, root: '1', epoch: 0, lastPublishedBlock: '0', heartbeatBlocks: 0, pendingSlots: 0, pendingRps: 0, pendingOpenings: 0, accounts: 0, walletOrigin: '', rpOrigins: [] }); assert.equal(h.chain, null); assert.equal(h.rootAge, null); });
 t('RP health', () => {
   const h = buildRpHealth({ now, chain, status: 'approved', active: true, inactiveReason: null, maxRootAge: 100, rootAge: 3, sessions: 2, requests: 4, disclosures: 1, predicates: { countries: 5, minAge: 19 }, walletAgentOrigin: 'http://w', ciaUrl: 'http://c' });
   assert.equal(h.role, 'rp'); assert.equal(h.active, true); assert.equal(h.predicates.minAge, 19);
@@ -44,7 +46,7 @@ t('RP health', () => {
 });
 // 2026-11-18(사용자 요청): IdP·서비스 페이지가 지갑 모드를 알아야 passkey-web 에서 "스냅" 을 빼고 그린다 — 기동 때 받은 값(MODE3_WALLET_KIND)을 그대로 싣는다.
 t('AA·RP health: walletKind 를 싣는다(안 주면 빈 문자열)', () => {
-  const aa = { now, chain, root: '1', epoch: 0, lastPublishedBlock: '0', heartbeatBlocks: 0, pendingLeaves: 0, pendingRps: 0, pendingOpenings: 0, accounts: 0, walletOrigin: '', rpOrigins: [] };
+  const aa = { now, chain, root: '1', epoch: 0, lastPublishedBlock: '0', heartbeatBlocks: 0, pendingSlots: 0, pendingRps: 0, pendingOpenings: 0, accounts: 0, walletOrigin: '', rpOrigins: [] };
   const rp = { now, chain, status: 'approved', active: true, inactiveReason: null, maxRootAge: 100, rootAge: 3, sessions: 0, predicates: { countries: 0, minAge: 0 }, walletAgentOrigin: '', ciaUrl: '' };
   assert.equal(buildAaHealth({ ...aa, walletKind: 'passkey-web' }).walletKind, 'passkey-web'); assert.equal(buildAaHealth(aa).walletKind, '');
   assert.equal(buildRpHealth({ ...rp, walletKind: 'passkey-web' }).walletKind, 'passkey-web'); assert.equal(buildRpHealth(rp).walletKind, '');

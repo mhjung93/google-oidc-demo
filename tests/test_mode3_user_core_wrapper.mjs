@@ -740,9 +740,10 @@ try {
     const a = await wlogin(E, 'g-end'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
     const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
     assert.ok(s.proofCache, '시험 전제: 로그인한 세션에 증명 캐시가 있다'); assert.ok(s.account);
-    const c = E.calls, toCia = E.sent.length;
-    const r = await E.core.endSession({ r_s: rs });
+    const c = E.calls, toCia = E.sent.length, steps = [];
+    const r = await E.core.endSession({ r_s: rs, onStep: (k) => steps.push(k) });
     assert.equal(r.status, 200, j(r.body)); assert.equal(E.calls - c, 1, '세션 키를 꺼내는 패스키는 한 번');
+    assert.deepEqual(steps, ['passkey', 'chain'], '화면의 진행 줄: 패스키 → 체인');
     assert.equal(r.body.ended, true); assert.equal(r.body.already, false); assert.equal(r.body.rpNotified, true); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/); assert.match(r.body.atNonce, /^[0-9]+$/);
     assert.equal((await provider.getTransactionReceipt(r.body.txHash))?.status, 1, '돌려준 거래 해시가 체인에 없다');
     assert.equal(E.sent.length, toCia, 'zkIdP 로 요청이 갔다');
@@ -762,6 +763,19 @@ try {
     assert.ok(await sessionOf(E, live.ch), '닿지 못했는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '닿지 못했는데 세션 키를 지웠다');
     assert.equal(await boundOf(s.account, s.pk_i), 0n);
     const rv = await revalidate(E, live.ch); assert.equal(rv.status, 200, j(rv.body));
+  });
+  // 2026-12-07(진행자 결정 2): 서비스 주소가 없는 세션은 끝낼 곳이 없다 — 패스키를 묻기 전에 거른다(그전에는 패스키를 묻고 서명까지 한 뒤 rp_unreachable 이었다)
+  await t('서비스 주소(origin)가 없는 세션: 패스키를 묻지 않고 409 session_no_origin — 세션·세션 키가 남는다', async () => {
+    const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
+    const put = async (origin) => { const all = await E.kv.get('sessions'); all[rs] = { ...all[rs], origin }; await E.kv.set('sessions', all); };
+    await put(null);
+    try {
+      const c = E.calls, n = E.ends.length, steps = [];
+      const r = await E.core.endSession({ r_s: rs, onStep: (k) => steps.push(k) });
+      assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'session_no_origin');
+      assert.equal(E.calls - c, 0, '패스키를 물었다'); assert.equal(E.ends.length, n, '서비스로 보냈다'); assert.deepEqual(steps, [], '진행 단계를 알렸다');
+      assert.ok(await sessionOf(E, live.ch)); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);
+    } finally { await put(s.origin); }
   });
   await t('서비스가 200 성공이라 해도 체인에서 끝나지 않았으면(sessionBound 0) 502 session_end_failed(unconfirmed) — 세션·세션 키·증명 캐시가 남는다', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
@@ -806,7 +820,9 @@ try {
       if (tx.deployNeeded) await (await outsider.sendTransaction({ to: tx.factoryAddress, data: tx.deployCalldata })).wait();
       const h = (await (await outsider.sendTransaction({ to: tx.walletAddr, data: tx.calldata })).wait()).hash;
       const rec = await E.core.recordTx({ r_s: rs, txHash: h }); assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.ok, true, j(rec.body));
+      hashes.push(h); return h;
     };
+    const hashes = [];
     for (const n of ['0', '1']) {
       const p0 = E.proves;
       const tx = await E.core.prepareTx({ r_s: rs, to, value: '0' });
@@ -818,7 +834,17 @@ try {
     const sk = await E.core.revalidate({ r_s: rs, skipSync: true, arid: info.arid, origin: info.origin });
     assert.equal(sk.status, 200, j(sk.body)); assert.equal(sk.body.regRoot, a.r.body.regRoot); assert.equal('root' in sk.body, false);
     const st = (await E.core.status()).body; assert.equal('lastRoot' in st, false); assert.match(st.lastRegRoot, /^[0-9]+$/);
-    txs = { a, rs, to, send };
+    txs = { a, rs, to, send, hashes };
+  });
+  // 2026-12-07(진행자 결정 3): 한 증명이 여러 거래에 실린다 — 증명 기록 하나에 거래 해시를 여럿 단다(그전에는 첫 거래만 붙고 다음 거래는 아무 기록에도 붙지 않았다)
+  await t('두 번째 거래도 같은 증명 기록에 붙는다 — 기록 하나의 txHashes 에 두 해시가 순서대로, 같은 해시를 다시 기록해도 늘지 않는다', async () => {
+    assert.equal(txs.hashes.length, 2, '시험 전제: 앞 사례의 거래 둘');
+    const sig = txs.a.r.body.publicSignals.map(String).join(',');
+    const recs = (await E.core.proofs()).body.proofs.filter((x) => x.kind === 'pi_cred' && x.publicSignals.join(',') === sig && (x.txHashes ?? []).length);
+    assert.equal(recs.length, 1, j(recs.map((x) => x.txHashes)));
+    assert.deepEqual(recs[0].txHashes, txs.hashes); assert.equal('txHash' in recs[0], false, '옛 칸(txHash)을 새로 쓰지 않는다');
+    const again = await E.core.recordTx({ r_s: txs.rs, txHash: txs.hashes[1] }); assert.equal(again.status, 200, j(again.body));
+    const rec2 = (await E.core.proofs()).body.proofs.find((x) => x.id === recs[0].id); assert.deepEqual(rec2.txHashes, txs.hashes);
   });
   await t('다른 사용자가 가입해 등록부 root 가 바뀌면 다음 거래 준비가 새 증명을 만든다(옛 증명을 다시 쓰지 않는다) — 새 root 를 싣고 체인이 실행한다', async () => {
     const O = browser(undefined, 'Y2lkLU9U'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });

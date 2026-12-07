@@ -822,9 +822,9 @@ app.get('/mode3/health', async (req, res) => {
     last = lastPub === null || lastPub === undefined ? null : lastPub.toString();
   } catch { /* 체인 없음·응답 없음 */ }
   const mirrors = await readMirrorsHealth();   // 거울마다 따로 1.2초 예산(병렬) — 실패는 null 항목
-  // 2026-12-07(RCL 제거): 게시하는 root 는 등록부 root 하나다 — root 칸은 그 값(화면용으로 잘린 것), pendingLeaves 는 아직 게시 안 된 등록부 슬롯 수다.
+  // 2026-12-07(RCL 제거): 게시하는 root 는 등록부 root 하나다 — root 칸은 그 값(화면용으로 잘린 것), pendingSlots 는 아직 게시 안 된 등록부 슬롯 수다.
   res.json({ ...buildAaHealth({ now: new Date().toISOString(), chain, root: registry.root().toString(), epoch: state.epoch, lastPublishedBlock: last, heartbeatBlocks: Number(HEARTBEAT_BLOCKS),
-    pendingLeaves: state.registry.pendingSlots.length, pendingRps: Object.values(state.rps).filter((r) => r.status === 'pending').length, pendingOpenings: state.openings.filter((o) => o.status === 'pending').length,
+    pendingSlots: state.registry.pendingSlots.length, pendingRps: Object.values(state.rps).filter((r) => r.status === 'pending').length, pendingOpenings: state.openings.filter((o) => o.status === 'pending').length,
     accounts: Object.keys(state.accounts).length, walletOrigin: WALLET_AGENT_ORIGIN, walletKind: WALLET_KIND, rpOrigins, mirrors, attrSchema: schemaInfo(ATTR_SCHEMA, ATTR_SCHEMA_HASH) }), ...(WRAPPER ? { wrapper: true } : {}) });   // 래퍼 표시(2026-11-20)는 buildAaHealth 가 모르는 칸이라 밖에서 덧붙인다
 });
 
