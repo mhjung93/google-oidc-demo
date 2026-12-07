@@ -2,7 +2,7 @@
 //
 // server.js(:3000, Mode 1/2)와 나란히 두는 별도 프로세스다. 그쪽 코드를 import 하지 않는다.
 // 검증(설계 §6.3 7단계)은 전부 lib/mode3_rp.js 에 있고 여기는 등록·challenge 관리 + HTTP 만이다.
-// 세션은 메모리 Map(r_s → PPID·pk_i·max_height·allowAgent·root·auid_s·arid_s·r_rp) 뿐이고 쿠키는 없다 — 데모의 요점은 검증 결과다(스펙 §4.2).
+// 세션은 메모리 Map(r_s → PPID·pk_i·max_height·allowAgent·regRoot·auid_s·arid_s·r_rp) 뿐이고 쿠키는 없다 — 데모의 요점은 검증 결과다(스펙 §4.2).
 // V4(2026-09-18): 팩토리 배포(§6.1), 로그인 V4(max_height·allowAgent, σ 는 서버 챌린지 위), 트랜잭션 해시 개봉(§6.2).
 import 'dotenv/config';
 import express from 'express';
@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { createRpVerifier, verifySessionRequest, canonicalProof, proofFromCalldata, verifyCalldataProof, uniqueMembers } from './lib/mode3_rp.js';
+import { createRpVerifier, verifySessionRequest, canonicalProof, proofFromCalldata, verifyCalldataProof, uniqueMembers, verifySessionEndSig } from './lib/mode3_rp.js';
 import { VKEY_PATH } from './lib/mode3_wallet.js';
 import { readJson, writeJsonAtomic } from './lib/mode3_state.js';
 import { verifyRpCert } from './lib/mode3_rp_cert.js';
@@ -20,7 +20,7 @@ import { randomScalar } from './lib/mode3_credential.js';
 import { createShare, combinePublicKey, verifyShare } from './lib/mode3_trace.js';
 import { traceRegistryAt } from './lib/mode3_trace_chain.js';
 import { signOpenRequest, signOpenResult } from './lib/mode3_opening.js';
-import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX } from './lib/mode3_onchain.js';
+import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX } from './lib/mode3_onchain.js';
 import { setRoot } from './lib/mode3_set_tree.js';
 import { buildRpHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, slotIndexOf, encodeMembers, schemaInfo } from './lib/mode3_attr_schema.js';
@@ -401,7 +401,7 @@ const challenges = new Map();   // r_s(10진) → { expiresAt(ms), r_rp(10진) }
 const removedSessions = new Set();
 // 2026-10-21: 모르는 세션(RP 재시작 뒤 등)의 로그아웃도 묘비를 남긴다 — 그 세션은 어차피 이 RP 에서 못 쓰므로, 사용자 페이지가 목록에서 지우게 둔다.
 const forgetSession = (k) => { const had = sessions.delete(k); removedSessions.add(k); if (removedSessions.size > 1000) removedSessions.delete(removedSessions.values().next().value); return had; };
-const sessions = new Map();     // r_s(10진) → { PPID, pk_i, max_height, allowAgent, root, regRoot, disclosure, auid_s, arid_s, r_rp, at }
+const sessions = new Map();     // r_s(10진) → { PPID, pk_i, max_height, allowAgent, regRoot, disclosure, auid_s, arid_s, r_rp, at }
 function sweepChallenges() { const now = Date.now(); for (const [c, e] of challenges) if (e.expiresAt < now) challenges.delete(c); }
 function issueChallenge() {
   sweepChallenges();
@@ -428,7 +428,7 @@ let disclosedLoginCount = 0;   // 공개 조건을 실은 로그인(mask ≠ 0 �
 
 // 2026-11-06: 재기동해도 관리자 화면의 로그인 기록이 비지 않게 로그 파일(LOGIN_LOG)에서 되살린다 — 전에는 메모리만이어서 재기동마다 비었다.
 // 조회 API 모양은 그대로(r_s 는 축약, 트랜스크립트·pk_i 는 내지 않는다). readLoginLog 는 함수 선언이라 여기서 불러도 된다.
-const logins = readLoginLog().map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, root: String(l.root ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null }));   // { PPID, at, root, r_s, allowAgent, disclosure, auid_s }
+const logins = readLoginLog().map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null }));   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
 // 릴레이가 보낸 트랜잭션 기록(2026-10-21, RP 관리자 페이지) — 로그인 기록과 같이 메모리만. RP 가 원래 아는 것(계정·PPID·calldata 의 받는 주소·금액)만 담는다.
 const relayedTxs = [];   // { at, txHash, account, PPID, kind, target, value, deployTxHash, status, blockNumber }
 // r_s 전문은 내지 않는다 — (PPID, 시각) 과 함께 RP 의 사용자 활동 기록이다(설계 2026-09-16 §5).
@@ -464,9 +464,9 @@ const currentPredicates = () => ({ allowedCountries: ALLOWED_COUNTRIES_EFFECTIVE
 const REQUIRE_DISCLOSURE = process.env.MODE3_REQUIRE_DISCLOSURE === '1';
 // RP 소셜 로그인·계정 연결(2026-11-10) — lib/mode3_rp_social.js. 로그인 기록에 수단(via)을 남긴다.
 /**
- * zkIdP 로 만든 쿠키 세션이 아직 유효한지(리뷰 I1) — 그 r_s 세션이 살아 있고, /api/mode3/request 와 같은 게이트(만료 블록·root·regRoot 일치)를 지나야 한다.
- * IdP 폐기로 root 가 바뀌면 r_s 세션은 재검증 전까지 요청을 받지 않는데(revalidate_required), 쿠키 경로가 그 사이 거래소 보관 출금까지 하면 폐기를 우회한다.
- * 재검증(/api/mode3/revalidate)이 세션의 root 를 새로 묶으면 다시 열린다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
+ * zkIdP 로 만든 쿠키 세션이 아직 유효한지(리뷰 I1) — 그 r_s 세션이 살아 있고, /api/mode3/request 와 같은 게이트(만료 블록·세션 끝남·regRoot 일치)를 지나야 한다.
+ * 등록부 폐기로 regRoot 가 바뀌면 r_s 세션은 재검증 전까지 요청을 받지 않는데(revalidate_required), 쿠키 경로가 그 사이 거래소 보관 출금까지 하면 폐기를 우회한다.
+ * 재검증(/api/mode3/revalidate)이 세션의 regRoot 를 새로 묶으면 다시 열린다. 계정에서 끝난 세션(sessionBound ≠ 0)은 잊는다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
  */
 async function zkidCookieAlive(req) {
   if (req.session?.via !== 'zkid') return true;
@@ -476,7 +476,9 @@ async function zkidCookieAlive(req) {
   const view = await verifier.refreshChainView().catch(() => null);
   if (!view) return false;
   if (view.head > BigInt(s.max_height)) { forgetSession(rs); return false; }
-  return view.root.toString() === s.root && view.regRoot.toString() === s.regRoot;
+  const ended = await sessionEnded(s.PPID, s.pk_i);
+  if (ended !== false) { if (ended) forgetSession(rs); return false; }
+  return view.regRoot.toString() === s.regRoot;
 }
 // zkIdP 일반 OIDC — 비교용(스펙 2026-11-19 oidc-comparison C7). MODE3_RP_ZKOIDC=1 일 때만. 클라이언트 ID 는 이 RP 의 arid(zkIdP 가 승인한 뒤에 생긴다), 브라우저는
 // MODE3_CIA_BROWSER_URL 의 인가 화면으로 가고 코드 교환은 서버끼리(MODE3_CIA_URL) 한다. 토큰은 zk-Delegation 토큰과 같은 발급자·같은 키(ES256)다 — aud 를 자기 arid 와,
@@ -513,12 +515,12 @@ function seenOf(req, account) {
   if (req.session?.via === 'google') { const sub = accountStore.get(account)?.google?.sub; return sub ? { protocol: 'oidc', issuer: 'google', uid: sub, rid: SOCIAL.google.clientId, jwt: req.session.googleJwt ?? null } : null; }
   if (req.session?.via === 'zkid') { const s = sessions.get(req.session.rs); return s ? { protocol: 'zk', issuer: 'zkidp', auid_s: s.auid_s, arid_s: s.arid_s, PPID: s.PPID, jwt: s.idToken ?? null,
     // received(2026-11-19 시나리오 7 — "서비스가 무엇을 받아 검증하는지" 그림): 이 로그인에서 받은 증명의 공개값 요약. 전부 공개값이다.
-    received: { arid: String(reg.arid), pk_i: s.pk_i, max_height: s.max_height, root: s.root, regRoot: s.regRoot, r_s: rsShort(req.session.rs), hasIdToken: Boolean(s.idToken) } } : null; }
+    received: { arid: String(reg.arid), pk_i: s.pk_i, max_height: s.max_height, regRoot: s.regRoot, r_s: rsShort(req.session.rs), hasIdToken: Boolean(s.idToken) } } : null; }
   return null;
 }
 mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: ({ account, via }) => {
   const at = new Date().toISOString();
-  logins.push({ via, rpAccount: account, PPID: '', at, root: '', r_s: '', allowAgent: '0', disclosure: null });
+  logins.push({ via, rpAccount: account, PPID: '', at, regRoot: '', r_s: '', allowAgent: '0', disclosure: null });
   fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via, rpAccount: account }) + '\n', { mode: 0o600 });
 } });
 if (SOCIAL.google.enabled || SOCIAL.naver.enabled) console.log(`[rp] 소셜 로그인: Google ${SOCIAL.google.enabled ? '켜짐' : '꺼짐'} · 네이버 ${SOCIAL.naver.enabled ? `켜짐(콜백 ${SOCIAL.naver.redirectUri})` : '꺼짐'}`);
@@ -592,6 +594,10 @@ app.post('/api/mode3/login', async (req, res) => {
     const v = await verifyBody(req, res, BigInt(rsStr), BigInt(r_rp)); if (v === null) return;
     if (!v.ok) return res.json({ ok: false, reason: v.reason });
     if (requireP) { const why = requiredPredicateReason(v.disclosure, requireP); if (why) return res.json({ ok: false, reason: why }); }
+    // 계정에서 끝난 세션 키(2026-12-07 스펙 no-rcl §7): 증명은 nonce 를 묶지 않아 끝난 세션의 옛 증명·같은 키의 새 토큰도 검증을 통과한다 — 계정의 sessionBound 로 거절한다.
+    const ended = await sessionEnded(v.PPID, v.pk_i);
+    if (ended === null) return res.status(503).json({ ok: false, reason: 'chain_unavailable' });
+    if (ended) { forgetSessionsOf(v.PPID.toString(), v.pk_i.toString()); return res.json({ ok: false, reason: 'revoked_session' }); }
     // 추적 기록(2026-11-26): 이 PPID 의 기록이 등록부에 있어야 로그인된다 — 없으면 이 요청에 실려 온 기록(trace)을 릴레이어가 올린다(registerTrace). 체인을 못 읽으면 닫는다.
     if (TRACE_REGISTRY) {
       const registry = traceRegistryAt(TRACE_REGISTRY, provider);
@@ -617,21 +623,21 @@ app.post('/api/mode3/login', async (req, res) => {
         accountStore.link(rpAccount, 'zkid', { PPID: PPIDs });
       } else rpAccount = accountStore.loginOrCreate('zkid', { PPID: PPIDs }).id;
     } catch (e) { if (e instanceof AccountError) return res.status(e.status).json({ ok: false, reason: e.reason }); throw e; }
-    // zkIdP 로 만든 쿠키 세션은 이 r_s 세션에 묶는다(sessionAlive) — r_s 가 폐기·로그아웃·대체되면 쿠키 세션도 끝난다(안 그러면 폐기를 우회한다).
+    // zkIdP 로 만든 쿠키 세션은 이 r_s 세션에 묶는다(sessionAlive) — r_s 가 끝나거나·로그아웃·대체되면 쿠키 세션도 끝난다(안 그러면 폐기를 우회한다).
     // 연결(link)은 지금 세션(소셜)을 그대로 둔다.
     if (req.body.link !== true) await setRpSession(req, rpAccount, 'zkid', { rs: rsStr });
     const at = new Date().toISOString();
     const disclosure = discOf(v.disclosure);
-    sessions.set(rsStr, { rpAccount, PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), root: v.root.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), r_rp, at, idToken: idTok !== null ? jwtPublicView(idTok) : null });   // idToken: 검증한 zkIdP 토큰의 머리·본문(화면 표시용, 2026-11-19)
-    // 2026-10-16: 같은 계정(PPID)의 이전 세션은 새 로그인이 대체한다 — "RP 당 활성 세션 하나". IdP 폐기 트리는 건드리지 않는다(강한 무효화는 V8 세션 폐기).
+    sessions.set(rsStr, { rpAccount, PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), r_rp, at, idToken: idTok !== null ? jwtPublicView(idTok) : null });   // idToken: 검증한 zkIdP 토큰의 머리·본문(화면 표시용, 2026-11-19)
+    // 2026-10-16: 같은 계정(PPID)의 이전 세션은 새 로그인이 대체한다 — "RP 당 활성 세션 하나". 체인은 건드리지 않는다(강한 무효화는 계정의 세션 끝내기 — /api/mode3/session/end).
     for (const [k, s] of sessions) if (k !== rsStr && s.PPID === v.PPID.toString()) forgetSession(k);
     if (disclosure.mask !== '0' || disclosure.set) disclosedLoginCount++;
-    logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, root: v.root.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString() });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11)
+    logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, regRoot: v.regRoot.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString() });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11)
     // §5 로그인 로그 — 전체 r_s 와 트랜스크립트(태그 포함). 개봉 요청의 재료다. 조회 API 로는 내지 않는다.
-    fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), root: v.root.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
+    fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
     // wallet(2026-11-23): 이 PPID 의 스마트 계정 주소(CREATE2 라 배포 전에도 정해진다) — 화면이 로그인 직후부터 0x 주소를 보인다. 못 구하면 null(잔액 조회 때 다시).
     const wallet = await accountOfCached(v.PPID.toString()).catch(() => null);
-    res.json({ ok: true, account: rpAccount, wallet, via: 'zkid', PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), r_s: rsStr, root: v.root.toString(), allowAgent: v.allowAgent.toString(), disclosure });
+    res.json({ ok: true, account: rpAccount, wallet, via: 'zkid', PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), r_s: rsStr, regRoot: v.regRoot.toString(), allowAgent: v.allowAgent.toString(), disclosure });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 
@@ -646,18 +652,21 @@ app.post('/api/mode3/revalidate', async (req, res) => {
     const v = await verifyBody(req, res, BigInt(rsStr), BigInt(s.r_rp)); if (v === null) return;
     if (!v.ok) return res.json({ ok: false, reason: v.reason });
     if (v.PPID.toString() !== s.PPID || v.pk_i.toString() !== s.pk_i) return res.status(401).json({ ok: false, reason: 'session_mismatch' });
+    // 계정에서 끝난 세션(2026-12-07 스펙 no-rcl §7) — 로그인과 같은 검사. 끝났으면 이 세션을 잊는다.
+    const ended = await sessionEnded(s.PPID, s.pk_i);
+    if (ended === null) return res.status(503).json({ ok: false, reason: 'chain_unavailable' });
+    if (ended) { forgetSession(rsStr); return res.json({ ok: false, reason: 'revoked_session' }); }
     // 리뷰 C-I1(2026-11-03): 서버 정책 게이트는 재검증에도 적용한다 — 안 그러면 술어 없는 재검증 π 가 disclosure 를 비워 덮어써,
     // 속성이 바뀐 뒤에도 재검증만 반복하면 세션이 무기한 유지된다. 지갑은 로그인 때의 술어를 재검증 π 에 다시 싣는다(mode3_wallet_agent.js).
     if (REQUIRE_DISCLOSURE) { const why = requiredPredicateReason(v.disclosure, { countrySet: true, minAge: true }); if (why) return res.json({ ok: false, reason: why }); }
-    // 재검증은 세션을 **마지막 증명에 다시 묶는다**(2026-09-25 리뷰 C-4). root·disclosure 만 갱신하면
+    // 재검증은 세션을 **마지막 증명에 다시 묶는다**(2026-09-25 리뷰 C-4). regRoot·disclosure 만 갱신하면
     // allowAgent=1 로 만든 세션이 allowAgent=0 인 성명으로 재검증된 뒤에도 1 로 남아, 세션 상태가 실제로
     // 보증된 것보다 넓어진다(만료 max_height 도 같다 — /api/mode3/request 의 만료 판정이 그 값을 쓴다).
-    s.root = v.root.toString();
     s.regRoot = v.regRoot.toString();
     s.disclosure = discOf(v.disclosure);
     s.max_height = v.max_height.toString();
     s.allowAgent = v.allowAgent.toString();
-    res.json({ ok: true, r_s: rsStr, root: s.root });
+    res.json({ ok: true, r_s: rsStr, regRoot: s.regRoot });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 
@@ -787,16 +796,33 @@ async function ledgerOpNow({ account, body, channel, PPID = null }) {
   return { body: { ok: true, echo: body } };
 }
 /**
+ * 그 세션 키가 계정에서 끝났는가(2026-12-07 스펙 no-rcl §3.1·§7) — 이 서비스의 팩토리가 PPID 로 계산한 계정의 sessionBound(pk_i) 가 0 이 아니면 true.
+ * 계정에 코드가 없으면(또는 팩토리가 없으면) false — 끝낼 계정이 아직 없다. 체인을 못 읽으면 null(호출자가 chain_unavailable 로 닫는다).
+ * 서비스는 PPID 와 pk_i 를 이미 안다 — 이 조회로 새로 아는 것이 없다.
+ */
+async function sessionEnded(PPID, pk_i) {
+  try {
+    const account = await accountOf(String(PPID));
+    if (!account || (await provider.getCode(account)) === '0x') return false;
+    return (await walletAt(account, provider).sessionBound(BigInt(pk_i))) !== 0n;
+  } catch { return null; }
+}
+/** 그 (PPID, pk_i) 의 서비스 세션을 모두 잊는다(세션 끝내기 뒤 — 로그아웃과 같다). */
+function forgetSessionsOf(PPID, pk_i) { for (const [k, s] of sessions) if (s.PPID === PPID && s.pk_i === pk_i) forgetSession(k); }
+/**
  * r_s 세션이 지금 요청을 받을 수 있는지 — 세션키 서명 요청(/api/mode3/request)과 zkWrapper 의 쿠키 장부 요청(/api/mode3/ledger)이 같은 검사를 쓴다.
- * 통과하면 null, 아니면 { status, reason }. 폐기가 효력을 갖는 지점: root 가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
- * V9 에서는 계정·자격증명 폐기가 등록부 root(regRoot)만 바꾸므로 두 root 를 함께 본다.
+ * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
+ * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
  */
 async function sessionGate(rsKey, s) {
   const view = await verifier.refreshChainView().catch(() => null);
   if (view) lastRootAge = Number(view.head - view.lastPublishedBlock);   // health 표시용(§1.1)
   if (!view) return { status: 503, reason: 'chain_unavailable' };
   if (view.head > BigInt(s.max_height)) { forgetSession(rsKey); return { status: 401, reason: 'expired' }; }
-  if (view.root.toString() !== s.root || view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
+  const ended = await sessionEnded(s.PPID, s.pk_i);
+  if (ended === null) return { status: 503, reason: 'chain_unavailable' };
+  if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
+  if (view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).
   // IdP 게시가 멈추면 새 로그인뿐 아니라 이미 있는 세션의 요청도 함께 멈춘다. 세션 상태가 아니라 게시 생존의
   // 문제이므로 chain_unavailable 과 같은 503 이다.
@@ -823,7 +849,7 @@ app.post('/api/mode3/request', async (req, res) => {
 
 // zkWrapper 방식의 장부 요청(2026-11-26, 피드백 "PPID 계정으로 받을 때 서명 팝업이 잠깐 뜬다 — 잘못이면 없애라"): 세션키가 zkWrapper 오리진에만 있어
 // 입금·구매·잔액마다 승인 창을 열어 서명하고 닫았다(동의도 없고 무엇에 서명하는지도 보이지 않는 창). 장부 요청은 zk 로그인 때 만든 쿠키 세션으로 받는다 —
-// 그 쿠키가 묶인 r_s 세션에 서명 요청과 같은 검사(만료·두 root 일치·root 나이)를 한다. 구매는 서명 요청처럼 PPID 계정으로 보낸다(channel 'signed' 와 같은 장부 동작).
+// 그 쿠키가 묶인 r_s 세션에 서명 요청과 같은 검사(만료·세션 끝남·regRoot 일치·root 나이)를 한다. 구매는 서명 요청처럼 PPID 계정으로 보낸다(channel 'signed' 와 같은 장부 동작).
 // 출금은 여기로 받지 않는다(계정에서 돈이 나가는 일 — 받는 주소·금액을 보이는 승인 창의 온체인 출금). 다른 방식은 지금처럼 서명 요청이다(404).
 // JSON 만 받는다 — 다른 사이트의 폼 전송(쿠키가 실리는 단순 요청)은 Content-Type 에서 막힌다(/api/rp/ledger 와 같다).
 const WRAPPER_LEDGER_BODY = /^(balance|deposit:[0-9]{10,16}|buy:[0-9]+(?:\.[0-9]{1,18})?:[0-9]{10,16})$/;
@@ -893,7 +919,7 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
 
 // ---- 릴레이(설계 2026-10-15 §5.1, 계획 R6): 브라우저 사용자 페이지의 execute 를 RP 의 릴레이어 계정이 대신 보낸다 ----
 // 릴레이어는 서명만 한다 — 사용자 비밀을 보지 않는다. 검열(거부·지연) 가능성은 런북의 한계에 적는다.
-// 검사 순서: 활성 → 본문 형식(value 0 고정) → execute 셀렉터·pub 29(2026-11-19 trace-without-tag)·pub[1]=arid → to = computeAddress(pub[0])
+// 검사 순서: 활성 → 본문 형식(value 0 고정) → execute 셀렉터·pub 27(2026-12-07 스펙 no-rcl)·pub[1]=arid → to = computeAddress(pub[0])
 //   → Groth16 오프체인 확인(2026-10-26 리뷰 E2) → 속도 제한 → (코드 없으면 deploy) → estimateGas ≤ cap → 전송.
 // 증명 확인이 배포보다 앞이어야 한다 — arid 는 공개이고 to 는 PPID 로 맞출 수 있어, 없으면 PPID 만 바꿔 가며 릴레이어 가스로
 // 빈 계정을 끝없이 배포시킬 수 있다(속도 제한은 대상별이라 매번 새 키). 속도 제한보다도 앞에 둬 틀린 증명이 남의 몫을 깎지 않게 한다.
@@ -902,6 +928,14 @@ const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
 app.options('/api/mode3/relay', relayCors);
 const relayHits = new Map();   // to(소문자) → [ms, …] 지난 60초
+/** 계정별 분당 횟수 창 — 중계와 세션 끝내기(/api/mode3/session/end)가 같은 창을 쓴다. 자리가 있으면 하나 쓰고 true. */
+function takeRelaySlot(account) {
+  const key = account.toLowerCase(), now = Date.now();
+  const hits = (relayHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (hits.length >= RELAY_RATE) { relayHits.set(key, hits); return false; }
+  hits.push(now); relayHits.set(key, hits);
+  return true;
+}
 const isAddr = (v) => typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v);
 const revertName = (e) => { try { const n = e?.data ? walletInterface.parseError(e.data)?.name : null; if (n) return n; } catch { /* 모르는 에러 */ } return e?.revert?.name ?? e?.shortMessage ?? e?.message ?? 'revert'; };
 app.post('/api/mode3/relay', relayCors, async (req, res) => {
@@ -922,10 +956,7 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     if (!(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) return res.status(400).json({ ok: false, reason: 'relay_bad_proof' });
     // 추적 기록(2026-11-26 검토 M-1): 로그인을 건너뛰고 릴레이만 불러 기록 없는 계정으로 거래하지 못하게 — 로그인과 같은 검사
     if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return res.status(409).json({ ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
-    const key = to.toLowerCase(), now = Date.now();
-    const hits = (relayHits.get(key) ?? []).filter((t) => now - t < 60_000);
-    if (hits.length >= RELAY_RATE) { relayHits.set(key, hits); return res.status(429).json({ ok: false, reason: 'relay_rate_limited' }); }
-    hits.push(now); relayHits.set(key, hits);
+    if (!takeRelaySlot(to)) return res.status(429).json({ ok: false, reason: 'relay_rate_limited' });
     const relayer = await provider.getSigner(RELAYER_INDEX);
     let deployTxHash = null;
     if ((await provider.getCode(to)) === '0x') { const dtx = await factory.connect(relayer).deploy(ppid); await dtx.wait(); deployTxHash = dtx.hash; }
@@ -955,6 +986,61 @@ app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
     let executed = null;
     try { executed = parseExecuteReceipt(rc, rc.to).executed?.success ?? null; } catch { executed = null; }
     res.json({ ok: true, pending: false, status: rc.status, executed, blockNumber: rc.blockNumber, gasUsed: rc.gasUsed.toString(), to: rc.to });
+  } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
+});
+
+// ---- 세션 끝내기 중계(2026-12-07 스펙 no-rcl §3.1·§7) ----
+// 지갑(사용자 페이지)이 그 세션 키로 서명한 끝내기를 이 서비스의 중계 계정이 계정 컨트랙트의 endSession 으로 보낸다. 권한은 서명이다 — zkIdP 는 모른다.
+// 검사 순서: 활성 → 형식 → 서명(오프체인, 컨트랙트 _recover 와 같은 규칙 — 되돌려질 거래에 가스를 쓰지 않게) → 계정 코드
+//   → (미배포) 이 서비스가 그 (PPID, pk_i) 세션을 알 때만 이어 간다 / (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창)
+//   → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초) → 그 pk_i 의 서비스 세션을 잊는다.
+// 미배포 계정에서 모르는 키를 거절하는 까닭: 아무 키의 서명으로 계정 배포·저장 가스를 쓰게 하지 못하게. 등록부(추적 기록)가 켜진 구성은 첫 로그인에
+// 계정이 배포되므로 이 가지는 그것이 꺼진 구성에서만 생긴다. 배포된 계정에는 관계없는 키로도 부를 수 있다 — 그 키의 칸만 적힌다(컨트랙트와 같다).
+const SESSION_END_WAIT_MS = 30_000;
+const isU256 = (v) => typeof v === 'string' && /^(0|[1-9][0-9]{0,77})$/.test(v) && BigInt(v) < 2n ** 256n;
+app.options('/api/mode3/session/end', relayCors);
+app.post('/api/mode3/session/end', relayCors, async (req, res) => {
+  try {
+    if (!verifier || !reg.factoryAddress) return res.status(503).json({ ok: false, reason: 'relay_inactive', detail: verifier ? 'no_factory' : inactiveReason() });
+    const { PPID, pk_i, sig } = req.body ?? {};
+    if (!isU256(PPID) || !isU256(pk_i) || typeof sig !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return res.status(400).json({ ok: false, reason: 'malformed' });
+    const account = await accountOf(PPID);
+    if (!verifySessionEndSig({ chainId, wallet: account, pk_i: BigInt(pk_i), sig })) return res.status(400).json({ ok: false, reason: 'session_end_bad_sig' });
+    const boundOf = () => walletAt(account, provider).sessionBound(BigInt(pk_i));
+    const already = (bound) => { forgetSessionsOf(PPID, pk_i); return res.json({ ok: true, txHash: null, atNonce: (bound - 1n).toString(), already: true }); };
+    const deployed = (await provider.getCode(account)) !== '0x';
+    if (!deployed) {
+      if (![...sessions.values()].some((s) => s.PPID === PPID && s.pk_i === pk_i)) return res.status(409).json({ ok: false, reason: 'session_end_unknown' });
+    } else {
+      const bound = await boundOf();
+      if (bound !== 0n) return already(bound);
+    }
+    if (!takeRelaySlot(account)) return res.status(429).json({ ok: false, reason: 'relay_rate_limited' });
+    const relayer = await provider.getSigner(RELAYER_INDEX);
+    if (!deployed) await (await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID))).wait();
+    const w = walletAt(account, relayer);
+    let gas;
+    try { gas = await w.endSession.estimateGas(BigInt(pk_i), sig); }
+    catch (e) {
+      // 확인과 추정 사이에 다른 요청이 먼저 끝냈으면 다시 보낸 요청과 같다
+      const bound = await boundOf().catch(() => 0n);
+      if (bound !== 0n) return already(bound);
+      return res.status(502).json({ ok: false, reason: 'session_end_failed', detail: revertName(e) });
+    }
+    const tx = await w.endSession(BigInt(pk_i), sig, { gasLimit: (gas * 12n) / 10n });
+    let rc;
+    try { rc = await tx.wait(1, SESSION_END_WAIT_MS); }
+    catch (e) {
+      if (e?.code === 'TIMEOUT') return res.status(504).json({ ok: false, reason: 'session_end_timeout', detail: tx.hash });
+      const bound = await boundOf().catch(() => 0n);
+      if (bound !== 0n) return already(bound);
+      return res.status(502).json({ ok: false, reason: 'session_end_failed', detail: revertName(e), txHash: tx.hash });
+    }
+    const ev = rc.logs.filter((l) => l.address.toLowerCase() === account.toLowerCase())
+      .map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
+    const atNonce = ev ? BigInt(ev.args.atNonce) : (await boundOf()) - 1n;
+    forgetSessionsOf(PPID, pk_i);
+    res.json({ ok: true, txHash: tx.hash, atNonce: atNonce.toString(), already: false });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 
@@ -1047,7 +1133,7 @@ app.get('/api/mode3/logins', requireRpAdmin, async (req, res) => {
 });
 app.get('/api/mode3/txs', requireRpAdmin, (req, res) => res.json({ txs: relayedTxs }));   // 관리자 페이지가 읽는다(2026-11-05 비밀번호 필요)
 // 2026-10-16 로그아웃: 이 RP 가 세션을 잊는다(세션키 서명은 요구하지 않는다 — 피해가 없는 동작). 그 r_s 는 이후 unknown_session.
-// 2026-10-21: 사용자 페이지(지갑 오리진)도 부른다 — 세션 폐기 뒤 이 RP 에 알려 RP 페이지가 바로 로그아웃 상태가 되게(최선 노력, 폐기 자체는 체인 root 로 효력).
+// 2026-10-21: 사용자 페이지(지갑 오리진)도 부른다 — 세션을 지운 뒤 이 RP 에 알려 RP 페이지가 바로 로그아웃 상태가 되게(최선 노력 — 체인의 효력은 세션 끝내기(/api/mode3/session/end)가 낸다).
 app.options('/api/mode3/logout', relayCors);
 app.post('/api/mode3/logout', relayCors, (req, res) => {
   const { r_s } = req.body ?? {};
@@ -1066,7 +1152,7 @@ app.post('/api/mode3/sessions/check', relayCors, (req, res) => {
   const alive = {}; for (const x of list) { const k = BigInt(x).toString(); alive[x] = sessions.has(k) ? true : (removedSessions.has(k) ? false : null); }
   res.json({ alive });
 });
-app.get('/api/mode3/sessions', (req, res) => res.json({ sessions: [...sessions.entries()].map(([r_s, s]) => ({ r_s: rsShort(r_s), PPID: s.PPID, pk_i: s.pk_i, max_height: s.max_height, allowAgent: s.allowAgent, root: s.root, disclosure: s.disclosure, auid_s: rsShort(s.auid_s), arid_s: rsShort(s.arid_s), at: s.at })) }));
+app.get('/api/mode3/sessions', (req, res) => res.json({ sessions: [...sessions.entries()].map(([r_s, s]) => ({ r_s: rsShort(r_s), PPID: s.PPID, pk_i: s.pk_i, max_height: s.max_height, allowAgent: s.allowAgent, regRoot: s.regRoot, disclosure: s.disclosure, auid_s: rsShort(s.auid_s), arid_s: rsShort(s.arid_s), at: s.at })) }));
 
 // 라우트 밖으로 샌 오류의 마지막 그물(2026-10-11): JSON 파싱 실패 400 malformed, 그 밖 500 internal — 다른 라우트와 같은 { ok, reason } 봉투.
 app.use((err, req, res, next) => {

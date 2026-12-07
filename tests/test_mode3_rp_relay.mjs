@@ -1,6 +1,7 @@
 // tests/test_mode3_rp_relay.mjs — RP 릴레이(스펙 2026-10-15 §5.1, 계획 R6): 양성 1 + 음성 6(비활성·대상·셀렉터·arid·가스 상한·속도 제한)·CORS.
 // 2026-10-26 리뷰 E2: 증명이 틀린 calldata 는 배포 전에 relay_bad_proof. E1: 로그인 proof 정규화(로그 줄 크기 상한·비정규 숫자 400).
-// file 모드 에이전트의 /wallet/tx/prepare 가 만든 진짜 calldata 를 쓴다. :8545 와 build/mode3 필요. (chain)
+// 라이브러리로 로그인해 만든 진짜 calldata 를 쓴다(tests/helpers/mode3_flow.mjs 의 loginAtService·executeCalldata — 2026-12-07 전에는 file 모드 에이전트의
+// /wallet/tx/prepare 였다. 에이전트는 이 브랜치에서 맞추지 않는다). 증명은 nonce 를 묶지 않아 로그인 때의 π 하나로 모든 거래를 만든다. :8545 와 build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,8 +9,9 @@ import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { walletInterface, decodeExecuteCalldata, parseExecuteReceipt, factoryAt, FACTORY_ABI } from '../lib/mode3_onchain.js';
+import { userOf, loginAtService, executeCalldata } from './helpers/mode3_flow.mjs';
 
-const stack = await startIsolatedMode3Stack({ autoRelay: true });
+const stack = await startIsolatedMode3Stack({ userMode: 'web' });
 const { wallet, rp, cia } = stack;
 const provider = getProvider();
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.message); } }
@@ -18,14 +20,13 @@ const relayRaw = (body, headers = {}) => rp.raw('/api/mode3/relay', { method: 'P
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitReceipt(hash) { for (let i = 0; i < 60; i++) { const r = await provider.getTransactionReceipt(hash); if (r) return r; await sleep(300); } throw new Error('영수증 없음 ' + hash); }
 try {
-  // 준비: 등록 → RP 챌린지 → 에이전트 로그인 → RP 로그인 → 세션 r_s. (test_mode3_demo_stack.mjs 의 로그인 각본과 같다)
-  assert.equal((await wallet.post('/wallet/register', { uid: '12345', pwd: 'password123' })).status, 201);
+  // 준비: 등록 → RP 챌린지 → 발급 → π_RP → RP 로그인(loginAtService). 거래 calldata 는 그 로그인의 π 와 세션 키로 만든다.
+  const u = userOf(await cia.registerUser('12345', 'password123'), '12345');
   const info = (await rp.get('/api/mode3/rp_info')).body;
-  const ch = (await rp.post('/api/mode3/challenge')).body;
-  const lg = await wallet.post('/wallet/login', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress }, { Origin: rp.origin });
-  assert.equal(lg.status, 200, JSON.stringify(lg.body));
-  assert.equal((await rp.post('/api/mode3/login', { proof: lg.body.proof, publicSignals: lg.body.publicSignals, sig: lg.body.sig, r_s: ch.r_s })).body.ok, true);
-  const prepare = (extra = {}) => wallet.post('/wallet/tx/prepare', { r_s: ch.r_s, to: '0x000000000000000000000000000000000000dEaD', value: '0', data: '0x', ...extra });
+  const L0 = await loginAtService(stack, u, { provider });
+  assert.equal(L0.r.body.ok, true, JSON.stringify(L0.r.body));
+  // { status, body } 모양은 에이전트의 /wallet/tx/prepare 응답과 같게 둔다(nonce 는 10진 문자열 — 실패 메시지의 JSON.stringify 가 bigint 를 못 쓴다)
+  const prepare = async () => { const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L0.proof, publicSignals: L0.publicSignals, session: L0.session }); return { status: 200, body: { ...x, nonce: x.nonce.toString() } }; };
   const factory = factoryAt(info.factoryAddress, provider);
   const reencode = (dec, { a = dec.a, pub = dec.pub } = {}) => walletInterface.encodeFunctionData('execute', [dec.payload, dec.sig, a.map(BigInt), dec.b.map((row) => row.map(BigInt)), dec.c.map(BigInt), pub.map(BigInt)]);
 
@@ -114,10 +115,8 @@ try {
   // E1(2026-10-26): 로그인 proof 는 정규형으로 다시 만들어 검증·기록한다 — 원문을 기록하면 패딩 proof 가 개봉 요청(IdP 256kb)을 413 으로 막는다.
   const LOGIN_LOG = path.join(stack.dir, 'mode3_rp_logins.jsonl');
   const freshLogin = async () => {
-    const c = (await rp.post('/api/mode3/challenge')).body;
-    const w = await wallet.post('/wallet/login', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: c.r_s, r_rp: c.r_rp, factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress }, { Origin: rp.origin });
-    assert.equal(w.status, 200, JSON.stringify(w.body));
-    return { c, w: w.body };
+    const L = await loginAtService(stack, u, { provider, submit: false });
+    return { c: { r_s: L.r_s }, w: { proof: L.proof, publicSignals: L.publicSignals, sig: L.sig } };
   };
   await t('E1: 모르는 키로 200KB 를 덧댄 proof 도 정규 부분이 유효하면 로그인되고, 로그 줄에는 정규 proof 만 남는다; 개봉 요청은 413 이 아니다', async () => {
     const { c, w } = await freshLogin();

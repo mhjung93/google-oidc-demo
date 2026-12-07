@@ -8,7 +8,8 @@ import { buildEddsa, buildPoseidon } from 'circomlibjs';
 import { getProvider, fundAddress, deployMode3Log, deployMode3Mirror, relayToMirror, rootToBytes32, mineBlocks, publishV3 } from './helpers/mode3_chain.mjs';
 import { createRegistryTree, registryLeaf } from '../lib/mode3_registry.js';
 import { credMessageV11, aridSOf, randomScalar } from '../lib/mode3_credential.js';
-import { createRegistration, createSessionKey, buildIssueRequest, syncRevocationTree, buildCredentialProof, signChallenge, normalizeSet, VKEY_PATH } from '../lib/mode3_wallet.js';
+import { createRegistration, createSessionKey, buildIssueRequest, buildCredentialProof, signChallenge, normalizeSet, VKEY_PATH } from '../lib/mode3_wallet.js';
+import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { createRpVerifier, maskDisclosure, uniqueMembers } from '../lib/mode3_rp.js';
 import { DEFAULT_ATTR_SCHEMA, encodeMembers, slotIndexOf } from '../lib/mode3_attr_schema.js';
 import { createShare, combinePublicKey } from '../lib/mode3_trace.js';
@@ -35,7 +36,6 @@ const ATTACKER = keyOf(Buffer.alloc(32, 66));
 const uid = 12345n, arid = 22222222222222222222n, otherArid = 33333333333333333333n;
 const svcShare = await createShare(), aaShare = await createShare();
 const pk_trace = await combinePublicKey(svcShare.X, aaShare.X);
-const other_trace = await combinePublicKey((await createShare()).X, (await createShare()).X);
 const registry = await createRegistryTree();   // V9: 등록부(조건 9) — makeLogin 이 매번 이 슬롯을 채우고 게시한다
 const SLOT = 0;
 
@@ -44,19 +44,16 @@ async function issueWith(key, req, { chainid = 31337n, allowAgent = 0n } = {}) {
   const s = eddsa.signPoseidon(key.prv, F.e(await credMessageV11(req.auid_s, req.arid_s, req.Cf_u, req.Cf_s, chainid, allowAgent)));
   return { Cf_u: req.Cf_u.toString(), Cf_s: req.Cf_s.toString(), max_height: req.body.max_height, chainid: chainid.toString(), allowAgent: allowAgent.toString(), sigma: { R8x: F.toObject(s.R8[0]).toString(), R8y: F.toObject(s.R8[1]).toString(), S: s.S.toString() } };
 }
-// V9: 폐기 리프를 넣고 두 root(폐기·등록부)를 같이 올린다 — Mode3Log 는 root 를 하나씩 받지 않는다.
-async function publish(leavesBig) {
-  const { tree } = await syncRevocationTree(provider, logAddress);
-  for (const l of leavesBig) await tree.insert(l);
-  const epoch = (await log.epoch()) + 1n;
-  await publishV3(log, ciaEth, { revRoot: tree.getRoot(), regRoot: registry.root(), epoch, revLeaves: leavesBig });
+// 하트비트: 같은 등록부 root 를 새 epoch 로 다시 올린다(root 나이를 0 으로). 2026-12-07(스펙 no-rcl): 폐기 목록이 없어 게시는 등록부뿐이다.
+async function publish() {
+  await publishV3(log, ciaEth, { regRoot: registry.root(), epoch: (await log.epoch()) + 1n });
 }
 /**
  * V9 조건 9: 증명을 만들기 전에 내 등록부 슬롯(SLOT=0)을 내 자격증명으로 채우고 게시해야 한다 … (기존 설명 유지)
  * V11: r_s·r_rp 는 RP 챌린지다 — 둘을 함께 돌려주고 verifyLogin 에 같이 넣는다. 토큰이 발급된 뒤에 슬롯을 게시하므로(C_u 는 발급 요청에 실려 간다)
  * max_height 는 게시 전 head 로 잰다 — 슬롯 게시 1블록을 ttl 에 더해 둔다(ttl 300 → head+301 이 상한 400 안이다).
  */
-async function makeLogin({ key = CIA, useArid = arid, ttlBlocks = 300n, chainid = 31337n, useTrace = pk_trace, allowAgent = 0n, disclosure = null, counter = undefined } = {}) {
+async function makeLogin({ key = CIA, useArid = arid, ttlBlocks = 300n, chainid = 31337n, allowAgent = 0n, disclosure = null } = {}) {
   const reg = await createRegistration(uid);
   const attrs = [19n, 410n, 0n, 0n, 0n, 0n];
   const session = createSessionKey();
@@ -64,10 +61,9 @@ async function makeLogin({ key = CIA, useArid = arid, ttlBlocks = 300n, chainid 
   const max_height = BigInt(await provider.getBlockNumber()) + 1n + ttlBlocks;   // 아래 슬롯 게시가 블록 하나를 전진시킨다
   const req = await buildIssueRequest({ uid, s_u: reg.s_u, blind_u, attrs, arid: useArid, r_rp, r_s, session, chainid, allowAgent, max_height });
   const cred = await issueWith(key, req, { chainid, allowAgent });
-  const { tree } = await syncRevocationTree(provider, logAddress);
   registry.set(SLOT, await registryLeaf(reg.auid, req.Cf_u));
-  await publishV3(log, ciaEth, { revRoot: tree.getRoot(), regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [SLOT], slotLeaves: [registry.leafAt(SLOT)] });
-  const { proof, publicSignals } = await buildCredentialProof({ uid, arid: useArid, s_u: reg.s_u, auid: reg.auid, blind_u, r_rp, r_s, pk_i: session.pk_i, attrs, credential: cred, pk_CIA: key.pub, pk_trace: useTrace, tree, registry, slot: SLOT, disclosure, ...(counter === undefined ? {} : { counter }) });
+  await publishV3(log, ciaEth, { regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [SLOT], slotLeaves: [registry.leafAt(SLOT)] });
+  const { proof, publicSignals } = await buildCredentialProof({ uid, arid: useArid, s_u: reg.s_u, auid: reg.auid, blind_u, r_rp, r_s, pk_i: session.pk_i, attrs, credential: cred, pk_CIA: key.pub, registry, slot: SLOT, disclosure });
   return { proof, publicSignals, r_s, r_rp, sig: await signChallenge(session.wallet, r_s.toString()), session, cred, reg };
 }
 
@@ -77,29 +73,25 @@ await t('양성: 7단계 전부 통과, PPID 와 pk_i 를 돌려준다', async (
   const L = await makeLogin();
   const r = await rp.verifyLogin(L);
   assert.equal(r.ok, true, JSON.stringify(r, (_, v) => (typeof v === 'bigint' ? v.toString() : v)));
-  assert.equal(r.PPID, BigInt(L.publicSignals[0]));
+  assert.equal(r.PPID, BigInt(L.publicSignals[PUB_INDEX.PPID]));
   assert.equal(r.pk_i, L.session.pk_i);
 });
 
-await t('V9: publicSignals 가 14개면 malformed, 29개면 통과하고 disclosure 를 돌려준다, disc_mask([10]) ≥ 64 는 bad_disclosure', async () => {
+await t('V9: publicSignals 가 14개면 malformed, 27개면 통과하고 disclosure 를 돌려준다, disc_mask ≥ 64 는 bad_disclosure', async () => {
   const good = await makeLogin();
-  assert.equal(good.publicSignals.length, 29);
+  assert.equal(good.publicSignals.length, 27);
   const v = await rp.verifyLogin(good);
   assert.equal(v.ok, true, JSON.stringify(v, (k, vv) => (typeof vv === 'bigint' ? vv.toString() : vv)));
   assert.equal(v.disclosure.mask, 0n);
   assert.equal((await rp.verifyLogin({ ...good, publicSignals: good.publicSignals.slice(0, 14) })).reason, 'malformed');
-  const ps = [...good.publicSignals]; ps[10] = '64';
+  const ps = [...good.publicSignals]; ps[PUB_INDEX.DISC_MASK] = '64';
   assert.equal((await rp.verifyLogin({ ...good, publicSignals: ps })).reason, 'bad_disclosure');
 });
 
-await t('음성(2026-10-22): counter 가 LOGIN_COUNTER 가 아닌 π(거래용 counter=0)는 bad_counter', async () => {
-  const L = await makeLogin({ counter: 0n });
-  const r = await rp.verifyLogin(L);
-  assert.equal(r.ok, false); assert.equal(r.reason, 'bad_counter');
-});
-await t('공개 입력이 29개가 아니면 malformed(옛 34개도)', async () => {
-  const L = await makeLogin(); const full = L.publicSignals; L.publicSignals = full.slice(0, 28);
-  assert.equal((await rp.verifyLogin({ ...L, publicSignals: [...full, '0', '0', '0', '0', '0'] })).reason, 'malformed', '34개');
+await t('공개 입력이 27개가 아니면 malformed(옛 29개·34개도)', async () => {
+  const L = await makeLogin(); const full = L.publicSignals; L.publicSignals = full.slice(0, 26);
+  assert.equal((await rp.verifyLogin({ ...L, publicSignals: [...full, '0', '0'] })).reason, 'malformed', '29개');
+  assert.equal((await rp.verifyLogin({ ...L, publicSignals: [...full, '0', '0', '0', '0', '0', '0', '0'] })).reason, 'malformed', '34개');
   assert.equal((await rp.verifyLogin(L)).reason, 'malformed');
 });
 
@@ -111,10 +103,10 @@ await t('V9: set_sel/set_root 가 disclosure 에 실린다; sel 7·(sel 0, root 
   const v = await rp.verifyLogin(good);
   assert.equal(v.ok, true, v.reason);
   assert.equal(v.disclosure.sel, 2n); assert.equal(v.disclosure.root, await setRoot(members));
-  const ps = [...good.publicSignals]; ps[23] = '7';
+  const ps = [...good.publicSignals]; ps[PUB_INDEX.SET_SEL] = '7';
   assert.equal((await rp.verifyLogin({ ...good, publicSignals: ps })).reason, 'bad_disclosure');
   const plain = await makeLogin();
-  const ps2 = [...plain.publicSignals]; ps2[24] = '7';
+  const ps2 = [...plain.publicSignals]; ps2[PUB_INDEX.SET_ROOT] = '7';
   assert.equal((await rp.verifyLogin({ ...plain, publicSignals: ps2 })).reason, 'bad_disclosure');
   assert.deepEqual(maskDisclosure({ mask: 0n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [0n, 0n, 0n, 0n, 0n, 0n], sel: 0n, root: 9n }).root, 0n);
   assert.deepEqual(maskDisclosure({ mask: 0n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [0n, 0n, 0n, 0n, 0n, 0n] }), { mask: 0n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [0n, 0n, 0n, 0n, 0n, 0n], sel: 0n, root: 0n });
@@ -134,8 +126,8 @@ await t('I-2: policySetRoot 를 준 검증기는 정책 집합이 아닌 set_roo
   // 자기 국가만 든 집합([410])으로 "소속" 을 주장하는 **유효한** π — 회로도 서명도 정상이다.
   const mineSet = await normalizeSet({ slot: 1, members: [410] }, attrs);
   const bad = await makeLogin({ disclosure: { ...zeros, ...mineSet } });
-  assert.equal(BigInt(bad.publicSignals[23]), 2n, '전제: set_sel = 2(슬롯 1)');
-  assert.notEqual(BigInt(bad.publicSignals[24]), policyRoot, '전제: 정책 집합이 아닌 트리의 root 다');
+  assert.equal(BigInt(bad.publicSignals[PUB_INDEX.SET_SEL]), 2n, '전제: set_sel = 2(슬롯 1)');
+  assert.notEqual(BigInt(bad.publicSignals[PUB_INDEX.SET_ROOT]), policyRoot, '전제: 정책 집합이 아닌 트리의 root 다');
   const r = await rpPolicy.verifyLogin(bad);
   assert.equal(r.ok, false); assert.equal(r.reason, 'bad_disclosure');
   // policySetRoot 를 안 주면 예전처럼 검사하지 않는다(일반 검증기 계약 유지). V9: 등록부 root 는 N=1 규칙(RP 의
@@ -178,19 +170,19 @@ await t('음성 f: 다른 r_s 위의 서명을 붙이면 bad_signature', async (
   assert.deepEqual(await rp.verifyLogin({ proof: L.proof, publicSignals: L.publicSignals, sig, r_s: L.r_s, r_rp: L.r_rp }), { ok: false, reason: 'bad_signature' });
 });
 
-await t('음성 f→V11: 서버가 다른 r_s 를 넘기면 bad_r_s (pub[32] 검사가 σ 보다 앞)', async () => {
+await t('음성 f→V11: 서버가 다른 r_s 를 넘기면 bad_r_s (R_S 검사가 σ 보다 앞)', async () => {
   const L = await makeLogin();
   const r = await rp.verifyLogin({ proof: L.proof, publicSignals: L.publicSignals, sig: L.sig, r_s: L.r_s + 1n, r_rp: L.r_rp });
   assert.equal(r.ok, false); assert.equal(r.reason, 'bad_r_s');
 });
 
-await t('양성: verifyLogin 이 max_height·allowAgent·root 를 돌려준다 (서버가 세션을 만들 재료)', async () => {
+await t('양성: verifyLogin 이 max_height·allowAgent·regRoot 를 돌려준다 (서버가 세션을 만들 재료) — 폐기 root 칸(root)은 없다', async () => {
   const L = await makeLogin({ allowAgent: 1n });
   const r = await rp.verifyLogin({ proof: L.proof, publicSignals: L.publicSignals, sig: L.sig, r_s: L.r_s, r_rp: L.r_rp });
   assert.equal(r.ok, true, JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
   assert.equal(r.max_height, BigInt(L.cred.max_height));
   assert.equal(r.allowAgent, 1n);
-  assert.equal(r.root, BigInt(L.publicSignals[6]));
+  assert.equal(r.regRoot, BigInt(L.publicSignals[PUB_INDEX.REG_ROOT])); assert.equal('root' in r, false);
   assert.equal(r.r_s, undefined, 'r_s 는 검증기가 돌려주지 않는다 — 서버가 이미 안다');
 });
 
@@ -198,10 +190,10 @@ await t('V11: verifyLogin 은 auid_s·arid_s 를 돌려주고 arid_s = Poseidon(
   const L = await makeLogin();
   const r = await rp.verifyLogin(L);
   assert.equal(r.ok, true, r.reason);
-  assert.equal(r.arid_s, await aridSOf({ arid, r_rp: L.r_rp })); assert.equal(r.auid_s, BigInt(L.publicSignals[25]));
+  assert.equal(r.arid_s, await aridSOf({ arid, r_rp: L.r_rp })); assert.equal(r.auid_s, BigInt(L.publicSignals[PUB_INDEX.AUID_S]));
   assert.deepEqual(await rp.verifyLogin({ ...L, r_rp: L.r_rp + 1n }), { ok: false, reason: 'bad_arid_s' });
   assert.deepEqual(await rp.verifyLogin({ proof: L.proof, publicSignals: L.publicSignals, sig: L.sig, r_s: L.r_s }), { ok: false, reason: 'malformed' });
-  const ps = [...L.publicSignals]; ps[27] = (BigInt(ps[27]) + 1n).toString();
+  const ps = [...L.publicSignals]; ps[PUB_INDEX.R_S] = (BigInt(ps[PUB_INDEX.R_S]) + 1n).toString();
   assert.deepEqual(await rp.verifyLogin({ ...L, publicSignals: ps }), { ok: false, reason: 'bad_r_s' }, '공개 입력의 r_s 를 손대면(증명은 어차피 깨진다) 정책 검사가 먼저 잡는다');
 });
 await t('V11 D7: 같은 r_rp 를 두 RP 가 쓰면 auid_s 가 RP 마다 다르다(RP 간 연결 불가), arid_s 도 다르다', async () => {
@@ -221,12 +213,13 @@ await t('음성 arid: 다른 RP 용 credential 은 wrong_arid', async () => {
 });
 
 // 2026-11-19(스펙 trace-without-tag T1·T2): 성명에 트레이스 태그와 pk_trace 가 없다 — wrong_trace_key·bad_tag 검사와 "태그를 돌려준다" 가 사라졌다.
-await t('태그 없는 성명: 조합 키가 달라도 로그인은 통과한다(pk_trace 는 더 이상 증명에 없다) — 결과에 tag 가 없고 auid_s 가 개봉의 열쇠다', async () => {
-  const L = await makeLogin({ useTrace: other_trace });
+// 2026-12-07: buildCredentialProof 가 pk_trace 를 아예 받지 않는다 — "조합 키가 달라도" 를 만들 자리가 없어 그 부분을 뺐다.
+await t('태그 없는 성명: 결과에 tag 가 없고 auid_s 가 개봉의 열쇠다(pk_trace 는 증명에 없다)', async () => {
+  const L = await makeLogin();
   const r = await rp.verifyLogin(L);
   assert.equal(r.ok, true, JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
-  assert.equal('tag' in r, false); assert.equal(r.auid_s, BigInt(L.publicSignals[25]));
-  assert.equal(L.publicSignals.length, 29);
+  assert.equal('tag' in r, false); assert.equal(r.auid_s, BigInt(L.publicSignals[PUB_INDEX.AUID_S]));
+  assert.equal(L.publicSignals.length, 27);
 });
 
 await t('createRpVerifier 는 pkTrace 없이도 만들어진다(받아도 쓰지 않는다)', () => {
@@ -252,9 +245,9 @@ await t('음성 c: head 가 max_height 를 넘으면 expired (블록 높이)', a
 // 잃어도) 그대로 초록색이다. 경계 두 칸을 같은 π 로 붙여서 본다. 컨트랙트(Mode3Wallet.sol `block.number > pub[3]`)·
 // AA(cia.js 의 세션 폐기)가 쓰는 부등호와 같아야 한다 — head == max_height 는 아직 산 성명이다.
 await t('E-6 만료 경계: head == max_height 는 통과, 한 블록 더 가면 expired', async () => {
-  await publish([]);                     // root 나이를 0 으로 — 아래 채굴이 root_too_old 를 먼저 맞지 않게
+  await publish();                       // root 나이를 0 으로 — 아래 채굴이 root_too_old 를 먼저 맞지 않게
   const L = await makeLogin({ ttlBlocks: 3n });
-  const maxHeight = BigInt(L.publicSignals[3]);
+  const maxHeight = BigInt(L.publicSignals[PUB_INDEX.MAX_HEIGHT]);
   const gap = maxHeight - BigInt(await provider.getBlockNumber());
   assert.ok(gap >= 0n, `전제가 깨졌다: 이미 head > max_height (gap=${gap})`);
   if (gap > 0n) await mineBlocks(Number(gap), provider);
@@ -268,7 +261,7 @@ await t('E-6 만료 경계: head == max_height 는 통과, 한 블록 더 가면
 
 await t('앞자리 0 이 붙은 10진 공개 입력도 통과하지만, 돌려주는 publicSignals 는 정규형이다 (개봉 재료 — 2026-09-18 점검 1)', async () => {
   const L = await makeLogin();
-  const ps = [...L.publicSignals]; ps[1] = '0' + ps[1]; ps[25] = '00' + ps[25];
+  const ps = [...L.publicSignals]; ps[PUB_INDEX.ARID] = '0' + ps[PUB_INDEX.ARID]; ps[PUB_INDEX.AUID_S] = '00' + ps[PUB_INDEX.AUID_S];
   const r = await rp.verifyLogin({ proof: L.proof, publicSignals: ps, sig: L.sig, r_s: L.r_s, r_rp: L.r_rp });
   assert.equal(r.ok, true, JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
   assert.deepEqual(r.publicSignals, L.publicSignals, '기록·개봉에는 정규 문자열을 써야 CIA 의 문자열 비교·서명 재구성과 맞는다');
@@ -276,7 +269,7 @@ await t('앞자리 0 이 붙은 10진 공개 입력도 통과하지만, 돌려�
 
 await t('음성: allowAgent 가 1 을 넘는 공개 입력은 bad_allow_agent (증명 검증 전에 걸린다)', async () => {
   const L = await makeLogin();
-  const ps = [...L.publicSignals]; ps[5] = '2';
+  const ps = [...L.publicSignals]; ps[PUB_INDEX.ALLOW_AGENT] = '2';
   const r = await rp.verifyLogin({ proof: L.proof, publicSignals: ps, sig: L.sig, r_s: L.r_s, r_rp: L.r_rp });
   assert.equal(r.ok, false); assert.equal(r.reason, 'bad_allow_agent');
 });
@@ -292,21 +285,20 @@ await t('V9: 등록부 슬롯 은퇴(0 으로 게시) 후 옛 π 는 stale_regis
   const L = await makeLogin();
   assert.equal((await rp.verifyLogin(L)).ok, true);
   registry.set(SLOT, 0n);
-  const { root: revRootNow } = await syncRevocationTree(provider, logAddress);
-  await publishV3(log, ciaEth, { revRoot: revRootNow, regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [SLOT], slotLeaves: [0n] });
+  await publishV3(log, ciaEth, { regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [SLOT], slotLeaves: [0n] });
   assert.deepEqual(await rp.verifyLogin(L), { ok: false, reason: 'stale_registry_root' });
 });
 
 await t('음성 b′(C-1): 마지막 게시가 maxRootAge 블록보다 오래되면 root_too_old (온체인 RootTooOld 와 같은 상한, fail-closed)', async () => {
   const short = createRpVerifier({ provider, logAddress, vkey, pkCIA: CIA.pub, arid, chainId: 31337n, pkTrace: pk_trace, maxLifetimeBlocks: 400n, maxRootAge: 5n });
-  await publish([]);   // 나이를 스스로 0 으로 만든다 — 앞 케이스의 게시에 기대지 않는다(2026-09-23 리뷰 M-1)
+  await publish();     // 나이를 스스로 0 으로 만든다 — 앞 케이스의 게시에 기대지 않는다(2026-09-23 리뷰 M-1)
   const L = await makeLogin();
   assert.equal((await short.verifyLogin(L)).ok, true, '게시 직후에는 통과한다');
   await mineBlocks(6, provider);   // 게시 없이 6블록 → 나이 6 > 5
   const r = await short.verifyLogin({ ...L, sig: await signChallenge(L.session.wallet, L.r_s.toString()) });
   assert.equal(r.ok, false); assert.equal(r.reason, 'root_too_old');
   // 하트비트(같은 root, 새 epoch)를 게시하면 나이가 0 으로 돌아와 다시 통과한다.
-  await publish([]);
+  await publish();
   const again = await short.verifyLogin({ ...L, sig: await signChallenge(L.session.wallet, L.r_s.toString()) });
   assert.equal(again.ok, true, JSON.stringify(again, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
 });
@@ -372,9 +364,8 @@ await t('같은 사용자·같은 RP 라도 chainid 가 다르면 PPID 가 다�
     const req = await buildIssueRequest({ uid, s_u: reg.s_u, blind_u, attrs, arid, r_rp, r_s, session, chainid, max_height });
     const cred = await issueWith(CIA, req, { chainid });
     localRegistry.set(SLOT, await registryLeaf(reg.auid, req.Cf_u));
-    const { tree } = await syncRevocationTree(provider, logAddress);
-    const { publicSignals } = await buildCredentialProof({ uid, arid, s_u: reg.s_u, auid: reg.auid, blind_u, r_rp, r_s, pk_i: session.pk_i, attrs, credential: cred, pk_CIA: CIA.pub, pk_trace, tree, registry: localRegistry, slot: SLOT });
-    ppids.push(BigInt(publicSignals[0]));
+    const { publicSignals } = await buildCredentialProof({ uid, arid, s_u: reg.s_u, auid: reg.auid, blind_u, r_rp, r_s, pk_i: session.pk_i, attrs, credential: cred, pk_CIA: CIA.pub, registry: localRegistry, slot: SLOT });
+    ppids.push(BigInt(publicSignals[PUB_INDEX.PPID]));
   }
   assert.notEqual(ppids[0], ppids[1]);
 });
@@ -393,10 +384,10 @@ await t('C-2 E2E: 마스크 밖 슬롯이 0 이 아닌 **유효한** π 여도 v
   // normalizeDisclosure 를 거치지 않고 buildCredentialProof 에 직접 넘기면 그런 π 가 실제로 만들어진다 — 즉 "실제 증명으로는
   // 재현 불가" 가 아니다(2026-09-23 최종 리뷰 M5). lib/mode3_rp.js 의 maskDisclosure 래핑을 벗기면 이 케이스가 빨개진다.
   const L = await makeLogin({ disclosure: { mask: 1n, lo: [0n, 410n, 0n, 0n, 0n, 0n], hi: [2007n, 410n, 0n, 0n, 0n, 0n] } });
-  // 전제: 공개 입력에는 마스크 밖 슬롯(1)의 값이 그대로 실려 있다. 2026-11-19: [10]=mask, [11..16]=lo, [17..22]=hi
-  assert.equal(BigInt(L.publicSignals[10]), 1n, 'mask 는 슬롯 0 만');
-  assert.equal(BigInt(L.publicSignals[12]), 410n, 'lo[1] 이 0 이 아닌 π 여야 이 케이스가 의미가 있다');
-  assert.equal(BigInt(L.publicSignals[18]), 410n, 'hi[1] 도 마찬가지');
+  // 전제: 공개 입력에는 마스크 밖 슬롯(1)의 값이 그대로 실려 있다(색인은 PUB_INDEX — DISC_MASK·DISC_LO·DISC_HI).
+  assert.equal(BigInt(L.publicSignals[PUB_INDEX.DISC_MASK]), 1n, 'mask 는 슬롯 0 만');
+  assert.equal(BigInt(L.publicSignals[PUB_INDEX.DISC_LO + 1]), 410n, 'lo[1] 이 0 이 아닌 π 여야 이 케이스가 의미가 있다');
+  assert.equal(BigInt(L.publicSignals[PUB_INDEX.DISC_HI + 1]), 410n, 'hi[1] 도 마찬가지');
   const r = await rp.verifyLogin(L);
   assert.equal(r.ok, true, JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
   assert.equal(r.disclosure.mask, 1n);
@@ -425,21 +416,22 @@ await t('리뷰 수정 1: MODE3_ALLOWED_COUNTRIES="KR,410" 처럼 이름·코드
 });
 await t('C-1: 정규 10진 문자열이 아닌 공개 입력은 malformed — 증명과 정책이 다른 값을 보지 못한다', async () => {
   const good = await makeLogin();
-  assert.equal(good.publicSignals[10], '0', '전제: 로그인 π 의 disc_mask 는 0');
-  assert.equal(good.publicSignals[17], '0', '전제: 로그인 π 의 disc_hi[0] 은 0');
+  const M = PUB_INDEX.DISC_MASK, H0 = PUB_INDEX.DISC_HI;
+  assert.equal(good.publicSignals[M], '0', '전제: 로그인 π 의 disc_mask 는 0');
+  assert.equal(good.publicSignals[H0], '0', '전제: 로그인 π 의 disc_hi[0] 은 0');
 
   // 공격: 증명은 그대로 두고 공개 입력에 공백만 넣는다.
   const forged = [...good.publicSignals];
-  forged[10] = ' 1';      // RP 가 보면 mask = 1, 증명이 보증하는 값은 0
-  forged[17] = ' 2000';   // RP 가 보면 disc_hi[0] = 2000, 증명이 보증하는 값은 0
-  assert.equal(BigInt(forged[10]), 1n); assert.equal(BigInt(forged[17]), 2000n);   // RP 쪽 파싱을 못 박는다
+  forged[M] = ' 1';       // RP 가 보면 mask = 1, 증명이 보증하는 값은 0
+  forged[H0] = ' 2000';   // RP 가 보면 disc_hi[0] = 2000, 증명이 보증하는 값은 0
+  assert.equal(BigInt(forged[M]), 1n); assert.equal(BigInt(forged[H0]), 2000n);   // RP 쪽 파싱을 못 박는다
   const r = await rp.verifyLogin({ ...good, publicSignals: forged });
   assert.equal(r.ok, false, '공백 섞인 공개 입력이 통과하면 술어 위조가 된다');
   assert.equal(r.reason, 'malformed');
 
   // 같은 이유로 막아야 하는 다른 표기들(전부 BigInt 는 받아 주지만 snarkjs 와 어긋나거나 비정규형이다)
   for (const bad of [' 410', '410 ', '0x10', '', ' ', 0, 1n, null]) {
-    const ps2 = [...good.publicSignals]; ps2[10] = bad;
+    const ps2 = [...good.publicSignals]; ps2[M] = bad;
     const v = await rp.verifyLogin({ ...good, publicSignals: ps2 });
     assert.equal(v.reason, 'malformed', `${JSON.stringify(String(bad))} 는 malformed 여야 한다`);
   }
@@ -454,10 +446,11 @@ await t('C-1: 정규 10진 문자열이 아닌 공개 입력은 malformed — �
 // 그래서 브리프의 cia.adminPost('/cia/admin/relay') 는 relayToMirror(캐노니컬 게시의 서명을 거울에 그대로 재생)로 대신한다.
 const { address: mirrorAddress, contract: mirror } = await deployMode3Mirror(ciaEth.address, logAddress, provider);
 const rpOnMirror = createRpVerifier({ provider, logAddress: mirrorAddress, vkey, pkCIA: CIA.pub, arid, chainId: 31337n, pkTrace: pk_trace });
-const MIRROR_SLOT = 1;   // SLOT(0)은 다른 테스트가 공유한다 — 별도 슬롯으로 격리
+const MIRROR_SLOT = 1, MIRROR_OTHER_SLOT = 2;   // SLOT(0)은 다른 테스트가 공유한다 — 별도 슬롯으로 격리
 let mirrorScenario = null;   // 두 테스트가 공유하는 상태(릴레이 전/후)
 
-await t('거울이 뒤처지면 캐노니컬 root 의 π 는 stale_root, 거울 root 의 π 는 통과', async () => {
+// 2026-12-07(스펙 no-rcl): 폐기 목록이 없어 거울이 뒤처지는 것은 등록부 root 뿐이다 — 옛 stale_root 사례는 stale_registry_root 로 바꿨다.
+await t('거울이 뒤처지면 캐노니컬 등록부 root 의 π 는 stale_registry_root, 거울 root 의 π 는 통과', async () => {
   const uid2 = uid + 1n;
   const reg2 = await createRegistration(uid2);
   const attrs2 = [19n, 410n, 0n, 0n, 0n, 0n];
@@ -468,49 +461,42 @@ await t('거울이 뒤처지면 캐노니컬 root 의 π 는 stale_root, 거울 
   const req2 = await buildIssueRequest({ uid: uid2, s_u: reg2.s_u, blind_u: blind_u2, attrs: attrs2, arid, r_rp: r_rp2, r_s: r_s2, session: session2, chainid: 31337n, allowAgent: 0n, max_height: max_height2 });
   const cred2 = await issueWith(CIA, req2, { chainid: 31337n, allowAgent: 0n });
 
-  const { tree } = await syncRevocationTree(provider, logAddress);
   registry.set(MIRROR_SLOT, await registryLeaf(reg2.auid, req2.Cf_u));
-  const pub1 = await publishV3(log, ciaEth, { revRoot: tree.getRoot(), regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [MIRROR_SLOT], slotLeaves: [registry.leafAt(MIRROR_SLOT)] });
+  const pub1 = await publishV3(log, ciaEth, { regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [MIRROR_SLOT], slotLeaves: [registry.leafAt(MIRROR_SLOT)] });
   // 선행 조건(판정 2): 첫 증명 전에 거울이 이미 이 사용자의 등록부 리프를 담고 있어야 한다.
   await relayToMirror(mirror, ciaEth, pub1);
 
-  // 캐노니컬 epoch +1 (다른 사용자 세션 폐기 흉내) — 거울에는 릴레이하지 않는다.
-  await tree.insert(888888n);
-  const lagPub = await publishV3(log, ciaEth, { revRoot: tree.getRoot(), regRoot: registry.root(), epoch: (await log.epoch()) + 1n, revLeaves: [888888n] });
+  const buildArgs = { uid: uid2, arid, s_u: reg2.s_u, auid: reg2.auid, blind_u: blind_u2, r_rp: r_rp2, r_s: r_s2, pk_i: session2.pk_i, attrs: attrs2, credential: cred2, pk_CIA: CIA.pub, slot: MIRROR_SLOT };
+  // 거울 root 의 π — 등록부가 아직 거울과 같을 때 만든다(r_s·r_rp 는 C_s 에 묶여 있어 발급 때와 같은 값을 그대로 써야 한다).
+  const mirrorProof = await buildCredentialProof({ ...buildArgs, registry });
+  const piMirror = { proof: mirrorProof.proof, publicSignals: mirrorProof.publicSignals, r_s: r_s2, r_rp: r_rp2, sig: await signChallenge(session2.wallet, r_s2.toString()) };
+
+  // 캐노니컬 epoch +1 (다른 사용자의 등록 흉내 — 다른 슬롯) — 거울에는 릴레이하지 않는다.
+  registry.set(MIRROR_OTHER_SLOT, 888888n);
+  const lagPub = await publishV3(log, ciaEth, { regRoot: registry.root(), epoch: (await log.epoch()) + 1n, slotIdx: [MIRROR_OTHER_SLOT], slotLeaves: [888888n] });
   assert.ok((await mirror.epoch()) < (await log.epoch()), '전제: 거울이 뒤처졌다');
 
-  const buildArgs = { uid: uid2, arid, s_u: reg2.s_u, auid: reg2.auid, blind_u: blind_u2, r_rp: r_rp2, r_s: r_s2, pk_i: session2.pk_i, attrs: attrs2, credential: cred2, pk_CIA: CIA.pub, pk_trace, registry, slot: MIRROR_SLOT };
-
-  // 캐노니컬 root 의 π — 거울 검증기에 들이밀면 stale_root. (r_s·r_rp 는 C_s 에 묶여 있어 발급 때와 같은 값을 그대로 써야 한다)
-  const canonProof = await buildCredentialProof({ ...buildArgs, tree });
-  const piCanon = { proof: canonProof.proof, publicSignals: canonProof.publicSignals, r_s: r_s2, r_rp: r_rp2, sig: await signChallenge(session2.wallet, r_s2.toString()) };
+  // 캐노니컬 root 의 π — 거울 검증기에 들이밀면 stale_registry_root.
+  const canonProof = await buildCredentialProof({ ...buildArgs, registry });
+  const piCanon = { proof: canonProof.proof, publicSignals: canonProof.publicSignals, r_s: r_s2, r_rp: r_rp2, sig: piMirror.sig };
   const atCanon = await rpOnMirror.verifyLogin(piCanon);
-  assert.equal(atCanon.reason, 'stale_root', JSON.stringify(atCanon, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
+  assert.equal(atCanon.reason, 'stale_registry_root', JSON.stringify(atCanon, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
 
-  // 거울 root 의 π — Task 7 의 untilEpoch/expectRoot 로 거울 epoch 시점의 트리를 재구성해 만든다.
-  const mEpoch = await mirror.epoch();
-  const { tree: mirrorTree } = await syncRevocationTree(provider, logAddress, { untilEpoch: mEpoch, expectRoot: BigInt(await mirror.revRoot()) });
-  const mirrorProof = await buildCredentialProof({ ...buildArgs, tree: mirrorTree });
-  const piMirror = { proof: mirrorProof.proof, publicSignals: mirrorProof.publicSignals, r_s: r_s2, r_rp: r_rp2, sig: await signChallenge(session2.wallet, r_s2.toString()) };
   const atMirror = await rpOnMirror.verifyLogin(piMirror);
   assert.equal(atMirror.ok, true, JSON.stringify(atMirror, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
 
-  mirrorScenario = { reg2, session2, cred2, attrs2, uid2, blind_u2, r_s2, r_rp2, lagPub };
+  mirrorScenario = { piCanon, piMirror, lagPub };
 });
 
-await t('릴레이 뒤에는 캐노니컬 root 의 π 가 통과한다', async () => {
+await t('릴레이 뒤에는 캐노니컬 root 의 π 가 통과하고 거울에 묶였던 옛 π 는 stale_registry_root 다', async () => {
   assert.ok(mirrorScenario, '전제: 이전 테스트가 시나리오를 준비했다');
   // IdP 의 POST /cia/admin/relay 흉내 — 앞 테스트가 캐노니컬에만 올리고 거울에는 올리지 않은 게시(lagPub)를
   // 같은 서명 그대로 거울에 재생한다(Mode3Mirror.publish 는 캐노니컬 Mode3Log.digestFor 와 바이트 단위로 같은 서명을 받는다).
   await relayToMirror(mirror, ciaEth, mirrorScenario.lagPub);
   assert.equal(await mirror.epoch(), await log.epoch(), '전제: 릴레이 후 거울이 캐노니컬을 따라잡았다');
-
-  const { reg2, session2, cred2, attrs2, uid2, blind_u2, r_s2, r_rp2 } = mirrorScenario;
-  const { tree: freshTree } = await syncRevocationTree(provider, logAddress);
-  const proof = await buildCredentialProof({ uid: uid2, arid, s_u: reg2.s_u, auid: reg2.auid, blind_u: blind_u2, r_rp: r_rp2, r_s: r_s2, pk_i: session2.pk_i, attrs: attrs2, credential: cred2, pk_CIA: CIA.pub, pk_trace, tree: freshTree, registry, slot: MIRROR_SLOT });
-  const pi = { proof: proof.proof, publicSignals: proof.publicSignals, r_s: r_s2, r_rp: r_rp2, sig: await signChallenge(session2.wallet, r_s2.toString()) };
-  const r = await rpOnMirror.verifyLogin(pi);
+  const r = await rpOnMirror.verifyLogin(mirrorScenario.piCanon);
   assert.equal(r.ok, true, JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? v.toString() : v)));
+  assert.equal((await rpOnMirror.verifyLogin(mirrorScenario.piMirror)).reason, 'stale_registry_root');
 });
 
 provider.destroy();

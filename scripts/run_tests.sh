@@ -143,6 +143,8 @@ CHAIN=(
   tests/test_mode3_rcl_sync.mjs
   tests/test_mode3_rp.mjs
   tests/test_mode3_rp_relay.mjs
+  # 세션 끝내기 중계(2026-12-07 RCL 제거) — /api/mode3/session/end, 계정의 sessionBound 로 끝난 세션의 로그인·재검증·요청·중계 거절. 격리 zkIdP + 서비스 하나
+  tests/test_mode3_session_end.mjs
   tests/test_mode3_e2e.mjs
   tests/test_mode3_wallet_agent.mjs
   tests/test_mode3_wallet_snap.mjs
