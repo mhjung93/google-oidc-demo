@@ -32,6 +32,9 @@ function stubSalt(secretHex) {
   return (BigInt('0x' + createHash('sha256').update(Buffer.concat([Buffer.from('zkd-passkey-s_u-v1'), prf])).digest('hex')) >> 6n).toString();
 }
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
+// 속성 도구 번들(mode3/attr/dist — git 이 무시하는 빌드 산출물) — "속성 도구" 사례의 attr.html 이 /attr/dist/attr.js 로 기록을 읽는다(없으면 기록이 있어도 숨긴다).
+// 새 체크아웃에는 없어서 그 사례만 실패했다(2026-12-07) — 다른 브라우저 테스트처럼 여기서 만든다.
+execFileSync('node', ['scripts/build_attr_tool.mjs'], { stdio: 'inherit' });
 const browser = await launchBrowser();
 // 지갑 자리와 발급 서버가 한 서버(mode3_zkwrapper.js)다 — 기본. MODE3_TEST_SPLIT=1 이면 Task 4 의 배치(지갑 정적 서버 + 따로 뜬 발급 서버)로 같은 사례를 돈다.
 const SPLIT = process.env.MODE3_TEST_SPLIT === '1';
