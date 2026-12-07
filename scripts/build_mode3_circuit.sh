@@ -52,8 +52,8 @@ for NAME in "${NAMES[@]}"; do
     npx snarkjs zkey export solidityverifier "$OUT/pi_cred_final.zkey" contracts/PiCredVerifier.sol
     sed -i -E 's/contract (Groth16Verifier|Verifier) /contract PiCredVerifier /' contracts/PiCredVerifier.sol
     grep -q 'contract PiCredVerifier' contracts/PiCredVerifier.sol || { echo "PiCredVerifier 이름 치환 실패" >&2; exit 1; }
-    # 2026-11-19(스펙 trace-without-tag T3): 공개 입력 29개(pk_trace·tag 를 뺐다 — 전에는 34)
-    grep -q 'uint\[29\] calldata _pubSignals' contracts/PiCredVerifier.sol || { echo "PiCredVerifier 의 공개 입력이 29개가 아니다 — circuits/pi_cred.circom 을 확인" >&2; exit 1; }
+    # 2026-12-07(스펙 no-rcl §4): 공개 입력 27개(revRoot·counter 를 뺐다 — 전에는 29, 2026-11-19 전에는 34)
+    grep -q 'uint\[27\] calldata _pubSignals' contracts/PiCredVerifier.sol || { echo "PiCredVerifier 의 공개 입력이 27개가 아니다 — circuits/pi_cred.circom 을 확인" >&2; exit 1; }
   fi
   # pi_trace 도 온체인 검증기를 같은 반복 안에서 뽑는다(contracts/TraceRegistry.sol 이 부른다). 공개 입력 9개(2026-12-04: 계정 주소가 더해졌다).
   if [ "$NAME" = "pi_trace" ]; then

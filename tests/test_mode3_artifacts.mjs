@@ -64,16 +64,17 @@ function publicSignalNames(symFile, nPublic) {
 }
 
 // 회로가 정한 공개 입력 순서. 2026-11-19(스펙 trace-without-tag T3): 29개 — pk_trace·tag 다섯 칸이 빠졌다.
-// contracts/Mode3Wallet.sol(pub[3]·pub[5]·pub[10..24]·pub[28]), lib/mode3_rp.js(구조분해),
+// 2026-12-07(스펙 no-rcl §4): 27개 — revRoot·counter 가 빠졌다.
+// contracts/Mode3Wallet.sol(pub[3]·pub[5]·pub[6]·pub[9..23]), lib/mode3_rp.js(구조분해),
 // lib/mode3_onchain.js(PUB_INDEX), cia.js(개봉)가 이 자리를 번호로 읽는다.
 const CIRCUITS = {
   pi_cred: {
     publicInputs: [
-      'PPID', 'arid', 'pk_i', 'max_height', 'chainid', 'allowAgent', 'revRoot', 'regRoot',
+      'PPID', 'arid', 'pk_i', 'max_height', 'chainid', 'allowAgent', 'regRoot',
       'pk_CIA_x', 'pk_CIA_y',
       'disc_mask', 'disc_lo[0]', 'disc_lo[1]', 'disc_lo[2]', 'disc_lo[3]', 'disc_lo[4]', 'disc_lo[5]',
       'disc_hi[0]', 'disc_hi[1]', 'disc_hi[2]', 'disc_hi[3]', 'disc_hi[4]', 'disc_hi[5]',
-      'set_sel', 'set_root', 'auid_s', 'arid_s', 'r_s', 'counter',
+      'set_sel', 'set_root', 'auid_s', 'arid_s', 'r_s',
     ],
     indexNote: 'contracts/Mode3Wallet.sol·lib/mode3_rp.js·lib/mode3_onchain.js·cia.js',
   },
@@ -129,11 +130,13 @@ await t('E-3 PUB_INDEX 의 색인이 pi_cred 회로의 실제 공개 입력 이�
   // DISC_LO·DISC_HI 는 6워드 배열의 시작 색인이라 그 자리의 이름은 [0] 슬롯이다.
   const expect = {
     PPID: 'PPID', ARID: 'arid', PK_I: 'pk_i', MAX_HEIGHT: 'max_height', CHAINID: 'chainid', ALLOW_AGENT: 'allowAgent',
-    REV_ROOT: 'revRoot', REG_ROOT: 'regRoot', PK_CIA_X: 'pk_CIA_x', PK_CIA_Y: 'pk_CIA_y',
+    REG_ROOT: 'regRoot', PK_CIA_X: 'pk_CIA_x', PK_CIA_Y: 'pk_CIA_y',
     DISC_MASK: 'disc_mask', DISC_LO: 'disc_lo[0]', DISC_HI: 'disc_hi[0]', SET_SEL: 'set_sel', SET_ROOT: 'set_root',
     AUID_S: 'auid_s', ARID_S: 'arid_s', R_S: 'r_s',
   };
   for (const [key, name] of Object.entries(expect)) assert.equal(names[PUB_INDEX[key]], name, `PUB_INDEX.${key} → pub[${PUB_INDEX[key]}]`);
+  // COUNT 말고는 모든 키가 위 대조를 거쳐야 한다 — 빠진 키(예: 옛 REV_ROOT·COUNTER 가 남은 것)는 조용히 틀린 자리를 가리킨다
+  assert.deepEqual(Object.keys(PUB_INDEX).filter((k) => k !== 'COUNT').sort(), Object.keys(expect).sort());
 });
 await t('E-3 IDP_PUB_INDEX 의 색인이 pi_idp 회로의 실제 공개 입력 이름을 정확히 가리킨다', () => {
   const names = CIRCUITS.pi_idp.publicInputs;

@@ -2,7 +2,6 @@ pragma circom 2.0.0;
 
 include "lib/eddsaposeidon.circom";
 include "lib/poseidon.circom";
-include "lib/imt_range_nonmembership_v2.circom";
 include "lib/merkle_inclusion.circom";
 include "lib/bitify.circom";
 include "lib/comparators.circom";
@@ -12,7 +11,7 @@ include "lib/mode3_commit.circom";
 
 // Mode 3 credential 증명 π_RP — V11(2026-10-12, 그림 261012 · 덱 7장). 설계 docs/superpowers/specs/2026-10-12-mode3-v11-figure-protocol-design.md §5.3
 // 이력: V5 커밋 둘(09-21) · V6 선택 공개(09-22) · V7 집합 소속(09-23) · V8 세션 비멤버십(09-24) · V9 등록부 멤버십(10-01) · V11 가명·세션 바인딩(10-12).
-// 2026-10-22: counter(34번째 공개 입력) · 세션 구간 비멤버십.
+// 2026-10-22: counter(34번째 공개 입력) · 세션 구간 비멤버십. 2026-12-07(스펙 no-rcl §4): 둘 다 뺐다 — 세션 끝내기는 계정의 세션 키별 counter(Mode3Wallet.endSession)가 막는다.
 // 여덟 가지를 함께 증명한다. 하나라도 빠지면 뚫린다:
 //   ① 토큰: IdP 가 (auid_s, arid_s, Cf_u, Cf_s, chainid, allowAgent) 에 서명했다 — 없으면 아무나 credential 을 만든다
 //   ② ID 정확성: auid = Poseidon(T_AUID2, s_u)(2026-11-13: uid 를 뺐다), auid_s = Poseidon(T_AUIDS, auid, arid, r_rp), arid_s = Poseidon(T_ARIDS, arid, r_rp)
@@ -20,14 +19,14 @@ include "lib/mode3_commit.circom";
 //   ③ PPID = Poseidon(s_u, arid, chainid) — 없으면 지갑 주소를 특정할 수 없다(2026-11-13 스펙 random-salt R9: uid 를 뺐다 — RP 쪽 신원 단위는 스냅)
 //   ④ 선택 공개·집합 소속(불변) — 사용자가 넣은 attrs 위에서(D15)
 //   ⑤ 같은 r_rp: ② 의 두 해시와 ⑦ 의 C_s 블라인딩이 하나의 비공개 r_rp — 없으면 토큰(C_s)과 가명이 다른 세션 것일 수 있다
-//   ⑥ 등록부: Poseidon(auid, Cf_u) ∈ Tree(regRoot)(깊이 20) · 폐기: [H'·2^32, H'·2^32 + counter] ∩ Tree(revRoot) = ∅(IMT 32), H' = Poseidon(5, Cf_s) mod 2^220
-//      — 없으면 미등록·관리자 바꿔치기·은퇴한 자격증명, 폐기된 세션이 통과한다
+//   ⑥ 등록부: Poseidon(auid, Cf_u) ∈ Tree(regRoot)(깊이 20)
+//      — 없으면 미등록·관리자 바꿔치기·은퇴한 자격증명이 통과한다(2026-12-07: 폐기 트리 구간 비멤버십은 뺐다 — 위 줄)
 //   ⑦ C_s = pk_i·G_PK + max_height·G_EXP + r_s·G_RS + r_rp·H — r_s(공개)·max_height(공개)·pk_i(공개) 가 토큰의 Cf_s 에 묶인다(재전송 방지: RP 가 r_s 를 1회 소비)
 //   ⑧ (없음 — 2026-11-19 스펙 trace-without-tag: trace tag 를 뺐다. 개봉은 공개 입력의 auid_s 를 zkIdP 가 발급 때 남긴 기록에서 찾는다)
 //
 //   attrs[6] 는 C_u 에만 실린다 — IdP 는 값을 모른다(D15). 공개 입력은 AA(IdP)·RP·체인이 모두 보므로 uid·s_u·r_rp 는 어디에도 평문으로 없다.
-//   auid_s·arid_s·r_s·counter 는 공개 입력 끝(25·26·27·28)에 있다 — 2026-11-19 에 pk_trace·tag 다섯 칸이 빠져 색인 10 뒤가 모두 당겨졌다(contracts/Mode3Wallet.sol·PUB_INDEX 와 함께 바꿨다).
-template PiCred(depth, regDepth) {
+//   auid_s·arid_s·r_s 는 공개 입력 끝(24·25·26)에 있다 — 2026-11-19 에 pk_trace·tag 다섯 칸이, 2026-12-07 에 revRoot·counter 가 빠져 당겨졌다(contracts/Mode3Wallet.sol·PUB_INDEX 와 함께 바꿨다).
+template PiCred(regDepth) {
     // ---- Private ----
     signal input uid;
     signal input s_u;
@@ -38,13 +37,6 @@ template PiCred(depth, regDepth) {
     signal input S;
     signal input R8x;
     signal input R8y;
-
-    // V8 세션 리프 비멤버십 증인(폐기 트리)
-    signal input s_lowValue;
-    signal input s_lowNextIndex;
-    signal input s_lowNextValue;
-    signal input s_pathElements[depth];
-    signal input s_pathIndices[depth];
 
     // V9 등록부 경로(비공개). 슬롯 번호는 pathIndices 비트에만 있다 — 공개되지 않는다.
     signal input reg_pathElements[regDepth];
@@ -61,7 +53,6 @@ template PiCred(depth, regDepth) {
     signal input max_height;
     signal input chainid;
     signal input allowAgent;
-    signal input revRoot;
     signal input regRoot;
     signal input pk_CIA_x;
     signal input pk_CIA_y;
@@ -70,16 +61,14 @@ template PiCred(depth, regDepth) {
     signal input disc_hi[6];
     signal input set_sel;
     signal input set_root;
-    signal input auid_s;     // [25](2026-11-19 — 전에는 30)
-    signal input arid_s;     // [26]
-    signal input r_s;        // [27]
-    signal input counter;    // [28](2026-10-22 추가) — 거래는 payload.nonce, 로그인·재검증은 2^32 − 1. 32비트.
+    signal input auid_s;     // [24](2026-12-07 — 전에는 25)
+    signal input arid_s;     // [25]
+    signal input r_s;        // [26]
 
     var DOMAIN_MODE3_CRED_V11 = 23926173293433188795270181169;   // ASCII "MODE3CREDV11" — lib/mode3_credential.js DOMAIN_MODE3_CRED_V11
     var DOMAIN_MODE3_AUID  = 365084431357309404922930;           // "MODE3AUID2"(2026-11-13)
     var DOMAIN_MODE3_AUIDS = 365084431357309404922963;           // "MODE3AUIDS"
     var DOMAIN_MODE3_ARIDS = 365084431357309354591315;           // "MODE3ARIDS"
-    var TAG_MODE3_SESSION = 5;
 
     // ---- 커밋 둘 ----
     component cu = CommitUser();
@@ -136,35 +125,6 @@ template PiCred(depth, regDepth) {
     ppidHasher.inputs[1] <== arid;
     ppidHasher.inputs[2] <== chainid;
     PPID === ppidHasher.out;
-
-    // ---- ⑥ 세션 구간 비멤버십 (폐기 트리, 2026-10-22 상한) ----
-    // 리프 V = H'·2^32 + c (H' = Poseidon(5, Cf_s) 하위 220비트, c = 허용 거래 수). [H'·2^32, H'·2^32 + counter] 에 리프가 없다
-    // ⇔ 상한 c ≤ counter 인 폐기가 없다 ⇔ 이 counter(=nonce) 의 거래가 허용된다. 로그인은 counter = 2^32−1 로 "리프 없음" 을 뜻한다.
-    component ctrBits = Num2Bits(32);
-    ctrBits.in <== counter;
-    component sLeaf = Poseidon(2);
-    sLeaf.inputs[0] <== TAG_MODE3_SESSION;
-    sLeaf.inputs[1] <== Cf_s;
-    component sBits = Num2Bits_strict();
-    sBits.in <== sLeaf.out;
-    var hp = 0;
-    var pow = 1;
-    for (var i = 0; i < 220; i++) { hp += sBits.out[i] * pow; pow = pow * 2; }
-    signal sLo;
-    sLo <== hp * 4294967296;          // H'·2^32
-    signal sHi;
-    sHi <== sLo + counter;
-    component nmS = IMTRangeNonMembershipV2(depth);
-    nmS.lo <== sLo;
-    nmS.hi <== sHi;
-    nmS.lowValue <== s_lowValue;
-    nmS.lowNextIndex <== s_lowNextIndex;
-    nmS.lowNextValue <== s_lowNextValue;
-    for (var i = 0; i < depth; i++) {
-        nmS.pathElements[i] <== s_pathElements[i];
-        nmS.pathIndices[i] <== s_pathIndices[i];
-    }
-    nmS.root <== revRoot;
 
     // ---- ⑥ 등록부 멤버십 (V11 리프 Poseidon(auid, Cf_u)) ----
     // auid 는 ② 와 같은 신호 — 등록 때 낸 가명의 salt 와 지금 PPID 의 salt 가 같다는 뜻이다. 회로가 비공개 입력에서
@@ -223,10 +183,11 @@ template PiCred(depth, regDepth) {
 // 공개 입력의 순서는 lib/mode3_wallet.js·lib/mode3_rp.js·lib/mode3_onchain.js(PUB_INDEX)·cia.js(개봉)·contracts/Mode3Wallet.sol 가 의존한다. 바꾸지 말 것.
 // pk_CIA_x/y 는 공개 입력이다. 검증자는 반드시 고정된 IdP 키와 비교해야 한다.
 // 2026-11-19(스펙 trace-without-tag T3): 34 → 29개 — pk_trace(둘)·tag(셋)를 뺐고 뒤의 값들이 5칸씩 당겨졌다.
-// [0] PPID [1] arid [2] pk_i [3] max_height [4] chainid [5] allowAgent [6] revRoot [7] regRoot [8,9] pk_CIA
-// [10] disc_mask [11..16] disc_lo [17..22] disc_hi [23] set_sel [24] set_root [25] auid_s [26] arid_s [27] r_s [28] counter
+// 2026-12-07(스펙 no-rcl §4): 29 → 27개 — revRoot(옛 [6])·counter(옛 [28])를 뺐다. regRoot 뒤가 한 칸씩 당겨졌다.
+// [0] PPID [1] arid [2] pk_i [3] max_height [4] chainid [5] allowAgent [6] regRoot [7,8] pk_CIA
+// [9] disc_mask [10..15] disc_lo [16..21] disc_hi [22] set_sel [23] set_root [24] auid_s [25] arid_s [26] r_s
 component main {public [
-    PPID, arid, pk_i, max_height, chainid, allowAgent, revRoot, regRoot, pk_CIA_x, pk_CIA_y,
+    PPID, arid, pk_i, max_height, chainid, allowAgent, regRoot, pk_CIA_x, pk_CIA_y,
     disc_mask, disc_lo, disc_hi, set_sel, set_root,
-    auid_s, arid_s, r_s, counter
-]} = PiCred(32, 20);
+    auid_s, arid_s, r_s
+]} = PiCred(20);

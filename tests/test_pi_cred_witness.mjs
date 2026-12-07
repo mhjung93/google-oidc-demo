@@ -8,7 +8,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { sessionLeaf, sessionLeafRange, MODE3_TREE_DEPTH } from '../lib/mode3_revocation.js';
 import { registryLeaf } from '../lib/mode3_registry.js';
 import { buildValidInput } from './helpers/mode3_fixture.mjs';
 import { ppid, auidSOf } from '../lib/mode3_credential.js';
@@ -68,7 +67,6 @@ const { input: valid, shares, tag, arid: validArid } = await buildValidInput();
 await t('양성: 정상 credential의 witness가 계산된다', async () => {
   const w = await witness(valid);
   assert.ok(w.length > 0);
-  assert.equal(valid.s_pathElements.length, MODE3_TREE_DEPTH);
   assert.equal(valid.reg_pathElements.length, 20);
 });
 
@@ -161,6 +159,12 @@ await t('태그 없는 회로: 입력에 r·pk_trace·tag 가 없어도 증인�
   await witness(valid);
 });
 
+// 2026-12-07(스펙 no-rcl §4): 세션 구간 비멤버십(폐기 트리)과 공개 입력 revRoot·counter 가 회로에서 빠졌다 — V8·§6.5 폐기 트리 케이스를 이 하나로 바꾼다.
+await t('폐기 트리 없는 회로: 입력에 revRoot·counter·s_low*·s_path* 가 없어도 증인이 만들어진다', async () => {
+  for (const k of ['revRoot', 'counter', 's_lowValue', 's_lowNextIndex', 's_lowNextValue', 's_pathElements', 's_pathIndices']) assert.equal(k in valid, false, `${k} 는 입력에 없다`);
+  await witness(valid);
+});
+
 await t('V6 양성: mask = 0 이면 lo·hi 가 0 이어도 통과 (로그인 문장)', async () => {
   const fx = await buildValidInput();
   assert.equal(fx.input.disc_mask, '0');
@@ -236,39 +240,6 @@ await t('V7: 패딩 리프(2^64)는 어떤 속성으로도 못 맞춘다 — 속
   await assert.rejects(() => witness({ ...fx.input, attrs: ['1990', '410', '2', (1n << 64n).toString(), '0', '0'], set_index: '1' }), /Assert Failed/);
 });
 
-await t('V8 양성: 남의 세션 폐기 리프가 있어도 내 세션 비멤버십은 성립', async () => {
-  const fx = await buildValidInput({ revokedSessions: [{ Cf_s: 777n, bound: 0n }, { Cf_s: 778n, bound: 0n }] });
-  await witness(fx.input);
-});
-// 거부 원인은 증인이 insert 전 것이라 경로·root 불일치 — 구간 검사 자체의 핀은 아래 counter=5 케이스.
-await t('V8 음성: 내 세션 리프 H\'·2^32+bound 가 트리에 있으면 거부 — 사용자 리프는 그대로', async () => {
-  const fx = await buildValidInput();
-  await fx.tree.insert(await sessionLeaf(fx.Cf_s, 0n));
-  await assert.rejects(() => witness({ ...fx.input, revRoot: fx.tree.getRoot().toString() }), /Assert Failed/);
-});
-await t('2026-10-22 §6.5 양성: 상한 c 리프가 있어도 counter < c 면 통과', async () => {
-  const fx = await buildValidInput();
-  await fx.tree.insert(await sessionLeaf(fx.Cf_s, 5n));
-  const range4 = await sessionLeafRange(fx.Cf_s, 4n);
-  const ws = await fx.tree.getRangeNonMembershipWitness(range4.lo, range4.hi);
-  await witness({
-    ...fx.input, counter: '4', revRoot: fx.tree.getRoot().toString(),
-    s_lowValue: ws.lowValue, s_lowNextIndex: ws.lowNextIndex, s_lowNextValue: ws.lowNextValue,
-    s_pathElements: ws.pathElements, s_pathIndices: ws.pathIndices,
-  });
-});
-await t('2026-10-22 §6.5 음성: 같은 트리에서 counter = 5(= c) 는 거부', async () => {
-  const fx = await buildValidInput();
-  await fx.tree.insert(await sessionLeaf(fx.Cf_s, 5n));
-  const range4 = await sessionLeafRange(fx.Cf_s, 4n);
-  const ws = await fx.tree.getRangeNonMembershipWitness(range4.lo, range4.hi);
-  await assert.rejects(() => witness({
-    ...fx.input, counter: '5', revRoot: fx.tree.getRoot().toString(),
-    s_lowValue: ws.lowValue, s_lowNextIndex: ws.lowNextIndex, s_lowNextValue: ws.lowNextValue,
-    s_pathElements: ws.pathElements, s_pathIndices: ws.pathIndices,
-  }), /Assert Failed/);
-});
-
 await t('V9 양성: 등록부 슬롯 번호는 임의 — 마지막 슬롯(2^20 - 1)에 내 리프가 있어도 통과', async () => {
   const fx = await buildValidInput({ registrySlot: 2 ** 20 - 1 });   // 마지막 슬롯
   await witness(fx.input);
@@ -302,7 +273,7 @@ await t('V9 음성: salt(s_u) 를 바꾸면 PPID·C_u·등록부가 모두 어�
 });
 await t('V11: JS registryLeaf 와 회로의 리프 계산이 일치한다 (main.inc.leaf)', async () => {
   // main.regLeaf.out 자체는 circom 최적화가 inc.leaf 와 같은 와이어로 합쳐 witness 색인을 -1(별도 저장 없음)로
-  // 지운다 — producer.out 을 <== 로 바로 다른 신호에 넘기는 자리는 전부 이 패턴이다(main.sLeaf.out·main.cfu.out 도 -1).
+  // 지운다 — producer.out 을 <== 로 바로 다른 신호에 넘기는 자리는 전부 이 패턴이다(main.cfu.out 도 -1).
   // 소비자 쪽 main.inc.leaf 가 실제 색인을 쥐고 있고 inc.leaf === regLeaf.out 제약으로 값이 같으므로 여기서 비교한다.
   const sym = fs.readFileSync(path.join(OUT_DIR, `${NAME}.sym`), 'utf8');
   const line = sym.split('\n').find((l) => l.split(',')[3] === 'main.inc.leaf');
@@ -324,5 +295,6 @@ console.log(`   (참고 — Mode 2 pi_pk_i_v3: 13,905)`);
 console.log('   (V3 2026-09-16: 25,505)');
 console.log('   (V8 2026-09-24: 37,130)');
 console.log('   (V10 2026-10-02: 34,934)');
+console.log('   (2026-11-19 trace-without-tag: 30,866)');
 
 process.exit(failed === 0 ? 0 : 1);

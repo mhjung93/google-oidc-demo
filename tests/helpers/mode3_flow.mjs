@@ -1,7 +1,7 @@
 // V11 흐름 헬퍼(chain 테스트 공용) — 등록된 사용자로 (1) C_u 를 고르고 (2) /cia/issue(π_IdP 포함)를 부르고 (3) π_RP 를 만든다.
 // 테스트마다 같은 코드를 적지 않게 한다. 속성은 사용자(테스트)가 정한다(D15) — IdP 는 값을 보지 않으므로 어떤 벡터든 발급된다.
 import { randomScalar, registerCtx, slotCtx, revokeSessionCtx } from '../../lib/mode3_credential.js';
-import { createSessionKey, buildIssueRequest, buildAuthProof, buildCredentialProof, syncRevocationTree, syncRegistryTree } from '../../lib/mode3_wallet.js';
+import { createSessionKey, buildIssueRequest, buildAuthProof, buildCredentialProof, syncRegistryTree } from '../../lib/mode3_wallet.js';
 
 export const TESTUSER_ATTRS = Object.freeze([1990n, 410n, 0n, 0n, 0n, 0n]);   // testuser(12345) — 지갑 기본 profile { birthYear 1990, country KR } 의 인코딩
 export const ALICE_ATTRS = Object.freeze([2005n, 840n, 0n, 0n, 0n, 0n]);      // alice(67890) — { birthYear 2005, country US }
@@ -42,12 +42,10 @@ export async function issueV11(cia, user, { arid, chainid = 31337n, allowAgent =
   return { r, req, session, r_s, r_rp, blind_u, cred: r.body, user };
 }
 
-/** 발급 결과로 π_RP 를 만든다. tree·registry 를 안 주면 (provider, logAddress) 에서 동기화한다. slot 은 CIA 응답의 슬롯(재발급으로 바뀔 수 있다).
- *  counter(2026-10-22, Task 7): 온체인 execute() 로 직접 보낼 π 는 호출자가 그 거래의 nonce 를 넘겨야 한다(컨트랙트의 pub[28]==nonce 검사) —
- *  안 주면 buildCredentialProof 의 기본값(LOGIN_COUNTER, 로그인·재검증 전용)이 그대로 쓰인다. */
-export async function proveV11(issued, { arid, pk_CIA, pk_trace, provider, logAddress, tree, registry, slot = issued.cred?.slot ?? issued.user.slot, disclosure = null, tagR, counter } = {}) {
+/** 발급 결과로 π_RP 를 만든다. registry 를 안 주면 (provider, logAddress) 에서 동기화한다. slot 은 CIA 응답의 슬롯(재발급으로 바뀔 수 있다).
+ *  2026-12-07(스펙 no-rcl §4): 폐기 트리·counter 가 증명에서 빠졌다 — 같은 π 를 로그인과 어느 nonce 의 execute() 에도 쓴다. */
+export async function proveV11(issued, { arid, pk_CIA, provider, logAddress, registry, slot = issued.cred?.slot ?? issued.user.slot, disclosure = null } = {}) {
   const u = issued.user;
-  if (!tree) ({ tree } = await syncRevocationTree(provider, logAddress));
   if (!registry) ({ tree: registry } = await syncRegistryTree(provider, logAddress));
-  return buildCredentialProof({ uid: u.uid, arid: BigInt(arid), s_u: u.s_u, auid: u.auid, blind_u: issued.blind_u, r_rp: issued.r_rp, r_s: issued.r_s, pk_i: issued.session.pk_i, attrs: u.attrs, credential: issued.cred, pk_CIA, pk_trace, tree, registry, slot, disclosure, ...(tagR !== undefined ? { tagR } : {}), ...(counter !== undefined ? { counter } : {}) });
+  return buildCredentialProof({ uid: u.uid, arid: BigInt(arid), s_u: u.s_u, auid: u.auid, blind_u: issued.blind_u, r_rp: issued.r_rp, r_s: issued.r_s, pk_i: issued.session.pk_i, attrs: u.attrs, credential: issued.cred, pk_CIA, registry, slot, disclosure });
 }

@@ -4,6 +4,7 @@ import { createRegistration, registrationSecretsFromSeed, buildAuthProof, buildC
 import { auidOf, auidSOf, userCommit, sessionCommit, registerCtx, issueCtx, aridSOf, tagOf, SCALAR_MAX } from '../lib/mode3_credential.js';
 import * as walletLib from '../lib/mode3_wallet.js';
 import { IDP_PUB_INDEX, idpPublicSignals, verifyIdp } from '../lib/mode3_idp_proof.js';
+import { registryLeaf } from '../lib/mode3_registry.js';
 
 let fails = 0;
 async function t(name, fn) { try { await fn(); console.log('ok   -', name); } catch (e) { fails++; console.log('FAIL -', name, '\n      ', e.message); } }
@@ -50,12 +51,22 @@ await t('buildAuthProof: 버릴 값(attrs·arid·pk_i·max_height = 0, 새 blind
   assert.notDeepEqual(b.C_u_pt, a.C_u_pt); assert.notDeepEqual(b.C_s_pt, a.C_s_pt); assert.equal(b.tag, a.tag, 'tag 는 (s_u, ctx) 만으로 정해진다');
   await assert.rejects(() => buildAuthProof({ uid: 12345n, s_u: reg.s_u, ctx: '5', fullProve }), /ctx/);
 });
-// 리뷰 지적: counter 경계 가드(lib/mode3_wallet.js:243 부근)는 함수 초입이라 다른 무거운 일(증명·트리 조회) 전에 던져야 한다 —
-// 다른 인자는 전부 트리비얼한 자리표시(bigint 1n·{x:1n,y:1n}·빈 registry·slot 0)만 채워 counter 검사까지만 도달시킨다.
-await t('buildCredentialProof: counter 가 [0, 2^32) bigint 가 아니면(2^32·숫자형) 다른 무거운 일 전에 /counter/ 로 reject', async () => {
-  const base = { uid: 1n, arid: 1n, s_u: 1n, auid: 1n, blind_u: 1n, r_rp: 1n, r_s: 1n, pk_i: 1n, pk_trace: { x: 1n, y: 1n }, registry: {}, slot: 0 };
-  await assert.rejects(() => buildCredentialProof({ ...base, counter: 1n << 32n }), /counter/, '상한');
-  await assert.rejects(() => buildCredentialProof({ ...base, counter: 5 }), /counter/, 'bigint 가 아닌 number');
+// 2026-12-07(스펙 no-rcl §4): counter 와 폐기 트리가 증명에서 빠졌다 — 옛 counter 경계 가드 케이스를 회로 입력 모양 대조로 바꾼다.
+// fullProve 를 대역으로 꽂아 회로에 넘기는 입력만 본다(등록부는 슬롯 하나만 맞추는 최소 대역).
+await t('buildCredentialProof: 회로 입력에 revRoot·counter·s_low*·s_path* 가 없고, 돌려주는 값에 revRoot 가 없다 — counter·tree 를 넘겨도 무시', async () => {
+  const s_u = 5n, blind_u = 6n, r_rp = 7n, r_s = 8n, pk_i = 9n, arid = 10n, attrs = [1990n, 410n, 0n, 0n, 0n, 0n];
+  const auid = await auidOf({ s_u });
+  const cu = await userCommit({ uid: 1n, s_u, blind_u, attrs });
+  const leaf = await registryLeaf(auid, cu.Cf);
+  const registry = { leafAt: (i) => (i === 3 ? leaf : 0n), path: () => ({ pathElements: Array(20).fill(0n), pathIndices: Array(20).fill(0) }), root: () => 4242n };
+  const credential = { chainid: '31337', Cf_u: cu.Cf.toString(), max_height: '100', allowAgent: '0', sigma: { S: '1', R8x: '2', R8y: '3' } };
+  let seen = null;
+  const fullProve = async (input) => { seen = input; return { proof: { p: 1 }, publicSignals: ['x'] }; };
+  const r = await buildCredentialProof({ uid: 1n, arid, s_u, auid, blind_u, r_rp, r_s, pk_i, attrs, credential, pk_CIA: { x: 1n, y: 2n }, registry, slot: 3, counter: 5n, tree: {}, fullProve });
+  for (const k of ['revRoot', 'counter', 's_lowValue', 's_lowNextIndex', 's_lowNextValue', 's_pathElements', 's_pathIndices']) assert.equal(k in seen, false, `${k} 는 회로 입력에 없다`);
+  assert.equal(seen.regRoot, '4242');
+  assert.deepEqual(Object.keys(r).sort(), ['proof', 'publicSignals', 'regRoot']);
+  assert.equal(r.regRoot, 4242n);
 });
 await t('idpPublicSignals: 10개 10진 문자열, 순서 = IDP_PUB_INDEX; 범위 밖은 throw', () => {
   const pub = idpPublicSignals({ uid: 1n, auid: 2n, auid_s: 3n, C_u_pt: { x: 4n, y: 5n }, C_s_pt: { x: 6n, y: 7n }, max_height: 8n, ctx: 9n, tag: 10n });
