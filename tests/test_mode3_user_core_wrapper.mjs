@@ -16,7 +16,7 @@ import { keysFromPrf2, openVault, sealVault } from '../lib/mode3_profile_vault.j
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
 import { linkWalletFromMat, linkProofMessage, signLinkProof } from '../lib/mode3_link_key.js';
 import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
-import { PUB_INDEX } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, factoryAt, walletAt, signSessionEnd, decodeExecuteCalldata } from '../lib/mode3_onchain.js';
 import * as snarkjs from 'snarkjs';
 
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });   // 정적 서버는 dist 가 없으면 기동을 거부한다
@@ -42,13 +42,15 @@ try {
    *  create({ excludeCredentialIds }) 는 createQueue 의 다음 credential 을 만든다(제외 목록에 있으면 passkey_already_registered). cancelNext 면 다음 derive 를 취소한다.
    *  chainDownAfterIssue: 처음으로 발급이 200 으로 돌아온 뒤 이 브라우저의 체인 RPC 가 모두 실패한다(한 번만 걸린다, chainDown 을 false 로 돌리면 다시 된다) — 발급 뒤 단계의 실패를 흉내 낸다.
    *  throwAfterIssue(최종 검토 I-2): 처음으로 발급이 200 으로 돌아온 뒤 다음 증명이 던진다(한 번만) — login 이 값을 돌려주지 못하고 끝나는 경우(증명 중 창이 닫힘 등)를 흉내 낸다.
-   *  blockIssue: 다음 /cia/issue 요청을 서버로 보내지 않고 fetch 가 실패한다(한 번만) — 발급이 받아들여지지 않은 실패. swapNext: 다음 derive 가 요청과 다른 그 credential 을 돌려준다(한 번만). */
+   *  blockIssue: 다음 /cia/issue 요청을 서버로 보내지 않고 fetch 가 실패한다(한 번만) — 발급이 받아들여지지 않은 실패. swapNext: 다음 derive 가 요청과 다른 그 credential 을 돌려준다(한 번만).
+   *  ends: 서비스의 세션 끝내기(/api/mode3/session/end)로 간 본문. endMode(한 번만): 'unreachable' 이면 서비스로 보내지 않고 fetch 가 실패하고, 'lose' 면 보낸 뒤 응답을 잃는다(fetch 가 실패).
+   *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. */
   // 같은 패스키(같은 credential·같은 salt)는 어느 브라우저에서나 같은 PRF 를 낸다(2026-12-03: 사본 열쇠가 PRF 에서 오므로 대역도 그래야 "같은 패스키의 새 브라우저" 가 된다)
   const PRFS = new Map();
   const prfFor = (cid, salt) => { const k = `${cid}|${salt}`; if (!PRFS.has(k)) PRFS.set(k, rnd32()); return PRFS.get(k); };
   const browser = (salt = randomScalar().toString(), cid = 'Y2lkLWE', now = Date.now, { prf = prfFor(cid, salt), extra = [], createQueue = [], chainDownAfterIssue = false, throwAfterIssue = false } = {}) => {
     const kv = createMemKv(), b = { kv, salt, cid, calls: 0, sent: [], recv: [], deriveIds: [], creates: [], cancelNext: false, rewrite: null, chainDown: false, armChain: chainDownAfterIssue,
-      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)) };
+      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)), ends: [], endMode: null, proves: 0 };
     // 메서드는 원래 객체에 묶어 돌려준다(ethers 의 private 필드) — chainDown 이면 모든 호출이 거절된다
     const prov = chainDownAfterIssue ? new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : v.bind(tgt); } }) : provider;
     const creds = new Map([[cid, { cid, s_u: salt, prf }], ...extra.map((c) => [c.cid, c])]);
@@ -73,6 +75,12 @@ try {
     };
     const fetchSpy = async (url, init) => {
       const u = String(url), mine = u.includes('/cia/') && Boolean(init?.body);
+      if (u.endsWith('/api/mode3/session/end')) {
+        b.ends.push(JSON.parse(init.body));
+        const mode = b.endMode; b.endMode = null;
+        if (mode === 'unreachable') throw new TypeError('fetch failed(테스트 — 서비스에 닿지 못했다)');
+        if (mode === 'lose') { await globalThis.fetch(url, init); throw new TypeError('fetch failed(테스트 — 응답을 잃었다)'); }
+      }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
       const res = await globalThis.fetch(url, init);
@@ -84,7 +92,7 @@ try {
       const nb = b.rewrite && body ? b.rewrite(u, body) : null;
       return nb ? new Response(JSON.stringify(nb), { status: res.status, headers: { 'Content-Type': 'application/json' } }) : res;
     };
-    const prove = { idp: fullProve.idp, cred: (...a) => { if (b.throwProve) { b.throwProve = false; throw new Error('증명 중 창이 닫혔다(테스트)'); } return fullProve.cred(...a); } };
+    const prove = { idp: fullProve.idp, cred: (...a) => { b.proves++; if (b.throwProve) { b.throwProve = false; throw new Error('증명 중 창이 닫혔다(테스트)'); } return fullProve.cred(...a); } };
     b.core = createUserCore({ kv, config, provider: prov, canonProvider: prov, fullProve: prove, passkey, fetch: fetchSpy, now });
     b.dump = async () => { const all = {}; for (const k of await kv.keys()) all[k] = await kv.get(k); return j(all); };
     b.issues = () => b.sent.filter((x) => x.url.endsWith('/cia/issue'));
@@ -719,15 +727,101 @@ try {
     const n = await wlogin(T1, 'g-draft'); assert.equal(n.r.status, 200, j(n.r.body));
     assert.equal((await T1.kv.get('registration')).profile.birthYear, '1955', '꾸민 임시 사본의 속성을 받아들였다');
   });
-  await t('끊는 일은 패스키 없이: 세션 끝내기(derive 0회)가 그 세션의 암호문 레코드를 지우고, 계정 폐기(derive 0회)가 남은 세션 키 암호문을 모두 지운다', async () => {
+  // ---- 2026-12-07 스펙 no-rcl §8 — 세션 끝내기는 세션 키 서명으로 서비스에(계정의 sessionBound), 증명은 등록부 root 가 바뀔 때만 새로 ----
+  const chainId = (await provider.getNetwork()).chainId;
+  const outsider = await provider.getSigner(7);   // 테스트가 직접 내는 거래(계정 배포·endSession·execute)의 가스를 낸다 — 서비스의 중계 계정(0)과 겹치지 않게
+  const boundOf = async (account, pk_i) => ((await provider.getCode(account)) === '0x' ? 0n : await walletAt(account, provider).sessionBound(BigInt(pk_i)));
+  const sessionOf = async (b, ch) => (await b.kv.get('sessions'))[BigInt(ch.r_s).toString()];
+  const alive = async (ch) => (await rp.post('/api/mode3/sessions/check', { r_s: [String(ch.r_s)] }, { Origin: wallet.origin })).body.alive?.[String(ch.r_s)];
+  const E = browser(undefined, 'Y2lkLUVO'); await E.core.passkeyConnect({ credentialId: E.cid, s_u: E.salt });
+  await t('세션 끝내기(endSession): 패스키 한 번 → 서비스가 그 세션 키의 서명으로 endSession 을 보낸다 — 200, 세션·세션 키 암호문·증명 캐시가 지워지고 계정의 sessionBound = atNonce + 1, zkIdP 로는 아무것도 가지 않는다', async () => {
+    const a = await wlogin(E, 'g-end'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
+    assert.ok(s.proofCache, '시험 전제: 로그인한 세션에 증명 캐시가 있다'); assert.ok(s.account);
+    const c = E.calls, toCia = E.sent.length;
+    const r = await E.core.endSession({ r_s: rs });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(E.calls - c, 1, '세션 키를 꺼내는 패스키는 한 번');
+    assert.equal(r.body.ended, true); assert.equal(r.body.already, false); assert.equal(r.body.rpNotified, true); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/); assert.match(r.body.atNonce, /^[0-9]+$/);
+    assert.equal(E.sent.length, toCia, 'zkIdP 로 요청이 갔다');
+    assert.deepEqual(Object.keys(E.ends.at(-1)).sort(), ['PPID', 'pk_i', 'sig']); assert.equal(E.ends.at(-1).pk_i, s.pk_i); assert.equal(E.ends.at(-1).PPID, s.PPID);
+    assert.equal(await sessionOf(E, a.ch), undefined, '세션(과 그 증명 캐시)이 남았다'); assert.equal(await E.kv.get(`sk:${rs}`), undefined, '세션 키 암호문이 남았다');
+    assert.equal(await boundOf(s.account, s.pk_i), BigInt(r.body.atNonce) + 1n);
+    assert.notEqual(await alive(a.ch), true, '서비스가 끝난 세션을 살아 있다고 한다');
+    const again = await E.core.endSession({ r_s: rs }); assert.equal(again.status, 404); assert.equal(again.body.reason, 'no_session');
+  });
+  let live = null;
+  await t('서비스에 닿지 않으면 502 rp_unreachable — 세션·세션 키가 남고 체인에서도 끝나지 않아, 재검증이 그대로 된다', async () => {
+    live = await wlogin(E, 'g-end'); assert.equal(live.v.status, 200, j(live.v.body));
+    const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
+    E.endMode = 'unreachable';
+    const r = await E.core.endSession({ r_s: rs });
+    assert.equal(r.status, 502, j(r.body)); assert.equal(r.body.reason, 'rp_unreachable');
+    assert.ok(await sessionOf(E, live.ch), '닿지 못했는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '닿지 못했는데 세션 키를 지웠다');
+    assert.equal(await boundOf(s.account, s.pk_i), 0n);
+    const rv = await revalidate(E, live.ch); assert.equal(rv.status, 200, j(rv.body));
+  });
+  await t('응답을 잃은 뒤(서비스는 끝냈다) 다시 하면 already: true 로 끝나고 지워진다 — 두 번째는 거래 없이', async () => {
+    const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
+    E.endMode = 'lose';
+    const r1 = await E.core.endSession({ r_s: rs });
+    assert.equal(r1.status, 502, j(r1.body)); assert.equal(r1.body.reason, 'rp_unreachable');
+    assert.ok(await sessionOf(E, live.ch), '응답을 못 받았는데 세션을 지웠다');
+    const bound = await boundOf(s.account, s.pk_i); assert.notEqual(bound, 0n, '시험 전제: 서비스는 끝냈다');
+    const r2 = await E.core.endSession({ r_s: rs });
+    assert.equal(r2.status, 200, j(r2.body)); assert.equal(r2.body.already, true); assert.equal(r2.body.txHash, null); assert.equal(r2.body.atNonce, (bound - 1n).toString());
+    assert.equal(await sessionOf(E, live.ch), undefined); assert.equal(await E.kv.get(`sk:${rs}`), undefined);
+    assert.equal(await boundOf(s.account, s.pk_i), bound, '다시 보낸 요청이 값을 바꿨다');
+  });
+  await t('밖에서 끝난 세션: 계정에 직접 endSession 거래를 내면(그 세션 키의 서명) 재검증이 403 revoked_session 이고 지갑이 그 세션과 세션 키를 지운다 — 증명 캐시가 맞아도', async () => {
+    const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
+    const priv = await createPrfVault(E.kv).sessionKey((await E.keys2()).vaultKey, rs);
+    if ((await provider.getCode(s.account)) === '0x') await (await factoryAt(info.factoryAddress, outsider).deploy(BigInt(s.PPID))).wait();
+    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i) }))).wait();
+    const p0 = E.proves;
+    const rv = await revalidate(E, a.ch);
+    assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked_session');
+    assert.equal(E.proves, p0, '끝난 세션으로 증명을 만들었다');
+    assert.equal(await sessionOf(E, a.ch), undefined); assert.equal(await E.kv.get(`sk:${rs}`), undefined);
+  });
+  let txs = null;
+  await t('로그인 뒤 거래 준비는 증명을 새로 만들지 않는다(같은 등록부 root) — 증명 호출 0회, 호출 데이터의 공개 입력이 로그인 것 그대로이고 체인이 실행한다; 다음 거래(nonce 1)도 같은 증명', async () => {
+    const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), to = ethers.Wallet.createRandom().address;
+    const send = async (tx) => {
+      if (tx.deployNeeded) await (await outsider.sendTransaction({ to: tx.factoryAddress, data: tx.deployCalldata })).wait();
+      const h = (await (await outsider.sendTransaction({ to: tx.walletAddr, data: tx.calldata })).wait()).hash;
+      const rec = await E.core.recordTx({ r_s: rs, txHash: h }); assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.ok, true, j(rec.body));
+    };
+    for (const n of ['0', '1']) {
+      const p0 = E.proves;
+      const tx = await E.core.prepareTx({ r_s: rs, to, value: '0' });
+      assert.equal(tx.status, 200, j(tx.body)); assert.equal(E.proves - p0, 0, `거래(nonce ${n}) 준비가 증명을 새로 만들었다`);
+      assert.equal(tx.body.cacheHit, true); assert.equal('root' in tx.body, false); assert.equal(tx.body.regRoot, a.r.body.regRoot);
+      assert.deepEqual(decodeExecuteCalldata(tx.body.calldata).pub.map(String), a.r.body.publicSignals.map(String));
+      await send(tx.body);
+    }
+    const sk = await E.core.revalidate({ r_s: rs, skipSync: true, arid: info.arid, origin: info.origin });
+    assert.equal(sk.status, 200, j(sk.body)); assert.equal(sk.body.regRoot, a.r.body.regRoot); assert.equal('root' in sk.body, false);
+    const st = (await E.core.status()).body; assert.equal('lastRoot' in st, false); assert.match(st.lastRegRoot, /^[0-9]+$/);
+    txs = { a, rs, to, send };
+  });
+  await t('다른 사용자가 가입해 등록부 root 가 바뀌면 다음 거래 준비가 새 증명을 만든다(옛 증명을 다시 쓰지 않는다) — 새 root 를 싣고 체인이 실행한다', async () => {
+    const O = browser(undefined, 'Y2lkLU9U'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
+    const o = await wlogin(O, 'g-other'); assert.equal(o.r.status, 200, j(o.r.body));
+    assert.notEqual(o.r.body.regRoot, txs.a.r.body.regRoot, '시험 전제: 가입이 등록부 root 를 바꿨다');
+    const p0 = E.proves;
+    const tx = await E.core.prepareTx({ r_s: txs.rs, to: txs.to, value: '0' });
+    assert.equal(tx.status, 200, j(tx.body)); assert.equal(E.proves - p0, 1, '새 증명을 만들지 않았다'); assert.equal(tx.body.cacheHit, false);
+    assert.equal(tx.body.regRoot, o.r.body.regRoot);
+    assert.equal(String(decodeExecuteCalldata(tx.body.calldata).pub[PUB_INDEX.REG_ROOT]), o.r.body.regRoot);
+    await txs.send(tx.body);
+  });
+  await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
     const a = await wlogin(Z, 'g-vend'); assert.equal(a.r.status, 200, j(a.r.body));
     const rs = BigInt(a.ch.r_s).toString(); assert.notEqual(await Z.kv.get(`sk:${rs}`), undefined);
-    let c = Z.calls;
-    const e1 = await Z.core.wrapperRevokeSession({ r_s: rs, idToken: await tokenFor(Z, 'g-vend') });
-    assert.equal(e1.status, 200, j(e1.body)); assert.equal(Z.calls - c, 0, '세션 끝내기가 패스키를 물었다'); assert.equal(await Z.kv.get(`sk:${rs}`), undefined); assert.equal((await Z.kv.get('sessions'))[rs], undefined);
-    const b2 = await wlogin(Z, 'g-vend'); assert.equal(b2.r.status, 200, j(b2.r.body));
-    c = Z.calls;
+    const c = Z.calls;
     const e2 = await Z.core.wrapperRevokeAccount({ idToken: await tokenFor(Z, 'g-vend') });
     assert.equal(e2.status, 200, j(e2.body)); assert.equal(Z.calls - c, 0, '계정 폐기가 패스키를 물었다');
     assert.deepEqual((await Z.kv.keys()).filter((k) => String(k).startsWith('sk:')), [], '세션 키 암호문이 남았다');
