@@ -627,13 +627,23 @@ try {
     const page = await openUser(await A.ctx.newPage()), g0 = A.hits.get, n0 = A.reqs.length;   // /user 를 여는 패스키 한 번은 세지 않는다
     await page.evaluate(() => { const f = document.getElementById('sessionsCard'); f?.scrollIntoView(); });
     await shot(page, 'user_session_end_before');
-    // 진행 줄을 눈으로 볼 수 있게 서비스의 응답만 1.5초 늦춘다(체인 기록을 기다리는 동안 보이는 화면)
-    await page.route('**/api/mode3/session/end', async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });
+    // 진행 줄을 눈으로 볼 수 있게 서비스의 응답만 5초 늦춘다(체인 기록을 기다리는 동안 보이는 화면 — 2초마다 목록을 다시 그리는 새로고침이 그 사이에 돈다)
+    await page.route('**/api/mode3/session/end', async (route) => { await new Promise((r) => setTimeout(r, 5000)); await route.continue(); });
+    const d0 = A.dialogs.length, endPosts = () => A.reqs.slice(n0).filter((r) => r.method === 'POST' && r.url.endsWith('/api/mode3/session/end')).length;
     // 결과 칸에 그려진 글을 차례로 모은다(그리는 함수를 감싼다 — 진행 줄이 빨리 바뀌어도 놓치지 않는다)
     await page.evaluate(() => { window.__sv = []; const D = window.Demo, orig = D.renderVerdict.bind(D); D.renderVerdict = (el, a) => { orig(el, a); if (el.id === 'sessionVerdict' && window.__sv.at(-1) !== el.textContent) window.__sv.push(el.textContent); }; });
     const { r_s, s } = await endSessionOnHome(page, info2.arid);
     await waitText(page, '#sessionVerdict', '체인에 기록하는 중', 15_000); await shot(page, 'user_session_ending');
+    // 2026-12-07(검토 — 진행 중 재클릭): 목록이 다시 그려져도(2초 주기) 끝내는 중인 세션의 버튼은 잠겨 있고, 눌러도 아무것도 시작하지 않는다
+    const endBtnOf = (pp) => page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = box && [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); if (!b) return null; const old = b.dataset.t6old === '1'; b.dataset.t6old = '1'; return { disabled: b.disabled, busy: b.dataset.busy === '1', old }; }, pp);
+    await endBtnOf(s.PPID);   // 지금 버튼에 표시를 해 둔다 — 다시 그려지면 표시가 없는 새 버튼이다
+    await page.waitForFunction((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = box && [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); return b && b.dataset.t6old !== '1'; }, s.PPID, { timeout: 4_000 });
+    { const st = await endBtnOf(s.PPID); assert.equal(st?.old, false, '목록이 다시 그려지지 않았다'); assert.ok(st.disabled && st.busy, `다시 그린 버튼이 잠겨 있지 않다: ${j(st)}`); }
+    assert.ok((await text(page, '#sessionVerdict')).includes('체인에 기록하는 중'), '시험 전제: 아직 체인을 기다리는 중이다');
+    await page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)).click(); }, s.PPID);
+    await new Promise((r) => setTimeout(r, 500));
     await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 60_000);
+    assert.equal(A.dialogs.length - d0, 1, `확인 창이 다시 떴다: ${j(A.dialogs.slice(d0))}`); assert.equal(endPosts(), 1, '서비스로 끝내기 요청이 두 번 갔다');
     await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
     // 확인 창은 어느 서비스를 끝내는지와 되돌릴 수 없다는 것을 말하고, Google 을 말하지 않는다
     assert.equal(A.dialogs.at(-1), 'zkTWO 세션을 끝냅니다. 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.');

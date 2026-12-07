@@ -691,6 +691,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       btn.textContent = tt('wallet_end_session') || '이 세션 끝내기';
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
       btn.addEventListener('click', () => endSession(r_s, c, btn));
+      if (endingSessions.has(r_s)) markEnding(btn);   // 끝내는 중인 세션 — 2초마다 다시 그려도 잠긴 채로 둔다
       box.append(dl, btn);
       acts.appendChild(box);
     }
@@ -837,11 +838,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // 세션 끝내기(2026-12-07 스펙 no-rcl §8): 확인 창(되돌릴 수 없다 — R5) → 패스키(래퍼: 세션 키를 꺼낸다) → 서비스가 PPID 계정의 endSession 을 중계 → 결과.
   // Google 에 가지 않는다. 진행 줄과 결과는 세션 카드의 결과 칸(#sessionVerdict)에 — 패스키 확인 중 → 체인 기록 중 → 끝냄(거래 해시·탐색기 링크).
   // 실패하면 코어가 세션을 지우지 않는다 — 같은 버튼으로 다시 하면 된다.
+  // 끝내는 중인 세션(r_s): 버튼의 표시가 아니라 여기서 본다 — 세션 목록은 2초마다 새 버튼으로 다시 그려져 버튼에 단 표시는 곧 사라진다(검토 2026-12-07).
+  // 끝내기는 패스키와 체인 기록(최대 60초)을 기다리므로, 그 사이 다시 누르면 확인 창·패스키·끝내기가 한 번 더 돌아 성공 결과를 no_session 실패로 덮었다.
+  const endingSessions = new Set();
+  const markEnding = (b) => { b.disabled = true; b.dataset.busy = '1'; b.setAttribute('aria-busy', 'true'); };
   async function endSession(r_s, c, btn) {
-    if (btn.dataset.busy === '1') return;   // 처리 중 재클릭만 무시(버튼은 비활성화하지 않는다, 2026-10-16)
+    if (endingSessions.has(r_s)) return;   // 처리 중 재클릭은 무시한다
     const svc = serviceNameOf(c);
     if (!window.confirm(tt('confirm_end_session', { svc: svc || '이' }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
-    btn.dataset.busy = '1';
+    if (endingSessions.has(r_s)) return;
+    endingSessions.add(r_s); markEnding(btn);
     const el = $('sessionVerdict'), fail = 'wallet_session_revoke_failed';
     const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');
     pendingVerdict(el, stepKey(WRAP ? 'passkey' : 'chain'));
@@ -863,7 +869,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       }
     } catch (e) {
       setVerdict(el, false, fail, { reason: 'internal', detail: e.message });
-    } finally { delete btn.dataset.busy; refresh(); }
+    } finally { endingSessions.delete(r_s); refresh(); }
   }
   /** 사람이 알아보는 서비스 이름 — 세션 끝내기 확인 창·결과 문구에 쓴다(2026-11-23 화면 점검). */
   function serviceNameOf(c) {
