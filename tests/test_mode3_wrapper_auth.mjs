@@ -52,16 +52,17 @@ await t("issueDigest: 필드가 빠지거나 문자열이 아니면 던진다(re
   assert.notDeepEqual(issueDigest(BODY, AUD), issueDigest(BODY, 'https://other.example'));
   assert.ok(new TextDecoder().decode(issueDigest(BODY, AUD)).startsWith(`zkwrapper|issue|${AUD}|`));
 });
-await t('revokeDigest: 목적이 본문에 들어가 발급 서명과 겹치지 않는다 — 세션 폐기는 Cf_s 가 필요하다', async () => {
+// 2026-12-07(스펙 no-rcl-session-counter §6): 세션 폐기(scope=session)는 없어졌다 — 계정 폐기 하나만 남는다. 세션 폐기의 글은 만들지 않는다(malformed).
+await t('revokeDigest: 계정 폐기만 — 목적이 본문에 들어가 발급 서명과 겹치지 않고, scope=session 은 malformed', async () => {
   const k = await generateRequestKey();
-  const ds = revokeDigest({ scope: 'session', Cf_s: '999' }, AUD), da = revokeDigest({ scope: 'account' }, AUD);
-  assert.ok(new TextDecoder().decode(ds).startsWith(`zkwrapper|revoke_session|${AUD}|`)); assert.ok(new TextDecoder().decode(da).startsWith(`zkwrapper|revoke_account|${AUD}`));
-  assert.notDeepEqual(ds, da); assert.notDeepEqual(ds, revokeDigest({ scope: 'session', Cf_s: '998' }, AUD));
-  for (const bad of [{ scope: 'session' }, { scope: 'session', Cf_s: 9 }, { scope: 'other' }, {}, null]) assert.throws(() => revokeDigest(bad, AUD), (e) => e.reason === 'malformed');
-  const sig = await signDigest(k.privateKey, ds);
-  assert.equal(await verifyDigest(k.pkE, ds, sig), true); assert.equal(await verifyDigest(k.pkE, da, sig), false, '세션 폐기 서명은 계정 폐기에 못 쓴다');
+  const da = revokeDigest({ scope: 'account' }, AUD);
+  assert.ok(new TextDecoder().decode(da).startsWith(`zkwrapper|revoke_account|${AUD}`));
+  assert.notDeepEqual(da, revokeDigest({ scope: 'account' }, 'https://other.example'));
+  for (const bad of [{ scope: 'session', Cf_s: '999' }, { scope: 'session' }, { scope: 'other' }, {}, null]) assert.throws(() => revokeDigest(bad, AUD), (e) => e.reason === 'malformed', JSON.stringify(bad));
+  const sig = await signDigest(k.privateKey, da);
+  assert.equal(await verifyDigest(k.pkE, da, sig), true);
   assert.equal(await verifyDigest(k.pkE, issueDigest(BODY, AUD), sig), false, '폐기 서명은 발급에 못 쓴다');
-  const isig = await signIssue(k.privateKey, BODY, AUD); assert.equal(await verifyDigest(k.pkE, ds, isig), false, '발급 서명은 폐기에 못 쓴다');
+  const isig = await signIssue(k.privateKey, BODY, AUD); assert.equal(await verifyDigest(k.pkE, da, isig), false, '발급 서명은 폐기에 못 쓴다');
 });
 // salt 봉투(계획 2026-11-24 zkwrapper salt-envelope Task 2, [I6]): 봉투가 없으면 서명하는 글이 바이트까지 지금과 같아야 한다 — 이미 쓰는 브라우저 코어·서버가 그대로 맞는다.
 // 아래 16진은 봉투를 더하기 전의 코드(b91b75b)로 BODY·AUD 에 대해 계산해 적어 둔 값이다.

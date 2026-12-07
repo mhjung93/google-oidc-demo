@@ -7,7 +7,7 @@
 // V4(2026-09-18): 만료는 블록 높이(max_height), allowAgent, 체인 헤드 조회, 하트비트 게시, 개봉 평문 역조회 — 설계 2026-09-18-mode3-onchain-execution-design.md §4·§6.
 // V5(2026-09-21): 자격증명 이중 구조 — 사용자 자격증명(/cia/user_cred, π_u — V11 에서 삭제)과 세션 발급(/cia/issue, ZKP 없음)을 나눈다. 폐기 리프는 Cf_u 에서
 //   나오므로 세션 기록(issued)이 없다 — 설계 2026-09-21-mode3-two-tier-credential §3·§4.
-// V8(2026-09-24): 세션 단위 폐기 — 발급이 accounts[uid].sessions 에 기록을 남기고, /cia/revoke scope=session 이 sessionLeaf(Cf_s) 를
+// V8(2026-09-24): 세션 단위 폐기 — 발급이 accounts[uid].sessions 에 기록을 남기고, /cia/revoke scope=session 이 세션 리프(Cf_s) 를
 //   트리에 넣는다. 만료된 기록은 하트비트에서 지운다(리프는 남는다) — 설계 2026-09-24-mode3-session-revocation §2.2·§6.
 // V10(2026-10-02): 게시 서명은 V3 다이제스트(캐노니컬 chainid·로그 주소). 계정·자격증명 폐기는 IdP 서명 접수증을 돌려주고,
 //   게시는 로그의 접수증 대기열(pendingSlots)을 먼저 따른다(슬롯 0·영구 은퇴 → 재발급은 새 슬롯) — 설계
@@ -18,9 +18,11 @@
 //   IdP 사용자 페이지를 뒷받침한다 — 설계 2026-10-22-mode3-idp-pages-design.md §3.1~3.3.
 // Task 11(B2, 2026-10-22): 같은 스펙 §3.3 — RP 운영자 계정(/cia/rp/*)·RP 슬롯(rp_key)·공개 /cia/rp_origins 를 더한다.
 // bound(2026-10-22): 세션 폐기 리프가 Cf_s 하나가 아니라 (H'(Cf_s), 허용 거래 수 bound) 묶음이다 — 설계
-//   2026-10-22-mode3-revocation-counter-bound-design.md §3(lib/mode3_revocation.js sessionLeaf). 발급·폐기 모두 bound 를 함께 남긴다.
+//   2026-10-22-mode3-revocation-counter-bound-design.md §3(lib/mode3_revocation.js 의 세션 리프). 발급·폐기 모두 bound 를 함께 남긴다.
 // 2026-11-13(스펙 2026-11-12-mode3-no-pk-u-design.md): IdP 는 사용자 키(pk_u)를 갖지 않는다 — 등록·슬롯 조회·발급·세션 폐기를 서명 대신
 //   π_IdP 의 공개 입력 ctx·tag 로 인증한다(checkIdpAuth). 상태는 v14(2026-11-13 random-salt — auid = H(T_AUID2, salt), 옛 버전은 기동 거부).
+// RCL 제거(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §6): 폐기 트리·세션 기록(accounts[uid].sessions)·세션 폐기(scope=session)·거울 세션 상한을
+//   없앴다 — 위 V8·bound 의 세션 폐기는 더 이상 없다. 세션은 PPID 계정의 endSession 이 끝내고 zkIdP 는 세션을 모른다. 게시는 등록부 root 하나(Mode3Log 도메인 V5), 상태는 v15.
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
@@ -34,9 +36,8 @@ import { ethers } from 'ethers';
 import { buildEddsa, buildPoseidon } from 'circomlibjs';
 import * as snarkjs from 'snarkjs';
 import { readJson, writeJsonAtomic } from './lib/mode3_state.js';
-import { credMessageV11, compressPoint, randomScalar, issueCtx, registerCtx, slotCtx, revokeSessionCtx, loginCtx } from './lib/mode3_credential.js';
+import { credMessageV11, compressPoint, randomScalar, issueCtx, registerCtx, slotCtx, loginCtx } from './lib/mode3_credential.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, schemaInfo } from './lib/mode3_attr_schema.js';
-import { sessionLeaf, createRevocationTree, SESSION_BOUND_MAX, verifyRevokeBind } from './lib/mode3_revocation.js';
 import { isValidPoint, pointFromStrings } from './lib/mode3_issuance.js';
 import { PUB_INDEX } from './lib/mode3_onchain.js';
 import { loadIdpVkey, idpPublicSignals, verifyIdp, IDP_VKEY_PATH } from './lib/mode3_idp_proof.js';
@@ -150,9 +151,8 @@ const MIRROR_POLL_MS = Number(process.env.CIA_MIRROR_POLL_MS) || 5000;
 // (실패 재시도·behindSince 상한·불일치 복구)으로 남는다. '0' 이면 예전처럼 주기 틱만 — 거울 지연을 눈으로 보이는 시연용.
 // 릴레이 자체가 꺼져 있으면(CIA_MIRROR_HEARTBEAT_BLOCKS=0, 격리 하네스 기본값) 이것도 꺼진다.
 const MIRROR_RELAY_ON_PUBLISH = (process.env.CIA_MIRROR_RELAY_ON_PUBLISH ?? '1').trim() !== '0';
-// 시연(2026-11-12 Race (2)): pk_i 를 실은 세션 폐기를 받은 뒤 그 세션 체인의 블록이 이만큼 지나면 바로 게시하고 거울로 중계한다 —
-// 스냅 팝업의 "2블록 뒤·5블록 뒤 보내기" 가 거울 반영 전·후를 매번 같은 결과로 보이게. 0 = 끔(기본, 평소에는 하트비트·관리자 게시만).
-const REVOKE_PUBLISH_AFTER_BLOCKS = envBig('CIA_REVOKE_PUBLISH_AFTER_BLOCKS', 0);
+// 시연(2026-11-12 Race (2))의 CIA_REVOKE_PUBLISH_AFTER_BLOCKS(세션 폐기 뒤 N블록에 게시)는 세션 폐기와 함께 없앴다(2026-12-07 RCL 제거).
+if (process.env.CIA_REVOKE_PUBLISH_AFTER_BLOCKS) console.warn('[cia] CIA_REVOKE_PUBLISH_AFTER_BLOCKS 는 더 이상 읽지 않는다(2026-12-07: 세션 폐기 없음) — 무시');
 const MIRROR_SPECS = [];   // [{ chainStr, address }] — provider·서명자는 키를 읽은 뒤 initMirrors() 가 붙인다
 for (const item of (process.env.CIA_MIRRORS || '').split(',').map((s) => s.trim()).filter(Boolean)) {
   const i = item.indexOf('=');
@@ -297,7 +297,7 @@ function loadOrCreateKeys() {
 }
 
 // ---- 상태 ----
-// accounts:  uid → { auid(10진 — Poseidon(T_AUID2, s_u), V11 D4), disabled, slot, tampered, creds, sessions, receipt, slotRetired,
+// accounts:  uid → { auid(10진 — Poseidon(T_AUID2, s_u), V11 D4), disabled, slot, tampered, creds, receipt, slotRetired,
 //                    profile?:{ name, updatedAt } }   (attrs 없음 — D15. profile.name 은 2026-11-09 부터: 사용자가 붙여 넣는 속성 커밋먼트 C_attr —
 //                    IdP 에는 불투명한 문자열이다 — 2026-11-11 부터 ID 토큰에 싣지 않는다(RP 로 가지 않음). 속성·blind 는 속성 도구 페이지에만 있다.)
 //            (등록 키 pk_u 는 2026-11-13 에 없앴다 — 스펙 2026-11-12 no-pk-u. 등록됨의 표지는 auid 다)
@@ -308,43 +308,29 @@ function loadOrCreateKeys() {
 //            2026-11-19(스펙 trace-without-tag): 태그·복호 재료(c1·c2·D_svc)는 없다 — 재요청 대조는 key = H(arid, PPID, auid_s) 가 맡는다. 태그 시절의 옛 항목에는 auid_s 가 없다
 // registry:  { depth, next, leaves: {"<index>": "<leaf>"(10진)}, pendingSlots: [{index, leaf}] }   사용자 자격증명 등록부(V9, 2026-10-01 §3)
 // V10(2026-10-02): accounts[uid].receipt(마지막 폐기 접수증 또는 null)·slotRetired(대기열로 영구 은퇴된 슬롯이면 true),
-//            lastPublication = { revRoot, regRoot, epoch, hLeaves, hIdx, hSlots, sig, txHash, boundKeys, boundValues(10진 문자열 배열, 2026-10-25) } (마지막 성공 게시 — 거울 릴레이용)
+//            lastPublication = { regRoot, epoch, hIdx, hSlots, sig, txHash } (마지막 성공 게시 — 거울 릴레이용. 2026-12-07 부터 등록부 root 만)
 //            signedEpochMax = 서명한 가장 큰 epoch(게시 성공 여부 무관, 2026-10-02 최종 리뷰 I-2) — 다음 게시는 이보다 큰 epoch 를 쓴다
-// revoked / pending / epoch
-// 버전·이행은 lib/mode3_cia_state.js (v6, 2026-09-21).
+// epoch   (폐기 트리·거울 세션 상한·세션 기록은 2026-12-07 RCL 제거로 없다)
+// 버전·이행은 lib/mode3_cia_state.js (v15, 2026-12-07).
 const STATE_VERSION = CIA_STATE_VERSION;
 let state;
-let tree;            // 전체 폐기 트리(게시 여부 무관) — 서명해 올리는 root 의 출처
-let publishedTree;   // 온체인에 이벤트로 나간 리프만 — 게시 직전 온체인 root 와 대조하는 기준
 let registry;        // 등록부(설계 2026-10-01 §3) — state.registry.leaves 에서 복원
 function defaultState() { return defaultCiaState(); }
 function persist() { writeJsonAtomic(STATE_FILE, state, 0o600); }
 
-// pending 은 revoked 의 접미사다 — /cia/revoke 가 둘 다에 push 하고 /cia/publish 가 pending 의
-// 앞부분만 지운다. 따라서 "게시된 리프" = revoked 의 앞 (revoked.length - pending.length) 개.
-async function buildPublishedTree() {
-  const t = await createRevocationTree();
-  const published = state.revoked.length - state.pending.length;
-  for (const l of state.revoked.slice(0, published)) await t.insert(BigInt(l));
-  return t;
-}
 async function readChain() {
   const log = new ethers.Contract(LOG_ADDRESS, MODE3_LOG_ABI, ethWallet);
-  const [root, regRoot, epoch] = await Promise.all([log.revRoot(), log.regRoot(), log.epoch()]);
-  return { onchainRoot: BigInt(root), onchainRegRoot: BigInt(regRoot), onchainEpoch: Number(epoch) };
+  const [regRoot, epoch] = await Promise.all([log.regRoot(), log.epoch()]);
+  return { onchainRegRoot: BigInt(regRoot), onchainEpoch: Number(epoch) };
 }
-// 로컬 게시 기록을 온체인 (root, epoch) 과 대조한다. 어긋난 채로 게시하면 서명 root 와 지갑이
-// 이벤트로 재구성한 root 가 달라져 전원이 fail-closed 되고, 로그 재배포 말고는 복구가 없다.
-//   - 게시 tx 는 성공했는데 persist() 전에 죽은 경우: 그 tx 에 실렸던 pending 앞부분이 이미
-//     체인에 있다. publishedTree 에 pending 을 하나씩 더해 가며 온체인 root 와 같아지는 지점을
-//     찾고, 그 앞부분은 pending 에서 걷어낸다(다시 올리면 리프 이벤트가 중복될 뿐 무해하지만,
-//     걷어내는 쪽이 정확하다). epoch 도 컨트랙트를 진실로 삼아 따라잡는다.
-//   - 어느 접두사도 맞지 않으면 false(로그 재배포, 상태 파일 유실·옛 백업 복원). 이때
-//     publishedTree 는 걷다 만 상태라 호출자가 다시 만들거나 종료해야 한다.
-// 기동 시와 게시 직전 둘 다 이 함수를 쓴다 — 기동 때 RPC 가 죽어 대조를 건너뛰었거나 IdP 가 켜진
-// 채로 로그가 재배포된 경우를 게시 직전 대조가 잡는다(2026-09-12 리뷰 반영).
+// 로컬 게시 기록을 온체인 (regRoot, epoch) 과 대조한다. 기동 시와 게시 직전 둘 다 이 함수를 쓴다 — 기동 때 RPC 가 죽어 대조를
+// 건너뛰었거나 IdP 가 켜진 채로 로그가 재배포된 경우를 게시 직전 대조가 잡는다(2026-09-12 리뷰 반영).
+//   - 게시 tx 는 성공했는데 persist() 전에 죽은 경우: epoch 은 컨트랙트를 진실로 삼아 따라잡고, 로컬 등록부가 체인과 같으면
+//     이미 실린 pendingSlots 를 걷어낸다(다시 올려도 무해하지만 걷어내는 쪽이 정확하다).
+// (2026-12-07 RCL 제거 전에는 폐기 트리의 "게시된 접두사" 를 온체인 root 와 맞춰 보고, 어느 접두사도 맞지 않으면 기동·게시를 거부했다.
+//  폐기 트리가 없어져 그 판단도 없다 — 등록부는 아래처럼 전 칸을 다시 싣는 복구 길이 있다.)
 //
-// 등록부(V9) 쪽 대조(fullRegistryRebuild). registry.root() 는 폐기 쪽 publishedTree 와 달리 "아직 게시 안 된
+// 등록부(V9) 쪽 대조(fullRegistryRebuild). registry.root() 는 "아직 게시 안 된
 // pendingSlots 까지 포함한" 전체 현재 상태라서, 게시 직전(publishNow 안)에는 onchainRegRoot 와 다른 것이
 // **정상**이다 — 로컬이 pendingSlots 만큼만 앞서 있을 뿐이다. 그때는 손대지 않는다: pendingSlots 가 이미
 // 정확히 그 칸들이다(2026-10-01 리뷰 2차) — 여기서 "지금 non-zero 인 칸 전부" 를 섞으면(1차 수정의 실수)
@@ -356,16 +342,8 @@ async function readChain() {
 // 리뷰 3차, 아래). pendingSlots 가 비어 있는데도 불일치하면(기동이든 런타임이든) 설명할 길이 없는 진짜
 // 어긋남이므로 마찬가지로 0..next-1 전부(설계 §3.4, 비어 있어 0 인 칸 포함)를 다시 내보낸다 — 지갑은
 // SlotUpdated 를 순서대로 재생해 root 를 맞추므로 중복은 무해하다.
-async function reconcileWithChain({ onchainRoot, onchainRegRoot, onchainEpoch }, { fullRegistryRebuild = false } = {}) {
-  let k = 0;
-  while (publishedTree.getRoot() !== onchainRoot && k < state.pending.length) { await publishedTree.insert(BigInt(state.pending[k])); k++; }
-  if (publishedTree.getRoot() !== onchainRoot) return false;
+async function reconcileWithChain({ onchainRegRoot, onchainEpoch }, { fullRegistryRebuild = false } = {}) {
   let changed = false;
-  if (k > 0) {
-    console.warn(`[cia] 크래시 복구: pending ${k}개는 이미 체인에 게시돼 있어 걷어낸다`);
-    state.pending = state.pending.slice(k);
-    changed = true;
-  }
   // epoch 은 이 함수의 따라잡기 줄(바로 아래)과 publishNow() 의 tx.wait() 뒤에서만 바뀐다 — 정상 런타임이면
   // 항상 state.epoch === onchainEpoch 다. 어긋나면(재배포는 <, 옛 백업 복원은 >) 등록부 쪽도 진짜 어긋났다는
   // 신호로 쓴다(2026-10-01 리뷰 3차) — 드문 경우라 비용은 전 칸 재발행 한 번뿐이다.
@@ -384,7 +362,6 @@ async function reconcileWithChain({ onchainRoot, onchainRegRoot, onchainEpoch },
     // 로컬이 pendingSlots 만큼만 앞서 있다 — 게시 직전의 정상 상태. 할 일 없음(이미 정확히 그 칸들이다).
   }
   if (changed) persist();
-  return true;
 }
 
 async function loadState() {
@@ -428,9 +405,6 @@ async function loadState() {
       if (existing && existing.loginId == null && loginId) { existing.loginId = loginId; state.loginIds[name] = a.uid; seeded = true; }
     }
   }
-  publishedTree = await buildPublishedTree();
-  tree = await createRevocationTree();
-  for (const l of state.revoked) await tree.insert(BigInt(l));
   registry = await createRegistryTree(state.registry.depth);
   for (const [i, leaf] of Object.entries(state.registry.leaves)) registry.set(Number(i), BigInt(leaf));
   if (migrated.notes.length || schemaHashRecorded || seeded) persist();
@@ -450,28 +424,23 @@ async function loadState() {
     let chain = null;
     try { chain = await readChain(); }
     catch (e) { console.warn(`[cia] 기동 시 체인 확인 실패, root 대조 없이 계속 진행: ${e.message}`); }
-    if (chain && !(await reconcileWithChain(chain, { fullRegistryRebuild: true }))) {
-      console.error(`[cia] 기동 거부: 로컬 폐기 트리와 온체인 root 불일치 (로그 ${LOG_ADDRESS}, 온체인 epoch ${chain.onchainEpoch}, ` +
-        `로컬 revoked ${state.revoked.length}개 / pending ${state.pending.length}개). 로그를 재배포했거나 상태 파일이 ` +
-        `유실·복원됐다. 이대로 게시하면 지갑의 이벤트 재구성이 전부 실패한다 — CIA_STATE_FILE 과 CIA_LOG_ADDRESS 를 확인할 것.`);
-      process.exit(1);
-    }
+    if (chain) await reconcileWithChain(chain, { fullRegistryRebuild: true });
   }
   try { selfChainId = (await ethWallet.provider.getNetwork()).chainId.toString(); }
   catch (e) { console.warn(`[cia] 기동 시 chainId 를 읽지 못했다 — health 의 chain.id 가 비고, CIA_CHAIN_RPCS 가 없으면 발급은 503: ${e.message}`); }
   if (CHAIN_RPCS.size === 0 && selfChainId) CHAIN_RPCS.set(selfChainId, RPC_URL);
-  // 백로그(폐기 pending 또는 등록부 pendingSlots)가 남아 있으면 게시를 한 번 자동으로 시도한다 — 이행이나 리프 채움이
+  // 백로그(등록부 pendingSlots)가 남아 있으면 게시를 한 번 자동으로 시도한다 — 이행이나 리프 채움이
   // 없었어도 마찬가지다: setSlot+persist() 뒤 게시가 성공하기 전에 죽으면 리프는 이미 저장돼 있어 migrated.notes·filled
   // 가 둘 다 0 이지만 pendingSlots 는 남는다(2026-10-01 리뷰 Important 1) — 이행만 조건으로 두면 그 백로그가 다음
   // 하트비트까지(꺼져 있으면 영영) 게시되지 않아, 폐기된 자격증명이 체인에서는 계속 유효한 것으로 보인다.
   // RPC 가 아직 없으면(또는 다른 이유로 게시가 실패하면) 경고만 남긴다 — 기동 자체는 막지 않는다.
-  if (state.registry.pendingSlots.length > 0 || state.pending.length > 0 || migrated.notes.length || filled) {
+  if (state.registry.pendingSlots.length > 0 || migrated.notes.length || filled) {
     try {
       const r = await publishNow();
-      if (r.published) console.log(`[cia] 이행 뒤 자동 게시: epoch ${r.epoch}, 리프 ${r.leaves?.length ?? 0}개, 슬롯 ${r.slots ?? 0}개`);
+      if (r.published) console.log(`[cia] 이행 뒤 자동 게시: epoch ${r.epoch}, 슬롯 ${r.slots ?? 0}개`);
       else console.log('[cia] 이행 뒤 자동 게시: 게시할 것이 없어 건너뜀');
     } catch (e) {
-      console.warn(`[cia] 이행 뒤 자동 게시 실패(${e.message}) — pending ${state.pending.length}개가 남아 있다. ` +
+      console.warn(`[cia] 이행 뒤 자동 게시 실패(${e.message}) — 등록부 pendingSlots ${state.registry.pendingSlots.length}개가 남아 있다. ` +
         `체인이 준비되면 /cia/publish 를 수동으로 호출할 것.`);
     }
   }
@@ -496,10 +465,10 @@ const pwOk = (acct, pwd) => Boolean(acct?.pwHash) && acct.pwAlgo === 'scrypt' &&
 /** 계정 레코드 공통 스캐폴드(수정 라운드 1 — 가입/시드/등록 세 곳의 리터럴을 하나로). 비밀번호 없이 만들면(OIDC 선등록)
  *  pwSalt·pwHash·pwAlgo 가 전부 null — pwOk 는 pwAlgo 검사로 자연히 거절한다. */
 function newAccountRecord({ pwSalt = null, pwHash = null, pwAlgo = null, auid = null, slot = null, provider = 'demo', loginId = null } = {}) {
-  return { pwSalt, pwHash, pwAlgo, createdAt: new Date().toISOString(), auid, slot, provider, loginId, tampered: false, disabled: false, creds: [], sessions: [], receipt: null, slotRetired: false, lastAuidS: null };
+  return { pwSalt, pwHash, pwAlgo, createdAt: new Date().toISOString(), auid, slot, provider, loginId, tampered: false, disabled: false, creds: [], receipt: null, slotRetired: false, lastAuidS: null };
 }
 // ---- 사용자 요청 인증: π_IdP(ctx·tag) — 스펙 2026-11-12 no-pk-u §3.2 ----
-// 네 경로(/cia/register·/cia/slot·/cia/issue·/cia/revoke scope=session)가 함께 쓴다. IdP 는 사용자 키를 갖지 않는다 — 지갑은 "이 계정 auid 의 s_u 를 안다" 는
+// 경로(/cia/register·/cia/slot·/cia/issue·/cia/user/login_proof)가 함께 쓴다(/cia/revoke scope=session 은 2026-12-07 RCL 제거로 없어졌다). IdP 는 사용자 키를 갖지 않는다 — 지갑은 "이 계정 auid 의 s_u 를 안다" 는
 // 증명을 요청마다 내고, 그 증명은 tag = Poseidon(T_TAG, s_u, ctx) 로 요청에 묶인다. ctx 는 호출자가 요청 필드에서 **스스로 계산해** 넘긴다(지갑이 보낸 ctx 는
 // 받지 않는다). 공개 입력도 여기서 조립한다: uid·auid 는 호출자가 정한 값(계정·DB — 등록 경로만 요청의 auid), 나머지는 요청의 점·값과 계산한 ctx.
 // 성공 { cupt, cspt, auidS, mh, tag }(점·bigint), 실패 { error: { status, body } }. 발급이 아닌 요청의 C_u·C_s·auid_s 는 버릴 값이다 — 호출자는 저장하지 않는다.
@@ -844,8 +813,9 @@ app.get('/mode3/health', async (req, res) => {
     last = lastPub === null || lastPub === undefined ? null : lastPub.toString();
   } catch { /* 체인 없음·응답 없음 */ }
   const mirrors = await readMirrorsHealth();   // 거울마다 따로 1.2초 예산(병렬) — 실패는 null 항목
-  res.json({ ...buildAaHealth({ now: new Date().toISOString(), chain, root: tree.getRoot().toString(), epoch: state.epoch, lastPublishedBlock: last, heartbeatBlocks: Number(HEARTBEAT_BLOCKS),
-    pendingLeaves: state.pending.length, pendingRps: Object.values(state.rps).filter((r) => r.status === 'pending').length, pendingOpenings: state.openings.filter((o) => o.status === 'pending').length,
+  // 2026-12-07(RCL 제거): 게시하는 root 는 등록부 root 하나다 — root 칸은 그 값(화면용으로 잘린 것), pendingLeaves 는 아직 게시 안 된 등록부 슬롯 수다.
+  res.json({ ...buildAaHealth({ now: new Date().toISOString(), chain, root: registry.root().toString(), epoch: state.epoch, lastPublishedBlock: last, heartbeatBlocks: Number(HEARTBEAT_BLOCKS),
+    pendingLeaves: state.registry.pendingSlots.length, pendingRps: Object.values(state.rps).filter((r) => r.status === 'pending').length, pendingOpenings: state.openings.filter((o) => o.status === 'pending').length,
     accounts: Object.keys(state.accounts).length, walletOrigin: WALLET_AGENT_ORIGIN, walletKind: WALLET_KIND, rpOrigins, mirrors, attrSchema: schemaInfo(ATTR_SCHEMA, ATTR_SCHEMA_HASH) }), ...(WRAPPER ? { wrapper: true } : {}) });   // 래퍼 표시(2026-11-20)는 buildAaHealth 가 모르는 칸이라 밖에서 덧붙인다
 });
 
@@ -1223,41 +1193,19 @@ app.post('/cia/user/profile', requireUser, async (req, res) => {
     const changed = Boolean(v) && Boolean(a.profile?.name) && a.profile.name !== v;
     if (v) a.profile = { name: v, updatedAt: new Date().toISOString() }; else delete a.profile;
     persist();
-    const r = changed ? await retireForAttrChange(req.session.uid) : { retired: 0, revokedSessions: 0, published: false };
+    const r = changed ? await retireForAttrChange(req.session.uid) : { retired: 0, published: false };
     res.json({ profile: a.profile ?? null, ...r });
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 /** 속성 변경(2026-11-11): 활성 C_u 를 은퇴시키고 슬롯을 비운다(scope=credential 과 같다 — 다음 로그인이 새 속성의 C_u 로 다시 채운다).
- *  살아 있는 세션은 bound 0 으로 폐기 트리에 넣는다 — 등록부 대조만으로는 root 유효 창 동안 옛 세션이 남는다. 만료된 세션은 넣지 않는다(/cia/revoke 와 같은 기준). */
+ *  2026-12-07(RCL 제거): 살아 있는 세션을 폐기 트리에 넣던 일은 없어졌다 — zkIdP 는 세션을 모른다. 옛 C_u 의 세션은 등록부 대조(슬롯 0)로 막히고,
+ *  등록부 root 유효 창 동안만 옛 root 로 남을 수 있다. */
 async function retireForAttrChange(uid) {
-  const acct = state.accounts[uid];
   const retired = retireActiveCred(uid);
   if (retired) setSlot(uid, 0n);
   persist();
-  const heads = new Map();
-  const live = [];
-  for (const rec of acct.sessions ?? []) {
-    if (rec.revokedAt) continue;
-    if (!heads.has(rec.chainid)) { try { heads.set(rec.chainid, await headOf(rec.chainid)); } catch { heads.set(rec.chainid, null); } }
-    const head = heads.get(rec.chainid);
-    if (head !== null && head > BigInt(rec.max_height)) continue;   // 체인을 못 읽으면 살아 있는 것으로 보고 넣는다(fail-closed)
-    live.push({ Cf_s: rec.Cf_s, leaf: (await sessionLeaf(BigInt(rec.Cf_s), 0n)).toString() });
-  }
-  let revokedSessions = 0;
-  for (const { Cf_s, leaf } of live) {
-    // await 사이에 하트비트가 acct.sessions 를 갈아끼울 수 있다(/cia/revoke 와 같은 이유) — 넣기 직전에 다시 찾는다.
-    const cur = (acct.sessions ?? []).find((s) => s.Cf_s === Cf_s);
-    if (!cur || cur.revokedAt) continue;
-    const inserted = await tree.insert(BigInt(leaf));
-    if (inserted) { state.revoked.push(leaf); state.pending.push(leaf); }
-    cur.revokedAt = new Date().toISOString();
-    cur.bound = '0';
-    if (cur.pk_i) queueBound(cur.pk_i, cur.bound);
-    revokedSessions++;
-  }
-  persist();
-  const pub = retired || revokedSessions ? await publishSafely() : { published: false };
-  return { retired, revokedSessions, published: Boolean(pub.published) };
+  const pub = retired ? await publishSafely() : { published: false };
+  return { retired, published: Boolean(pub.published) };
 }
 app.post('/cia/user/register_code', requireUser, (req, res) => {
   const a = state.accounts[req.session.uid];
@@ -1280,7 +1228,7 @@ app.post('/cia/user/self_revoke', requireUser, async (req, res) => {
 });
 // 2026-11-06(사용자 요청): 지갑 연결 해제 — 계정은 남기고 지갑 등록(auid·슬롯)만 푼다. 활성 자격증명은 은퇴·게시(계정 폐기와 같은 등록부 처리)하되
 // disabled 는 걸지 않아 같은 아이디로 새 지갑을 다시 등록할 수 있다(registerAccount 는 auid 가 없으면 받고 슬롯은 새로 배정한다 — 번호 재사용 없음).
-// 세션 기록은 남는다(세션 폐기는 사용자가 지갑에서 이미 했거나 관리자가 한다). 지갑(Snap·에이전트) 쪽은 사용자가 "Snap 초기화" 로 비운다.
+// 지갑(Snap·에이전트) 쪽은 사용자가 "Snap 초기화" 로 비운다.
 app.post('/cia/user/unlink_wallet', requireUser, async (req, res) => {
   try {
     const { pwd } = req.body ?? {};
@@ -1295,7 +1243,7 @@ app.post('/cia/user/unlink_wallet', requireUser, async (req, res) => {
     acct.lastIssue = null;
     persist();
     const pub = retired ? await publishSafely() : { published: false };
-    res.json({ unlinked: true, retired, published: Boolean(pub.published), pending: state.pending.length });
+    res.json({ unlinked: true, retired, published: Boolean(pub.published) });
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 // 인증 창(§4)이 부른다 — 세션 없이도 된다. pwd 검사 → 등록 상태 → auid 일치 순으로 본다(틀린 비밀번호에는 등록 여부를 알려주지 않는다).
@@ -1478,11 +1426,11 @@ app.post('/cia/slot', userCors, async (req, res) => {
 // V11(스펙 2026-10-12 §5.2, 그림 3 "DA request") 세션 발급 = (C_u, C_s, π_IdP — tag 로 요청에 묶인다) 한 요청. 옛 /cia/user_cred 를 흡수했다 — 요청의 C_u 가
 // 활성 자격증명과 다르면(첫 로그인·사용자의 속성 변경) 등록부 슬롯을 갱신·게시한 뒤 토큰을 낸다. 속성 값은 받지 않는다(D15).
 // 검사 순서: 형식 → max_height 범위 → 계정·disabled → chainid 허용 → C_u·C_s 부분군 → π_IdP(ctx·tag) → 체인 생존(fail-closed) → disabled 재확인 →
-// (C_u 교체: 은퇴 → creds 추가 → setSlot → persist → 즉시 게시) → 토큰 서명 → 세션 기록. arid_s 는 서명·토큰에만 쓰고 저장하지 않는다(D1).
-// auid_s 는 세션 기록에 남기지 않되, 2026-11-12(사용자 결정 — D1 수정)부터 계정마다 가장 최신 값 하나를 덮어써 두고(acct.lastAuidS — 관리자 화면 표시용),
+// (C_u 교체: 은퇴 → creds 추가 → setSlot → persist → 즉시 게시) → 토큰 서명 → 발급 기록. arid_s 는 서명·토큰에만 쓰고 저장하지 않는다(D1).
+// 세션 기록은 없다(2026-12-07 RCL 제거). auid_s 는 세션마다 남기지 않되, 2026-11-12(사용자 결정 — D1 수정)부터 계정마다 가장 최신 값 하나를 덮어써 두고(acct.lastAuidS — 관리자 화면 표시용),
 // 2026-11-19(스펙 trace-without-tag T6)부터 발급마다 계정의 기록(acct.auidSLog)에도 덧붙인다 — 개봉의 근거다.
 // /cia/issue — 데모 계정은 π_IdP 만, 래퍼(Google) 계정은 π_IdP + id_token(+첫 로그인이면 registration{auid}). 2026-10-16, 2026-11-13.
-/** 발급의 뒷부분 — 인증(π_IdP, 또는 래퍼 방식의 Google 토큰)을 지난 요청을 받아 등록부 갱신·게시, 서명, 세션·발급 기록을 한다. 기존 발급과 래퍼 발급이 함께 쓴다(2026-11-20).
+/** 발급의 뒷부분 — 인증(π_IdP, 또는 래퍼 방식의 Google 토큰)을 지난 요청을 받아 등록부 갱신·게시, 서명, 발급 기록을 한다. 기존 발급과 래퍼 발급이 함께 쓴다(2026-11-20).
  *  consume(): 상태를 바꾸기 바로 앞에서 동기로 부르는 1회용 재료의 소비(인증 코드 또는 토큰 nonce) — false 면 consumeFail 로 거절한다. wrapper: 래퍼 방식의 추가 대조. extra: 응답에 더할 값. */
 // 진행 중인 발급(최종 검토 C-1, 재검토 2026-11-21): auid_s → { uid, n }(그 auid_s 로 지금 발급받는 요청 수), uid → 진행 중인 발급 수(발급 기록 상한에 센다).
 // 같은 계정의 요청은 같은 auid_s 를 함께 쥘 수 있다 — 수를 세어 마지막 요청이 끝날 때 푼다(먼저 끝난 요청이 다른 요청의 예약을 지우지 않게).
@@ -1508,7 +1456,7 @@ async function finishIssue(res, opts) {
 async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, chainStr, agent, consume = null, consumeFail = null, unconsume = null, wrapper = false, by = null, vault = null, extra = null, envelope = null }, hold) {
   // Cf_u·Cf_s 는 IdP 가 점에서 스스로 유도한다(설계 §6.2) — 사용자가 보낸 Cf 를 서명하면 증명된 점과 무관한 값에 서명이 붙는다.
   const Cf_u = await compressPoint(cupt), Cf_s = await compressPoint(cspt);
-  const head = await headOf(chainStr);   // fail-closed: 체인이 죽어 있으면 발급하지 않는다(게시도 불가하므로 폐기가 닿지 않는 세션이 된다)
+  await headOf(chainStr);   // fail-closed: 체인이 죽어 있으면 발급하지 않는다(게시도 불가하므로 폐기가 닿지 않는 세션이 된다)
   const cfu = Cf_u.toString();
   // 이 await 를 끝으로 아래 물리기→push→setSlot→persist 구간은 동기다(2026-10-01 리뷰 Important 2 와 같은 이유).
   const newLeaf = await registryLeaf(BigInt(acct.auid), Cf_u);
@@ -1558,10 +1506,8 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
     return res.status(consumeFail.status).json(consumeFail.body);
   }
   const s = eddsa.signPoseidon(ciaPrv, F.e(await credMessageV11(auidS, aridS, Cf_u, Cf_s, BigInt(chainStr), agent)));
-  // V8(2026-09-24 §2.1): 세션 단위 폐기를 하려면 IdP 가 Cf_s 를 알아야 한다. 정리는 하트비트뿐 아니라 여기서도(최종 리뷰 F2). 세션 기록에는 auid_s·arid_s 를 적지 않는다(D1).
-  acct.sessions = (acct.sessions ?? []).filter((r) => r.chainid !== chainStr || BigInt(r.max_height) >= head);
+  // 2026-12-07(RCL 제거): 세션 기록(accounts[uid].sessions — V8 세션 폐기의 재료)은 남기지 않는다. zkIdP 는 세션을 끝내지 않는다.
   const issuedAt = new Date().toISOString();
-  acct.sessions.push({ Cf_s: Cf_s.toString(), max_height: mh.toString(), chainid: chainStr, allowAgent: agent.toString(), issuedAt, revokedAt: null });
   // 2026-11-12(사용자 결정 — D1 수정): 가장 최신 auid_s 하나만 덮어쓴다 — 앞 값은 사라진다(기록 아님). 어느 세션(Cf_s)의 것인지는 적지 않는다.
   // TRACE_ONLY(2026-11-26): 아래 넷(lastAuidS·lastAridS·auidSLog·lastIssue)을 남기지 않는다 — 개봉은 추적 기록으로만 하고, 이 서버가 가명으로 거래를 잇지 못하게
   if (!TRACE_ONLY) acct.lastAuidS = { value: auidS.toString(), at: issuedAt };
@@ -1581,9 +1527,9 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
   // 임시 사본은 이 발급으로 뜻을 잃는다 — 로그인하는 브라우저는 발급 전에 임시 사본을 읽어 더 새것이면 그 속성으로 온다(규칙: 로그인은 가장 최근에 저장한 속성을 반영한다).
   // 올리기의 시각 기준(draftTs)은 남긴다(옛 요청을 다시 보내지 못하게).
   if (wrapper && vault !== null) { acct.vault = { ct: vault, at: issuedAt }; acct.draft = null; }
-  // salt 봉투(계획 2026-11-24 salt-envelope [I2]): 복구 발급에 실린 기기 봉투는 서명(signPoseidon)이 끝난 뒤, 세션·발급 기록을 쓰는 이 마지막 동기 구간에서 함께 더한다
+  // salt 봉투(계획 2026-11-24 salt-envelope [I2]): 복구 발급에 실린 기기 봉투는 서명(signPoseidon)이 끝난 뒤, 발급 기록을 쓰는 이 마지막 동기 구간에서 함께 더한다
   // (바로 아래 persist 가 같이 저장한다) — 앞에서 실패했거나(cred_revoked 등) 토큰을 돌려준 요청은 봉투를 남기지 않는다. 같은 봉투가 다시 와도(새 토큰으로 재시도) 하나로 남는다.
-  // 마지막 폐기 검사(acct.disabled)는 이보다 앞이고 그 뒤에도 await(credMessageV11)가 있다 — 그 사이에 계정이 폐기되면 이 발급의 세션 기록과 함께 봉투도 더해진다
+  // 마지막 폐기 검사(acct.disabled)는 이보다 앞이고 그 뒤에도 await(credMessageV11)가 있다 — 그 사이에 계정이 폐기되면 이 발급의 발급 기록과 함께 봉투도 더해진다
   // (폐기된 계정의 봉투는 남긴다는 규칙(스펙 §6 Q6)과 같은 결과다 — 폐기 계정에 새로 더하지 않는다는 검사는 /cia/wrapper/envelope 에만 있다).
   if (envelope) addDeviceEnvelope(acct, envelope, issuedAt);
   persist();
@@ -1994,141 +1940,51 @@ async function revokeAccount(uid) {
   const receipt = await receiptFor(uid);
   if (receipt) persist();
   const pub = retired ? await publishSafely() : { published: false };
-  return { retired, disabled: true, slot: acct.slot, regRoot: registry.root().toString(), published: Boolean(pub.published), pending: state.pending.length, receipt };
+  return { retired, disabled: true, slot: acct.slot, regRoot: registry.root().toString(), published: Boolean(pub.published), receipt };
 }
 
-// §4.3(2026-09-21) 폐기. account = 활성 사용자 자격증명의 슬롯을 0 으로 비움 + disabled. credential = 슬롯만 비움(계정은 살아 있어 새 C_u 로 /cia/issue 를 다시 받아야 한다).
+// §4.3(2026-09-21) 폐기 — 관리자 전용. account = 활성 사용자 자격증명의 슬롯을 0 으로 비움 + disabled. credential = 슬롯만 비움(계정은 살아 있어 새 C_u 로 /cia/issue 를 다시 받아야 한다).
 // 슬롯은 사용자당 하나라 leaf/C 인자를 받지 않는다(있어도 무시). setSlot(uid, 0n) 은 멱등(이미 0 이면 값이 그대로)이다.
-// V8(2026-09-24 §2.2) session = 세션 하나만 — 사용자는 π_IdP(ctx = 세션·bound·nonce)로, 운영자는 관리자 시크릿으로. 그래서 requireAdmin 을 미들웨어로
-// 걸지 않고 안에서 분기한다. 관리자 헤더가 틀리게 오면 isAdmin=false 라 scope=session 은 서명 경로로 흐르고 account/credential 은 401 이다.
+// 2026-12-07(스펙 no-rcl-session-counter §6, RCL 제거): scope=session(V8 — 세션 하나, 사용자 π_IdP·래퍼 Google 토큰·관리자)은 없앴다 — 세션은 PPID 계정의
+// endSession 이 끝내고 zkIdP 는 세션을 모른다. 남은 것은 관리자 경로뿐이다.
+// scope 는 인증보다 먼저 본다 — 옛 세션 폐기 요청(관리자 헤더 없이 사용자 오리진에서 오던 경로)이 401 이 아니라 "없는 범위" 400 을 받게(userCors 는 그 답을
+// 사용자 오리진이 읽을 수 있게 남겨 둔다 — 관리자 헤더는 여전히 프리플라이트가 막는다).
 app.post('/cia/revoke', userCors, async (req, res) => {
   try {
-    const { scope, Cf_s, nonce, bound: boundIn } = req.body ?? {};
-    let { uid } = req.body ?? {};
+    const { scope, uid } = req.body ?? {};
+    if (scope !== 'account' && scope !== 'credential') return res.status(400).json({ error: "scope must be 'account' or 'credential'" });
+    // requireAdmin 과 같은 응답을 그대로 유지한다(시크릿 미설정 503, 틀린 시크릿 401). CIA_ADMIN_OPEN 이면 헤더가 있는 요청(관리자 페이지)만 관리자로 본다.
     const hdr = req.get('X-CIA-Admin-Secret');
-    // CIA_ADMIN_OPEN 이면 헤더가 있는 요청(관리자 페이지)만 관리자로 본다 — 헤더 없는 사용자 본인 요청은 그대로 π_IdP 인증 경로로 간다.
     const isAdmin = ADMIN_OPEN ? typeof hdr === 'string' : Boolean(ADMIN_SECRET) && typeof hdr === 'string' && secretMatches(hdr, ADMIN_SECRET);
-    if (scope !== 'session') {   // requireAdmin 과 같은 응답을 그대로 유지한다(시크릿 미설정 503, 틀린 시크릿 401)
-      if (!ADMIN_OPEN && !ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured' });
-      if (!isAdmin) return res.status(401).json({ error: 'unauthorized' });
-    }
-    // 래퍼 방식의 사용자 세션 폐기(스펙 zkwrapper §2.3·§10 I3): 본인 확인은 Google 토큰 + 그 Cf_s 에 대한 요청 키의 서명이다(π_IdP 없음). 계정은 토큰에서 정한다. 세션 전부 차단(bound 0)만 받는다.
-    let wrapAuth = null;
-    if (WRAPPER && scope === 'session' && !isAdmin) {
-      // 계정 폐기(self_revoke)와 같은 모양(2026-11-29): 토큰은 검사를 다 지난 뒤 — 그 세션이 이 신원의 것으로 확인된 다음 — 아래에서 소비한다(거절된 요청의 토큰은 남는다).
-      // owner: 브라우저가 끝내려는 신원(자기 등록의 uid) — 싣고 왔으면 토큰의 신원과 같아야 한다(로그인 계정 목록이 낡아 다른 신원이 된 계정을 고른 경우, 같은 사유로 답한다).
-      wrapAuth = await wrapperAuth(req.body, (b) => revokeDigest({ scope: 'session', Cf_s: b.Cf_s }, PUBLIC_URL), { consume: false });
-      if (wrapAuth.error) return res.status(wrapAuth.error.status).json(wrapAuth.error.body);
-      const want = req.body?.owner;
-      if (want !== undefined && (!isDec(want) || ownerOf(BigInt(want).toString()) !== wrapAuth.uid)) return res.status(409).json({ error: 'identity mismatch', reason: 'wrapper_account_mismatch' });
-      if (uid !== undefined && uid !== wrapAuth.uid) return res.status(409).json({ error: 'identity mismatch', reason: 'wrapper_account_mismatch' });
-      if ((boundIn ?? '0') !== '0') return res.status(400).json({ error: 'wrapper mode revokes the whole session (bound 0)', reason: 'wrapper_bad_request' });
-      uid = wrapAuth.uid;
-    }
+    if (!ADMIN_OPEN && !ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured' });
+    if (!isAdmin) return res.status(401).json({ error: 'unauthorized' });
     if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     // 수정 라운드 1: scope=account 는 가입만 하고 등록 전인 계정(auid:null)도 404 — 아니면 등록된 적 없는 자리에 disabled·
-    // slotRetired 플래그를 박아 버린다(self_revoke 와 같은 기준). credential·session 은 그대로(등록 전 계정엔 자격증명·세션이
-    // 없어 각자의 로직이 이미 안전하게 아무것도 하지 않는다 — retired:0 또는 unknown_session).
+    // slotRetired 플래그를 박아 버린다(self_revoke 와 같은 기준). credential 은 그대로(등록 전 계정엔 자격증명이 없어 retired:0).
     if (scope === 'account') {
       if (!state.accounts[uid]?.auid) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
       return res.json(await revokeAccount(uid));
     }
-    if (scope === 'credential') {
-      const retired = retireActiveCred(uid);
-      if (retired) { setSlot(uid, 0n); persist(); }   // 물린 게 없으면 슬롯·게시·persist 모두 건드리지 않는다
-      // V10(2026-10-02 수정): 접수증을 내지 않는다(응답에 receipt 필드 없음). 자격증명 은퇴는 IdP 가 개시한 것이라(속성 변경 등)
-      // 사용자가 강제할 요청이 없고, 접수증이 있으면 같은 슬롯을 다시 채운 뒤에도 누구든 그 슬롯을 강제 은퇴시킬 수 있다.
-      const pub = retired ? await publishSafely() : { published: false };
-      return res.json({ retired, slot: state.accounts[uid].slot, regRoot: registry.root().toString(), published: Boolean(pub.published), pending: state.pending.length });
-    }
-    if (scope !== 'session') return res.status(400).json({ error: "scope must be 'account', 'credential' or 'session'" });
-    if (!isDec(Cf_s)) return res.status(400).json({ error: 'Cf_s required' });
-    // 허용 거래 수 bound ∈ [0, 2^32)(설계 2026-10-22 §3): nonce < bound 인 거래만 유효, 0 = 세션 전부 차단. 관리자 경로는
-    // 생략하면 0(전부 차단)이고, 사용자 경로는 인증(ctx)이 bound 를 덮으므로 생략할 수 없다(아래에서 isDec 이 걸러낸다).
-    const bound = isAdmin || wrapAuth ? (boundIn ?? '0') : boundIn;
-    if (!isDec(bound) || BigInt(bound) >= SESSION_BOUND_MAX) return res.status(400).json({ error: 'bound 는 [0, 2^32)' });
-    const acct = state.accounts[uid];
-    const rec = (acct.sessions ?? []).find((s) => s.Cf_s === BigInt(Cf_s).toString());
-    // 인증은 기록 조회보다 먼저 본다 — 인증 없이 "그 Cf_s 가 이 계정에 있는지" 를 알아내지 못하게.
-    if (!isAdmin && !wrapAuth) {
-      if (!isDec(nonce) || !req.body?.proof_idp) return res.status(401).json({ error: 'nonce and proof_idp required without admin secret' });
-      let ctx = null;
-      // ctx = Poseidon(D_CTX_REVOKE, Cf_s, bound, nonce)(스펙 2026-11-12 no-pk-u §3.1) — bound 가 인증에 든다. 범위 밖 값·등록 전 계정은 증명이 있을 수 없다.
-      try { ctx = acct.auid ? await revokeSessionCtx({ Cf_s: BigInt(Cf_s), bound: BigInt(bound), nonce: BigInt(nonce) }) : null; } catch { ctx = null; }
-      if (ctx === null) return res.status(400).json({ error: 'bad idp proof', reason: 'bad_idp_proof' });
-      const au = await checkIdpAuth({ uid, auid: acct.auid, ctx, body: req.body });
-      if (au.error) return res.status(au.error.status).json(au.error.body);
-    }
-    // 2026-10-25 root 유효 창 §4: 지갑이 세션키 pk_i 를 세션키 서명 sig_i 로 묶어 함께 내면 거울 공개 counter 게시 대기열에 넣는다.
-    // 둘 중 하나만 오거나 서명이 틀리면 400 — 묶지 않으면 인증된 사용자가 남의 pk_i 를 넣어 그 세션을 막을 수 있다(낮추기만이라 못 되돌린다).
-    const { pk_i: pkIn, sig_i } = req.body ?? {};
-    let boundKey = null;
-    if (pkIn !== undefined || sig_i !== undefined) {
-      if (!isDec(pkIn) || BigInt(pkIn) >= (1n << 160n) || typeof sig_i !== 'string' || !isDec(nonce)) {
-        return res.status(400).json({ error: 'pk_i(10진, < 2^160)·sig_i·nonce 가 함께 필요하다', reason: 'bad_session_signature' });
-      }
-      if (!verifyRevokeBind(pkIn, { uid, Cf_s, bound, nonce }, sig_i)) return res.status(400).json({ error: 'bad session key signature', reason: 'bad_session_signature' });
-      boundKey = BigInt(pkIn).toString();
-    }
-    if (!rec) return res.status(404).json({ error: 'unknown session', reason: 'unknown_session' });
-    // 래퍼: 여기까지 왔으면 그 세션은 이 신원의 것이다 — 토큰을 쓴다(wrapperAuth 뒤로 await 가 없어 그 사이에 같은 토큰의 다른 요청이 끼지 못한다)
-    if (wrapAuth && !consumeWrapperNonce(wrapAuth.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);
-    // 이미 폐기된 세션의 재폐기: bound 를 기존보다 낮추는 요청만 새 리프를 넣는다(낮추기, 설계 §3) — 같거나 올리는 요청은 멱등 응답.
-    if (rec.revokedAt && BigInt(bound) >= BigInt(rec.bound ?? '0')) {
-      // 2026-10-25 최종 검토 I1: 관리자가 먼저 폐기한(pk_i 없음) 세션을 사용자가 pk_i 를 실어 재폐기하면 거울 counter 를 붙인다 —
-      // 게시되는 값은 이미 권한 있는 폐기로 정해진 기존 rec.bound(요청 bound 이하)다. 리프는 그대로(낮추기가 아니라 새 리프 없음).
-      if (boundKey && !rec.pk_i) { rec.pk_i = boundKey; queueBound(rec.pk_i, rec.bound ?? '0'); persist(); }
-      return res.json({ inserted: false, bound: rec.bound ?? '0', root: tree.getRoot().toString(), pending: state.pending.length, mirrorBound: Boolean(rec.pk_i) });
-    }
-    // 만료된 세션은 리프를 넣지 않는다 — append-only 트리를 이미 죽은 세션으로 불리는 일이다(설계 §6).
-    // 만료 기준은 head > max_height 다 — 컨트랙트(Mode3Wallet.sol `block.number > pub[3]`)·RP(lib/mode3_rp.js)와 같은 부등호를
-    // 쓴다. head == max_height 는 아직 살아 있는 세션이라 폐기할 수 있어야 한다(최종 리뷰 F1).
-    const revokeHead = await headOf(rec.chainid);
-    if (revokeHead > BigInt(rec.max_height)) return res.status(409).json({ error: 'session expired', reason: 'expired' });
-    const leaf = (await sessionLeaf(BigInt(Cf_s), BigInt(bound))).toString();
-    // 위 await 들 사이에 하트비트의 pruneExpiredSessions() 가 acct.sessions 를 통째로 갈아끼울 수 있다 — 그러면 rec 은 버려진
-    // 객체라 revokedAt 이 아무 데도 안 남고, 그 사이 만료된 세션에 리프만 들어간다. 삽입 직전에 다시 찾는다.
-    const cur = (acct.sessions ?? []).find((s) => s.Cf_s === BigInt(Cf_s).toString());
-    if (!cur) return res.status(409).json({ error: 'session expired', reason: 'expired' });
-    const inserted = await tree.insert(BigInt(leaf));
-    if (inserted) { state.revoked.push(leaf); state.pending.push(leaf); }
-    cur.revokedAt = new Date().toISOString();
-    cur.bound = BigInt(bound).toString();
-    if (boundKey) cur.pk_i = boundKey;            // 거울 공개용 — 발급 때는 모르는 값(D1)이라 폐기 때 지갑이 알려 준다
-    if (cur.pk_i) queueBound(cur.pk_i, cur.bound);   // 관리자 폐기도 레코드에 pk_i 가 있으면(앞선 사용자 폐기) 같이 게시한다
-    persist();
-    if (boundKey) schedulePublishAfterRevoke(rec.chainid, revokeHead, { leaf, pk_i: boundKey });
-    // 2026-11-24(구조 점검 4번, 사용자 결정): 래퍼 방식은 세션 폐기를 바로 게시한다 — 사용자의 "세션 끝내기"·관리자의 세션 폐기가 관리자 게시·하트비트를 기다리지 않고
-    // 곧바로 효력을 갖는다(계정 폐기는 이미 그렇다). 게시마다 서비스의 열린 로그인이 다시 검증을 묻는 것은 관리자 게시와 같다. 실패하면 하트비트가 다시 시도한다.
-    const pub = WRAPPER && inserted ? await publishSafely() : null;
-    res.json({ inserted, leaf, bound: cur.bound, root: tree.getRoot().toString(), pending: state.pending.length, mirrorBound: Boolean(cur.pk_i), ...(pub ? { published: Boolean(pub.published) } : {}) });
+    const retired = retireActiveCred(uid);
+    if (retired) { setSlot(uid, 0n); persist(); }   // 물린 게 없으면 슬롯·게시·persist 모두 건드리지 않는다
+    // V10(2026-10-02 수정): 접수증을 내지 않는다(응답에 receipt 필드 없음). 자격증명 은퇴는 IdP 가 개시한 것이라(속성 변경 등)
+    // 사용자가 강제할 요청이 없고, 접수증이 있으면 같은 슬롯을 다시 채운 뒤에도 누구든 그 슬롯을 강제 은퇴시킬 수 있다.
+    const pub = retired ? await publishSafely() : { published: false };
+    res.json({ retired, slot: state.accounts[uid].slot, regRoot: registry.root().toString(), published: Boolean(pub.published) });
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
-// V8(2026-09-24 §2.3) 관리자 세션 목록. expired 는 그 체인 헤드로 계산하고, 못 읽으면 null(모름)이다.
-app.get('/cia/admin/sessions', requireAdmin, async (req, res) => {
-  const uid = String(req.query.uid ?? '');
-  if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account' });
-  const heads = {};
-  const out = [];
-  for (const s of state.accounts[uid].sessions ?? []) {
-    if (heads[s.chainid] === undefined) { try { heads[s.chainid] = await headOf(s.chainid); } catch { heads[s.chainid] = null; } }
-    out.push({ ...s, expired: heads[s.chainid] === null ? null : heads[s.chainid] > BigInt(s.max_height) });
-  }
-  res.json({ sessions: out });
-});
-
-// §6.5 게시. 서명이 리프 배열까지 덮는다 — 릴레이어의 calldata 오염 방지. 로그 주소도 덮는다 —
+// §6.5 게시. 서명이 슬롯 배열까지 덮는다 — 릴레이어의 calldata 오염 방지. 로그 주소도 덮는다 —
 // 같은 IdP 키로 재배포한 다른 로그에 옛 게시를 재생하지 못하게(재생되면 root 가 옛 트리로 바뀐다).
-// digest 계산은 lib/mode3_log.js 하나다(컨트랙트의 digestFor 와 바이트 단위로 같다).
+// digest 계산은 lib/mode3_log.js 하나다(컨트랙트의 digestFor 와 바이트 단위로 같다). 2026-12-07(RCL 제거)부터 등록부 root·슬롯만 싣는다(도메인 V5).
 //
-// 게시는 한 번에 하나만 돈다. 둘이 겹치면 각자 pending 을 자기 개수만큼 앞에서 잘라, 그 사이 들어온
-// revoke 의 리프가 pending 에서만 사라진다 — 트리·서명 root 에는 남아 지갑 재구성이 영구히 실패한다.
+// 게시는 한 번에 하나만 돈다. 둘이 겹치면 각자 pendingSlots 를 자기 개수만큼 앞에서 잘라, 그 사이 들어온
+// 슬롯 변경이 pendingSlots 에서만 사라진다 — 로컬 등록부·서명 root 에는 남아 지갑 재구성이 어긋난다.
 // 관리자 페이지의 게시 버튼을 두 번 누르는 것이 그 경로다.
 // publishing 은 "진행 중 여부"가 아니라 **진행 중인 게시의 promise** 다(2026-10-01 최종 리뷰 A2). publishNow 를
 // 그대로 다시 부르면(관리자의 /cia/publish 이중 클릭 등) 여전히 409 로 막지만, publishSafely·heartbeatTick 같은
 // 내부 호출자는 이 promise 를 기다렸다가 끝난 뒤 자기 몫을 다시 시도한다 — 예전에는 409 를 캐치하고 그냥
-// { published: false } 를 돌려줘, 그 사이 들어온 슬롯·폐기 변경이 다음 하트비트(또는 그 다음 변경)까지, 하트비트가
+// { published: false } 를 돌려줘, 그 사이 들어온 슬롯 변경이 다음 하트비트(또는 그 다음 변경)까지, 하트비트가
 // 꺼져 있으면 사실상 영영 게시되지 않을 수 있었다(조용한 로컬 체인에서 폐기된 자격증명이 계속 유효하게 남는다).
 let publishing = null;
 /** 게시 잠금 획득(2026-10-02 Task 6 리뷰 C1). 잠금을 잡는 곳은 여기 하나다 — publishNow 와 같은 체인 거울 tx(sendMirrorTx).
@@ -2153,36 +2009,13 @@ async function waitPublishing() {
   while (publishing) { try { await publishing; } catch { /* */ } }
 }
 /**
- * root 게시. heartbeat=true 면 pending 이 비어 있어도 같은 root 를 새 epoch 로 올린다(설계 §4.5) — 컨트랙트 조건은 epoch
- * 증가뿐이라 그대로다. 한 번에 하나만 돈다: 둘이 겹치면 각자 pending 을 자기 개수만큼 앞에서 잘라 그 사이 들어온 revoke 의
- * 리프가 pending 에서만 사라진다(트리·서명 root 에는 남아 지갑 재구성이 영구히 실패). 진짜 동시 호출(수동 게시 버튼 이중
+ * root 게시. heartbeat=true 면 pendingSlots 가 비어 있어도 같은 root 를 새 epoch 로 올린다(설계 §4.5) — 컨트랙트 조건은 epoch
+ * 증가뿐이라 그대로다. 한 번에 하나만 돈다: 둘이 겹치면 각자 pendingSlots 를 자기 개수만큼 앞에서 잘라 그 사이 들어온 슬롯
+ * 변경이 pendingSlots 에서만 사라진다. 진짜 동시 호출(수동 게시 버튼 이중
  * 클릭 등)은 여전히 409(wait=false 기본). 내부 호출자(publishSafely·heartbeatTick·릴레이)는 wait=true 로 불러 끝날 때까지
  * 기다렸다 잠금을 원자적으로 잡는다(withPublishLock, 2026-10-02 Task 6 리뷰 C1).
+ * 2026-12-07(RCL 제거): 폐기 리프·거울 세션 상한은 없다 — 새로 게시할 것은 등록부 슬롯뿐이다.
  */
-// 2026-10-25 root 유효 창 §4: 거울 공개 세션 counter 대기열.
-/** 같은 pk_i 는 더 낮은 bound 로만 갈아끼운다(컨트랙트도 낮추기만 받는다). epoch:null = 아직 어느 게시에도 실리지 않음. 호출자가 persist 한다. */
-function queueBound(pk_i, bound) {
-  const cur = state.pendingBounds.find((e) => e.pk_i === pk_i);
-  if (!cur) { state.pendingBounds.push({ pk_i, bound, epoch: null }); return; }
-  if (BigInt(bound) < BigInt(cur.bound)) { cur.bound = bound; cur.epoch = null; }
-}
-/** 게시에 실을 (pk_i, bound) — 대기열 **전부**. 이미 실린 항목도 모든 거울이 그 epoch 를 받을 때까지 다시 싣는다: 거울 중계는 최신 epoch 만
- *  옮기므로 건너뛴 epoch 의 bound 가 유실되지 않게. 컨트랙트는 같은 값·올리기를 무시한다. */
-function boundsPayload() {
-  return { boundKeys: state.pendingBounds.map((e) => BigInt(e.pk_i)), boundValues: state.pendingBounds.map((e) => Number(e.bound)) };
-}
-/** 모든 거울이 받은 epoch(거울이 없으면 캐노니컬 epoch) 이하에 실린 항목을 버린다. 아직 한 번도 읽지 못한 거울이 있으면 보수적으로 둔다. */
-function pruneMirroredBounds() {
-  let floor;
-  if (MIRRORS.length === 0) floor = BigInt(state.epoch);
-  else {
-    if (MIRRORS.some((m) => m.mirroredEpoch === undefined)) return;
-    floor = MIRRORS.reduce((acc, m) => (m.mirroredEpoch < acc ? m.mirroredEpoch : acc), MIRRORS[0].mirroredEpoch);
-  }
-  const before = state.pendingBounds.length;
-  state.pendingBounds = state.pendingBounds.filter((e) => e.epoch === null || BigInt(e.epoch) > floor);
-  if (state.pendingBounds.length !== before) persist();
-}
 async function publishNow({ heartbeat = false, wait = false } = {}) {
   const r = await withPublishLock(async () => {
     if (!LOG_ADDRESS) throw Object.assign(new Error('CIA_LOG_ADDRESS not configured'), { status: 503 });
@@ -2190,11 +2023,7 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     let chain;
     try { chain = await readChain(); }
     catch (e) { throw Object.assign(new Error(`chain unavailable: ${e.message}`), { status: 503 }); }
-    if (!(await reconcileWithChain(chain))) {
-      publishedTree = await buildPublishedTree();   // 걷다 만 트리를 되돌린다
-      throw Object.assign(new Error(`onchain root ${chain.onchainRoot} 가 로컬 게시 기록의 어느 접두사와도 다르다 — ` +
-        `로그를 재배포했거나 상태 파일이 유실·복원됐다. CIA_STATE_FILE 과 CIA_LOG_ADDRESS 를 확인할 것`), { status: 503 });
-    }
+    await reconcileWithChain(chain);
     const log = new ethers.Contract(LOG_ADDRESS, MODE3_LOG_ABI, ethWallet);
     // V10(§4.3·§4.4) 접수증 대기열 따르기. 로그는 pending 슬롯마다 이번 slotIdx 의 그 슬롯 항목이 **전부** 0 이고 하나 이상
     // 있어야 publish 를 받는다(아니면 PendingRevocationNotApplied — 하트비트까지 막혀 root 가 늙는다). 그래서 스냅샷 전에
@@ -2234,15 +2063,11 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
       state.registry.pendingSlots.push({ index: slot, leaf: '0' });
     }
     if (retiredOnChain.length) { console.warn(`[cia] 체인에서 이미 은퇴한 슬롯 ${retiredOnChain.join(',')} 에 0 아닌 리프가 실려 있어 0 으로 바꿔 싣는다(옛 백업 복원?)`); persist(); }
-    const noRev = state.pending.length === 0, noSlots = state.registry.pendingSlots.length === 0;
-    const noNewBounds = !state.pendingBounds.some((e) => e.epoch === null);   // 2026-10-25 §4: 아직 안 실린 거울 counter 가 있으면 게시한다
-    if (noRev && noSlots && noNewBounds && !heartbeat) return { published: false, heartbeat: false, epoch: state.epoch, root: tree.getRoot().toString(), regRoot: registry.root().toString() };
-    const leaves = state.pending.map(rootToBytes32);
+    // 새 일이 없으면(등록부 슬롯 변경 없음) 하트비트일 때만 같은 root 를 새 epoch 로 올린다.
+    if (state.registry.pendingSlots.length === 0 && !heartbeat) return { published: false, heartbeat: false, epoch: state.epoch, regRoot: registry.root().toString() };
     const slots = state.registry.pendingSlots.slice();   // 이번 tx 에 실을 갱신(순서 유지 — 같은 칸의 set→0 도 순서대로 재생돼야 한다)
     const slotIdx = slots.map((s) => s.index), slotLeaves = slots.map((s) => rootToBytes32(s.leaf));
-    const revRoot = rootToBytes32(tree.getRoot()), regRoot = rootToBytes32(registry.root());
-    const { boundKeys, boundValues } = boundsPayload();
-    const boundsSnapshot = state.pendingBounds.map((e) => ({ pk_i: e.pk_i, bound: e.bound }));   // 이번 게시에 실린 (pk_i, bound) — 게시 중 더 낮아진 항목은 epoch 를 받지 않는다
+    const regRoot = rootToBytes32(registry.root());
     // 2026-10-02 V10 최종 리뷰 I-2(a): 서명한 epoch 는 다시 쓰지 않는다. 서명 뒤 게시가 실패하면(채굴 전에 접수증이 끼어
     // PendingRevocationNotApplied 로 revert 등) 그 calldata 의 epoch E 서명이 이미 공개돼 있다 — state.epoch 가 안 올랐다고 E 를
     // 다른 내용으로 다시 서명하면, 누군가 revert 된 쪽을 거울에 먼저 올려 같은 epoch 다른 root 가 된다. 그래서 서명 **전에**
@@ -2250,41 +2075,18 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     const epoch = Math.max(state.epoch, state.signedEpochMax ?? 0) + 1;
     state.signedEpochMax = epoch;
     persist();
-    const sig = await signPublicationV3(ethWallet, { ...(await canonicalParams()), revRoot, regRoot, epoch, revLeaves: leaves, slotIdx, slotLeaves, boundKeys, boundValues });
-    const tx = await log.publish(revRoot, regRoot, epoch, leaves, slotIdx, slotLeaves, boundKeys, boundValues, sig);
+    const sig = await signPublicationV3(ethWallet, { ...(await canonicalParams()), regRoot, epoch, slotIdx, slotLeaves });
+    const tx = await log.publish(regRoot, epoch, slotIdx, slotLeaves, sig);
     await tx.wait();
     state.epoch = epoch;
-    // V10: 거울 릴레이(Task 6)가 같은 서명을 그대로 올린다 — 거울은 배열 대신 해시 세 개를 받는다.
-    state.lastPublication = { revRoot, regRoot, epoch: String(epoch), ...entryHashes({ revLeaves: leaves, slotIdx, slotLeaves, boundKeys, boundValues }), boundKeys: boundKeys.map(String), boundValues: boundValues.map(String), sig, txHash: tx.hash };
-    for (const e of state.pendingBounds) if (boundsSnapshot.some((s) => s.pk_i === e.pk_i && s.bound === e.bound)) e.epoch = String(epoch);
-    for (const l of state.pending.slice(0, leaves.length)) await publishedTree.insert(BigInt(l));
-    state.pending = state.pending.slice(leaves.length);
+    // V10: 거울 릴레이(Task 6)가 같은 서명을 그대로 올린다 — 거울은 배열 대신 해시 둘(hIdx·hSlots)을 받는다.
+    state.lastPublication = { regRoot, epoch: String(epoch), ...entryHashes({ slotIdx, slotLeaves }), sig, txHash: tx.hash };
     state.registry.pendingSlots = state.registry.pendingSlots.slice(slots.length);
     persist();
-    if (mirrorsReady && MIRRORS.length === 0) pruneMirroredBounds();
-    return { published: true, heartbeat: leaves.length === 0 && slots.length === 0 && noNewBounds, epoch, root: tree.getRoot().toString(), regRoot: registry.root().toString(), txHash: tx.hash, leaves, slots: slots.length, bounds: boundKeys.length };
+    return { published: true, heartbeat: slots.length === 0, epoch, regRoot: registry.root().toString(), txHash: tx.hash, slots: slots.length };
   }, { wait });
   if (r.published) scheduleRelayAfterPublish();
   return r;
-}
-/** 시연(CIA_REVOKE_PUBLISH_AFTER_BLOCKS): 세션 체인 헤드가 startHead + N 에 닿으면 게시하고 거울 중계까지 기다린다. 10분 안에 닿지 않으면 그만둔다
- *  (하트비트·관리자 게시가 남는다). 타이머 콜백이라 던지지 않는다.
- *  2026-11-15(시연자 화면 리뷰): 이 폐기(리프·거울 상한)가 그사이 이미 실렸으면 아무것도 올리지 않는다 — 게시는 대기열 전부를 올리므로,
- *  관리자가 "게시" 한 뒤에도 남아 있던 예약이 **뒤에 온** 세션 폐기를 앞당겨 게시했다(세션 폐기 → 게시 → Race (2) "2블록" 이 통과 대신 막혔다). */
-function schedulePublishAfterRevoke(chainStr, startHead, { leaf, pk_i }) {
-  if (REVOKE_PUBLISH_AFTER_BLOCKS === 0n) return;
-  const target = startHead + REVOKE_PUBLISH_AFTER_BLOCKS, deadline = Date.now() + 600_000;
-  const stillDue = () => state.pending.some((l) => String(l) === String(leaf)) || state.pendingBounds.some((e) => e.pk_i === pk_i && e.epoch === null);
-  const tick = async () => {
-    try {
-      if ((await headOf(chainStr)) < target) { if (Date.now() < deadline) setTimeout(tick, 200).unref(); return; }
-      if (!stillDue()) return;
-      const r = await publishNow({ wait: true });
-      if (r.published && MIRRORS.length) await relayAll({ behindOnly: true });
-      console.log(`[cia] 폐기 뒤 ${REVOKE_PUBLISH_AFTER_BLOCKS}블록 게시(시연): epoch ${r.epoch}, published=${r.published}`);
-    } catch (e) { console.warn(`[cia] 폐기 뒤 게시(시연) 실패: ${e.message}`); }
-  };
-  setTimeout(tick, 200).unref();
 }
 /** 2026-10-05 전체 코드 리뷰 3번: 게시 직후 거울 중계. 게시 잠금 **밖에서**(같은 체인 거울 tx 가 그 잠금을 빌리므로 안에서 부르면
  *  교착) 다음 틱에 돌리고 기다리지 않는다 — 발급·폐기 응답을 거울 체인 tx 만큼 늦추지 않게. 뒤처진 거울만 보낸다(behindOnly —
@@ -2297,11 +2099,9 @@ app.post('/cia/publish', requireAdmin, async (req, res) => {
   try { res.json(await publishNow()); }
   catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
-/** 하트비트 틱(설계 §4.5): 마지막 게시에서 HEARTBEAT_BLOCKS 이상 지났으면 재게시. pending 이 있으면 그것도 같이 나간다. */
+/** 하트비트 틱(설계 §4.5): 마지막 게시에서 HEARTBEAT_BLOCKS 이상 지났으면 재게시. pendingSlots 가 있으면 그것도 같이 나간다.
+ *  (2026-12-07 RCL 제거: 앞에서 돌던 만료 세션 기록 정리는 세션 기록과 함께 없어졌다.) */
 async function heartbeatTick() {
-  // 정리는 게시 게이트보다 **앞**이다(최종 리뷰 F2): 게시 중이거나 LOG_ADDRESS 가 없어도 만료 기록은 지워야 한다.
-  // 자체 try 로 감싼다 — setInterval 콜백이라 여기서 던지면 unhandled rejection 이다.
-  try { await pruneExpiredSessions(); } catch (e) { console.warn(`[cia] 세션 기록 정리 실패: ${e.message}`); }
   if (!LOG_ADDRESS) return;
   // 게시 중이면(publishing) 그냥 return 하지 않는다(2026-10-01 최종 리뷰 A2) — 끝날 때까지 기다린 뒤 아래에서
   // head-last 를 다시 재서 하트비트가 여전히 필요한지 다시 판단한다. 예전에는 여기서 바로 돌아가, 그 사이 끝난
@@ -2313,7 +2113,7 @@ async function heartbeatTick() {
     const [head, last] = await Promise.all([ethWallet.provider.getBlockNumber(), log.lastPublishedBlock()]);
     if (BigInt(head) - BigInt(last) < HEARTBEAT_BLOCKS) return;
     const r = await publishNow({ heartbeat: true, wait: true });
-    console.log(`[cia] 하트비트 게시: epoch ${r.epoch}, 리프 ${r.leaves.length}개, head ${head}`);
+    console.log(`[cia] 하트비트 게시: epoch ${r.epoch}, 슬롯 ${r.slots ?? 0}개, head ${head}`);
   } catch (e) { console.warn(`[cia] 하트비트 실패: ${e.message}`); }
 }
 
@@ -2325,9 +2125,6 @@ async function heartbeatTick() {
 // 하트비트(CIA_HEARTBEAT_BLOCKS)가 정한다 — 그 주기(폐기 체인 시간)가 각 응용 체인 MAX_ROOT_AGE(시간)보다 짧아야 한다(스펙 §5).
 // 거울은 epoch 단조 증가만 받으므로 새 epoch 가 꼭 필요한 경우(불일치 복구·관리자 강제·게시 기록 없음)에만 하트비트를 만든다.
 let MIRRORS = [];   // [{ chainStr, address, provider, contract, sameChain }]
-// 리뷰 A-I1(2026-11-03): initMirrors() 전(기동 자동 게시)에는 MIRRORS 가 비어 있어도 "거울 없음" 이 아니다 — 그때 pruneMirroredBounds 를
-// 돌리면 방금 실은 (pk_i, c) 가 거울에 닿기 전에 지워진다. 초기화가 끝난 뒤에만 "거울 없음 = 캐노니컬 epoch 기준 정리" 로 본다.
-let mirrorsReady = false;
 /** 키를 읽고 loadState 가 selfChainId 를 정한 뒤에 부른다. 서명자는 ethWallet 과 같은 키를 거울 체인 provider 에 붙인 것이다.
  *  거울 체인이 캐노니컬 체인과 같으면(데모·테스트의 :8545) provider·서명자를 그대로 쓰고 sameChain 으로 표시한다 —
  *  같은 키·같은 체인이라 게시 tx 와 nonce 가 겹치지 않게 sendMirrorTx 가 publishing 잠금을 빌린다. */
@@ -2337,8 +2134,6 @@ function initMirrors() {
     const signer = sameChain ? ethWallet : new ethers.Wallet(ethWallet.privateKey, providerFor(chainStr));
     return { chainStr, address, provider: signer.provider, contract: new ethers.Contract(address, MODE3_MIRROR_ABI, signer), sameChain };
   });
-  mirrorsReady = true;
-  if (MIRRORS.length === 0) pruneMirroredBounds();   // 거울이 정말 없으면 기동 게시에 실린 항목을 이제 정리한다(리뷰 A-I1)
 }
 /** 거울 publish 의 revert 가 EpochNotIncreasing(누군가 이미 같은·더 새 epoch 를 올렸다)인지. ethers v6 가 붙이는 위치가 경우마다
  *  달라(e.revert, e.data, 메시지) 셋 다 본다. */
@@ -2349,7 +2144,7 @@ function isEpochNotIncreasing(m, e) {
 }
 async function sendMirrorTx(m, lp) {
   const send = async () => {
-    const tx = await m.contract.publish(lp.revRoot, lp.regRoot, lp.epoch, lp.hLeaves, lp.hIdx, lp.hSlots, (lp.boundKeys ?? []).map(BigInt), (lp.boundValues ?? []).map(Number), lp.sig);
+    const tx = await m.contract.publish(lp.regRoot, lp.epoch, lp.hIdx, lp.hSlots, lp.sig);
     await tx.wait();
     return tx.hash;
   };
@@ -2357,23 +2152,23 @@ async function sendMirrorTx(m, lp) {
   // 같은 체인·같은 키: 동시에 나간 게시 tx 와 같은 nonce 를 집지 않게 게시 잠금을 잠깐 빌린다(원자 획득·소유자 해제는 withPublishLock).
   return withPublishLock(send, { wait: true });
 }
-/** 2026-10-02 V10 최종 리뷰 I-2(b): 거울의 (epoch, revRoot, regRoot) 가 IdP 의 게시 기록과 어긋나는가. 거울은 캐노니컬을 앞설 수
- *  없고(IdP 는 서명한 epoch 를 재사용하지 않는다), 같은 epoch 면 root 둘이 같아야 한다. 캐노니컬(체인에서 직접 읽은 값)과
+/** 2026-10-02 V10 최종 리뷰 I-2(b): 거울의 (epoch, regRoot) 가 IdP 의 게시 기록과 어긋나는가. 거울은 캐노니컬을 앞설 수
+ *  없고(IdP 는 서명한 epoch 를 재사용하지 않는다), 같은 epoch 면 root 가 같아야 한다(2026-12-07 RCL 제거 전에는 폐기 root 도 함께 봤다). 캐노니컬(체인에서 직접 읽은 값)과
  *  state.lastPublication 둘 다와 대조한다. 거울이 캐노니컬보다 **뒤**인데 root 가 다른 경우(건너뛴 epoch 의 서명)는 기록이 없어
  *  여기서 잡지 못한다 — 그 경우는 '뒤처짐'으로 behindSince 트리거가 H 안에 덮는다. */
 function mirrorMismatch(mv, canon) {
   if (mv.epoch > canon.epoch) return true;
-  if (mv.epoch === canon.epoch && (mv.revRoot !== canon.revRoot || mv.regRoot !== canon.regRoot)) return true;
+  if (mv.epoch === canon.epoch && mv.regRoot !== canon.regRoot) return true;
   const lp = state.lastPublication;
-  return Boolean(lp && BigInt(lp.epoch) === mv.epoch && (BigInt(lp.revRoot) !== mv.revRoot || BigInt(lp.regRoot) !== mv.regRoot));
+  return Boolean(lp && BigInt(lp.epoch) === mv.epoch && BigInt(lp.regRoot) !== mv.regRoot);
 }
 /** 거울 하나와 캐노니컬을 같이 읽는다(릴레이·건강 정보 공용). 값은 전부 bigint. 캐노니컬을 못 읽으면(LOG_ADDRESS 없음·RPC 실패)
  *  canon·mismatch 가 null 이다 — 건강 정보는 거울 값만이라도 내고, 릴레이는 그때 던진다. */
 async function readMirrorView(m) {
-  const [head, epoch, last, revRoot, regRoot, chain] = await Promise.all([m.provider.getBlockNumber(), m.contract.epoch(), m.contract.lastPublishedBlock(),
-    m.contract.revRoot(), m.contract.regRoot(), LOG_ADDRESS ? readChain().catch(() => null) : null]);
-  const mv = { head: BigInt(head), epoch: BigInt(epoch), last: BigInt(last), revRoot: BigInt(revRoot), regRoot: BigInt(regRoot) };
-  const canon = chain && { epoch: BigInt(chain.onchainEpoch), revRoot: chain.onchainRoot, regRoot: chain.onchainRegRoot };
+  const [head, epoch, last, regRoot, chain] = await Promise.all([m.provider.getBlockNumber(), m.contract.epoch(), m.contract.lastPublishedBlock(),
+    m.contract.regRoot(), LOG_ADDRESS ? readChain().catch(() => null) : null]);
+  const mv = { head: BigInt(head), epoch: BigInt(epoch), last: BigInt(last), regRoot: BigInt(regRoot) };
+  const canon = chain && { epoch: BigInt(chain.onchainEpoch), regRoot: chain.onchainRegRoot };
   return { mv, canon, mismatch: canon ? mirrorMismatch(mv, canon) : null };
 }
 async function relayMirror(m, { force = false, behindOnly = false } = {}) {
@@ -2386,7 +2181,6 @@ async function relayMirror(m, { force = false, behindOnly = false } = {}) {
   // 갱신한다. 따라잡으면 null. 뒤처지지 않았으면 기존대로 head − last ≥ H 일 때 하트비트(§5 '변화 없어도 주기마다'). 기동 직후처럼
   // 오래 뒤처져 있던 거울은 head − last 쪽이 먼저 걸린다(OR — 그쪽을 리셋해도 behindSince 쪽 상한은 그대로다).
   // I-2(b): 어긋남(mismatch)이면 주기와 무관하게 즉시 덮는다.
-  if (!mismatch) m.mirroredEpoch = mv.epoch;   // 2026-10-25 §4: 거울이 지금 가진 epoch — pendingBounds 정리 기준. 어긋난 거울(같은 epoch 다른 root)의 epoch 는 받은 것으로 치지 않는다(최종 검토 M2)
   const behind = mv.epoch < canon.epoch;
   if (!behind) m.behindSince = null;
   else m.behindSince ??= mv.head;
@@ -2408,7 +2202,6 @@ async function relayMirror(m, { force = false, behindOnly = false } = {}) {
   const lp = state.lastPublication;
   try {
     const txHash = await sendMirrorTx(m, lp);
-    m.mirroredEpoch = BigInt(lp.epoch);
     m.behindSince = null;
     return out(lp.epoch, txHash, false);
   } catch (e) {
@@ -2429,7 +2222,6 @@ async function relayAll({ force = false, behindOnly = false } = {}) {
         res.push({ chainId: m.chainStr, epoch: null, txHash: null, skipped: false, error: e.message });
       }
     }
-    pruneMirroredBounds();
     return res;
   })();
   try { return await relaying; } finally { relaying = null; }
@@ -2459,31 +2251,6 @@ async function readMirrorsHealth() {
       return { chainId: m.chainStr, address: m.address, epoch: null, lastPublishedBlock: null, rootAge: null, behind: null, mismatch: null };
     }
   }));
-}
-
-/** V8: 만료된 세션 기록 삭제(리프는 남는다 — 설계 §6). 체인별 head 는 한 번만 읽는다.
- *  head 는 계정 순회 **전에** 모두 읽는다(2026-09-25 리뷰 I-1): 순회 안에서 await 하면 그 사이 /cia/issue 가
- *  acct.sessions 를 새 배열로 갈아끼우고, 재개한 정리가 옛 배열로 만든 keep 을 대입해 방금 발급된 기록을 덮어썼다.
- *  그러면 그 세션은 404 unknown_session 이라 개별 폐기가 영영 안 된다. 아래 순회는 await 이 하나도 없어 원자적이다. */
-async function pruneExpiredSessions() {
-  const chainIds = new Set();
-  for (const acct of Object.values(state.accounts)) for (const s of acct.sessions ?? []) chainIds.add(s.chainid);
-  if (chainIds.size === 0) return;
-  const heads = {};
-  for (const id of chainIds) { try { heads[id] = await headOf(id); } catch { heads[id] = null; } }
-  // ↓ 여기부터 await 없음 — 이벤트 루프가 끼어들지 못한다. 그 사이 새로 생긴 체인의 기록은 heads 에 없어(undefined) 그대로 남는다.
-  let dropped = 0;
-  for (const acct of Object.values(state.accounts)) {
-    if (!acct.sessions?.length) continue;
-    const keep = acct.sessions.filter((s) => {
-      const h = heads[s.chainid];
-      const gone = h !== null && h !== undefined && h > BigInt(s.max_height);
-      if (gone) dropped++;
-      return !gone;
-    });
-    if (keep.length !== acct.sessions.length) acct.sessions = keep;
-  }
-  if (dropped) persist();
 }
 
 app.post('/cia/account/set_disabled', requireAdmin, (req, res) => {
@@ -2541,22 +2308,6 @@ app.get('/cia/admin/registry', requireAdmin, (req, res) => {
       Cf_u: cred?.Cf_u ?? null, issuedAt: cred?.issuedAt ?? null, disabled: Boolean(e?.a.disabled), pending: pendingIdx.has(index) };
   });
   res.json({ depth: registry.depth, next: state.registry.next, regRoot: registry.root().toString(), epoch: state.epoch, pendingSlots: state.registry.pendingSlots.length, slots });
-});
-/** 관리자 화면 "세션 폐기 목록"(2026-10-14): 폐기된(revokedAt 있는) 세션만 계정 전체에서 모은다. 세션 리프 H'(Cf_s)·2^32+bound(2026-10-22, sessionLeaf) 와
- *  게시 여부(pending = 아직 체인에 안 올라감)를 함께 준다. auid_s·arid_s 는 세션 기록에 없으므로(D1) 여기에도 없다(최신 auid_s 하나는 /cia/accounts 의 lastAuidS). */
-app.get('/cia/admin/revoked_sessions', requireAdmin, async (req, res) => {
-  const pendingLeaves = new Set(state.pending);
-  const out = [];
-  for (const [uid, a] of Object.entries(state.accounts)) {
-    for (const s of a.sessions ?? []) {
-      if (!s.revokedAt) continue;
-      const bound = s.bound ?? '0';   // 하위호환: bound 가 없는 옛 레코드는 0(전부 차단)으로 본다
-      const leaf = (await sessionLeaf(BigInt(s.Cf_s), BigInt(bound))).toString();
-      out.push({ uid, Cf_s: s.Cf_s, chainid: s.chainid, max_height: s.max_height, allowAgent: s.allowAgent, issuedAt: s.issuedAt, revokedAt: s.revokedAt, bound, pk_i: s.pk_i ?? null, leaf, pending: pendingLeaves.has(leaf) });
-    }
-  }
-  out.sort((x, y) => String(y.revokedAt).localeCompare(String(x.revokedAt)));
-  res.json({ sessions: out, pendingCount: state.pending.length, leafCount: state.revoked.length });
 });
 /** 시연: "장부를 속이는 AA" — 활성 자격증명은 그대로 두고 슬롯에 가짜 리프를 게시한다. 지갑의 등록부 확인이 ✗ 가 되고 로그인이 막힌다. */
 app.post('/cia/admin/registry/tamper', requireAdmin, async (req, res) => {
@@ -2733,7 +2484,8 @@ app.get('/cia/state', async (req, res) => {
   let head = null;
   try { head = (await headHeight()).toString(); } catch { /* 체인 없음 */ }
   const credCount = Object.values(state.accounts).reduce((n, a) => n + (a.creds ?? []).filter((c) => !c.revoked).length, 0);
-  res.json({ root: tree.getRoot().toString(), epoch: state.epoch, pendingCount: state.pending.length, leafCount: state.revoked.length, credCount, head,
+  // 2026-12-07(RCL 제거): 폐기 root(root)·리프 수(leafCount)·게시 대기 리프 수(pendingCount)는 없다 — 게시하는 root 는 등록부 root(regRoot) 하나다.
+  res.json({ epoch: state.epoch, credCount, head,
     regRoot: registry.root().toString(), registrySlots: registry.entries().length, pendingSlots: state.registry.pendingSlots.length });
 });
 

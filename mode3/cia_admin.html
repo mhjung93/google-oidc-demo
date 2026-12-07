@@ -20,7 +20,7 @@
     <span class="brand" data-i18n="idp_brand">zkIdP</span>
     <div class="nav-menu"><a href="/user" data-i18n="idp_nav_user">내 계정</a><a href="/rp" data-i18n="idp_nav_rp">RP 운영자</a><a href="/admin" aria-current="page" data-i18n="idp_nav_admin">관리자</a></div>
   </div></nav>
-  <div class="section-menu"><div class="menu-inner"><a href="#secRps" data-i18n="admin_rps_title">RP</a><a href="#secOpenings" data-i18n="admin_openings_title">개봉 요청</a><a href="#secRcl" data-i18n="admin_rcl_title">폐기 목록</a><a href="#secCreds" data-i18n="admin_creds_title">사용자 자격증명</a><a href="#secRegDb" data-i18n="admin_regdb_title">등록부 DB</a><a href="#secAuidMap" data-i18n="admin_auidmap_title">uid ↔ auid 대응</a><a href="#secRevoked" data-i18n="admin_revoked_sessions_title">세션 폐기 목록</a></div></div>
+  <div class="section-menu"><div class="menu-inner"><a href="#secRps" data-i18n="admin_rps_title">RP</a><a href="#secOpenings" data-i18n="admin_openings_title">개봉 요청</a><a href="#secRcl" data-i18n="admin_rcl_title">폐기 목록</a><a href="#secCreds" data-i18n="admin_creds_title">사용자 자격증명</a><a href="#secRegDb" data-i18n="admin_regdb_title">등록부 DB</a><a href="#secAuidMap" data-i18n="admin_auidmap_title">uid ↔ auid 대응</a></div></div>
   <main class="cards">
     <!-- 관리자 비밀번호 화면(2026-11-05, 사용자 요청) — Demo.gate 가 맞는 비밀번호를 받을 때까지 다른 카드는 body.admin-locked 로 숨는다. -->
     <section class="card gate-card" id="adminGate" hidden>
@@ -58,7 +58,6 @@
         <button id="recoverBtn" class="btn-ghost" data-i18n="admin_recover_btn">복구(다시 쓰게)</button>
         <button id="deleteBtn" class="danger" data-i18n="admin_delete_btn">계정 삭제</button>
       </p>
-      <p class="muted" data-i18n="admin_sessions_note">"세션" 은 그 계정의 발급 세션 목록입니다. 활성 세션만 폐기할 수 있고, 폐기 리프도 되돌릴 수 없습니다.</p>
       <div id="accounts"><p class="muted" data-i18n="admin_need_secret">관리자 시크릿을 넣으면 목록과 대기 건수를 불러옵니다.</p></div>
     </section>
 
@@ -119,12 +118,6 @@
       <!-- 2026-11-19(데모 시나리오 6): 위 표의 "그림" 을 누르면 그 계정의 가장 최근 로그인(발급)에서 zkIdP 가 받은 것·검증한 것·알 수 없는 것을 그린다 -->
       <div id="issueFigure" hidden><h4 id="issueFigureTitle"></h4><div id="issueFigureBody"></div></div>
     </section>
-
-    <section class="card span2" id="secRevoked">
-      <h3 data-i18n="admin_revoked_sessions_title">세션 — 폐기 목록</h3>
-      <p class="desc" data-i18n="admin_revoked_sessions_desc">폐기된(revokedAt 있는) 세션만 최근 폐기 순으로 보여 줍니다.</p>
-      <div id="revokedSessions"><p class="muted" data-i18n="admin_need_secret">관리자 시크릿을 넣으면 목록과 대기 건수를 불러옵니다.</p></div>
-    </section>
   </main>
 
   <script>
@@ -177,9 +170,7 @@
     let ciaMirrors = null;           // /mode3/health 의 mirrors(V10 — 거울별 epoch·뒤처짐)
     let creds = null;                // /cia/admin/registry 의 slots(2026-10-14 U1 — 사용자 자격증명 활성 목록)
     let regDb = null;                // /cia/admin/registry 응답 전체(2026-11-11 — 등록부 DB 카드)
-    let revokedSessions = null;      // /cia/admin/revoked_sessions 의 sessions(2026-10-14 U1 — 세션 폐기 목록)
-    const sessionsByUid = {};        // uid → 마지막으로 읽은 세션 목록(언어 전환 때 다시 그린다)
-    const expandedUids = new Set();  // 세션 표를 펼친 계정
+    // 2026-12-07(RCL 제거): 계정별 세션 목록·세션 폐기 목록·세션 폐기 버튼은 없다 — zkIdP 는 세션 기록을 남기지 않는다(세션은 PPID 계정의 endSession 이 끝낸다).
     let pendingRps = null;           // 배지 숫자. null = 아직 모름(시크릿 없음·조회 실패)
     let approvedRps = null;
     let pendingOpenings = null;
@@ -328,7 +319,7 @@
     // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 표는 여기서 다시 그린다.
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
-      Demo[k] = (v) => { orig(v); renderBadges(); renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRevokedSessions(); renderRegDb(); renderAuidMap(); };
+      Demo[k] = (v) => { orig(v); renderBadges(); renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); };
     }
 
     // ---- 계정 ----
@@ -354,47 +345,12 @@
           if (a.registryLeaf !== '0') { regCell.append(' '); regCell.appendChild(short(a.registryLeaf, 12)); }
         }
         const act = row.insertCell();
-        act.appendChild(button('admin_sessions_btn', 'btn-ghost', () => toggleSessions(a.uid)));
-        act.appendChild(document.createTextNode(' '));
         // 파괴적 조작은 uid 입력칸 + 계정 폐기 버튼 하나로 모은다 — 표에서는 그 칸을 채우기만 한다.
         act.appendChild(button('admin_select_btn', 'btn-ghost', () => { $('uid').value = a.uid; $('uid').focus(); }));
         act.appendChild(document.createTextNode(' '));
         act.appendChild(button('admin_tamper_btn', 'danger', () => { if (!Demo.confirmDanger('confirm_tamper')) return; run('admin_tamper_failed', () => call('POST', '/cia/admin/registry/tamper', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_tamper_title', () => ({ summary: Demo.t('admin_tamper_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }); }));
         act.appendChild(document.createTextNode(' '));
         act.appendChild(button('admin_restore_btn', 'btn-ghost', () => run('admin_restore_failed', () => call('POST', '/cia/admin/registry/restore', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_restore_title', () => ({ summary: Demo.t('admin_restore_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); })));
-        // V8(2026-09-24): 계정마다 세션 목록을 접었다 폈다 한다. 표가 들어갈 행은 계정 행 바로 아래에 둔다.
-        if (expandedUids.has(a.uid)) {
-          const sub = body.insertRow();
-          const c = sub.insertCell();
-          c.colSpan = 5;
-          renderSessions(a.uid, c);
-        }
-      }
-      host.replaceChildren(t);
-    }
-    /** 한 계정의 세션 목록(2026-09-24 V8). 폐기 버튼은 활성 세션에만 — 만료·이미 폐기된 세션은 각각 409·멱등이다. */
-    function renderSessions(uid, host) {
-      const list = sessionsByUid[uid];
-      if (list === undefined) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'working'); host.replaceChildren(p); return; }
-      if (list === null) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'admin_load_failed'); host.replaceChildren(p); return; }
-      if (!list.length) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'admin_no_sessions'); host.replaceChildren(p); return; }
-      // 좁은 창에서 8칸은 카드를 넘는다 — 기술적인 칸(만료 블록·체인)은 전문가 보기에서만 펼친다. bound(허용 거래 수)는
-      // 폐기·반영 추적에 바로 쓰이는 값이라(F-8, 수용 기준 §10.3) 전문가 조건 없이 늘 보인다.
-      const t = table([['admin_col_session'], ['admin_col_status'], ['admin_col_issued'], ['admin_col_expiry', true], ['admin_col_chain', true], ['admin_col_bound'], ['admin_col_action']]);
-      const body = t.tBodies[0];
-      for (const s of list) {
-        const row = body.insertRow();
-        cell(row, short(s.Cf_s, 8));
-        const active = !s.revokedAt && s.expired === false;
-        cell(row, badge(s.revokedAt ? 'admin_sess_revoked' : s.expired === null ? 'admin_sess_unknown' : s.expired ? 'admin_sess_expired' : 'admin_sess_active',
-          s.revokedAt ? 'bad' : active ? 'ok' : 'muted'));
-        const at = cell(row, fmtAt(s.issuedAt));
-        at.title = s.issuedAt ?? '';
-        cell(row, String(s.max_height), 'expert');
-        cell(row, String(s.chainid), 'expert');
-        cell(row, s.bound ?? '-');
-        const act = row.insertCell();
-        if (active) act.appendChild(button('admin_revoke_session_btn', 'danger', () => revokeSession(uid, s.Cf_s)));
       }
       host.replaceChildren(t);
     }
@@ -407,32 +363,7 @@
       } catch (e) { accounts = null; placeholder($('accounts'), 'admin_load_failed'); setVerdict($('adminVerdict'), false, 'admin_load_failed', { reason: 'cia_unavailable', detail: e.message }); return; }
       renderAccounts();
       renderAuidMap();
-      loadCredViews();   // 등록부 DB·세션 폐기 목록 카드도 계정 목록과 함께 새로 고친다(계정 폐기·삭제·바꿔치기 뒤 loadAccounts 가 불린다 — 2026-12-01: 폐기 목록만 빠져 로그인 뒤에도 "비밀번호를 넣으면" 이 남았다)
-    }
-    async function loadSessions(uid) {
-      try {
-        const r = await adminJson('GET', `/cia/admin/sessions?uid=${encodeURIComponent(uid)}`);
-        sessionsByUid[uid] = r.status === 200 ? r.body.sessions : null;
-      } catch { sessionsByUid[uid] = null; }
-      renderAccounts();
-    }
-    function toggleSessions(uid) {
-      if (expandedUids.has(uid)) { expandedUids.delete(uid); renderAccounts(); return; }
-      expandedUids.add(uid);
-      delete sessionsByUid[uid];      // '불러오는 중' 으로 다시 그린 뒤 채운다
-      renderAccounts();
-      loadSessions(uid);
-    }
-    function revokeSession(uid, Cf_s) {
-      // zkWrapper 의 세션 폐기는 늘 전부 차단(0)이다(사용자 쪽도 그렇다) — 허용 거래 수를 묻는 창을 띄우지 않는다. 확인 창 하나만(2026-11-29: 대화상자가 둘이었다)
-      const bound = document.documentElement.dataset.wrapper === '1' ? '0' : window.prompt(Demo.t('admin_revoke_bound_prompt'), '0');
-      if (bound === null) return;
-      if (!Demo.confirmDanger('confirm_revoke')) return;
-      run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'session', Cf_s, bound }), ({ body }) => {
-        progress.revoked = true;
-        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t(body?.published ? 'admin_session_revoke_summary_published' : 'admin_session_revoke_summary'), detail: safeDetail(body) }));
-        loadSessions(uid); loadState();
-      });
+      loadCredViews();   // 등록부 DB 카드도 계정 목록과 함께 새로 고친다(계정 폐기·삭제·바꿔치기 뒤 loadAccounts 가 불린다)
     }
     $('accountsBtn').addEventListener('click', loadAccounts);
     $('revokeBtn').addEventListener('click', () => {
@@ -844,36 +775,8 @@
       host.replaceChildren(t);
     }
 
-    // ---- 세션 — 폐기 목록 (2026-10-14 U1) ----
-    function renderRevokedSessions() {
-      const host = $('revokedSessions');
-      if (!revokedSessions) { placeholder(host, 'admin_need_secret'); return; }
-      if (!revokedSessions.length) { placeholder(host, 'admin_revoked_sessions_empty'); return; }
-      // 2026-11-16(사용자 결정): 상한(bound, 허용 거래 수) 열은 보이지 않는다 — 서버는 여전히 낸다(/cia/admin/revoked_sessions).
-      const t = table([['admin_col_uid'], ['admin_col_cfs'], ['admin_col_chain'], ['admin_col_maxh'], ['admin_col_revoked_at'], ['admin_col_published']]);
-      const body = t.tBodies[0];
-      for (const s of revokedSessions) {
-        const row = body.insertRow();
-        cell(row, uidShown(s.uid));
-        cell(row, short(s.Cf_s));
-        cell(row, String(s.chainid));
-        cell(row, String(s.max_height));
-        const at = cell(row, fmtAt(s.revokedAt));
-        at.title = s.revokedAt ?? '';
-        cell(row, badge(s.pending ? 'admin_pub_pending' : 'admin_pub_yes', s.pending ? 'warn' : 'ok'));
-      }
-      host.replaceChildren(t);
-    }
-    async function loadRevokedSessions() {
-      if (!hasSecret()) { placeholder($('revokedSessions'), 'admin_need_secret'); return; }
-      try {
-        const r = await adminJson('GET', '/cia/admin/revoked_sessions');
-        revokedSessions = r.status === 200 ? r.body.sessions : null;
-      } catch { revokedSessions = null; }
-      renderRevokedSessions();
-    }
-    /** "상태 보기" 버튼과 게시·폐기·복구·tamper 뒤 자동 갱신이 함께 부른다(U1) — 두 표를 늘 최신으로 둔다. */
-    async function loadCredViews() { await Promise.all([loadCreds(), loadRevokedSessions()]); }
+    /** "상태 보기" 버튼과 게시·폐기·복구·tamper 뒤 자동 갱신이 함께 부른다(U1) — 자격증명 표를 늘 최신으로 둔다(2026-12-07: 세션 폐기 목록은 없어졌다). */
+    async function loadCredViews() { await loadCreds(); }
 
     $('stateBtn').addEventListener('click', () => {
       run('admin_state_failed', () => call('GET', '/cia/state'), async ({ body }) => {
@@ -920,14 +823,14 @@
     // ---- 기동 ----
     function reloadAll() {
       if (!hasSecret()) {
-        accounts = rps = openings = ciaState = creds = revokedSessions = regDb = null;
-        renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRevokedSessions(); renderRegDb(); renderAuidMap(); refreshBadges();
+        accounts = rps = openings = ciaState = creds = regDb = null;
+        renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); refreshBadges();
         return;
       }
       loadAccounts(); loadRps(); loadOpenings(); loadState(); refreshBadges();
     }
     $('reloadBtn').addEventListener('click', reloadAll);
-    // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정·세션을 폐기하는 자리가 이 카드다(사용자는 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
+    // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정을 폐기하는 자리가 이 카드다(세션 폐기는 2026-12-07 에 없어졌다 — 사용자가 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
     // 메뉴 항목을 다시 보인다. 다른 모드는 11-11 결정대로 숨긴 채 둔다. /mode3/health 는 시크릿 없이 읽힌다.
     fetch('/mode3/health').then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;

@@ -1,21 +1,19 @@
-// IdP 기동 시 로컬 폐기 트리와 온체인 root 대조 — 격리 인스턴스 + :8545. (chain 그룹)
+// IdP 기동 시 로컬 등록부·epoch 와 온체인 (regRoot, epoch) 대조 — 격리 인스턴스 + :8545. (chain 그룹)
 //   node tests/test_cia_startup.mjs
 //
-// 배경: /cia/publish 가 tx 를 보낸 뒤 persist() 전에 죽으면 상태 파일이 체인보다 뒤처진다(크래시 복구).
-// 반대로 로그를 재배포했거나 옛 백업을 복원하면 상태 파일이 체인보다 앞선다. 둘 다 그대로
-// 두면 다음 publish 가 서명하는 root 와 지갑이 이벤트로 재구성한 root 가 어긋나 전원이
-// fail-closed 된다. 기동 시 "revoked 의 접두사 중 온체인 root 와 같은 것" 을 찾아, 있으면
-// 그 뒤만 pending 으로 남기고 없으면 기동을 거부한다.
+// 배경: /cia/publish 가 tx 를 보낸 뒤 persist() 전에 죽으면 상태 파일이 체인보다 뒤처진다(크래시 복구) — 기동이 epoch 를 따라잡고
+// 이미 실린 pendingSlots 를 걷어내야 한다(다시 싣지 않는다). 반대로 로그를 재배포했으면(빈 새 로그) 등록부 전 칸을 다시 싣는다.
+// 2026-12-07(스펙 no-rcl-session-counter §6, RCL 제거): 전에는 폐기 트리의 "게시된 접두사" 를 온체인 폐기 root 와 맞춰 보고, 맞는 것이
+// 없으면 기동을 거부했다(로그 재배포·상태 파일 유실). 폐기 트리가 없어져 그 거부도 없다 — 등록부는 전 칸 재발행으로 복구한다.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ethers } from 'ethers';
 import { startIsolatedCia } from './helpers/isolated_cia.mjs';
-import { getProvider, rootToBytes32, canonOf } from './helpers/mode3_chain.mjs';
-import { MODE3_LOG_ABI, signPublicationV3 } from '../lib/mode3_log.js';
+import { getProvider, rootToBytes32, publishV3 } from './helpers/mode3_chain.mjs';
+import { MODE3_LOG_ABI } from '../lib/mode3_log.js';
 import { randomScalar } from '../lib/mode3_credential.js';
-import { createRevocationTree } from '../lib/mode3_revocation.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema } from '../lib/mode3_attr_schema.js';
 import { issueV11, userOf } from './helpers/mode3_flow.mjs';
 
@@ -31,25 +29,8 @@ const keep = fs.mkdtempSync(path.join(os.tmpdir(), 'mode3-cia-startup-'));   // 
 const keptState = path.join(keep, 'cia_state.json');
 const keptKeys = path.join(keep, 'cia_keys.json');
 
-/**
- * 등록(최초 1회) → 세션 발급(V11, 매번 새 r_s·r_rp 라 새 Cf_s) → 그 세션을 scope=session 으로 폐기. 폐기 리프(10진)를
- * 돌려준다. V9: scope=credential|account 는 더 이상 폐기 트리에 아무것도 넣지 않는다(등록부 슬롯만 비우고 즉시
- * 게시한다) — 트리에 리프를 추가하는 경로는 scope=session 뿐이므로, "폐기 트리 vs 온체인 root 대조"를 보는 이
- * 파일의 시나리오는 세션 단위로 재현한다. 사용자 자격증명은 한 번만 받아 재사용한다(매번 다시 받으면 그 발급
- * 자체가 등록부를 즉시 게시해 epoch 가 예측과 어긋난다).
- */
-async function registerAndIssueLeaf(cia, user) {
-  if (!user.s_u) Object.assign(user, userOf(await cia.registerUser(uid.toString(), 'password123'), uid), { blind_u: randomScalar() });
-  // 사용자 자격증명은 한 번만(매번 새 C_u 면 그 발급 자체가 등록부를 즉시 게시해 epoch 가 예측과 어긋난다) — 같은 blind_u 를 다시 준다.
-  const iss = await issueV11(cia, user, { arid, provider: getProvider(), blind_u: user.blind_u });
-  assert.equal(iss.r.status, 200, JSON.stringify(iss.r.body));
-  const rv = await cia.adminPost('/cia/revoke', { uid: uid.toString(), scope: 'session', Cf_s: iss.cred.Cf_s });
-  assert.equal(rv.status, 200, JSON.stringify(rv.body)); assert.equal(rv.body.inserted, true);
-  return rv.body.leaf;
-}
-
 /** 기동이 거부돼야 한다. 거부되지 않고 떠 버리면 잔존 프로세스를 남기지 않도록 멈춘 뒤 실패시킨다.
- *  cia.js 의 기동 거부 로그는 모두 `[cia] 기동 거부:` 로 시작한다(root 불일치·속성 스키마 오류 등 — 2026-10-07 §3 추가분).
+ *  cia.js 의 기동 거부 로그는 모두 `[cia] 기동 거부:` 로 시작한다(옛 상태 버전·속성 스키마 오류 등).
  *  거부 메시지(기동 로그 포함)를 돌려준다 — 거부 사유가 여럿일 수 있는 케이스가 사유를 따로 대조한다. */
 async function expectStartupRefused(opts) {
   let cia;
@@ -62,76 +43,66 @@ async function expectStartupRefused(opts) {
 let first = await startIsolatedCia();
 const firstLog = first.logAddress;
 const firstEthPrv = first.ciaEthWallet.privateKey;
-const b32 = (leaf) => rootToBytes32(BigInt(leaf));
+const b32 = (v) => rootToBytes32(BigInt(v));
 
 try {
-  const user = { s_u: null };
-  // 상황 만들기: L1 은 정상 게시, L2·L3 는 pending. 그 다음 "L2 만 실은 게시 tx 는 성공했는데 IdP 가 persist() 전에
-  // 죽었다" 를 흉내낸다 — 체인에 직접 게시하고 상태 파일은 그대로 둔다. V9: registerAndIssueLeaf 안의 사용자
-  // 자격증명 발급(최초 1회)이 등록부를 즉시 게시하므로(세션 폐기 pending 과는 별개 epoch 증가) 아래는 전부
-  // 상대값으로 잰다 — "L1 은 epoch 1" 같은 V8 식 절대값은 더 이상 맞지 않는다.
-  const L1 = await registerAndIssueLeaf(first, user);
-  const pub1 = await first.adminPost('/cia/publish');
-  assert.equal(pub1.status, 200, JSON.stringify(pub1.body)); assert.equal(pub1.body.published, true);
-  const epoch1 = pub1.body.epoch;   // L1 이 게시된 epoch
-  const L2 = await registerAndIssueLeaf(first, user);
-  const L3 = await registerAndIssueLeaf(first, user);
-  assert.equal((await first.get('/cia/state')).body.pendingCount, 2);
-
-  const tree12 = await createRevocationTree();
-  await tree12.insert(BigInt(L1)); await tree12.insert(BigInt(L2));
-  const root12 = rootToBytes32(tree12.getRoot());
-  const regRootNow = rootToBytes32(BigInt((await first.get('/cia/state')).body.regRoot));
+  // 상황 만들기: 등록·발급으로 슬롯 0 이 게시된다(epoch e1). 그 다음 "슬롯 0 을 실은 게시 tx 는 성공했는데 IdP 가 persist() 전에
+  // 죽었다" 를 흉내낸다 — 체인에 직접 게시(epoch e1+1, 같은 regRoot, 슬롯 0)하고 상태 파일은 그 게시 전의 모양(pendingSlots 에
+  // 슬롯 0, epoch e1, 서명한 epoch 은 e1+1)으로 둔다.
+  const user = userOf(await first.registerUser(uid.toString(), 'password123'), uid);
+  const iss = await issueV11(first, user, { arid, provider, blind_u: randomScalar() });
+  assert.equal(iss.r.status, 200, JSON.stringify(iss.r.body)); assert.equal(iss.cred.published, true);
+  const st0 = (await first.get('/cia/state')).body;
+  const e1 = st0.epoch, leaf0 = (await first.adminGet('/cia/admin/registry')).body.slots.find((x) => x.index === 0).leaf;
   const log = new ethers.Contract(firstLog, MODE3_LOG_ABI, first.ciaEthWallet);
-  const directEpoch = epoch1 + 1;
-  const sig = await signPublicationV3(first.ciaEthWallet, { ...(await canonOf(log, provider)), revRoot: root12, regRoot: regRootNow, epoch: directEpoch, revLeaves: [b32(L2)], slotIdx: [], slotLeaves: [] });
-  await (await log.publish(root12, regRootNow, directEpoch, [b32(L2)], [], [], [], [], sig)).wait();
+  const directEpoch = e1 + 1;
+  await publishV3(log, first.ciaEthWallet, { regRoot: BigInt(st0.regRoot), epoch: directEpoch, slotIdx: [0], slotLeaves: [BigInt(leaf0)] });
   assert.equal(await log.epoch(), BigInt(directEpoch));
 
-  fs.copyFileSync(path.join(first.dir, 'cia_state.json'), keptState);
+  const saved = JSON.parse(fs.readFileSync(path.join(first.dir, 'cia_state.json'), 'utf8'));   // 테스트가 띄운 격리 IdP 의 임시 상태 파일
+  saved.registry.pendingSlots = [{ index: 0, leaf: leaf0 }];
+  saved.signedEpochMax = directEpoch;
+  fs.writeFileSync(keptState, JSON.stringify(saved), { mode: 0o600 });
   fs.copyFileSync(path.join(first.dir, 'cia_keys.json'), keptKeys);
   await first.stop();
   first = null;
 
-  await t('크래시 복구: 이미 게시된 pending 접두사(L2)는 걷어내고 남은 L3 는 기동 시 자동 게시로 올라간다', async () => {
+  await t('크래시 복구: 이미 게시된 백로그(슬롯 0)는 걷어내고 epoch 을 따라잡는다 — 다시 싣지 않는다', async () => {
     const cia = await startIsolatedCia({ env: { CIA_STATE_FILE: keptState, CIA_KEYS_FILE: keptKeys, CIA_LOG_ADDRESS: firstLog, CIA_ETH_PRIVATE_KEY: firstEthPrv } });
     try {
-      // V9: 기동 대조가 L2 접두사를 걷어낸 뒤에도 L3 가 pending 으로 남으면, 같은 기동이 그 백로그를 자동으로
-      // 게시한다(2026-10-01 리뷰 Important 1, loadState 의 "펜딩이 남으면 게시를 한 번 시도") — 그래서
-      // startIsolatedCia() 가 돌아올 때는 이미 directEpoch+1, pending 0 이다. V8 처럼 "대조만 하고 L3 는
-      // 명시적 publish 를 기다린다" 는 더 이상 관찰되지 않는다.
       const st = (await cia.get('/cia/state')).body;
-      assert.equal(st.epoch, directEpoch + 1, '대조로 directEpoch 를 따라잡고 L3 백로그를 자동 게시해 한 번 더 올라가야 한다');
-      assert.equal(st.leafCount, 3, 'revoked 는 그대로');
-      assert.equal(st.pendingCount, 0, '자동 게시가 L3 까지 비웠어야 한다');
+      assert.equal(st.epoch, directEpoch, '대조로 체인 epoch 를 따라잡아야 한다');
+      assert.equal(st.pendingSlots, 0, '체인에 이미 실린 백로그는 걷어내야 한다');
+      assert.equal(st.regRoot, st0.regRoot);
       const log2 = new ethers.Contract(firstLog, MODE3_LOG_ABI, provider);
-      assert.equal(await log2.epoch(), BigInt(directEpoch) + 1n);
-      const ev = await log2.queryFilter(log2.filters.Revoked(directEpoch + 1), 0, 'latest');
-      assert.equal(ev.length, 1); assert.equal(ev[0].args.leaves.length, 1, 'L3 만 실려야 한다(L2 를 중복으로 다시 싣지 않는다)');
-      assert.equal(BigInt(ev[0].args.leaves[0]), BigInt(L3));
-      // 명시적 publish 를 또 불러도 더 실을 것이 없다
+      assert.equal(await log2.epoch(), BigInt(directEpoch), '기동이 같은 슬롯을 다시 게시했다');
+      assert.equal((await log2.queryFilter(log2.filters.SlotUpdated(directEpoch + 1), 0, 'latest')).length, 0);
+      // 명시적 publish 를 불러도 더 실을 것이 없다
       const pub = await cia.adminPost('/cia/publish');
-      assert.equal(pub.body.published, false, JSON.stringify(pub.body));
-      // 지갑이 이벤트만으로 재구성한 root 가 IdP 의 root 와 같아야 한다(L2 가 두 번 나가지 않았다) — syncRevocationTree
-      // (lib/mode3_wallet.js) 는 아직 V1 LOG_ABI 라(Task 10 전) 여기서는 Mode3Log 의 revRoot() 로 직접 대조한다.
-      assert.equal(BigInt(await log2.revRoot()).toString(), st.root);
+      assert.equal(pub.status, 200, JSON.stringify(pub.body)); assert.equal(pub.body.published, false, JSON.stringify(pub.body));
+      assert.equal(await log2.regRoot(), b32(st.regRoot));
     } finally { await cia.stop(); }
   });
 
-  await t('불일치 거부: 상태 파일의 리프가 로그에 없으면(로그 재배포) 기동하지 않는다', async () => {
-    // 기본 하네스는 빈 로그를 새로 배포한다 — 상태 파일은 리프 3개가 전부 게시됐다고 믿고 있다.
-    await expectStartupRefused({ env: { CIA_STATE_FILE: keptState, CIA_KEYS_FILE: keptKeys } });
-  });
-
-  await t('불일치 거부: 빈 상태 파일로 리프가 있는 로그를 가리켜도 기동하지 않는다 (상태 파일 유실)', async () => {
-    await expectStartupRefused({ env: { CIA_LOG_ADDRESS: firstLog, CIA_ETH_PRIVATE_KEY: firstEthPrv } });
+  await t('로그 재배포(빈 새 로그): 기동을 거부하지 않고 등록부 전 칸을 다시 실어 새 로그의 regRoot 가 로컬과 같아진다', async () => {
+    // 기본 하네스는 빈 로그를 새로 배포한다 — 상태 파일은 슬롯 0 이 게시됐다고 믿고 있다(epoch 도 앞서 있다).
+    const cia = await startIsolatedCia({ env: { CIA_STATE_FILE: keptState, CIA_KEYS_FILE: keptKeys } });
+    try {
+      const st = (await cia.get('/cia/state')).body;
+      assert.equal(st.pendingSlots, 0, '기동 자동 게시가 전 칸을 실었어야 한다');
+      const log3 = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
+      assert.equal(await log3.regRoot(), b32(st.regRoot)); assert.equal(st.regRoot, st0.regRoot);
+      assert.equal(await log3.epoch(), BigInt(st.epoch)); assert.ok(st.epoch > directEpoch, '서명한 적 있는 epoch 는 다시 쓰지 않는다');
+      const ev = await log3.queryFilter(log3.filters.SlotUpdated(), 0, 'latest');
+      assert.ok(ev.some((e) => Number(e.args.index) === 0 && e.args.leaf === b32(leaf0)), '슬롯 0 을 다시 싣는 SlotUpdated 가 없다');
+    } finally { await cia.stop(); }
   });
 
   await t('V11: v11 이하 상태 파일(v4·v11)은 기동 거부 — 사유 한 줄에 "재시연 세트"', async () => {
     for (const v of [4, 11]) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `mode3-old-v${v}-`));
       const stateFile = path.join(dir, 'cia_state.json');
-      fs.writeFileSync(stateFile, JSON.stringify({ version: v, accounts: {}, rps: {}, openings: [], revoked: [], pending: [], epoch: 0 }), { mode: 0o600 });
+      fs.writeFileSync(stateFile, JSON.stringify({ version: v, accounts: {}, rps: {}, openings: [], epoch: 0 }), { mode: 0o600 });
       const msg = await expectStartupRefused({ env: { CIA_STATE_FILE: stateFile } });
       assert.match(msg, /unsupported IdP state version/); assert.match(msg, /재시연 세트/);
       fs.rmSync(dir, { recursive: true, force: true });
@@ -144,9 +115,9 @@ try {
     const reg = await createRegistration(12345n);
     const { Cx, Cy, Cf } = await userCommit({ uid: 12345n, s_u: reg.s_u, blind_u: randomScalar(), attrs: [1990n, 410n, 0n, 0n, 0n, 0n] });
     const leaf = (await registryLeaf(reg.auid, Cf)).toString();
-    // 2026-11-13(스펙 random-salt R14): 옛 버전 이행은 없다 — v14 파일이다(pk_u 가 손으로 남아 있어도 로더가 지운다).
-    const mk = () => ({ version: 14, accounts: { '12345': { pk_u: { x: '1', y: '2' }, auid: reg.auid.toString(), slot: 0, tampered: false, disabled: false, creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], sessions: [], receipt: null, slotRetired: false } },
-      rps: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: { depth: 20, next: 1, leaves: { '0': leaf }, pendingSlots: [{ index: 0, leaf }] }, lastPublication: null, signedEpochMax: 0, attrSchemaHash: null });
+    // 2026-11-13(스펙 random-salt R14)·2026-12-07(RCL 제거): 옛 버전 이행은 없다 — v15 파일이다(pk_u 가 손으로 남아 있어도 로더가 지운다).
+    const mk = () => ({ version: 15, accounts: { '12345': { pk_u: { x: '1', y: '2' }, auid: reg.auid.toString(), slot: 0, tampered: false, disabled: false, creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], receipt: null, slotRetired: false } },
+      rps: {}, openings: [], epoch: 0, registry: { depth: 20, next: 1, leaves: { '0': leaf }, pendingSlots: [{ index: 0, leaf }] }, lastPublication: null, signedEpochMax: 0, attrSchemaHash: null });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mode3-v12-backlog-'));
     const stateFile = path.join(dir, 'cia_state.json');
     fs.writeFileSync(stateFile, JSON.stringify(mk()), { mode: 0o600 });
@@ -155,7 +126,7 @@ try {
       const st = (await cia.get('/cia/state')).body;
       assert.equal(st.pendingSlots, 0, '기동이 백로그를 게시했어야 한다'); assert.equal(st.epoch, 1);
       const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));   // 테스트가 만든 임시 상태 파일
-      assert.equal(saved.version, 14); assert.equal('pk_u' in saved.accounts['12345'], false, '저장된 파일에서 pk_u 가 사라졌다');
+      assert.equal(saved.version, 15); assert.equal('pk_u' in saved.accounts['12345'], false, '저장된 파일에서 pk_u 가 사라졌다');
       const iss = await issueV11(cia, { uid: 12345n, s_u: reg.s_u, auid: reg.auid, attrs: [1990n, 410n, 0n, 0n, 0n, 0n] }, { arid, provider: getProvider() });
       assert.equal(iss.r.status, 200, `상태 파일에서 온 계정은 재등록 없이 발급된다: ${JSON.stringify(iss.r.body)}`);
     } finally { await cia.stop(); }
@@ -167,13 +138,14 @@ try {
     } finally { await dead.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  await t('R14(2026-11-13): 상태 버전 13·12 파일은 기동을 거부한다(auid·PPID 식이 바뀌었다 — 이행 없음) — 파일은 그대로 둔다', async () => {
-    for (const v of [13, 12]) {
+  await t('RCL 제거(2026-12-07)·R14(2026-11-13): 상태 버전 14·13·12 파일은 기동을 거부한다(이행 없음) — 사유에 "RCL 제거(2026-12-07)", 파일은 그대로 둔다', async () => {
+    for (const v of [14, 13, 12]) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), `mode3-old-state-${v}-`));
       const stateFile = path.join(dir, 'cia_state.json');
       const body = JSON.stringify({ version: v, accounts: { '12345': { auid: '77', slot: 0 } }, rps: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: { depth: 20, next: 1, leaves: {}, pendingSlots: [] } });
       fs.writeFileSync(stateFile, body, { mode: 0o600 });
-      await expectStartupRefused({ env: { CIA_STATE_FILE: stateFile } });
+      const msg = await expectStartupRefused({ env: { CIA_STATE_FILE: stateFile } });
+      assert.match(msg, /RCL 제거\(2026-12-07\)/);
       assert.equal(fs.readFileSync(stateFile, 'utf8'), body, '거부된 기동은 상태 파일을 건드리지 않는다');
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -193,7 +165,7 @@ try {
     const stateFile = path.join(dir, 'cia_state.json');
     const schemaFile = path.join(dir, 'schema.json');
     try {
-      fs.writeFileSync(stateFile, JSON.stringify({ version: 14, accounts: {}, rps: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: { depth: 20, next: 0, leaves: {}, pendingSlots: [] }, lastPublication: null, signedEpochMax: 0 }), { mode: 0o600 });
+      fs.writeFileSync(stateFile, JSON.stringify({ version: 15, accounts: {}, rps: {}, openings: [], epoch: 0, registry: { depth: 20, next: 0, leaves: {}, pendingSlots: [] }, lastPublication: null, signedEpochMax: 0 }), { mode: 0o600 });
       const cia = await startIsolatedCia({ env: { CIA_STATE_FILE: stateFile } });
       try {
         const sch = (await cia.get('/cia/attr_schema')).body;
@@ -209,7 +181,6 @@ try {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // 나머지(크래시 복구·불일치 거부·하트비트)는 registerAndIssueLeaf 로 이미 덮인다.
 } finally {
   if (first) await first.stop();
   fs.rmSync(keep, { recursive: true, force: true });

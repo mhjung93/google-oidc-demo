@@ -51,7 +51,7 @@ try {
   let T1, id1;
   await t('정상 경로: 요청 202 pending(uid 없음) → 승인 → 결과 200 에 uid — 태그·조각 없이 그 로그인의 auid_s 로 찾는다', async () => {
     T1 = await loginTranscript(S1);
-    assert.equal(T1.publicSignals.length, 29);
+    assert.equal(T1.publicSignals.length, PUB_INDEX.COUNT);   // 2026-12-07: 27(RCL 제거로 revRoot·counter 가 빠졌다)
     const r = await openRequest(S1, T1);
     assert.equal(r.status, 202, j(r.body)); assert.equal(r.body.status, 'pending'); id1 = r.body.id;
     const mine = await opening(id1);

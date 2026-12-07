@@ -29,9 +29,9 @@ const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(BigInt(n)), 32);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 2026-10-02 V10 최종 리뷰 I-2: 캐노니컬에 올라가지 않은(revert 된 게시를 흉내 낸) IdP 서명 게시를 만들어 거울에 먼저 올린다.
  *  격리 IdP 의 키(ciaEthWallet)로 서명한다 — 실제 경합에서 공개되는 것도 IdP 가 서명한 calldata 다. */
-async function forgeToMirror(inst, mirrorC, { epoch, revRoot, regRoot }) {
+async function forgeToMirror(inst, mirrorC, { epoch, regRoot }) {
   const logC = new ethers.Contract(inst.logAddress, MODE3_LOG_ABI, provider);
-  const p = { revRoot: b32(revRoot), regRoot: b32(regRoot), epoch, revLeaves: [], slotIdx: [], slotLeaves: [] };
+  const p = { regRoot: b32(regRoot), epoch, slotIdx: [], slotLeaves: [] };
   const sig = await signPublicationV3(inst.ciaEthWallet, { ...(await canonOf(logC, provider)), ...p });
   await relayToMirror(mirrorC, await provider.getSigner(0), { p, sig });
 }
@@ -57,7 +57,7 @@ try {
   await t('주기만큼 블록이 지나면 릴레이가 거울을 캐노니컬 epoch 로 올린다', async () => {
     await mineBlocks(6, provider);
     await waitFor(async () => (await mirror.epoch()) === (await log.epoch()), 5000);
-    assert.equal(await mirror.revRoot(), await log.revRoot()); assert.equal(await mirror.regRoot(), await log.regRoot());
+    assert.equal(await mirror.regRoot(), await log.regRoot());
   });
   // 2026-10-05(9번): 예전에는 여기서 캐노니컬 하트비트를 새로 만들어 옮겼다 — 거울 수·짧은 H 에 비례해 캐노니컬 게시가 늘었다.
   await t('따라잡은 거울은 주기가 지나도 건드리지 않는다 — 캐노니컬 하트비트를 새로 만들지 않는다(epoch 둘 다 그대로)', async () => {
@@ -119,9 +119,9 @@ try {
     assert.equal((await cia.adminPost('/cia/admin/relay', {})).status, 200);   // 거울 = 캐노니컬, lastPublishedBlock = M
     const c = await log.epoch();
     assert.equal(await mirror.epoch(), c);
-    const rev = BigInt(await log.revRoot()), reg = BigInt(await log.regRoot());
+    const reg = BigInt(await log.regRoot());
     const pubs = [];   // 캐노니컬 M+1..M+3 — IdP 가 게시한 것과 같은 서명들(같은 root 의 하트비트)
-    for (let i = 1n; i <= 3n; i++) pubs.push(await publishV3(log, cia.ciaEthWallet, { revRoot: rev, regRoot: reg, epoch: c + i }));
+    for (let i = 1n; i <= 3n; i++) pubs.push(await publishV3(log, cia.ciaEthWallet, { regRoot: reg, epoch: c + i }));
     await sleep(1200);   // 릴레이 틱(300ms)이 뒤처짐을 관측할 시간 — behindSince ≤ M+3
     const funder = await provider.getSigner(0);
     await relayToMirror(mirror, funder, pubs[0]);   // M+4: 거울 lastPublishedBlock 리셋
@@ -129,20 +129,20 @@ try {
     assert.equal(await mirror.epoch(), c + 2n);
     await mineBlocks(3, provider);                  // M+8: behindSince + 5 는 지났고, head − lastPublishedBlock 은 3
     await waitFor(async () => (await mirror.epoch()) >= c + 3n && (await mirror.epoch()) === (await log.epoch()), 4000);
-    assert.equal(await mirror.revRoot(), await log.revRoot());
+    assert.equal(await mirror.regRoot(), await log.regRoot());
   });
   // 2026-10-02 V10 최종 리뷰 I-2(b): 같은 epoch 다른 root 의 서명(revert 된 게시의 calldata)이 거울에 먼저 올라가면 지갑의
   // syncAt(untilEpoch, expectRoot) 가 전부 어긋난다. 릴레이는 주기와 무관하게 즉시 새 하트비트를 올려 덮어야 한다.
   await t('I-2: 캐노니컬과 같은 epoch·다른 root 의 서명이 거울에 올라가면 릴레이 틱이 주기를 기다리지 않고 덮는다', async () => {
     assert.equal((await cia.adminPost('/cia/admin/relay', {})).status, 200);
     const c = await log.epoch();
-    const rev = BigInt(await log.revRoot()), reg = BigInt(await log.regRoot());
-    await publishV3(log, cia.ciaEthWallet, { revRoot: rev, regRoot: reg, epoch: c + 1n });          // 캐노니컬 epoch c+1
-    await forgeToMirror(cia, mirror, { epoch: c + 1n, revRoot: rev + 1n, regRoot: reg });          // 거울 epoch c+1, 다른 revRoot
-    assert.notEqual(await mirror.revRoot(), await log.revRoot());
+    const reg = BigInt(await log.regRoot());
+    await publishV3(log, cia.ciaEthWallet, { regRoot: reg, epoch: c + 1n });          // 캐노니컬 epoch c+1
+    await forgeToMirror(cia, mirror, { epoch: c + 1n, regRoot: reg + 1n });          // 거울 epoch c+1, 다른 regRoot
+    assert.notEqual(await mirror.regRoot(), await log.regRoot());
     // 블록을 캐지 않는다 — head − lastPublishedBlock 은 0 이라 주기 트리거로는 H 블록 동안 안 고쳐진다
     await waitFor(async () => (await mirror.epoch()) > c + 1n && (await mirror.epoch()) === (await log.epoch()), 4000);
-    assert.equal(await mirror.revRoot(), await log.revRoot()); assert.equal(await mirror.regRoot(), await log.regRoot());
+    assert.equal(await mirror.regRoot(), await log.regRoot());
     const h = (await cia.get('/mode3/health')).body;
     assert.equal(h.mirrors[0].mismatch, false, j(h.mirrors));
   });
@@ -175,14 +175,14 @@ try {
   });
   await t('I-2(b): 거울이 캐노니컬보다 앞선 epoch 를 받으면 health mismatch:true, 관리자 relay 가 덮어 mismatch 해소', async () => {
     const c = await log2.epoch();
-    await forgeToMirror(cia2, mirror2, { epoch: c + 1n, revRoot: BigInt(await log2.revRoot()) + 1n, regRoot: BigInt(await log2.regRoot()) });
+    await forgeToMirror(cia2, mirror2, { epoch: c + 1n, regRoot: BigInt(await log2.regRoot()) + 1n });
     const h1 = (await cia2.get('/mode3/health')).body;
     assert.equal(h1.mirrors[0].mismatch, true, j(h1.mirrors));
     const r = await cia2.adminPost('/cia/admin/relay', {});
     assert.equal(r.status, 200, j(r.body));
     assert.ok((await mirror2.epoch()) > c + 1n);
     assert.equal(await mirror2.epoch(), await log2.epoch());
-    assert.equal(await mirror2.revRoot(), await log2.revRoot()); assert.equal(await mirror2.regRoot(), await log2.regRoot());
+    assert.equal(await mirror2.regRoot(), await log2.regRoot());
     const h2 = (await cia2.get('/mode3/health')).body;
     assert.equal(h2.mirrors[0].mismatch, false, j(h2.mirrors)); assert.equal(h2.mirrors[0].behind, 0);
   });

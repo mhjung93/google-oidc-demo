@@ -2,6 +2,7 @@
 // 본인 확인은 Google ID 토큰이다(π_IdP 없음). 토큰은 1회용 요청 키에 묶인다 — nonce = wrapperNonce(pk_e), 본문에 pk_e 의 서명. 받은 세션 토큰으로 π_RP 를 만들어 서비스 검증까지 간다.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { startIsolatedCia } from './helpers/isolated_cia.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { createRegistration, createSessionKey, buildWrapperIssueBody, signChallenge, VKEY_PATH } from '../lib/mode3_wallet.js';
@@ -225,27 +226,33 @@ try {
     const hal = await person('g-issue-first'); const bad = await wrapIssue(hal, S1, { linkS: hal.s_u + 1n });
     assert.equal(bad.r.status, 409, j(bad.r.body)); assert.equal(bad.r.body.reason, 'link_salt_proof'); assert.equal(await acctOf(hal.uid), null, '거절된 첫 발급이 계정을 만들었다');
   });
-  await t('세션 폐기: 그 계정의 토큰 + 그 Cf_s 에 대한 서명이면 폐기된다 — 다른 계정의 토큰·다른 Cf_s 의 서명·발급용 서명은 거절', async () => {
+  // 2026-12-07(스펙 no-rcl-session-counter §6): zkIdP 는 세션을 끝내지 않는다 — 세션은 PPID 계정의 endSession 이 끝낸다. 세션 기록도 남기지 않는다.
+  await t('세션 폐기는 없다: 래퍼 토큰 + 요청 키 서명으로 scope=session 을 보내도 400 이고 토큰은 쓰이지 않는다 — 관리자도 400, 세션 목록 라우트는 없다', async () => {
     const gina = await person('g-gina'); const iss = await wrapIssue(gina, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
     const Cf_s = iss.cred.Cf_s;
-    const revoke = async ({ sub = gina.sub, sigFor = { scope: 'session', Cf_s }, sigOverride = null } = {}) => {
-      const k = await generateRequestKey();
-      const id_token = await stub.mint({ sub, nonce: await wrapperNonce(k.pkE), extra: {} });
-      return cia.post('/cia/revoke', { scope: 'session', Cf_s, bound: '0', id_token, pk_e: k.pkE, sig: sigOverride ?? await signDigest(k.privateKey, revokeDigest(sigFor, AUD)) });
-    };
-    let r = await revoke({ sub: 'g-mallory' }); assert.ok(r.status === 403 || r.status === 404, j(r.body));
-    r = await revoke({ sigFor: { scope: 'session', Cf_s: (BigInt(Cf_s) + 1n).toString() } }); assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, 'wrapper_bad_signature');
-    r = await revoke({ sigFor: { scope: 'account' } }); assert.equal(r.status, 400, j(r.body));
-    const root0 = (await cia.get('/mode3/health')).body.root;
-    // 계정 폐기와 같은 모양(2026-11-29): owner 가 토큰의 신원과 다르면 409 wrapper_account_mismatch, 거절은 토큰을 쓰지 않는다 — 같은 토큰으로 제대로 하면 된다
-    { const k = await generateRequestKey(); const id_token = await stub.mint({ sub: gina.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
-      const body = { scope: 'session', Cf_s, bound: '0', id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, revokeDigest({ scope: 'session', Cf_s }, AUD)) };
-      const wrong = await cia.post('/cia/revoke', { ...body, owner: '12345' }); assert.equal(wrong.status, 409, j(wrong.body)); assert.equal(wrong.body.reason, 'wrapper_account_mismatch');
-      r = await cia.post('/cia/revoke', { ...body, owner: gina.uid.toString() }); assert.equal(r.status, 200, j(r.body));
-      assert.equal((await cia.post('/cia/revoke', { ...body, owner: gina.uid.toString() })).body.reason, 'wrapper_token_used', '끝낸 뒤에는 그 토큰을 다시 쓰지 못한다'); }
-    // 2026-11-24(구조 점검 4번): 래퍼 방식은 세션 폐기를 바로 게시한다 — 관리자 게시·하트비트를 기다리지 않는다
-    assert.equal(r.body.published, true, j(r.body)); assert.equal(r.body.pending, 0, j(r.body));
-    assert.notEqual((await cia.get('/mode3/health')).body.root, root0, '폐기했는데 root 가 바로 바뀌지 않았다');
+    const st0 = (await cia.get('/cia/state')).body;
+    const k = await generateRequestKey(); const id_token = await stub.mint({ sub: gina.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
+    let r = await cia.post('/cia/revoke', { scope: 'session', Cf_s, bound: '0', id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, revokeDigest({ scope: 'account' }, AUD)), owner: gina.uid.toString() });
+    assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.error, "scope must be 'account' or 'credential'");
+    r = await cia.adminPost('/cia/revoke', { uid: gina.uid.toString(), scope: 'session', Cf_s, bound: '0' });
+    assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.error, "scope must be 'account' or 'credential'");
+    for (const p of [`/cia/admin/sessions?uid=${gina.uid}`, '/cia/admin/revoked_sessions']) assert.equal((await cia.adminGet(p)).status, 404, p);
+    const st1 = (await cia.get('/cia/state')).body;
+    assert.equal(st1.regRoot, st0.regRoot, '거절된 요청이 등록부를 바꿨다'); assert.equal(st1.epoch, st0.epoch, '거절된 요청이 게시했다');
+    assert.equal((await acctOf(gina.uid)).disabled, false);
+    // 거절은 토큰을 쓰지 않는다 — 같은 요청 키·토큰으로 발급이 된다
+    const again = await wrapIssue(gina, S1, { key: k, token: id_token }); assert.equal(again.r.status, 200, j(again.r.body));
+  });
+  await t('상태 15: 발급 뒤에도 계정에 세션 기록(sessions)이 없고, 폐기 트리 칸(revoked·pending·pendingBounds)이 없다 — 마지막 게시 기록은 등록부 root 만, /cia/state 에 폐기 root·리프 수가 없다', async () => {
+    const ivo = await person('g-no-sessions'); const iss = await wrapIssue(ivo, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
+    const saved = JSON.parse(fs.readFileSync(path.join(cia.dir, 'cia_state.json'), 'utf8'));
+    assert.equal(saved.version, 15);
+    for (const k of ['revoked', 'pending', 'pendingBounds']) assert.equal(k in saved, false, `상태에 ${k} 가 있다`);
+    for (const [uid, a] of Object.entries(saved.accounts)) assert.equal('sessions' in a, false, `계정 ${uid} 에 세션 기록이 있다`);
+    assert.deepEqual(Object.keys(saved.lastPublication).sort(), ['epoch', 'hIdx', 'hSlots', 'regRoot', 'sig', 'txHash']);
+    const st = (await cia.get('/cia/state')).body;
+    for (const k of ['root', 'leafCount', 'pendingCount']) assert.equal(k in st, false, `/cia/state 에 ${k} 가 있다`);
+    assert.equal(st.regRoot, iss.cred.regRoot); assert.equal(typeof st.epoch, 'number');
   });
   await t('동시 요청: 두 계정이 같은 auid_s 로 동시에 발급받으면(둘 다 새 C_u) 하나만 200, 다른 하나는 409 auid_s_taken — 두 기록에 함께 남지 않는다(최종 검토 C-1)', async () => {
     const p1 = await person('g-race-1'), p2 = await person('g-race-2');
@@ -263,14 +270,14 @@ try {
     assert.equal((ra.status === 409 ? ra : rb).body.reason, 'auid_s_taken');
     const owners = (await accounts()).filter((x) => x.lastAuidS?.value === a.auid_s); assert.equal(owners.length, 1, '기록이 한 계정에만 있어야 한다');
   });
-  await t('계정 자기 폐기(래퍼 방식): 그 계정의 토큰 + "계정 폐기" 서명이면 폐기된다 — 발급·세션 폐기용 서명, 같은 토큰 두 번은 거절(최종 검토 I-1)', async () => {
+  await t('계정 자기 폐기(래퍼 방식): 그 계정의 토큰 + "계정 폐기" 서명이면 폐기된다 — 다른 서버 주소의 서명·발급용 서명, 같은 토큰 두 번은 거절(최종 검토 I-1)', async () => {
     const hana = await person('g-hana'); const iss = await wrapIssue(hana, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
     const call = async ({ digestOf = () => revokeDigest({ scope: 'account' }, AUD), key = null, token = null } = {}) => {
       const k = key ?? await generateRequestKey();
       const id_token = token ?? await stub.mint({ sub: hana.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
       return { r: await cia.post('/cia/account/self_revoke', { id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, digestOf()) }), k, id_token };
     };
-    let x = await call({ digestOf: () => revokeDigest({ scope: 'session', Cf_s: iss.cred.Cf_s }, AUD) }); assert.equal(x.r.status, 400, j(x.r.body)); assert.equal(x.r.body.reason, 'wrapper_bad_signature');
+    let x = await call({ digestOf: () => revokeDigest({ scope: 'account' }, 'https://other.example') }); assert.equal(x.r.status, 400, j(x.r.body)); assert.equal(x.r.body.reason, 'wrapper_bad_signature');
     x = await call({ digestOf: () => issueDigest(iss.req.body, AUD) }); assert.equal(x.r.status, 400, j(x.r.body)); assert.equal(x.r.body.reason, 'wrapper_bad_signature');
     assert.equal((await acctOf(hana.uid)).disabled, false, '거절된 요청이 계정을 바꾸면 안 된다');
     const ok = await call(); assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal((await acctOf(hana.uid)).disabled, true);

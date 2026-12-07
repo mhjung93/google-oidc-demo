@@ -8,13 +8,12 @@ import { ethers } from 'ethers';
 import { startIsolatedCia } from './helpers/isolated_cia.mjs';
 import { getProvider, canonOf } from './helpers/mode3_chain.mjs';
 import { randomScalar, credMessageV11, auidOf, SCALAR_MAX, registerCtx, slotCtx, tagOf } from '../lib/mode3_credential.js';
-import { sessionLeaf } from '../lib/mode3_revocation.js';
 import { createRegistration, buildAuthProof } from '../lib/mode3_wallet.js';
 import { verifyRpCert } from '../lib/mode3_rp_cert.js';
 import { verifyShare, combinePublicKey } from '../lib/mode3_trace.js';
 import { createShare } from '../lib/mode3_trace.js';
 import { MODE3_LOG_ABI, signPublicationV3 } from '../lib/mode3_log.js';
-import { issueV11, userOf, TESTUSER_ATTRS, ALICE_ATTRS, regBody, slotBody, revokeSessionBody } from './helpers/mode3_flow.mjs';
+import { issueV11, userOf, TESTUSER_ATTRS, ALICE_ATTRS, regBody, slotBody } from './helpers/mode3_flow.mjs';
 
 let failed = 0;
 async function t(name, fn) {
@@ -37,7 +36,7 @@ let user;   // userOf(registerUser('12345'))
 
 // V11(2026-10-12): /cia/issue 한 요청으로 (C_u, C_s, π_IdP) 를 받아 발급한다 — 사용자 자격증명과 세션 발급이
 // 더 이상 나뉘어 있지 않다. 2026-11-13(스펙 no-pk-u): 요청 서명은 없다 — π_IdP 의 공개 입력이 auid_s·C_u·C_s·max_height 를,
-// ctx(tag)가 arid_s·chainid·allowAgent 를 덮는다. IdP 는 세션 기록을 남긴다(V8) — 개별 폐기(/cia/revoke scope=session)가 그 기록을 찾는다.
+// ctx(tag)가 arid_s·chainid·allowAgent 를 덮는다. 2026-12-07(RCL 제거)부터 IdP 는 세션 기록을 남기지 않는다 — 세션 폐기(/cia/revoke scope=session)도 없다.
 const CHAIN_ID = 31337n;
 
 /** 데모 계정 하나를 등록만 한다. userOf 는 body(등록 응답)를 들지 않으므로 여기서 다시 붙인다 — 등록 응답 모양을 보는
@@ -48,17 +47,6 @@ let _testuser = null;
 async function freshWallet() { return (_testuser ??= await freshRegistered('12345', 'password123')); }
 /** 발급 한 번(기본값: 새 C_u, head+300). issueV11 의 얇은 포장 — 이 파일의 케이스가 자주 쓰는 모양. */
 const issue = (u, opts = {}) => issueV11(cia, u, { arid, provider, ...opts });
-/** 세션 하나 발급 → 그 자격증명 은퇴(scope=credential, 즉시 게시) → 그 세션 폐기(scope=session, pending 에만 쌓는다). 리프(10진)를 돌려준다. (설명은 V10 과 같다) */
-async function revokedLeaf() {
-  const iss = await issue(user);
-  assert.equal(iss.r.status, 200, JSON.stringify(iss.r.body));
-  const rc = await cia.adminPost('/cia/revoke', { uid: uid.toString(), scope: 'credential' });
-  assert.equal(rc.status, 200, JSON.stringify(rc.body)); assert.equal(rc.body.retired, 1);
-  const r = await cia.adminPost('/cia/revoke', { uid: uid.toString(), scope: 'session', Cf_s: iss.cred.Cf_s });
-  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.inserted, true);
-  return r.body.leaf;
-}
-
 try {
   await t('public_keys 가 IdP EdDSA 키·ETH 주소·TTL·로그 주소를 준다', async () => {
     const r = await cia.get('/cia/public_keys');
@@ -237,7 +225,7 @@ try {
     assert.equal((await cia.adminPost('/cia/account/set_disabled', { uid: sa.body.uid, disabled: false })).status, 200, '그 스냅을 쥔 다른 계정이 없으니 되살릴 수 있다');
   });
 
-  await t('issue V11: 첫 발급 — 새 C_u 가 슬롯에 게시(published:true)되고 토큰·세션 기록; 같은 C_u 재발급은 published:false, 활성 자격증명은 하나', async () => {
+  await t('issue V11: 첫 발급 — 새 C_u 가 슬롯에 게시(published:true)되고 토큰; 세션 기록은 없다; 같은 C_u 재발급은 published:false, 활성 자격증명은 하나', async () => {
     const a = await issue(user);
     assert.equal(a.r.status, 200, JSON.stringify(a.r.body));
     assert.deepEqual(Object.keys(a.cred).sort(), ['Cf_s', 'Cf_u', 'allowAgent', 'chainid', 'epoch', 'id_token', 'max_height', 'pk_CIA', 'published', 'regRoot', 'sigma', 'slot']);
@@ -254,9 +242,8 @@ try {
     assert.equal((await latest()).value, b.req.auid_s.toString(), '새 발급이 덮어쓴다');
     assert.equal(b.r.status, 200); assert.equal(b.cred.published, false); assert.equal(b.cred.Cf_u, a.cred.Cf_u); assert.notEqual(b.cred.Cf_s, a.cred.Cf_s);
     assert.equal((await cia.get('/cia/state')).body.credCount, 1);
-    const sessions = (await cia.adminGet(`/cia/admin/sessions?uid=${uid}`)).body.sessions;
-    assert.ok(sessions.some((s) => s.Cf_s === a.cred.Cf_s) && sessions.some((s) => s.Cf_s === b.cred.Cf_s), '세션 기록 둘');
-    assert.ok(sessions.every((s) => s.auid_s === undefined && s.arid_s === undefined), 'D1: 세션 기록에는 auid_s·arid_s 를 남기지 않는다');
+    // 2026-12-07(RCL 제거): 세션 기록(Cf_s)은 남기지 않는다 — 관리자 세션 목록 라우트도 없다.
+    assert.equal((await cia.adminGet(`/cia/admin/sessions?uid=${uid}`)).status, 404);
     const file = fs.readFileSync(path.join(cia.dir, 'cia_state.json'), 'utf8');
     // 2026-11-19: 발급마다 auid_s 를 기록한다(스펙 trace-without-tag T6 — 개봉의 근거). 앞 발급의 값은 그 기록(auidSLog)에만 있고, 최신 값은 최신값(lastAuidS)·기록·가장 최근 발급 요청(lastIssue)에 있다.
     // arid_s 는 이력이 없다 — 최신 하나만(lastAridS·lastIssue, 스펙 oidc-comparison C5).
@@ -265,7 +252,7 @@ try {
     assert.equal(times(b.req.auid_s), 3, '최신 auid_s: 최신값·발급 기록·가장 최근 발급 요청');
     assert.equal(times(a.req.arid_s), 0, '앞 발급의 arid_s 는 남지 않는다(이력 없음)');
     assert.equal(times(b.req.arid_s), 2, '최신 arid_s: 최신값·가장 최근 발급 요청');
-    for (const k of ['"attrs"', '"profile"', '"cm_u"']) assert.equal(file.includes(k), false, `${k} 가 상태 파일에 있다`);
+    for (const k of ['"attrs"', '"profile"', '"cm_u"', '"sessions"']) assert.equal(file.includes(k), false, `${k} 가 상태 파일에 있다`);
   });
 
   await t('issue V11: 다른 C_u(새 blind_u·같은 속성 또는 다른 속성)로 발급하면 옛 C_u 는 revoked·슬롯은 새 리프, 옛 C_u 재사용은 409 cred_revoked', async () => {
@@ -359,10 +346,8 @@ try {
 
   await t('revoke(account): 활성 자격증명의 슬롯이 비워지고(retired 1) disabled; 재요청은 멱등(retired 0); 이후 issue 403', async () => {
     const iss = await issue(user); assert.equal(iss.r.status, 200);
-    const pendingBefore = (await cia.get('/cia/state')).body.pendingCount;
     const r = await cia.adminPost('/cia/revoke', { uid: uid.toString(), scope: 'account' });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.retired, 1); assert.equal(r.body.published, true);
-    assert.equal(r.body.pending, pendingBefore, '계정 폐기는 폐기 트리를 건드리지 않는다(V9: 슬롯만 비운다)');
     const again = await cia.adminPost('/cia/revoke', { uid: uid.toString(), scope: 'account' });
     assert.equal(again.status, 200); assert.equal(again.body.retired, 0);
     assert.equal((await cia.get('/cia/state')).body.credCount, 0);
@@ -371,28 +356,7 @@ try {
     assert.equal((await issue(user)).r.status, 403, 'disabled 면 새 자격증명도 안 준다');
   });
 
-  await t('publish: 세션 폐기로 쌓인 대기 리프가 명시적 publish 로 Mode3Log 에 올라간다', async () => {
-    // 앞의 revoke(account) 테스트가 계정을 disabled 로 남겼다 — 세션을 발급하려면 활성 자격증명이 있어야 하므로
-    // 먼저 되살린다(뒤의 revoke(credential) 테스트도 §6.6 복구로 다시 한 번 건다 — 멱등이라 무해하다).
-    assert.equal((await cia.adminPost('/cia/account/set_disabled', { uid: uid.toString(), disabled: false })).status, 200);
-    const leaf = await revokedLeaf();   // scope=session 하나 — state.pending 에 쌓이고 아직 게시되지 않는다(내부의 다른
-    // 호출들은 모두 즉시 게시돼 끝난 뒤이므로 여기서부터 epoch 기준점을 잡으면 된다)
-    const before = await cia.get('/cia/state');
-    const r = await cia.adminPost('/cia/publish');
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.published, true);
-    assert.equal(r.body.epoch, before.body.epoch + 1);
-    assert.equal(r.body.leaves.length, 1);
-    assert.equal(BigInt(r.body.leaves[0]), BigInt(leaf));
-    const log = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
-    assert.equal(BigInt(await log.revRoot()).toString(), BigInt(r.body.root).toString());
-    assert.equal(await log.epoch(), BigInt(before.body.epoch) + 1n);
-    const st = await cia.get('/cia/state');
-    assert.equal(st.body.pendingCount, 0);
-    assert.equal(st.body.epoch, before.body.epoch + 1);
-  });
-
-  await t('publish: 대기 리프가 없으면 published:false 이고 epoch 그대로', async () => {
+  await t('publish: 대기 슬롯이 없으면 published:false 이고 epoch 그대로', async () => {
     const before = (await cia.get('/cia/state')).body.epoch;
     const r = await cia.adminPost('/cia/publish');
     assert.equal(r.status, 200);
@@ -429,10 +393,8 @@ try {
   await t('revoke: 활성 자격증명이 없는 계정의 account 폐기는 disabled 만 건다 (retired 0)', async () => {
     // 등록만 하고 세션 발급을 받지 않은 새 계정 — 데모 계정 alice(67890). 앞 케이스가 "등록 안 된 계정 404" 를 본 뒤여야 한다.
     const u2 = await freshRegistered('67890', 'alicepw', ALICE_ATTRS);
-    const pendingBefore = (await cia.get('/cia/state')).body.pendingCount;
     const r = await cia.adminPost('/cia/revoke', { uid: '67890', scope: 'account' });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.retired, 0); assert.equal(r.body.published, false);
-    assert.equal(r.body.pending, pendingBefore);
     assert.equal((await issue(u2)).r.status, 403);
   });
 
@@ -480,138 +442,48 @@ try {
   });
 
   await t('publish: 체인의 epoch 가 앞서 있어도 IdP 가 따라잡는다 (크래시 복구)', async () => {
-    // 앞 케이스들이 남긴 활성 자격증명을 물리고(등록부는 즉시 게시되므로 여기서는 영향 없음) 폐기 트리 pending 을 먼저
-    // 비워 둔다 — 아래의 직접 게시는 "IdP 가 올렸을 것"과 똑같이 pending 전부를 실어야 하는데, 여기서는 이 케이스가
-    // 세션으로 폐기한 리프 하나만 싣기 때문이다.
-    assert.equal((await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'credential' })).status, 200);
-    assert.equal((await cia.adminPost('/cia/publish')).status, 200);
-    // 세션 하나를 발급해 폐기한다 (계정은 앞의 self_revoke 멱등 케이스 끝에서 재활성화됨)
-    const leaf = await revokedLeaf();
-
-    // IdP 가 아직 게시하기 전에, 체인에 직접 다음 epoch 를 (이 리프를 실어) 게시한다 — tx 는 성공해
-    // 이벤트까지 나갔는데 IdP 가 persist() 전에 죽어버린 크래시 시나리오를 흉내낸다.
+    // 2026-12-07(RCL 제거): 게시는 등록부 root 하나다. IdP 가 아직 게시하기 전에 체인에 직접 다음 epoch(같은 regRoot, 실을 슬롯 없음)를
+    // 게시한다 — tx 는 성공해 이벤트까지 나갔는데 IdP 가 persist() 전에 죽어버린 크래시 시나리오를 흉내낸다.
     const before = await cia.get('/cia/state');
     const current = before.body.epoch;
     const log = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
     assert.equal(await log.epoch(), BigInt(current), '아직은 로컬·온체인 epoch 가 같아야 한다');
     const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(BigInt(n)), 32);
-    const revRoot = b32(before.body.root), regRoot = b32(before.body.regRoot);
+    const regRoot = b32(before.body.regRoot);
     const directEpoch = current + 1;
-    const sig = await signPublicationV3(cia.ciaEthWallet, { ...(await canonOf(log, provider)), revRoot, regRoot, epoch: directEpoch, revLeaves: [b32(leaf)], slotIdx: [], slotLeaves: [] });
-    const tx = await log.connect(cia.ciaEthWallet).publish(revRoot, regRoot, directEpoch, [b32(leaf)], [], [], [], [], sig);
-    await tx.wait();
+    const sig = await signPublicationV3(cia.ciaEthWallet, { ...(await canonOf(log, provider)), regRoot, epoch: directEpoch, slotIdx: [], slotLeaves: [] });
+    await (await log.connect(cia.ciaEthWallet).publish(regRoot, directEpoch, [], [], sig)).wait();
     assert.equal(await log.epoch(), BigInt(directEpoch));
 
-    // IdP 가 로컬 기록만 보고 게시하면 온체인과 같은 epoch 를 또 보내 영원히 막힌다. 게시 직전 대조가
-    // 이미 체인에 있는 리프를 pending 에서 걷어내고 epoch 를 따라잡아야 한다 — 남은 pending 이 없으니 이번엔
-    // 게시하지 않고(published:false) epoch 만 current+1 로 맞춘다.
+    // IdP 가 로컬 기록만 보고 게시하면 온체인과 같은 epoch 를 또 보내 영원히 막힌다. 게시 직전 대조가 epoch 를 따라잡아야 한다 —
+    // 실을 슬롯이 없으니 이번엔 게시하지 않고(published:false) epoch 만 current+1 로 맞춘다.
     const r = await cia.adminPost('/cia/publish');
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.published, false);
     assert.equal(r.body.epoch, current + 1);
-    assert.equal((await cia.get('/cia/state')).body.pendingCount, 0);
-    // 다음 폐기: V9 에서는 revokedLeaf() 자체가 사용자 자격증명 발급(등록부, 즉시 게시)을 한 번 거치므로, 그 호출
-    // 하나만으로도 epoch 가 한 번 더 늘어난다 — "따라잡은 epoch 의 바로 다음" 이라는 V8 식 절대값 예측이 더 이상
-    // 맞지 않는다. revokedLeaf() 가 끝난 뒤를 새 기준점으로 잡고 거기서부터 상대값으로 확인한다.
-    const leaf2 = await revokedLeaf();
-    const before2 = await cia.get('/cia/state');
-    const r2 = await cia.adminPost('/cia/publish');
-    assert.equal(r2.status, 200, JSON.stringify(r2.body));
-    assert.equal(r2.body.published, true);
-    assert.equal(r2.body.epoch, before2.body.epoch + 1);
-    assert.equal(r2.body.leaves.length, 1); assert.equal(BigInt(r2.body.leaves[0]), BigInt(leaf2));
-    assert.equal(await log.epoch(), BigInt(before2.body.epoch) + 1n);
-  });
-
-  await t('publish 도중 들어온 revoke 의 리프는 pending 에 남아 다음 publish 로 나간다', async () => {
-    // publish 는 tx.wait() 를 기다리는 동안 다른 요청을 받는다. 그 사이 revoke 가 pending 에 붙인
-    // 리프를 publish 가 pending 전체를 비우며 버리면, 그 리프는 온체인 이벤트로 영영 안 나가고
-    // 이후 모든 서명 root 에는 들어 있어 지갑의 재구성이 전부 fail-closed 된다.
-    // automine 을 꺼서 tx.wait() 를 확실히 붙잡아 둔 채로 revoke 를 끼워 넣는다.
-    //
-    // V9: /cia/issue·/cia/revoke(account|credential) 는 모두 호출 즉시 게시를 트리거하고, 그 publishNow() 는
-    // 폐기 트리 pending 과 등록부 pendingSlots 를 **한 트랜잭션에 같이** 비운다. 그래서 L1 을 큐에 넣은(scope=session)
-    // 뒤 자격증명을 하나 더 발급해(세션 하나를 더 받으려고) L2 를 만들면, 그 발급의 즉시 게시가 아직 손대지 않은 L1
-    // 까지 조용히 먼저 실어 가 버려 "L1 은 이미 게시, L2 만 pending" 이라는 이 테스트의 전제가 깨진다. 그래서 같은
-    // C_u(blind_u 재사용)로 세션 **둘**을 미리 받아 두고(C_u 가 같으면 게시를 트리거하지 않는다), 하나만 먼저 폐기해
-    // L1 을 만든다.
-    const st0 = (await cia.get('/cia/state')).body;
-    assert.equal(st0.credCount, 0, '앞 케이스가 활성 자격증명을 남기지 않았어야 한다'); assert.equal(st0.pendingCount, 0);
-    const issued1 = await issue(user); assert.equal(issued1.r.status, 200, JSON.stringify(issued1.r.body));
-    const issued2 = await issue(user, { blind_u: issued1.blind_u }); assert.equal(issued2.r.status, 200, JSON.stringify(issued2.r.body));
-
-    const rv1 = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'session', Cf_s: issued1.cred.Cf_s });
-    assert.equal(rv1.status, 200, JSON.stringify(rv1.body)); assert.equal(rv1.body.inserted, true);
-    const L1 = rv1.body.leaf;
-    const L2 = (await sessionLeaf(BigInt(issued2.cred.Cf_s), 0n)).toString();   // 관리자 폐기는 bound 기본 0
-
-    await provider.send('evm_setAutomine', [false]);
-    try {
-      const publishing = cia.adminPost('/cia/publish');
-      // IdP 가 tx 를 mempool 에 넣고 tx.wait() 에 들어갈 때까지 기다린다
-      const deadline = Date.now() + 15_000;
-      while ((await provider.send('eth_pendingTransactions', [])).length === 0) {
-        assert.ok(Date.now() < deadline, 'publish tx 가 mempool 에 오지 않았다');
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      const rv = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'session', Cf_s: issued2.cred.Cf_s });
-      assert.equal(rv.status, 200, JSON.stringify(rv.body));
-      assert.equal(rv.body.inserted, true); assert.equal(rv.body.leaf, L2);
-      assert.equal(rv.body.pending, 2, 'publish 가 아직 안 끝났으니 L1, L2 둘 다 pending 이어야 한다');
-      await provider.send('evm_mine', []);
-      const pub = await publishing;
-      assert.equal(pub.status, 200, JSON.stringify(pub.body));
-      assert.equal(pub.body.published, true);
-      assert.equal(pub.body.leaves.length, 1, '첫 publish 는 L1 만 실었어야 한다');
-    } finally {
-      await provider.send('evm_setAutomine', [true]);
-    }
-
-    const st = await cia.get('/cia/state');
-    assert.equal(st.body.pendingCount, 1, 'L2 는 pending 에 남아 있어야 한다');
-    const pub2 = await cia.adminPost('/cia/publish');
-    assert.equal(pub2.body.published, true, JSON.stringify(pub2.body));
-    assert.equal(pub2.body.leaves.length, 1);
-    assert.equal(BigInt(pub2.body.leaves[0]), BigInt(L2));
-    // 지갑이 이벤트만으로 재구성한 root 가 서명 root 와 같아야 한다 — syncRevocationTree(lib/mode3_wallet.js) 는
-    // 아직 V1 LOG_ABI 라(Task 10 전) 여기서는 Mode3Log 의 revRoot() 로 직접 대조한다.
-    const log7 = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
-    assert.equal(BigInt(await log7.revRoot()).toString(), pub2.body.root);
+    // 다음 등록부 변경(새 C_u 발급의 즉시 게시)은 따라잡은 epoch 의 바로 다음으로 올라간다.
+    assert.equal((await cia.adminPost('/cia/account/set_disabled', { uid: uid.toString(), disabled: false })).status, 200);
+    const iss = await issue(user);
+    assert.equal(iss.r.status, 200, JSON.stringify(iss.r.body)); assert.equal(iss.cred.published, true);
+    assert.equal(iss.cred.epoch, current + 2);
+    assert.equal(await log.epoch(), BigInt(current + 2));
+    assert.equal(await log.regRoot(), b32(iss.cred.regRoot));
   });
 
   await t('admin 엔드포인트는 시크릿 없이 401', async () => {
     assert.equal((await cia.post('/cia/revoke', { uid: '12345', scope: 'account' })).status, 401);
   });
 
-  // 마지막에 둔다 — 이 뒤로는 온체인 root 가 로컬과 어긋난 채 남아 게시가 전부 503 이다.
-  await t('publish: 온체인 root 가 로컬 기록의 어느 접두사와도 다르면 503 이고 올리지 않는다', async () => {
-    // IdP 가 켜진 채로 로그가 (같은 IdP 키로) 다른 root 로 갈라졌다고 치자 — 직접 엉뚱한 root 를 올린다.
-    // 게시 직전 대조가 없으면 IdP 는 이벤트로 나간 적 없는 리프를 품은 root 를 서명해 올려 전원의 재구성이 깨진다.
-    const log = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
-    const current = Number(await log.epoch());
-    const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(BigInt(n)), 32);
-    const sameRegRoot = b32((await cia.get('/cia/state')).body.regRoot);
-    const bogus = b32(12345n);
-    const sig = await signPublicationV3(cia.ciaEthWallet, { ...(await canonOf(log, provider)), revRoot: bogus, regRoot: sameRegRoot, epoch: current + 1, revLeaves: [], slotIdx: [], slotLeaves: [] });
-    await (await log.connect(cia.ciaEthWallet).publish(bogus, sameRegRoot, current + 1, [], [], [], [], [], sig)).wait();
-    await revokedLeaf();
-    const r = await cia.adminPost('/cia/publish');
-    assert.equal(r.status, 503, JSON.stringify(r.body));
-    assert.match(r.body.error, /어느 접두사와도 다르다/);
-    assert.equal(await log.epoch(), BigInt(current + 1), '올리지 않았어야 한다');
-    assert.equal((await cia.get('/cia/state')).body.pendingCount, 1, 'pending 은 그대로여야 한다');
-  });
-
   await t('하트비트: CIA_HEARTBEAT_BLOCKS=2 면 게시 없이 블록이 지나도 같은 root 가 새 epoch 로 재게시되고 lastPublishedBlock 이 갱신된다', async () => {
     const hbCia = await startIsolatedCia({ env: { CIA_HEARTBEAT_BLOCKS: '2', CIA_HEARTBEAT_POLL_MS: '300' } });
     try {
       const log = new ethers.Contract(hbCia.logAddress, MODE3_LOG_ABI, provider);
-      const root0 = await log.revRoot(), epoch0 = await log.epoch();
+      const root0 = await log.regRoot(), epoch0 = await log.epoch();
       await provider.send('hardhat_mine', ['0x3']);
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline && (await log.epoch()) === epoch0) await new Promise((r) => setTimeout(r, 200));
       assert.equal(await log.epoch(), epoch0 + 1n, hbCia.log());
-      assert.equal(await log.revRoot(), root0, '하트비트는 root 를 바꾸지 않는다');
+      assert.equal(await log.regRoot(), root0, '하트비트는 root 를 바꾸지 않는다');
       assert.ok(BigInt(await log.lastPublishedBlock()) > 0n);
       assert.equal((await hbCia.get('/cia/state')).body.epoch, Number(epoch0) + 1, 'CIA 상태의 epoch 도 따라간다');
     } finally { await hbCia.stop(); }
@@ -704,19 +576,19 @@ try {
     assert.equal(again.r.status, 200, JSON.stringify(again.r.body)); assert.equal(again.req.body.arid_s, ok.req.body.arid_s); assert.notEqual(again.req.body.tag, ok.req.body.tag);
   });
 
-  await t('세션 폐기(사용자 경로): 맞는 증명 200; bound·Cf_s·nonce 를 바꾸면 bad_idp_proof; 슬롯 조회용 증명은 거절; 증명 없이는 401', async () => {
+  // 2026-12-07(RCL 제거): 세션 폐기(사용자 경로 — revoke ctx 의 π_IdP)는 없어졌다. 세션은 PPID 계정의 endSession 이 끝낸다.
+  await t('세션 폐기(사용자 경로)는 없다: π_IdP 를 실어도·없이도 400(없는 범위) — 상태는 그대로', async () => {
     const a = await fresh(); await cia.post('/cia/register', { uid: a.uidStr, pwd: a.pwd, ...(await regBody(a.reg, a.uidStr)) });
     const iss = await issueV11(cia, a.user, { arid, provider });
     assert.equal(iss.r.status, 200, JSON.stringify(iss.r.body));
-    const body = await revokeSessionBody(a.user, { Cf_s: iss.cred.Cf_s, bound: 5n });
-    badProof(await cia.post('/cia/revoke', { ...body, bound: '4' }), 'bound 를 바꿈');
-    badProof(await cia.post('/cia/revoke', { ...body, nonce: (BigInt(body.nonce) + 1n).toString() }), 'nonce 를 바꿈');
-    badProof(await cia.post('/cia/revoke', { ...body, Cf_s: (BigInt(body.Cf_s) + 1n).toString() }), 'Cf_s 를 바꿈 — 기록 조회보다 인증이 먼저다');
-    const sb = await slotBody(a.user, BigInt(body.nonce));
-    badProof(await cia.post('/cia/revoke', { ...body, tag: sb.tag, proof_idp: sb.proof_idp, auid_s: sb.auid_s, C_u_pt: sb.C_u_pt, C_s_pt: sb.C_s_pt }), '슬롯 조회용 증명을 세션 폐기에');
-    assert.equal((await cia.post('/cia/revoke', { uid: a.uidStr, scope: 'session', Cf_s: iss.cred.Cf_s, bound: '5' })).status, 401, '증명·nonce 없음');
-    const ok = await cia.post('/cia/revoke', body);
-    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const st0 = (await cia.get('/cia/state')).body;
+    const sb = await slotBody(a.user);
+    for (const body of [{ ...sb, scope: 'session', Cf_s: iss.cred.Cf_s, bound: '0' }, { uid: a.uidStr, scope: 'session', Cf_s: iss.cred.Cf_s, bound: '5' }]) {
+      const r = await cia.post('/cia/revoke', body);
+      assert.equal(r.status, 400, JSON.stringify(r.body)); assert.equal(r.body.error, "scope must be 'account' or 'credential'");
+    }
+    const st1 = (await cia.get('/cia/state')).body;
+    assert.equal(st1.epoch, st0.epoch); assert.equal(st1.regRoot, st0.regRoot);
   });
 
   await t('기형 tag·proof_idp 는 시간 안에 400 으로 끝난다 — IdP 가 멈추지 않는다(R8, 옛 리뷰 S1 의 자리)', async () => {

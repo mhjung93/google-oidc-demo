@@ -1,24 +1,24 @@
-// IdP 상태 v14(2026-11-13 스펙 random-salt R14 — auid·PPID 식이 바뀌어 옛 상태를 이행하지 않는다) — 기본 상태·검사·옛 버전 거부. 외부 의존 없음(unit).  node tests/test_mode3_cia_state.js
+// IdP 상태 v15(2026-12-07 스펙 no-rcl-session-counter §6 — 폐기 트리·세션 기록이 없어져 옛 상태를 이행하지 않는다) — 기본 상태·검사·옛 버전 거부. 외부 의존 없음(unit).  node tests/test_mode3_cia_state.js
 import assert from 'node:assert/strict';
 import { CIA_STATE_VERSION, defaultCiaState, migrateCiaState, rpKeyTag, findRpSlotByKey } from '../lib/mode3_cia_state.js';
 let failed = 0;
 function t(name, fn) { try { fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.error(`FAIL ${name}\n     ${e.message}`); } }
 
-t('기본 상태는 v14 이고 attrs·profile·issued 가 없다', () => {
+t('기본 상태는 v15 이고 attrs·profile·issued 가 없다 — 폐기 트리(revoked·pending)·거울 상한(pendingBounds)도 없다(2026-12-07 RCL 제거)', () => {
   const s = defaultCiaState();
-  assert.equal(s.version, 14); assert.equal(CIA_STATE_VERSION, 14);
-  assert.deepEqual(s, { version: 14, accounts: {}, rps: {}, operators: {}, rpSlots: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: { depth: 20, next: 0, leaves: {}, pendingSlots: [] }, pendingBounds: [], lastPublication: null, signedEpochMax: 0, attrSchemaHash: null, nextUid: 100001, codes: {}, loginIds: {} });   // loginIds: 2026-11-03 아이디 가입 색인
+  assert.equal(s.version, 15); assert.equal(CIA_STATE_VERSION, 15);
+  assert.deepEqual(s, { version: 15, accounts: {}, rps: {}, operators: {}, rpSlots: {}, openings: [], epoch: 0, registry: { depth: 20, next: 0, leaves: {}, pendingSlots: [] }, lastPublication: null, signedEpochMax: 0, attrSchemaHash: null, nextUid: 100001, codes: {}, loginIds: {} });   // loginIds: 2026-11-03 아이디 가입 색인
 });
-t('v14 는 그대로(notes 없음), 빠진 하위 필드는 채운다(nextUid·codes 포함), 계정 기본값(creds·sessions·tampered·receipt·slotRetired·provider·pwSalt·pwHash·pwAlgo·createdAt)', () => {
-  const { state, notes } = migrateCiaState({ version: 14, accounts: { '12345': { auid: '99', slot: 0, disabled: false } }, rps: {}, openings: [], revoked: [], pending: [], epoch: 3, registry: {} });
+t('v15 는 그대로(notes 없음), 빠진 하위 필드는 채운다(nextUid·codes 포함), 계정 기본값(creds·tampered·receipt·slotRetired·provider·pwSalt·pwHash·pwAlgo·createdAt — sessions 는 없다)', () => {
+  const { state, notes } = migrateCiaState({ version: 15, accounts: { '12345': { auid: '99', slot: 0, disabled: false } }, rps: {}, openings: [], epoch: 3, registry: {} });
   assert.deepEqual(notes, []); assert.equal(state.epoch, 3);
   assert.deepEqual(state.registry, { depth: 20, next: 0, leaves: {}, pendingSlots: [] });
   assert.equal(state.nextUid, 100001, '옛(이 필드 이전) 파일은 100001 부터'); assert.deepEqual(state.codes, {});
-  assert.deepEqual(state.accounts['12345'], { auid: '99', slot: 0, disabled: false, creds: [], sessions: [], tampered: false, receipt: null, slotRetired: false, provider: 'demo', pwSalt: null, pwHash: null, pwAlgo: null, createdAt: null, loginId: null, lastAuidS: null });   // loginId: 2026-11-03, lastAuidS: 2026-11-12
+  assert.deepEqual(state.accounts['12345'], { auid: '99', slot: 0, disabled: false, creds: [], tampered: false, receipt: null, slotRetired: false, provider: 'demo', pwSalt: null, pwHash: null, pwAlgo: null, createdAt: null, loginId: null, lastAuidS: null });   // loginId: 2026-11-03, lastAuidS: 2026-11-12
   assert.equal(state.signedEpochMax, 0); assert.equal(state.attrSchemaHash, null, '스키마 해시는 cia.js 기동이 기록한다');
 });
 t('Task 11(B2, 2026-10-22): 옛(이 필드 이전) 파일에 operators·rpSlots 가 빈 값으로 채워지고, 옛 rps 엔트리는 operator:null 인 레거시로 읽힌다', () => {
-  const { state, notes } = migrateCiaState({ version: 14, accounts: {}, rps: { '1': { name: 'n', origin: 'http://x', pk_service: '0x0', X_svc: null, x_AA: null, pk_trace: null, status: 'pending', requestedAt: 't', decidedAt: null } }, openings: [], revoked: [], pending: [], epoch: 0, registry: {} });
+  const { state, notes } = migrateCiaState({ version: 15, accounts: {}, rps: { '1': { name: 'n', origin: 'http://x', pk_service: '0x0', X_svc: null, x_AA: null, pk_trace: null, status: 'pending', requestedAt: 't', decidedAt: null } }, openings: [], epoch: 0, registry: {} });
   assert.deepEqual(notes, []);
   assert.deepEqual(state.operators, {}); assert.deepEqual(state.rpSlots, {});
   assert.equal(state.rps['1'].operator, null, '옛 RP 엔트리는 운영자 없음');
@@ -34,20 +34,21 @@ t('Task 11(B2): 이미 operators·rpSlots·rps[*].operator 가 있는 파일은 
 });
 t('Task 10(B1, 2026-10-22): 가입만 하고 등록 전인 계정(auid·slot 모두 null)은 그대로 통과하고 pwSalt·pwHash·createdAt 이 채워진다, pwHash 있는데 pwAlgo 없으면 scrypt로 본다', () => {
   const { state } = migrateCiaState({ ...defaultCiaState(), accounts: { '100001': { auid: null, slot: null, disabled: false, pwSalt: 'a', pwHash: 'b', createdAt: 'c' } } });
-  assert.deepEqual(state.accounts['100001'], { auid: null, slot: null, disabled: false, pwSalt: 'a', pwHash: 'b', pwAlgo: 'scrypt', createdAt: 'c', creds: [], sessions: [], tampered: false, receipt: null, slotRetired: false, provider: 'demo', loginId: null, lastAuidS: null });
+  assert.deepEqual(state.accounts['100001'], { auid: null, slot: null, disabled: false, pwSalt: 'a', pwHash: 'b', pwAlgo: 'scrypt', createdAt: 'c', creds: [], tampered: false, receipt: null, slotRetired: false, provider: 'demo', loginId: null, lastAuidS: null });
 });
 t('OIDC 래퍼(2026-10-16): provider 없는 계정은 migrateCiaState 뒤 demo 가 되고, 이미 있는 provider(google)는 유지된다', () => {
-  const { state } = migrateCiaState({ version: 14, accounts: {
+  const { state } = migrateCiaState({ version: 15, accounts: {
     noProvider: { auid: '99', slot: 0, disabled: false },
     google: { auid: '77', slot: 1, disabled: false, provider: 'google' },
-  }, rps: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: {} });
+  }, rps: {}, openings: [], epoch: 0, registry: {} });
   assert.equal(state.accounts.noProvider.provider, 'demo');
   assert.equal(state.accounts.google.provider, 'google');
 });
-t('R14: v13 이하(v2·v4·v8·v10·v11·v12·v13)와 미래 버전(15), 버전 없음은 전부 throw — 이행하지 않는다(auid 의 뜻이 바뀌었다)', () => {
-  for (const v of [2, 4, 8, 10, 11, 12, 13, 15, undefined]) assert.throws(() => migrateCiaState({ version: v, accounts: {} }), /unsupported IdP state version/, String(v));
-  assert.throws(() => migrateCiaState({ version: 13, accounts: {} }), /데모 리셋/);
-  assert.throws(() => migrateCiaState({ version: 13, accounts: {} }), /expected 14/);
+t('RCL 제거(2026-12-07): v14 이하(v2·v4·v8·v10·v11·v12·v13·v14)와 미래 버전(16), 버전 없음은 전부 throw — 이행하지 않는다(폐기 트리·세션 기록이 없어지고 로그를 새로 배포한다)', () => {
+  for (const v of [2, 4, 8, 10, 11, 12, 13, 14, 16, undefined]) assert.throws(() => migrateCiaState({ version: v, accounts: {} }), /unsupported IdP state version/, String(v));
+  assert.throws(() => migrateCiaState({ version: 14, accounts: {} }), /RCL 제거\(2026-12-07\)/);
+  assert.throws(() => migrateCiaState({ version: 14, accounts: {} }), /데모 리셋/);
+  assert.throws(() => migrateCiaState({ version: 14, accounts: {} }), /expected 15/);
 });
 t('auid 가 없거나 V10 필드(attrs·profile·cm_u)가 남은 계정은 throw', () => {
   const base = () => ({ ...defaultCiaState(), accounts: { '1': { auid: '5', slot: 0, disabled: false } } });
@@ -64,15 +65,15 @@ t('리뷰 S5: 등록된 계정의 slot 이 음이 아닌 정수가 아니면 thr
   migrateCiaState(mk(0)); migrateCiaState(mk(7));
   for (const slot of [undefined, null, -1, 1.5, '0', NaN]) assert.throws(() => migrateCiaState(mk(slot)), /valid slot/, String(slot));
 });
-// 2026-10-25 root 유효 창 §4: pendingBounds 는 v12 확장 — 기본값 [] 이고 옛 파일에는 ??= 로 채운다.
-t('pendingBounds 기본값·보존', () => {
-  assert.deepEqual(defaultCiaState().pendingBounds, []);
-  const old = defaultCiaState(); delete old.pendingBounds;
-  migrateCiaState(old);
-  assert.deepEqual(old.pendingBounds, []);
-  const kept = { ...defaultCiaState(), pendingBounds: [{ pk_i: '1', bound: '2', epoch: null }] };
-  migrateCiaState(kept);
-  assert.deepEqual(kept.pendingBounds, [{ pk_i: '1', bound: '2', epoch: null }], '있는 대기열은 보존');
+// 2026-12-07(스펙 no-rcl-session-counter §6): 폐기 트리(revoked·pending)·거울 상한(pendingBounds)·계정의 세션 기록(sessions)은 없다 — 이행이 채우지 않는다.
+t('RCL 제거: 그 칸이 없는 15 파일에 revoked·pending·pendingBounds·계정 sessions 를 채우지 않고, 등록부(pendingSlots 포함)는 그대로', () => {
+  const s = { ...defaultCiaState(), registry: { depth: 20, next: 1, leaves: { 0: '5' }, pendingSlots: [{ index: 0, leaf: '5' }] },
+    accounts: { '1': { auid: '99', slot: 0, disabled: false } } };
+  const { state, notes } = migrateCiaState(s);
+  for (const k of ['revoked', 'pending', 'pendingBounds']) assert.equal(k in state, false, k);
+  assert.equal('sessions' in state.accounts['1'], false);
+  assert.deepEqual(state.registry, { depth: 20, next: 1, leaves: { 0: '5' }, pendingSlots: [{ index: 0, leaf: '5' }] });
+  assert.deepEqual(notes, []);
 });
 // 리뷰 C2(2026-10-26): register_rp 의 rp_key 대조가 'created' 슬롯 전부에 scrypt 를 돌던 것(무인증 증폭 DoS) — keyTag(SHA-256) 로
 // 슬롯을 먼저 찾고 scrypt(verify) 는 그 한 슬롯에만. verify 는 호출 횟수를 세는 가짜(결정적 — 시간 측정이 아니다).
@@ -128,11 +129,11 @@ t('2026-11-19(스펙 trace-without-tag T6): 계정의 auidSLog(발급 기록 = [
   for (const bad of [{}, '777', [{ value: 'x', at: 't' }], [{ value: '777' }], ['777'], [null]]) assert.throws(() => open({ auidSLog: bad }), /auidSLog/, JSON.stringify(bad));
 });
 // 2026-11-13(스펙 2026-11-12 no-pk-u §5): 등록 키가 없어졌다. 같은 날 뒤(random-salt R14) 12 → 13 이행은 없앴다 — 12·13 은 기동을 거부한다.
-t('v14 에 남은 pk_u(손으로 고친 파일)는 거부하지 않고 지운다; 12·13 은 이행하지 않고 거부한다', () => {
+t('v15 에 남은 pk_u(손으로 고친 파일)는 거부하지 않고 지운다; 12·13·14 는 이행하지 않고 거부한다', () => {
   const s = { ...defaultCiaState(), accounts: { '1': { pk_u: { x: '9', y: '10' }, auid: '77', slot: 0 } } };
   const { state, notes } = migrateCiaState(s);
   assert.equal('pk_u' in state.accounts['1'], false); assert.equal(notes.some((n) => /→/.test(n) && /버전/.test(n)), false);
-  for (const v of [12, 13]) assert.throws(() => migrateCiaState({ ...defaultCiaState(), version: v, accounts: { '1': { auid: '77', slot: 0 } } }), /unsupported IdP state version/);
+  for (const v of [12, 13, 14]) assert.throws(() => migrateCiaState({ ...defaultCiaState(), version: v, accounts: { '1': { auid: '77', slot: 0 } } }), /unsupported IdP state version/);
 });
 t('등록됨(auid 있음)인데 slot 이 없거나 음수면 거부; auid 가 10진이 아니면 거부', () => {
   for (const slot of [null, undefined, -1, 1.5, '0']) assert.throws(() => migrateCiaState({ ...defaultCiaState(), accounts: { '1': { auid: '77', slot } } }), /valid slot/, String(slot));

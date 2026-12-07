@@ -86,9 +86,7 @@ try {
     const acct = (await cia.adminGet('/cia/accounts')).body.accounts.find((x) => x.uid === '12345');
     assert.equal(acct.activeCf_u, won[0].cred.Cf_u, '토큰의 Cf_u = 활성 자격증명');
     assert.equal(acct.registryLeaf, String(await registryLeaf(u.auid, BigInt(acct.activeCf_u))));
-    const sessions = (await cia.adminGet('/cia/admin/sessions?uid=12345')).body.sessions;
-    assert.ok(sessions.some((x) => x.Cf_s === won[0].cred.Cf_s), '이긴 쪽은 세션 기록이 있다');
-    assert.ok(!sessions.some((x) => x.Cf_s === lost[0].req.Cf_s.toString()), '진 쪽은 서명·세션 기록 전에 거절됐다');
+    // (2026-12-07 RCL 제거: 세션 기록이 없어 "이긴 쪽만 세션 기록" 대조는 뺐다 — 진 쪽은 위의 409 로 서명 전에 거절됐다.)
     // 진 쪽의 blind_u 로 다시 발급하면 그 C_u 는 이미 물린 적이 있어 409 cred_revoked
     const again = await issue({ blind_u: lost[0].blind_u });
     assert.equal(again.r.status, 409, JSON.stringify(again.r.body)); assert.equal(again.r.body.reason, 'cred_revoked');
@@ -166,49 +164,14 @@ try {
     assert.equal((await cia.get('/cia/state')).body.credCount, 0);
     const acct = (await cia.adminGet('/cia/accounts')).body.accounts.find((x) => x.uid === '12345');
     assert.equal(acct.activeCf_u, null); assert.equal(acct.registryLeaf, '0', '슬롯은 관리자 폐기의 0 으로 끝난다');
-    const sessions = (await cia.adminGet('/cia/admin/sessions?uid=12345')).body.sessions;
-    assert.ok(!sessions.some((x) => x.Cf_s === r.req.Cf_s.toString()), '거절된 발급의 세션은 기록되지 않는다');
     // 지갑의 1회 재시도와 같은 모양 — 새 C_u 로 다시 하면 발급된다
     const retry = await issue();
     assert.equal(retry.r.status, 200, JSON.stringify(retry.r.body));
     assert.equal((await cia.adminGet('/cia/accounts')).body.accounts.find((x) => x.uid === '12345').activeCf_u, retry.cred.Cf_u);
   });
 
-  // 2026-09-25 리뷰 I-1: pruneExpiredSessions() 가 계정 순회 **안**에서 head 를 읽으면, 그 await 동안 /cia/issue 가
-  // acct.sessions 를 새 배열로 갈아끼운다 — 재개한 정리는 옛 배열로 만든 keep 을 대입해 방금 발급된 기록을 덮어쓴다.
-  // 그 세션은 이후 /cia/revoke scope=session 에서 404 unknown_session 이라 만료될 때까지 개별 폐기가 안 된다.
-  // 결정적으로 재현하려고 하트비트를 켠 두 번째 격리 IdP 를 띄우되, **세션 헤드 조회(headOf)만** 게이트 프록시를
-  // 거치게 하고(CIA_CHAIN_RPCS) 로그·하트비트 게시용 provider 는 업스트림에 직접 물린다(CIA_RPC_URL).
-  // 그래야 게이트에 걸리는 eth_blockNumber 가 정리의 것 하나뿐이라 "정리가 head 를 기다리는 순간"을 골라 발급을 끼워 넣을 수 있다.
-  await t('경합: 하트비트 정리가 head 를 기다리는 동안 발급해도 세션 기록이 사라지지 않는다 (2026-09-25 리뷰 I-1)', async () => {
-    const hb = await startIsolatedCia({ env: { CIA_RPC_URL: UPSTREAM, CIA_CHAIN_RPCS: `31337=${proxyUrl}`, CIA_HEARTBEAT_BLOCKS: '1', CIA_HEARTBEAT_POLL_MS: '200' } });
-    try {
-      const u2 = userOf(await hb.registerUser('12345', 'password123'), '12345', TESTUSER_ATTRS);
-      const fixedBlind = randomScalar();   // 두 호출 모두 같은 C_u — 교체(등록부 게시)가 끼어 섞이지 않게
-      const issueOne = (opts) => issueV11(hb, u2, { arid, provider, blind_u: fixedBlind, post: (p, b) => hb.post(p, b), ...opts });
-      const first = await issueOne();   // 기록이 하나 있어야 정리의 계정 순회가 head 조회까지 간다
-      assert.equal(first.r.status, 200, JSON.stringify(first.r.body));
-      hold = { seen: deferred(), released: deferred() };
-      let timer;
-      await Promise.race([
-        hold.seen.promise,
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('하트비트 정리가 15초 안에 head 를 읽지 않았다')), 15_000); }),
-      ]).finally(() => clearTimeout(timer));
-      const gate = hold;
-      hold = null;                      // 발급의 head 조회는 그대로 통과시킨다
-      const second = await issueOne();   // 같은 C_u — 정리가 멈춰 있는 사이 acct.sessions 가 새 배열로 바뀐다
-      assert.equal(second.r.status, 200, JSON.stringify(second.r.body));
-      gate.released.resolve();          // 정리 재개 — 옛 배열로 만든 keep 을 대입하면 second 가 사라진다
-      await new Promise((r) => setTimeout(r, 500));   // 정리가 끝날 시간(하트비트 주기 200ms)
-      const list = (await hb.adminGet(`/cia/admin/sessions?uid=12345`)).body.sessions;
-      const have = new Set(list.map((s) => s.Cf_s));
-      const missing = [first, second].map((r) => r.cred.Cf_s).filter((c) => !have.has(c));
-      assert.deepEqual(missing, [], '발급된 세션 기록이 정리에 덮여 사라졌다');
-      // 사용자에게 보이는 증상까지 본다 — 기록이 없으면 개별 폐기가 404 unknown_session 이다.
-      const rv = await hb.adminPost('/cia/revoke', { uid: '12345', scope: 'session', Cf_s: second.cred.Cf_s });
-      assert.equal(rv.status, 200, `정리에 덮인 세션은 개별 폐기가 안 된다: ${JSON.stringify(rv.body)}`);
-    } finally { await hb.stop(); }
-  });
+  // (2026-09-25 리뷰 I-1 의 "하트비트 정리가 head 를 기다리는 동안 발급해도 세션 기록이 사라지지 않는다" 는 2026-12-07 RCL 제거로 지웠다 —
+  //  세션 기록과 그 정리(pruneExpiredSessions)가 없어졌다.)
 } finally {
   await cia.stop();
   proxy.close();

@@ -10,7 +10,7 @@ import { createRegistration } from '../lib/mode3_wallet.js';
 import { userCommit, randomScalar } from '../lib/mode3_credential.js';
 import { registryLeaf, createRegistryTree } from '../lib/mode3_registry.js';
 import { MODE3_LOG_ABI, verifyReceipt } from '../lib/mode3_log.js';
-import { issueV11, userOf, regBody, revokeSessionBody, TESTUSER_ATTRS, ALICE_ATTRS } from './helpers/mode3_flow.mjs';
+import { issueV11, userOf, regBody, TESTUSER_ATTRS, ALICE_ATTRS } from './helpers/mode3_flow.mjs';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 let failed = 0;
@@ -56,33 +56,32 @@ try {
     assert.equal(rs.r.status, 409); assert.equal(rs.r.body.reason, 'cred_revoked');
     iss = iss2;
   });
-  await t('은퇴(scope=credential): 슬롯 0 게시, 폐기 트리 리프 수는 불변', async () => {
-    const before = (await cia.get('/cia/state')).body.leafCount;
+  await t('은퇴(scope=credential): 슬롯 0 게시 — 응답의 regRoot 가 체인 regRoot', async () => {
     const r = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'credential' });
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, 1); assert.equal(r.body.published, true);
     const ev = await log.queryFilter(log.filters.SlotUpdated(), 0, 'latest');
     assert.equal(BigInt(ev.at(-1).args.leaf), 0n);
-    assert.equal((await cia.get('/cia/state')).body.leafCount, before, '사용자 리프를 폐기 트리에 넣지 않는다');
+    assert.equal(b32(r.body.regRoot), await log.regRoot());
     const again = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'credential' });
     assert.equal(again.body.retired, 0);
   });
-  await t('계정 폐기(scope=account): disabled + 슬롯 0; 세션 폐기는 여전히 폐기 트리 리프(pending → publish 로 Revoked)', async () => {
+  // 2026-12-07(RCL 제거): 세션 폐기(폐기 트리 리프)는 없다 — 계정 폐기는 등록부 슬롯만 비우고 바로 게시한다(게시마다 Published(epoch, regRoot)).
+  await t('계정 폐기(scope=account): disabled + 슬롯 0 을 바로 게시 — Published(epoch, regRoot) 가 체인 regRoot 와 같다, 세션 폐기(scope=session)는 400', async () => {
     iss = await issueV11(cia, u, { arid, provider, blind_u: randomScalar() });   // 새 C_u — 은퇴한 계정은 활성 자격증명이 없어야 하므로
     assert.equal(iss.r.status, 200, j(iss.r.body));
-    const nonce = randomScalar();
-    const bound = 0n;
-    const rv = await cia.post('/cia/revoke', await revokeSessionBody(u, { Cf_s: iss.cred.Cf_s, bound, nonce }));
-    assert.equal(rv.status, 200, j(rv.body)); assert.equal(rv.body.inserted, true);
-    assert.equal((await cia.get('/cia/state')).body.pendingCount, 1);
+    const rs = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'session', Cf_s: iss.cred.Cf_s });
+    assert.equal(rs.status, 400, j(rs.body)); assert.equal(rs.body.error, "scope must be 'account' or 'credential'");
     const ra = await cia.adminPost('/cia/revoke', { uid: '12345', scope: 'account' });
     assert.equal(ra.status, 200, j(ra.body)); assert.equal(ra.body.disabled, true); assert.equal(ra.body.published, true);
-    assert.equal((await cia.get('/cia/state')).body.pendingCount, 0, '계정 폐기 게시에 세션 리프도 함께 나갔다');
+    assert.equal(b32(ra.body.regRoot), await log.regRoot());
+    const st = (await cia.get('/cia/state')).body;
+    assert.equal(st.pendingSlots, 0, '계정 폐기가 슬롯을 바로 게시했어야 한다');
     // 2026-11-15(화면의 폐기 목록 점검): 비운 슬롯도 등록부 목록에 남는다(리프 0) — 전에는 목록에서 빠져 관리자 화면의 "활성 목록"·"등록부 DB" 가
     // "등록된 슬롯이 없습니다" 가 됐다(설명은 "은퇴한 슬롯도 함께 보입니다(폐기 효과를 보기 위함)").
     const gone = (await cia.adminGet('/cia/admin/registry')).body.slots.find((x) => x.uid === '12345');
     assert.ok(gone, '폐기된 계정의 슬롯이 목록에 남는다'); assert.equal(gone.leaf, '0'); assert.equal(gone.active, false); assert.equal(gone.disabled, true); assert.equal(gone.Cf_u, null);
-    const rev = await log.queryFilter(log.filters.Revoked(), 0, 'latest');
-    assert.equal(rev.at(-1).args.leaves.length, 1);
+    const pubs = await log.queryFilter(log.filters.Published(), 0, 'latest');
+    assert.equal(Number(pubs.at(-1).args.epoch), st.epoch); assert.equal(pubs.at(-1).args.regRoot, await log.regRoot());
   });
   await t('/cia/state·/cia/accounts: regRoot·슬롯 정보', async () => {
     const s = (await cia.get('/cia/state')).body;
@@ -203,10 +202,10 @@ await t('상태 파일(리프가 비어 있는 슬롯) → 기동이 활성 자�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mode3-v12-empty-'));
   const stateFile = path.join(dir, 'cia_state.json');
   fs.writeFileSync(stateFile, JSON.stringify({
-    version: 14,
+    version: 15,
     accounts: { '12345': { auid: reg.auid.toString(), slot: 0, tampered: false, disabled: false,
-      creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], sessions: [], receipt: null, slotRetired: false } },
-    rps: {}, openings: [], revoked: [], pending: [], epoch: 0, registry: { depth: 20, next: 1, leaves: {}, pendingSlots: [] }, lastPublication: null, signedEpochMax: 0, attrSchemaHash: null,
+      creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], receipt: null, slotRetired: false } },
+    rps: {}, openings: [], epoch: 0, registry: { depth: 20, next: 1, leaves: {}, pendingSlots: [] }, lastPublication: null, signedEpochMax: 0, attrSchemaHash: null,
   }));
   const cia2 = await startIsolatedCia({ env: { CIA_STATE_FILE: stateFile } });
   try {
@@ -232,10 +231,10 @@ await t('재기동 백로그 자동 게시: 리프는 이미 저장됐지만 게
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mode3-backlog-'));
   const stateFile = path.join(dir, 'cia_state.json');
   fs.writeFileSync(stateFile, JSON.stringify({
-    version: 14,
+    version: 15,
     accounts: { '12345': { auid: reg.auid.toString(), disabled: false, slot: 0, tampered: false,
-      creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], sessions: [], receipt: null, slotRetired: false } },
-    rps: {}, openings: [], revoked: [], pending: [], epoch: 0,
+      creds: [{ Cf_u: Cf.toString(), C_u_pt: { x: Cx.toString(), y: Cy.toString() }, issuedAt: 'x', revoked: false }], receipt: null, slotRetired: false } },
+    rps: {}, openings: [], epoch: 0,
     registry: { depth: 20, next: 1, leaves: { '0': expected.toString() }, pendingSlots: [{ index: 0, leaf: expected.toString() }] },
     lastPublication: null, signedEpochMax: 0, attrSchemaHash: null,
   }));
