@@ -139,7 +139,7 @@
       <tr><td>증명을 만드는 곳</td><td>증명 서비스 — <span class="leak">JWT 와 salt 를 받는다</span></td><td><span class="hide">사용자 브라우저</span> — salt 가 밖으로 나가지 않는다</td></tr>
       <tr><td>증명이 확인하는 것</td><td>Google 의 서명(JWT)·nonce·주소</td><td>zkIdP 가 서명한 자격증명·등록부·PPID(Google ID 토큰은 zkIdP 가 확인)</td></tr>
       <tr><td>중간에 믿는 쪽</td><td>salt 서비스·증명 서비스</td><td>zkIdP(발급·등록부 게시) — <span class="leak">Google 계정을 안다</span></td></tr>
-      <tr><td>세션 끝내기</td><td>만료 epoch 까지(그 전에 끊는 방법은 문서에 없다)</td><td><span class="hide">만료 전에 세션을 끝내고(PPID 계정이 기록) 계정을 폐기</span>(등록부)</td></tr>
+      <tr><td>세션 끝내기</td><td>만료 epoch 까지(그 전에 끊는 방법은 문서에 없다)</td><td><span class="hide">만료 전에 세션을 끝내거나(PPID 계정이 기록) 계정·자격증명을 폐기(zkIdP 가 등록부에 기록)</span></td></tr>
       <tr><td>문제가 생겼을 때 신원 확인</td><td>없다("주소·증명·체인 데이터에서 이메일을 되찾을 수 없다")</td><td>있다(서비스의 요청과 승인 절차)</td></tr>
       <tr><td>속성 조건(나이·국가)</td><td>문서에 없다</td><td>있다 — 값은 숨기고 조건만 증명</td></tr>
       <tr><td>검증하는 곳</td><td>체인의 검증자</td><td>스마트 계정(EVM — 가스)</td></tr>
