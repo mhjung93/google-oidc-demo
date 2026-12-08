@@ -12,7 +12,10 @@ export const FIXTURE_ATTRS = Object.freeze([1990n, 410n, 2n, 0n, 0n, 0n]);   // 
 /** 정상 입력 하나. 옵션: pk_i(실제 세션키 주소), maxHeight, allowAgent, chainid, disclosure{mask, lo[6], hi[6]}, set{slot 0..5, members},
  *  registrySlot(기본 7), registryLeafOverride(음성용), r_s·r_rp(V11 세션 난수 — 기본은 고정값).
  *  2026-12-07(스펙 no-rcl §4): 폐기 트리·counter 가 회로에서 빠져 revokedSessions·counter 옵션과 돌려주는 tree 가 없다. */
-export async function buildValidInput({ uid: uidOpt, pk_i: pkIOpt, maxHeight = 1789000000n, allowAgent = 0n, chainid = 31337n, disclosure = null, set = null, registrySlot = 7, registryLeafOverride = null, r_s = 13131313131313131313n, r_rp = 12121212121212121212n } = {}) {
+export async function buildValidInput({ uid: uidOpt, pk_i: pkIOpt, maxHeight = 1789000000n, allowAgent = 0n, chainid = 31337n, disclosure = null, set = null, registrySlot = 7, registryLeafOverride = null, r_s = 13131313131313131313n, r_rp = 12121212121212121212n, ...removed } = {}) {
+  for (const k of ['tree', 'counter', 'revokedSessions']) {
+    if (Object.hasOwn(removed, k)) throw new Error(`buildValidInput: ${k} 는 없어졌다(2026-12-07 RCL 제거)`);
+  }
   const poseidon = await buildPoseidon();
   const F = poseidon.F;
   const eddsa = await buildEddsa();

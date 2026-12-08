@@ -53,7 +53,7 @@ await t('buildAuthProof: 버릴 값(attrs·arid·pk_i·max_height = 0, 새 blind
 });
 // 2026-12-07(스펙 no-rcl §4): counter 와 폐기 트리가 증명에서 빠졌다 — 옛 counter 경계 가드 케이스를 회로 입력 모양 대조로 바꾼다.
 // fullProve 를 대역으로 꽂아 회로에 넘기는 입력만 본다(등록부는 슬롯 하나만 맞추는 최소 대역).
-await t('buildCredentialProof: 회로 입력에 revRoot·counter·s_low*·s_path* 가 없고, 돌려주는 값에 revRoot 가 없다 — counter·tree 를 넘겨도 무시', async () => {
+await t('buildCredentialProof: 회로 입력에 revRoot·counter·s_low*·s_path* 가 없고, 돌려주는 값에 revRoot 가 없다 — 없어진 인자(tree·counter·pk_trace·tagR)를 넘기면 던진다', async () => {
   const s_u = 5n, blind_u = 6n, r_rp = 7n, r_s = 8n, pk_i = 9n, arid = 10n, attrs = [1990n, 410n, 0n, 0n, 0n, 0n];
   const auid = await auidOf({ s_u });
   const cu = await userCommit({ uid: 1n, s_u, blind_u, attrs });
@@ -62,7 +62,12 @@ await t('buildCredentialProof: 회로 입력에 revRoot·counter·s_low*·s_path
   const credential = { chainid: '31337', Cf_u: cu.Cf.toString(), max_height: '100', allowAgent: '0', sigma: { S: '1', R8x: '2', R8y: '3' } };
   let seen = null;
   const fullProve = async (input) => { seen = input; return { proof: { p: 1 }, publicSignals: ['x'] }; };
-  const r = await buildCredentialProof({ uid: 1n, arid, s_u, auid, blind_u, r_rp, r_s, pk_i, attrs, credential, pk_CIA: { x: 1n, y: 2n }, registry, slot: 3, counter: 5n, tree: {}, fullProve });
+  const args = { uid: 1n, arid, s_u, auid, blind_u, r_rp, r_s, pk_i, attrs, credential, pk_CIA: { x: 1n, y: 2n }, registry, slot: 3, fullProve };
+  for (const [k, v] of [['tree', {}], ['counter', 5n], ['pk_trace', { x: 1n, y: 2n }], ['tagR', 3n]]) {
+    await assert.rejects(() => buildCredentialProof({ ...args, [k]: v }), new RegExp(`buildCredentialProof: ${k} 는 없어졌다`));
+  }
+  assert.equal(seen, null, '던질 때는 회로까지 가지 않는다');
+  const r = await buildCredentialProof(args);
   for (const k of ['revRoot', 'counter', 's_lowValue', 's_lowNextIndex', 's_lowNextValue', 's_pathElements', 's_pathIndices']) assert.equal(k in seen, false, `${k} 는 회로 입력에 없다`);
   assert.equal(seen.regRoot, '4242');
   assert.deepEqual(Object.keys(r).sort(), ['proof', 'publicSignals', 'regRoot']);

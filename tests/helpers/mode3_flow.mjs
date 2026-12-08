@@ -42,7 +42,10 @@ export async function issueV11(cia, user, { arid, chainid = 31337n, allowAgent =
 
 /** 발급 결과로 π_RP 를 만든다. registry 를 안 주면 (provider, logAddress) 에서 동기화한다. slot 은 CIA 응답의 슬롯(재발급으로 바뀔 수 있다).
  *  2026-12-07(스펙 no-rcl §4): 폐기 트리·counter 가 증명에서 빠졌다 — 같은 π 를 로그인과 어느 nonce 의 execute() 에도 쓴다. */
-export async function proveV11(issued, { arid, pk_CIA, provider, logAddress, registry, slot = issued.cred?.slot ?? issued.user.slot, disclosure = null } = {}) {
+export async function proveV11(issued, { arid, pk_CIA, provider, logAddress, registry, slot = issued.cred?.slot ?? issued.user.slot, disclosure = null, ...removed } = {}) {
+  for (const k of ['tree', 'counter', 'revokedSessions']) {
+    if (Object.hasOwn(removed, k)) throw new Error(`proveV11: ${k} 는 없어졌다(2026-12-07 RCL 제거)`);
+  }
   const u = issued.user;
   if (!registry) ({ tree: registry } = await syncRegistryTree(provider, logAddress));
   return buildCredentialProof({ uid: u.uid, arid: BigInt(arid), s_u: u.s_u, auid: u.auid, blind_u: issued.blind_u, r_rp: issued.r_rp, r_s: issued.r_s, pk_i: issued.session.pk_i, attrs: u.attrs, credential: issued.cred, pk_CIA, registry, slot, disclosure });

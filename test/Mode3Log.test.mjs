@@ -1,8 +1,9 @@
 // Mode3Log — 등록부 root 게시(V9, 설계 2026-10-01 §4; 2026-12-07 스펙 no-rcl §5: 폐기 root·세션 상한을 뺐다, 도메인 V5). hardhat 인프로세스 체인(contract 그룹).
 import { expect } from 'chai';
+import assert from 'node:assert';
 import hre from 'hardhat';
 import { createRegistryTree } from '../lib/mode3_registry.js';
-import { signPublicationV3, publicationDigestV3, rootToBytes32, signReceipt, receiptDigest } from '../lib/mode3_log.js';
+import { signPublicationV3, publicationDigestV3, entryHashes, rootToBytes32, signReceipt, receiptDigest } from '../lib/mode3_log.js';
 
 const { ethers } = hre;
 const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(n), 32);
@@ -63,6 +64,14 @@ describe('Mode3Log', () => {
     const p = { regRoot: b32(8n), epoch: 3n, slotIdx: [4], slotLeaves: [b32(44n)] };
     expect(await log.digestFor(p.regRoot, p.epoch, p.slotIdx, p.slotLeaves)).to.equal(publicationDigestV3({ ...(await canon()), ...p }));
     expect(await log.DOMAIN()).to.equal(ethers.keccak256(ethers.toUtf8Bytes('MODE3_LOG_V5')));
+  });
+  it('없어진 게시 인자(revRoot·revLeaves·boundKeys·boundValues)를 넘기면 publicationDigestV3·signPublicationV3·entryHashes 가 던진다(조용히 버리지 않는다)', async () => {
+    const p = { ...(await canon()), regRoot: b32(8n), epoch: 3n, slotIdx: [4], slotLeaves: [b32(44n)] };
+    for (const k of ['revRoot', 'revLeaves', 'boundKeys', 'boundValues']) {
+      assert.throws(() => publicationDigestV3({ ...p, [k]: [] }), new RegExp(`publicationDigestV3: ${k} 는 없어졌다`));
+      assert.throws(() => signPublicationV3(cia, { ...p, [k]: [] }), new RegExp(`signPublicationV3: ${k} 는 없어졌다`));   // 서명 전에 곧바로 던진다
+      assert.throws(() => entryHashes({ slotIdx: [], slotLeaves: [], [k]: [] }), new RegExp(`entryHashes: ${k} 는 없어졌다`));
+    }
   });
   it('옛 도메인 V4 로 서명한 게시는 BadSignature(옛 다이제스트 모양도, 새 모양에 V4 도메인만 넣은 것도)', async () => {
     const { canonicalChainId, canonicalLogAddress } = await canon();

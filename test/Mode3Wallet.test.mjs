@@ -161,11 +161,11 @@ describe('Mode3Wallet', function () {
   it('공개 입력의 PPID·arid·chainid 가 지갑과 다르면 WrongWallet (다른 계정·다른 RP·다른 체인의 성명 재생)', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
-    const otherPpid = [...ST.pub]; otherPpid[0] = '0x1';
+    const otherPpid = [...ST.pub]; otherPpid[PUB_INDEX.PPID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherPpid)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
-    const otherArid = [...ST.pub]; otherArid[1] = '0x1';
+    const otherArid = [...ST.pub]; otherArid[PUB_INDEX.ARID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherArid)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
-    const otherChain = [...ST.pub]; otherChain[4] = '0x1';
+    const otherChain = [...ST.pub]; otherChain[PUB_INDEX.CHAINID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherChain)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
   });
 
@@ -187,7 +187,7 @@ describe('Mode3Wallet', function () {
     // 다이제스트가 allowAgent 를 덮으므로(2026-09-25 A-2) 그 값으로 서명해야 _checkStatement 까지 간다 —
     // 즉 세션키를 쥔 악의적 지갑이 스스로 2 를 실은 경우다. 남이 바꿔 끼우는 것은 이제 BadSignature 로 먼저 막힌다.
     const { payload, sig } = await signedPayload(ST, wallet, { allowAgent: 2n });
-    const p = [...ST.pub]; p[5] = '0x2';
+    const p = [...ST.pub]; p[PUB_INDEX.ALLOW_AGENT] = '0x2';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'BadAllowAgent');
   });
 
@@ -542,9 +542,9 @@ describe('Mode3Wallet', function () {
     const { wallet } = await deployStack(S0);
     // 같은 pk_i·같은 max_height 인데 allowAgent 만 1 인 두 번째 성명. PPID 가 같으니 같은 지갑에 들어간다.
     const S1 = withInput(await statement({ allowAgent: 1n, session: S0.session, maxHeight: BigInt(S0.fx.input.max_height) }));
-    assert.equal(S1.publicSignals[0], S0.publicSignals[0], '같은 지갑이어야 바꿔 끼우기가 성립한다');
-    assert.equal(S1.publicSignals[5], '1');
-    assert.equal(S0.publicSignals[5], '0');
+    assert.equal(S1.publicSignals[PUB_INDEX.PPID], S0.publicSignals[PUB_INDEX.PPID], '같은 지갑이어야 바꿔 끼우기가 성립한다');
+    assert.equal(S1.publicSignals[PUB_INDEX.ALLOW_AGENT], '1');
+    assert.equal(S0.publicSignals[PUB_INDEX.ALLOW_AGENT], '0');
     const { payload, sig } = await signedPayload(S0, wallet);
     // 릴레이어가 σ 는 그대로 두고 π 만 바꾼다 — Mode3Auth 가 허가받지 않은 allowAgent = 1 을 남기게 된다.
     await expect(wallet.execute(payload, sig, S1.a, S1.b, S1.c, S1.pub)).to.be.revertedWithCustomError(wallet, 'BadSignature');
@@ -555,7 +555,7 @@ describe('Mode3Wallet', function () {
   it('A-2: 다이제스트가 max_height·allowAgent 를 각각 덮는다 — pub 한 워드만 바꿔도 BadSignature(2026-11-19: 태그 세 워드는 없다)', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
-    for (const i of [3, 5]) {
+    for (const i of [PUB_INDEX.MAX_HEIGHT, PUB_INDEX.ALLOW_AGENT]) {
       const p = [...ST.pub];
       p[i] = '0x' + (BigInt(ST.pub[i]) + 1n).toString(16);
       await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'BadSignature');

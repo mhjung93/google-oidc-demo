@@ -6,8 +6,8 @@ import "./IMode3Roots.sol";
 
 /// @title Mode 3 PPID 계정 — 설계 2026-09-18 §5.3 (V9: 등록부 — 2026-10-01-mode3-v9-registry-design.md §6)
 /// @notice PPIDWallet(Mode 2)과 같은 구조다. 다른 점: 검증자가 pi_cred(공개 입력 27개 — 2026-11-19 스펙 trace-without-tag: pk_trace·tag 다섯 칸을, 2026-12-07 스펙 no-rcl: revRoot·counter 를 뺐다. [24..26] auid_s·arid_s·r_s 는 오프체인 검증기만 본다), 등록부 근거가 Mode3Log(등록부 root + 게시 블록), 세션 끝내기는 세션 키별 counter(endSession),
-///   성명의 arid·pk_CIA·pk_trace 를 immutable 로 고정한다(서비스 검증기 lib/mode3_rp.js 의 d 단계와 같다), 트레이스 태그와
-///   allowAgent 를 이벤트로 남긴다. 검사 순서는 싼 것부터다(§5.3).
+///   성명의 arid·pk_CIA 를 immutable 로 고정한다(서비스 검증기 lib/mode3_rp.js 의 d 단계와 같다 — pkTrace 는 생성자 인자로 값만
+///   남아 있고 대조하지 않는다, 2026-11-19), 세션 키·max_height·allowAgent 를 이벤트(Mode3Auth)로 남긴다. 검사 순서는 싼 것부터다(§5.3).
 /// @dev 등록부 근거 = IMode3Roots(캐노니컬 로그 또는 거울) — V10 폐기 전용 체인 설계 §2. 2026-12-07(스펙 no-rcl §3): 폐기 root·거울의 세션 상한은 보지 않는다.
 contract Mode3Wallet {
     uint256 public immutable ppid;

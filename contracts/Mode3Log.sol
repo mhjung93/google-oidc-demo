@@ -58,7 +58,7 @@ contract Mode3Log is Mode3RootHistory {
         if (_recover(ethDigest, sig) != cia) revert BadSignature();
 
         _enforceRevocationQueue(slotIdx, slotLeaves, newEpoch);
-        _setRoot(newReg, newEpoch);              // 2026-10-25 §2.1: 바뀐 root 는 이력에
+        _setRoot(newReg, newEpoch); // 2026-10-25 §2.1: 바뀐 root 는 이력에
         emit Published(newEpoch, newReg);
         for (uint256 i = 0; i < slotIdx.length; i++) emit SlotUpdated(newEpoch, slotIdx[i], slotLeaves[i]);
     }
