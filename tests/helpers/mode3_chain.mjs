@@ -38,7 +38,7 @@ function artifactMirror() {
 }
 
 // 테스트는 게시 직후 수 ms 안에 동기화하므로 provider 레벨 250ms 캐시를 끈다.
-// url: 2026-10-03 두 체인 각본(test_mode3_demo_full.mjs)용 — 폐기 체인(:8546)을 따로 읽는다. 생략하면 지금처럼 RPC_URL.
+// url: 2026-10-03 두 체인 각본(test_mode3_demo_full.mjs)용 — 등록부 체인(:8546)을 따로 읽는다. 생략하면 지금처럼 RPC_URL.
 export function getProvider(url = RPC_URL) { return new ethers.JsonRpcProvider(url, undefined, { cacheTimeout: -1 }); }
 export async function getFunder(provider = getProvider()) { return provider.getSigner(0); }
 
@@ -77,7 +77,7 @@ export async function canonOf(log, provider = getProvider()) {
 
 /** V10: Mode3Mirror 배포 — 캐노니컬 로그와 같은 빈 root 로 시작한다.
  *  canonicalChainId: 캐노니컬 로그가 있는 체인. 생략하면 거울과 같은 체인(지금까지의 단일 체인 구성). 두 체인 구성(2026-10-03)은
- *  폐기 체인의 chainid(31338)를 준다 — 거울은 그 값을 digest 에 넣어 캐노니컬 서명을 그대로 받는다. */
+ *  등록부 체인의 chainid(31338)를 준다 — 거울은 그 값을 digest 에 넣어 캐노니컬 서명을 그대로 받는다. */
 export async function deployMode3Mirror(ciaAddress, canonicalLogAddress, provider = getProvider(), canonicalChainId = null) {
   const { abi, bytecode } = artifactMirror();
   const emptyReg = rootToBytes32((await createRegistryTree()).root());
@@ -103,7 +103,7 @@ export async function relayToMirror(mirror, signer, { p, sig }) {
   await (await mirror.connect(signer).publish(p.regRoot, p.epoch, h.hIdx, h.hSlots, sig)).wait();
 }
 
-// ---- 폐기 체인 노드(2026-10-03, 두 체인 각본) ----
+// ---- 등록부 체인 노드(2026-10-03, 두 체인 각본 — 2026-12-07 RCL 제거 전에는 폐기 체인) ----
 // 사용자 승인(2026-10-03): 테스트가 두 번째 hardhat 노드(:8546, chainId 31338)를 스스로 띄우고 끝나면 끈다. 이미 떠 있던 노드는
 // 사용자 것이므로 chainId 만 확인하고 건드리지 않는다(started:false, stop() 은 아무것도 안 한다).
 async function rpcChainId(url) {
@@ -136,7 +136,7 @@ function readOurPid(port) {
 const removePidFile = (port) => { try { fs.rmSync(pidFileFor(port), { force: true }); } catch { /* */ } };
 async function waitPortClosed(port) {
   for (let i = 0; i < 50 && await portOpen(port); i++) await new Promise((r) => setTimeout(r, 100));
-  if (await portOpen(port)) throw new Error(`폐기 체인 노드를 껐는데 :${port} 가 아직 열려 있다`);
+  if (await portOpen(port)) throw new Error(`등록부 체인 노드를 껐는데 :${port} 가 아직 열려 있다`);
 }
 
 /** :port 에 chainId 노드를 보장한다. 반환 { url, started, logFile, stop() }. 포트가 다른 chainId(또는 RPC 가 아닌 것)로 차 있으면 던진다.
@@ -146,7 +146,7 @@ export async function ensureRevChainNode({ port = 8546, chainId = 31338, readyTi
   const url = `http://127.0.0.1:${port}`;
   if (await portOpen(port)) {
     let got;
-    try { got = await rpcChainId(url); } catch (e) { throw new Error(`:${port} 가 이미 쓰이고 있는데 JSON-RPC 노드가 아니다(${e.message}) — 폐기 체인 노드를 띄울 수 없다`); }
+    try { got = await rpcChainId(url); } catch (e) { throw new Error(`:${port} 가 이미 쓰이고 있는데 JSON-RPC 노드가 아니다(${e.message}) — 등록부 체인 노드를 띄울 수 없다`); }
     if (got !== chainId) throw new Error(`:${port} 에 이미 떠 있는 노드의 chainId 가 ${got} 이다(기대 ${chainId}) — 그 노드는 건드리지 않는다. 끄거나 HARDHAT_CHAIN_ID=${chainId} 로 다시 띄울 것`);
     const orphan = readOurPid(port);
     if (orphan) {
@@ -213,5 +213,5 @@ export async function ensureRevChainNode({ port = 8546, chainId = 31338, readyTi
   }
   const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-2000) : '';
   await stop().catch(() => {});
-  throw new Error(`폐기 체인 노드(:${port}, chainId ${chainId}) 기동 실패\n${log}`);
+  throw new Error(`등록부 체인 노드(:${port}, chainId ${chainId}) 기동 실패\n${log}`);
 }

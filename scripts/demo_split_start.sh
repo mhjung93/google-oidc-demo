@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mode 3 VM 분리 데모 기동(2026-10-20). 체인 두 개(응용 :8547 chainId 31339, 폐기 :8548 chainId 31340)와 사용자 페이지(:5200)는 이 VM,
+# Mode 3 VM 분리 데모 기동(2026-10-20). 체인 두 개(응용 :8547 chainId 31339, 등록부 :8548 chainId 31340 — 2026-12-07 전에는 폐기 체인)와 사용자 페이지(:5200)는 이 VM,
 # IdP·zkONE·zkTWO 는 각자의 VM 에서 돈다. 이 VM 의 라이브 데모(:8545/:8546/:4100/:5100/:3100/:3101)는 건드리지 않는다.
 # 전제: 이 VM 에서 세 VM 으로 키 ssh 가 되고, 각 VM 의 ~/zkd-demo 에 코드·node_modules·Node 실행 파일이 있다(없거나 코드를 고쳤으면 SYNC=1).
 # 사용:  bash scripts/demo_split_start.sh                  # 새 체인으로 전부 다시 띄움(RP 승인은 IdP 관리자 페이지에서 수동)
@@ -8,7 +8,7 @@
 #        bash scripts/demo_split_start.sh stop             # 분리 데모만 전부 내림
 #        HEIGHT_GRID=100 bash scripts/demo_split_start.sh  # 만료(max_height) 올림 단위(기본 5 — 데모용. 코드 기본은 100, 2026-10-21)
 #        TTL_BLOCKS=300 bash scripts/demo_split_start.sh  # (snap·passkey-web 모드) 세션 수명 블록 수(기본 5 — 2026-11-11 사용자 요청: 자연 만료를 시연한다. 코드 기본은 300)
-#        REVOKE_PUBLISH_AFTER=0 bash scripts/demo_split_start.sh  # (2026-11-12 시연 Race (2)) IdP 가 스냅의 세션 폐기를 받은 뒤 이 블록 수가 지나면 스스로 게시·중계(기본 3, 0 = 끔 — 관리자 "게시"·하트비트만)
+#        (REVOKE_PUBLISH_AFTER 는 2026-12-07 RCL 제거와 함께 없앴다 — 세션 폐기 게시가 없어 cia.js 가 CIA_REVOKE_PUBLISH_AFTER_BLOCKS 를 읽지 않는다)
 #        TRACE=0 bash scripts/demo_split_start.sh  # (2026-11-26, zkwrapper) 추적 기록 등록부·감사자 프로세스를 띄우지 않는다(기본 켜짐 — 서비스마다 첫 로그인에 기록을 남긴다)
 #        DEMO_RACE=0 bash scripts/demo_split_start.sh  # (snap 모드) 스냅 에이전트의 블록 진행 시연(/wallet/demo/mine, 기본 켜짐 — RP 출금의 "보내기 전에 멈춤")
 #        WALLET_MODE=snap bash scripts/demo_split_start.sh  # Snap 모드(2026-10-22): 이 VM 의 지갑 자리에 에이전트(:5100, MODE3_WALLET_SECRETS=snap)+Snap 서버(:8082). 포트 5100 은 Snap 이 허용하는
@@ -108,7 +108,7 @@ stop_verify_watch() {
   case "$pid" in ''|*[!0-9]*) ;; *) tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "blockscout_verify_watch.mjs" && kill "$pid" && echo "stop blockscout_verify_watch (pid $pid)" ;; esac
   rm -f "$BS_VERIFY_PID"
 }
-stop_verify_watch_rcl() { BS_VERIFY_PID="$BS_VERIFY_RCL_PID" stop_verify_watch; }   # 폐기 체인의 감시자(2026-11-25) — pid 파일만 다르다
+stop_verify_watch_rcl() { BS_VERIFY_PID="$BS_VERIFY_RCL_PID" stop_verify_watch; }   # 등록부 체인의 감시자(2026-11-25) — pid 파일만 다르다
 # 이 VM 쪽은 포트 주인 중 명령줄이 우리 것과 맞는 것만 내린다(라이브 데모와 명령줄이 같은 사용자 페이지는 포트로 가른다).
 stop_local() {
   # passkey-web 의 정적 서버(:5100)는 그 모드일 때만 찾는다 — 다른 모드로 부르면 한 머신 데모의 :5100 정적 서버를 건드리지 않는다.
@@ -132,6 +132,8 @@ stop_remote() {
   for h in "$RP1" "$RP2"; do on "$h" "pkill -f '[z]kd-demo/bin/node mode3_rp.js' && echo 'stop RP ($h)' || true"; done
 }
 if [ "${1:-}" = "stop" ]; then stop_remote; stop_local; exit 0; fi
+# 2026-12-07(스펙 no-rcl §11): 폐기 목록(RCL)을 없앤 뒤로는 zkIdP(래퍼) 방식만 맞췄다 — 다른 방식(에이전트·스냅·passkey-web)은 막지 않고 경고만 한다.
+[ "$ZW" = 1 ] || echo "경고: 이 브랜치(RCL 제거)는 zkIdP 방식(WALLET_MODE=zkwrapper)만 맞춰져 있다 — 다른 방식($WALLET_MODE)은 동작하지 않을 수 있다"
 # 사전 검사(zkwrapper, 2026-11-20 스펙 §10 C2): 래퍼 전용 Google 클라이언트 ID 가 있어야 하고 서비스의 ID 와 달라야 한다 — 같으면 서비스가 자기 요청 키의 nonce 로 사용자의
 # 토큰을 받아 낼 수 있다. 값은 출력하지 않는다. 서비스 ID 는 RP1·RP2_GOOGLE_CLIENT_ID, 없으면 .env 의 GOOGLE_CLIENT_ID(공유 ID — 서비스에 그것이 간다).
 if [ "$ZW" = 1 ]; then
@@ -265,10 +267,10 @@ if [ "${BLOCKSCOUT_RESET:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ] && command 
     echo "WARN Blockscout 초기화 실패 — $LOGS/blockscout_reset.log (데모는 계속 진행)"
   fi
 fi
-# 3b-2. 폐기(RCL) 체인(:$REV_PORT)의 Blockscout(http://127.0.0.1:4001, 2026-11-25) — 응용 체인 것과 볼륨·네트워크가 따로인 두 번째 스택이다. 체인을 새로 만들었으니 색인도 비운다.
+# 3b-2. 등록부 체인(:$REV_PORT, 2026-12-07 전에는 폐기(RCL) 체인)의 Blockscout(http://127.0.0.1:4001, 2026-11-25) — 응용 체인 것과 볼륨·네트워크가 따로인 두 번째 스택이다. 체인을 새로 만들었으니 색인도 비운다.
 #       BLOCKSCOUT_RCL=0 이면 건드리지 않는다. 실패해도 데모는 계속한다.
 if [ "${BLOCKSCOUT_RESET:-1}" != 0 ] && [ "${BLOCKSCOUT_RCL:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ]; then
-  if bash scripts/blockscout_rcl.sh reset > "$LOGS/blockscout_rcl_reset.log" 2>&1; then BS_RCL_OK=1; echo "Blockscout(RCL) 초기화: 폐기 체인 색인을 비우고 다시 띄웠다(http://127.0.0.1:4001)"; else echo "WARN Blockscout(RCL) 초기화 실패 — $LOGS/blockscout_rcl_reset.log (데모는 계속 진행)"; fi
+  if bash scripts/blockscout_rcl.sh reset > "$LOGS/blockscout_rcl_reset.log" 2>&1; then BS_RCL_OK=1; echo "Blockscout(등록부 체인) 초기화: 등록부 체인 색인을 비우고 다시 띄웠다(http://127.0.0.1:4001)"; else echo "WARN Blockscout(등록부 체인) 초기화 실패 — $LOGS/blockscout_rcl_reset.log (데모는 계속 진행)"; fi
 fi
 # 3c. 컨트랙트 자동 검증(2026-11-18): 감시자 하나가 응용 체인을 0번 블록부터 따라가며 올라오는 컨트랙트(거울·검증기·팩토리·AttrGate·계정마다의 지갑)를
 #     Blockscout 에 소스 검증으로 올린다. 서비스(VM)·에이전트가 실행 중에 배포하는 것까지 체인에서 잡는다. BLOCKSCOUT_VERIFY=0 이면 띄우지 않는다.
@@ -279,12 +281,12 @@ if [ "${BLOCKSCOUT_VERIFY:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ] && command
   echo $! > "$BS_VERIFY_PID"
   echo "Blockscout 자동 검증 감시자 up (pid $(cat "$BS_VERIFY_PID")) — $LOGS/blockscout_verify.log"
 fi
-# 3c-2. 폐기 체인의 감시자(2026-11-25) — 캐노니컬 로그(Mode3Log)를 :4001 에 소스 검증으로 올린다. 켜고 끄는 조건은 3b-2·3c 와 같다.
+# 3c-2. 등록부 체인의 감시자(2026-11-25) — 캐노니컬 로그(Mode3Log)를 :4001 에 소스 검증으로 올린다. 켜고 끄는 조건은 3b-2·3c 와 같다.
 if [ "${BLOCKSCOUT_VERIFY:-1}" != 0 ] && [ "${BLOCKSCOUT_RCL:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ] && command -v docker >/dev/null 2>&1 \
    && { [ "$BS_RCL_OK" = 1 ] || curl -s -m 3 -o /dev/null http://127.0.0.1:4001/api/v2/stats; }; then
   BS_URL="http://127.0.0.1:4001" BS_RPC="http://127.0.0.1:$REV_PORT" setsid nohup node scripts/blockscout_verify_watch.mjs > "$LOGS/blockscout_verify_rcl.log" 2>&1 < /dev/null &
   echo $! > "$BS_VERIFY_RCL_PID"
-  echo "Blockscout(RCL) 자동 검증 감시자 up (pid $(cat "$BS_VERIFY_RCL_PID")) — $LOGS/blockscout_verify_rcl.log"
+  echo "Blockscout(등록부 체인) 자동 검증 감시자 up (pid $(cat "$BS_VERIFY_RCL_PID")) — $LOGS/blockscout_verify_rcl.log"
 fi
 
 # 4. IdP 주소: 임시 상태 파일로 IdP 를 한 번 띄워 /cia/public_keys 의 ethAddress 를 읽는다(배포 스크립트 안내대로). 키는 idp VM 안에만 생긴다.
@@ -305,11 +307,11 @@ on "$IDP" "pkill -f '[z]kd-demo/bin/node cia.js'; sleep 1; rm -f /tmp/cia_keypro
 fi
 echo "IdP ethAddress $ADDR"
 
-# 5. 배포: 폐기 체인에 캐노니컬 로그, 응용 체인에 그 로그를 가리키는 거울(revchain 네트워크의 주소만 바꿔 두 번)
+# 5. 배포: 등록부 체인에 캐노니컬 로그(빈 등록부 root 하나로 시작 — 2026-12-07 폐기 root 없음), 응용 체인에 그 로그를 가리키는 거울(revchain 네트워크의 주소만 바꿔 두 번)
 MODE3_REV_CHAIN_RPC="http://127.0.0.1:$REV_PORT" CIA_ETH_ADDRESS="$ADDR" MODE3_CANONICAL_LOG_ADDRESS="" MODE3_CANONICAL_CHAIN_ID="" \
   npx hardhat run scripts/deploy_mode3_log.cjs --network revchain 2>&1 | grep -vE dotenv > "$LOGS/deploy_rev.log"
 LOGADDR=$(grep -oE "CIA_LOG_ADDRESS=0x[0-9a-fA-F]+" "$LOGS/deploy_rev.log" | head -1 | cut -d= -f2)
-[ -n "$LOGADDR" ] || { echo "폐기 체인 배포 실패 — $LOGS/deploy_rev.log"; exit 1; }
+[ -n "$LOGADDR" ] || { echo "등록부 체인 배포 실패 — $LOGS/deploy_rev.log"; exit 1; }
 MODE3_REV_CHAIN_RPC="http://127.0.0.1:$APP_PORT" CIA_ETH_ADDRESS="$ADDR" MODE3_CANONICAL_LOG_ADDRESS="$LOGADDR" MODE3_CANONICAL_CHAIN_ID="$REV_CHAIN" \
   npx hardhat run scripts/deploy_mode3_log.cjs --network revchain 2>&1 | grep -vE dotenv > "$LOGS/deploy_app.log"
 MIRROR=$(grep -oE "MODE3_MIRROR_ADDRESS=0x[0-9a-fA-F]+" "$LOGS/deploy_app.log" | head -1 | cut -d= -f2)
@@ -392,9 +394,9 @@ if [ -n "$GOOGLE_RELAY" ]; then
   if [ -n "$_g1" ] && [ "$_g1" = "$_g2" ]; then echo "  경고: zkONE·zkTWO 가 같은 Google 클라이언트 ID 를 쓴다 — 두 서비스의 ID 토큰 aud(= rid)가 같게 보인다. 서비스마다 다른 ID 를 주려면 RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID"; fi
   unset _g1 _g2
 fi
-[ "$ZW" = 1 ] || printf '%s\n' "$COMMON" "CIA_PORT=$IDP_PORT" "CIA_RPC_URL=http://$HOST:$REV_PORT" "CIA_CHAIN_RPCS=$APP_CHAIN=http://$HOST:$APP_PORT" "CIA_ADMIN_SECRET=$ADMIN" "CIA_ADMIN_OPEN=${ADMIN_OPEN:-0}" "CIA_PUBLIC_URL=$SCHEME://$IDP:$IDP_PORT" "CIA_ISSUE_AUTH=${ISSUE_AUTH:-$([ "$AGENT_MODE" = 1 ] && echo code || echo key)}" "CIA_REVOKE_PUBLISH_AFTER_BLOCKS=${REVOKE_PUBLISH_AFTER:-3}" ${OIDC_LINE:+"$OIDC_LINE"} ${IDP_SIGNUP_LINE:+"$IDP_SIGNUP_LINE"} ${IDP_DENY_LINE:+"$IDP_DENY_LINE"} ${TLS_IDP:+"$TLS_IDP"} | put_env "$IDP"   # zkwrapper 에는 IdP VM 이 없다
+[ "$ZW" = 1 ] || printf '%s\n' "$COMMON" "CIA_PORT=$IDP_PORT" "CIA_RPC_URL=http://$HOST:$REV_PORT" "CIA_CHAIN_RPCS=$APP_CHAIN=http://$HOST:$APP_PORT" "CIA_ADMIN_SECRET=$ADMIN" "CIA_ADMIN_OPEN=${ADMIN_OPEN:-0}" "CIA_PUBLIC_URL=$SCHEME://$IDP:$IDP_PORT" "CIA_ISSUE_AUTH=${ISSUE_AUTH:-$([ "$AGENT_MODE" = 1 ] && echo code || echo key)}" ${OIDC_LINE:+"$OIDC_LINE"} ${IDP_SIGNUP_LINE:+"$IDP_SIGNUP_LINE"} ${IDP_DENY_LINE:+"$IDP_DENY_LINE"} ${TLS_IDP:+"$TLS_IDP"} | put_env "$IDP"   # zkwrapper 에는 IdP VM 이 없다
 # root 유효 창(2026-12-04 사용자 지시 — "옛 root 는 아예 받지 않는다"): zkwrapper 방식의 서비스는 계정 팩토리를 rootWindow 0 으로 배포한다 — 가장 최근에 게시된 root 로 만든 증명만 받는다
-# (폐기 목록이나 등록부가 바뀌면 그전 root 의 증명은 StaleRevocationRoot·StaleRegistryRoot 로 막힌다). 코드 기본값(20블록)으로 띄우려면 ROOT_WINDOW=20. 다른 방식은 기본값 그대로다.
+# (등록부가 바뀌면 그전 root 의 증명은 StaleRegistryRoot 로 막힌다 — 2026-12-07 폐기 목록 root 는 없다). 코드 기본값(20블록)으로 띄우려면 ROOT_WINDOW=20. 다른 방식은 기본값 그대로다.
 RW_LINE=""; [ "$ZW" = 1 ] && RW_LINE="MODE3_ROOT_WINDOW=${ROOT_WINDOW:-0}"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP1_PORT" "MODE3_RP_NAME=zkONE" "MODE3_RP_PUBLIC_ORIGIN=$RP1_UI" "MODE3_CIA_URL=$CIA_SRV" \
   "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
@@ -432,7 +434,7 @@ elif [ "$WALLET_MODE" = passkey-web ] && [ "$ZW" = 1 ]; then
     CIA_ADMIN_SECRET="$ADMIN" CIA_ADMIN_OPEN="${ADMIN_OPEN:-0}" CIA_STATE_FILE="$ZW_DIR/cia_state.json" CIA_KEYS_FILE="$ZW_DIR/cia_keys.json" CIA_PUBLIC_URL="$WALLET_ORIGIN" MODE3_WALLET_AGENT_ORIGIN="$WALLET_ORIGIN" \
     MODE3_OIDC_CLIENT_ID="$ZKWRAPPER_GOOGLE_CLIENT_ID" MODE3_OIDC_REDIRECT_URI="$GOOGLE_RELAY" MODE3_RP_GOOGLE_CLIENT_ID_DENY="$ZW_DENY" \
     MODE3_CHAIN_RPC_BROWSER="http://127.0.0.1:$APP_PORT" MODE3_REV_RPC_BROWSER="http://127.0.0.1:$REV_PORT" MODE3_DEMO_GENERATION="$(date +%s)" MODE3_EXPLORER_URL="$BS_EXPLORER" \
-    MODE3_TTL_BLOCKS="${TTL_BLOCKS:-5}" MODE3_HEIGHT_GRID="${HEIGHT_GRID:-5}" MODE3_ZKWRAPPER_PORT=$USER_PORT MODE3_BIND_HOST=0.0.0.0 CIA_REVOKE_PUBLISH_AFTER_BLOCKS="${REVOKE_PUBLISH_AFTER:-3}" \
+    MODE3_TTL_BLOCKS="${TTL_BLOCKS:-5}" MODE3_HEIGHT_GRID="${HEIGHT_GRID:-5}" MODE3_ZKWRAPPER_PORT=$USER_PORT MODE3_BIND_HOST=0.0.0.0 \
     MODE3_TLS_CERT="$TLS_OUT/zkwrapper.crt" MODE3_TLS_KEY="$TLS_OUT/zkwrapper.key" NODE_EXTRA_CA_CERTS="$ZKD_CA_DIR/ca.crt" \
     MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_URL="http://127.0.0.1:${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="${AUDITOR_TOKEN:-}" \
     setsid nohup node mode3_zkwrapper.js > "$LOGS/zkwrapper.log" 2>&1 < /dev/null &

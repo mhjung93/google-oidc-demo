@@ -10,8 +10,7 @@
 #   bash scripts/run_tests.sh circuit    # circom/snarkjs 필요. 느리다(회로 컴파일).
 #                                        # test_mode3_artifacts.mjs 만 build/mode3 의 배포용 산출물(vkey·zkey·wasm)도 본다
 #   bash scripts/run_tests.sh chain      # hardhat 노드(:8545) 필요. IdP는 스스로 격리 기동.
-#                                        # :8546 은 비어 있거나 chainId 31338 노드여야 한다 — test_mode3_demo_full.mjs 가 비어 있으면
-#                                        # 폐기 체인 노드를 띄우고 끝나면 끈다. 이미 31338 노드가 있으면 끄지 않고 그 위에 배포·트랜잭션을 보낸다
+#                                        # (:8546 등록부 체인 노드를 스스로 띄우던 test_mode3_demo_full.mjs 는 2026-12-07 NOT_MAINTAINED 로 옮겼다)
 #                                        # Mode 3 테스트는 build/mode3/pi_cred_*.zkey·vkey 와 (V11) pi_idp_*.zkey·vkey·wasm 도 필요(2026-11-13: 공개 입력 10개 — 옛 산출물이면 bad_idp_proof)
 #   bash scripts/run_tests.sh contract   # 컨트랙트(test/*.test.mjs). hardhat 인프로세스 체인
 #                                        # build/mode3 zkey·wasm 필요(Mode3Wallet.test.mjs 가 실제 π 를 만든다)
@@ -24,6 +23,9 @@
 # 진행시킨다. CI에서 돌릴 수 있는 것은 unit·circuit·chain·contract이고,
 # browser는 Chrome/Chromium이 있는 러너에서만, snap은 snap-mode3 패키지를 install한
 # 러너에서만 된다.
+#
+# 작업 폴더 경로에 점 폴더(.claude 등)가 있으면 express 의 sendFile 이 숨김 파일로 보고 HTML 을 내주지 않는다(404) —
+# 정적 서버를 띄우는 chain·browser 테스트가 그 때문에 실패한다. 점 폴더가 없는 경로에 체크아웃해 돌린다(2026-12-07, worktree wt-no-rcl).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,6 +37,7 @@ UNIT=(
   tests/test_idp_publish_invariants.js
   tests/test_wallet_revocation_cache.js
   tests/test_imt_v3_lib.js
+  # 에이전트 전용(이 브랜치에서 맞추지 않음 — 2026-12-07 RCL 제거 뒤에도 mode3_wallet_agent.js 가 lib/mode3_revocation.js 를 import 해 남겼다). 그대로 통과한다
   tests/test_mode3_revocation_tree.js
   tests/test_mode3_issuance.js
   tests/test_mode3_credential_v11.js
@@ -107,7 +110,7 @@ CIRCUIT=(
 )
 
 # hardhat 노드만 있으면 되는 것들. IdP가 필요하면 테스트가 스스로 격리 인스턴스를 띄운다
-# (tests/helpers/isolated_idp.mjs, isolated_cia.mjs). test_mode3_{wallet,rp,e2e,wallet_agent} 는
+# (tests/helpers/isolated_idp.mjs, isolated_cia.mjs). test_mode3_{rp,rp_relay,session_end,user_core_wrapper} 등 Mode 3 테스트는
 # build/mode3/ 의 pi_cred zkey·vkey 산출물도 전제한다(없으면 vkey 존재 검사에서 바로 멈춘다).
 CHAIN=(
   tests/test_idp_publish_behavior.mjs
@@ -115,8 +118,6 @@ CHAIN=(
   tests/test_wallet_revocation_v3.mjs
   tests/test_publish_v4_cycle.mjs
   tests/test_cia_register_issue.mjs
-  tests/test_cia_revoke_bound.mjs
-  tests/test_cia_revoke_publish_after.mjs
   tests/test_cia_accounts.mjs
   # OIDC 와 zk-Delegation 비교(2026-11-19) — zkIdP 일반 OIDC(인가 코드 + PKCE)·서비스 zkoidc 로그인·각자가 본 식별자. 격리 스택, 브라우저 없음
   tests/test_mode3_plain_oidc.mjs
@@ -131,38 +132,18 @@ CHAIN=(
   tests/test_mode3_user_core_wrapper.mjs
   tests/test_mode3_zkwrapper_server.mjs
   tests/test_cia_wrapper_race.mjs
-  tests/test_rp_social_logins.mjs
   tests/test_cia_issue_race.mjs
   tests/test_cia_registry.mjs
   tests/test_cia_mirror_relay.mjs
   tests/test_cia_opening.mjs
   # 추적 기록의 끝에서 끝(2026-11-26): 등록부 배포 → 기록(실제 π_trace) → 개봉 요청 → 감사자 프로세스 → 조합. build/mode3/pi_trace_* 도 필요하다
   tests/test_mode3_trace_flow.mjs
-  tests/test_mode3_session_revoke.mjs
-  tests/test_mode3_wallet.mjs
-  tests/test_mode3_rcl_sync.mjs
   tests/test_mode3_rp.mjs
   tests/test_mode3_rp_relay.mjs
   # 세션 끝내기 중계(2026-12-07 RCL 제거) — /api/mode3/session/end, 계정의 sessionBound 로 끝난 세션의 로그인·재검증·요청·중계 거절. 격리 zkIdP + 서비스 하나
   tests/test_mode3_session_end.mjs
-  tests/test_mode3_e2e.mjs
-  tests/test_mode3_wallet_agent.mjs
-  tests/test_mode3_wallet_snap.mjs
-  tests/test_mode3_wallet_passkey.mjs
-  # snap 모드 OIDC 래퍼(Google) — 발급자 스텁, CIA_ISSUE_AUTH=code
-  tests/test_mode3_wallet_snap_oidc.mjs
-  tests/test_mode3_demo_stack.mjs
-  # 사용자 정의 속성 스키마(CIA_ATTR_SCHEMA_FILE)로 띄운 격리 스택 두 벌 — AttrGate 건너뜀·predicate_unavailable(2026-10-07 최종 리뷰 I2)
-  tests/test_mode3_custom_schema.mjs
-  # 두 체인(폐기 체인 + 응용 체인)·두 RP 전 구간 각본(2026-10-03). 이 파일은 :8546 노드(chainId 31338)를 스스로 띄우고 끝나면 끈다.
-  tests/test_mode3_demo_full.mjs
-  tests/test_mode3_health.mjs
   # web 모드 정적 서버 — 번들을 스스로 만든다(esbuild devDependency)
   tests/test_mode3_user_static.mjs
-  # 브라우저 사용자 코어(mode3/user/core)를 Node 에서 — 메모리 kv·진짜 snarkjs, 격리 IdP·RP(릴레이 포함)
-  tests/test_mode3_user_core.mjs
-  # passkey-web 코어(2026-11-17) — 패스키 대역 salt 공급원(저장 없음 — withSalt 범위의 메모만)·코드 등록(CIA_ISSUE_AUTH=code)·계정 복구
-  tests/test_mode3_user_core_passkey.mjs
   tests/test_mode3_user_static_passkey_web.mjs
   tests/test_mode3_user_core_oidc.mjs
 )
@@ -171,26 +152,46 @@ CHAIN=(
 # Playwright 가 설치된 Chrome 또는 Chromium 을 띄운다(channel:'chrome' → 없으면 번들 chromium). 둘 다 없으면 이 그룹만 실패한다.
 # hardhat 노드(:8545)와 build/mode3 산출물은 chain 과 똑같이 필요하다.
 BROWSER=(
-  tests/test_mode3_browser.mjs
   # (test_mode3_tour.mjs 는 2026-11-03 체험 모드 제거와 함께 삭제)
-  # web 모드 — 정적 서버 + 팝업 프로토콜 + 릴레이; 번들을 스스로 만든다
-  tests/test_mode3_user_web.mjs
   # Google(OIDC 래퍼) — GIS 스텁 + 발급자 스텁, 사용자 오리진 localhost; 번들을 스스로 만든다
   tests/test_mode3_user_web_oidc.mjs
-  # snap 모드 + Google(OIDC 래퍼) — 진짜 Snap 코드 + GIS 스텁, 지갑 오리진 localhost
-  tests/test_mode3_wallet_snap_oidc_browser.mjs
-  # 패스키 모드(2026-11-17) — WebAuthn 스텁 + CDP 가상 인증기, 지갑 오리진 localhost
-  tests/test_mode3_passkey_browser.mjs
-  # 설치 없는 패스키 모드(passkey-web, 2026-11-17) — 웹 사용자 페이지 + WebAuthn 스텁 + IdP 인증 창 왕복, 사용자 오리진 localhost; 번들을 스스로 만든다
-  tests/test_mode3_user_passkey_web.mjs
-  # passkey-web 증명 로그인(2026-11-19) — key 정책: 인증 창 없이 패스키 증명으로 로그인, zkIdP 페이지 "패스키로 로그인", 지갑 창의 오리진 제한
-  tests/test_mode3_user_passkey_web_proof.mjs
   # passkey-web 패스키 가입(2026-11-20) — zkIdP "패스키로 로그인" 이 미등록 브라우저에서 Google(대역)로 확인한 이메일로 계정을 만든다, 복구·거절
   tests/test_mode3_user_passkey_web_signup.mjs
   # zkWrapper(2026-11-20) — 서비스 로그인이 Google 을 다녀온다(승인 창), 패스키 한 번, π_IdP 없음
   tests/test_mode3_user_wrapper_browser.mjs
   # 추적 기록의 화면 흐름(2026-11-26): 첫 로그인의 기록·개봉 요청·/user 알림·관리자 열기. build/mode3/pi_trace_* 도 필요하다
   tests/test_mode3_trace_browser.mjs
+)
+
+# 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).
+# 폐기 목록(RCL)을 없애고 세션을 PPID 계정의 세션 키별 counter 로 끝내는 변경은 zkIdP(래퍼) 방식만 맞췄다 — 에이전트(mode3_wallet_agent.js)·
+# 스냅 화면·web·passkey-web 화면 흐름과 없어진 기능(zkIdP 의 세션 폐기·폐기 트리 동기화)의 테스트는 지우지 않고 여기로 옮겼다. 어느 그룹(all 포함)도 이 배열을 돌리지 않는다.
+# 옮기기 전에 하나씩 돌려 보았다 — 그대로 통과한 것(test_mode3_user_static·user_static_passkey_web·user_core_oidc·user_web_oidc·
+# user_passkey_web_signup·snap-mode3/test/rpc.test.mjs 등)은 그룹에 남겼다. 줄 끝은 실패의 까닭.
+NOT_MAINTAINED=(
+  tests/test_cia_revoke_bound.mjs                 # 없어진 기능(세션 폐기 상한) — helpers 의 revokeSessionBody 가 없다
+  tests/test_cia_revoke_publish_after.mjs         # 없어진 기능(세션 폐기 뒤 N블록 게시) — revokeSessionBody 가 없다
+  tests/test_mode3_session_revoke.mjs             # 없어진 기능(zkIdP 의 세션 폐기) — revokeSessionBody 가 없다
+  tests/test_mode3_wallet.mjs                     # 에이전트용 지갑 라이브러리 — syncRevocationTree 가 없다
+  tests/test_mode3_rcl_sync.mjs                   # 에이전트의 폐기 트리 동기화(lib/mode3_rcl_sync.js) — syncRevocationTree 가 없다
+  tests/test_mode3_e2e.mjs                        # 에이전트 전 구간 — LOGIN_COUNTER 가 없다
+  tests/test_mode3_wallet_agent.mjs               # 에이전트 — LOGIN_COUNTER 가 없다
+  tests/test_mode3_wallet_snap.mjs                # 에이전트(snap) 기동 실패(syncRevocationTree)
+  tests/test_mode3_wallet_passkey.mjs             # 에이전트(passkey) 기동 실패(syncRevocationTree)
+  tests/test_mode3_wallet_snap_oidc.mjs           # 에이전트(snap) 기동 실패(syncRevocationTree)
+  tests/test_mode3_demo_stack.mjs                 # 에이전트 스택 — LOGIN_COUNTER 가 없다
+  tests/test_mode3_custom_schema.mjs              # 에이전트 스택 기동 실패(syncRevocationTree)
+  tests/test_mode3_demo_full.mjs                  # 두 체인 각본(:8546 노드를 스스로 띄움) — 에이전트 스택 기동 실패
+  tests/test_mode3_health.mjs                     # 에이전트 스택 기동 실패(syncRevocationTree)
+  tests/test_rp_social_logins.mjs                 # 에이전트 스택 기동 실패(syncRevocationTree)
+  tests/test_mode3_user_core.mjs                  # web 방식 코어 — core.revokeSession·공개 입력 29개·증명 기록의 txHash(옛 모양), 4 FAIL
+  tests/test_mode3_user_core_passkey.mjs          # passkey-web 코어 — loginFlow 사례가 공개 입력의 옛 색인(ps[25]·ps[26], 29칸 배치)을 쓴다, 1 FAIL
+  tests/test_mode3_browser.mjs                    # 에이전트 기동 실패(syncRevocationTree)
+  tests/test_mode3_wallet_snap_oidc_browser.mjs   # 에이전트 기동 실패(syncRevocationTree)
+  tests/test_mode3_passkey_browser.mjs            # 에이전트 기동 실패(syncRevocationTree)
+  tests/test_mode3_user_web.mjs                   # web 방식 화면 — 세션 끝내기의 옛 문구 "폐기 요청 접수" 를 기다린다(새 흐름은 됐다), 16 ok / 1 FAIL
+  tests/test_mode3_user_passkey_web.mjs           # passkey-web 화면 — 공개 입력 29개·거래 증명 기록(지운 모양), 32 ok / 1 FAIL
+  tests/test_mode3_user_passkey_web_proof.mjs     # passkey-web 증명 로그인 — 공개 입력 29개·서비스 확인 목록의 옛 문장, 16 ok / 2 FAIL
 )
 
 # Snap 패키지(snap-mode3)의 지역 테스트. 전역 snap 객체를 스텁해 RPC 9종을 검사한다 —

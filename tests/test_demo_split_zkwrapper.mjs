@@ -120,9 +120,17 @@ t('zkwrapper 모드의 안내문은 /user(래퍼에서는 403)를 가리키지 �
   for (const [l, i] of bad) assert.equal(zwBranch(i), 'else', `${i + 1}: ${l.trim().slice(0, 100)}`);
   const pend = idx(/echo "RP 등록 \$N 건 — 인증서 대기/); assert.ok(pend >= 0); assert.ok(lines[pend].includes('$IDP_PAGE/rp'), '운영자 화면은 사람이 여는 주소(IDP_PAGE — zkwrapper 면 zkWrapper 서버)로');
 });
-t('zkWrapper 기동에 폐기 게시 간격(CIA_REVOKE_PUBLISH_AFTER_BLOCKS)이 넘어간다 — 보통 방식과 같은 기본값 3', () => {
-  const i = idx(/node mode3_zkwrapper\.js/); const blk = lines.slice(Math.max(0, i - 8), i + 1).join('\n');
-  assert.ok(blk.includes('CIA_REVOKE_PUBLISH_AFTER_BLOCKS="${REVOKE_PUBLISH_AFTER:-3}"'), blk);
+// 2026-12-07(스펙 no-rcl): 세션 폐기 게시가 없어져 cia.js 가 CIA_REVOKE_PUBLISH_AFTER_BLOCKS 를 읽지 않는다(주면 무시한다는 경고만) — 어느 방식에도 넘기지 않는다
+t('폐기 게시 간격(CIA_REVOKE_PUBLISH_AFTER_BLOCKS)을 zkWrapper·IdP 어디에도 넘기지 않는다(2026-12-07 RCL 제거)', () => {
+  const used = lines.map((l, i) => [l, i]).filter(([l]) => !/^\s*#/.test(l) && /REVOKE_PUBLISH_AFTER/.test(l));
+  assert.deepEqual(used.map(([, i]) => i + 1), [], '주석이 아닌 줄에 남았다');
+});
+// 2026-12-07(스펙 no-rcl §11): 이 브랜치는 zkIdP(래퍼) 방식만 맞췄다 — 다른 방식은 막지 않고 맨 앞에서 한 줄 경고한다
+t('zkwrapper 가 아닌 방식이면 내림·ssh 보다 먼저 한 줄 경고(막지는 않는다), zkwrapper 면 조용하다', () => {
+  const w = idx(/^\[ "\$ZW" = 1 \] \|\| echo "경고: 이 브랜치\(RCL 제거\)/); assert.ok(w >= 0, '경고 줄 없음');
+  assert.ok(w > idx(/^if \[ "\$\{1:-\}" = "stop" \]/) && w < firstStop && w < firstOn, `순서: ${w + 1}`); assert.doesNotMatch(lines[w], /exit/);
+  assert.match(sh(`ZW=0 WALLET_MODE=web; ${lines[w]}`), /zkIdP 방식\(WALLET_MODE=zkwrapper\)만 맞춰져 있다 — 다른 방식\(web\)/);
+  assert.equal(sh(`ZW=1 WALLET_MODE=passkey-web; ${lines[w]}`), '');
 });
 // 2026-11-21(실제 기동 셀프 피드백): zkwrapper 로 띄웠더니 "공유 ID 를 IdP 에 넘긴다"·"zkIdP 패스키 가입: on" 이 찍혔다 — IdP 가 없는 모드다.
 // 공유 ID 는 전용 ID 가 없는 서비스로만 간다. 그 구간(oidc_client_id ~ 패스키 가입 줄)을 잘라 가짜 .env 가 있는 임시 폴더에서 돌린다.
@@ -217,13 +225,13 @@ t('zkwrapper 의 이름은 zkwrapper.zkd.test — 주소·hosts 확인·인증�
   assert.ok(src.includes('"$TLS_OUT" zkwrapper zkwrapper.zkd.test 127.0.0.1 "$HOST"'), '인증서 이름');
   assert.ok(/zkd_hosts_render \/etc\/hosts .*"127\.0\.0\.1=zkwrapper\.zkd\.test"/.test(fs.readFileSync(new URL('../scripts/zkd_tls_setup.sh', import.meta.url), 'utf8')), 'setup 의 hosts 목록');
 });
-t('폐기 체인 Blockscout(:4001) — 체인을 새로 만든 뒤 초기화하고(BLOCKSCOUT_RCL=0 이면 안 함) 실패해도 계속한다; 덮어쓰기는 폐기 체인만 가리킨다(2026-11-25)', () => {
+t('등록부 체인 Blockscout(:4001) — 체인을 새로 만든 뒤 초기화하고(BLOCKSCOUT_RCL=0 이면 안 함) 실패해도 계속한다; 덮어쓰기는 등록부 체인만 가리킨다(2026-11-25, 이름은 2026-12-07 폐기 체인에서)', () => {
   const i = idx(/bash scripts\/blockscout_rcl\.sh reset/), c = idx(/^start_chain \$REV_PORT/); assert.ok(c >= 0 && i > c, `순서: ${c} ${i}`);
-  assert.ok(/BLOCKSCOUT_RCL:-1\}" != 0/.test(lines[i - 1]) && /BLOCKSCOUT_RESET:-1\}" != 0/.test(lines[i - 1]), lines[i - 1]); assert.ok(/WARN Blockscout\(RCL\)/.test(lines[i]) && !/exit/.test(lines[i]), lines[i]);
+  assert.ok(/BLOCKSCOUT_RCL:-1\}" != 0/.test(lines[i - 1]) && /BLOCKSCOUT_RESET:-1\}" != 0/.test(lines[i - 1]), lines[i - 1]); assert.ok(/WARN Blockscout\(등록부 체인\)/.test(lines[i]) && !/exit/.test(lines[i]), lines[i]);
   const o = fs.readFileSync(new URL('../scripts/blockscout_rcl.compose.yml', import.meta.url), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
   assert.ok(!/8547|31339|:4000/.test(o), '응용 체인을 가리킨다'); assert.ok(o.includes('127.0.0.1:4001:80') && (o.match(/8548/g) ?? []).length >= 4 && o.includes('31340')); assert.ok(!/SECRET|PASSWORD|DATABASE_URL|external:|container_name/.test(o));
 });
-t('폐기 체인의 검증 감시자 — :4001·폐기 체인을 보고, 응용 체인 감시자와 pid 파일이 따로이며 함께 내린다(2026-11-25)', () => {
+t('등록부 체인의 검증 감시자 — :4001·등록부 체인을 보고, 응용 체인 감시자와 pid 파일이 따로이며 함께 내린다(2026-11-25)', () => {
   const i = lines.findIndex((l) => /BS_URL="http:\/\/127\.0\.0\.1:4001" BS_RPC="http:\/\/127\.0\.0\.1:\$REV_PORT" setsid nohup node scripts\/blockscout_verify_watch\.mjs/.test(l)); assert.ok(i > 0); assert.match(lines[i + 1], /echo \$! > "\$BS_VERIFY_RCL_PID"/);
   assert.match(src, /stop_verify_watch; stop_verify_watch_rcl/);
   // pid 파일의 프로세스가 감시자일 때만, 그 파일의 것만 내린다
@@ -237,7 +245,7 @@ echo $X > ${d}/b.pid; stop_verify_watch_rcl >/dev/null; sleep 0.2; kill -0 $X 2>
     assert.deepEqual(out, ['A-alive', 'a-file', `var=${d}/a.pid`, 'X-alive']);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
-t('폐기 체인 Blockscout — 다른 스택과 볼륨·네트워크 이름을 나눠 쓰면 지우지도 띄우지도 않는다(가짜 docker)', () => {
+t('등록부 체인 Blockscout — 다른 스택과 볼륨·네트워크 이름을 나눠 쓰면 지우지도 띄우지도 않는다(가짜 docker)', () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-bs-')); fs.mkdirSync(path.join(d, 'scripts')); fs.mkdirSync(path.join(d, 'bin')); fs.mkdirSync(path.join(d, '.local/blockscout'), { recursive: true }); fs.writeFileSync(path.join(d, '.local/blockscout/compose.yml'), '');
   for (const f of ['blockscout_rcl.sh', 'blockscout_rcl.compose.yml']) fs.copyFileSync(new URL(`../scripts/${f}`, import.meta.url), path.join(d, 'scripts', f));
   fs.writeFileSync(path.join(d, 'bin/docker'), '#!/bin/bash\necho "$@" >> "$CALLS"\nfor a in "$@"; do [ "$a" = config ] && { cat "$CFG"; exit "${CFG_EXIT:-0}"; }; done\nexit 0\n', { mode: 0o755 });
