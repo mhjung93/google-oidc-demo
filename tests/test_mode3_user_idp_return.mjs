@@ -146,9 +146,12 @@ await t('readAttrRecord: 기록 없음·깨진 JSON → null, profile 이 배열
 });
 
 // 2026-11-20(사용자 결정): 속성 도구는 기록에 salt 를 두지 않는다(version 6) — 그 salt 의 auid(공개값)만 있다
-await t('readAttrRecord: version 6 은 { auid, s_u:null, profile } — auid 가 숫자가 아니거나 salt 가 섞여 있으면 null', async () => {
+// 2026-11-28 부터 at(그 값의 시각, ms — 기록의 createdAt)도 돌려준다. createdAt 이 없거나 날짜가 아니면 null.
+await t('readAttrRecord: version 6 은 { auid, s_u:null, profile, at } — auid 가 숫자가 아니거나 salt 가 섞여 있으면 null', async () => {
   const rec = { version: 6, auid: '0042', profile: { birthYear: '1990', country: 'KR' } };
-  assert.deepEqual(await readAttrRecord({ fetch: noFetch, localStorage: recordStorage(rec) }), { auid: '42', s_u: null, profile: rec.profile }, '정규 10진으로');
+  assert.deepEqual(await readAttrRecord({ fetch: noFetch, localStorage: recordStorage(rec) }), { auid: '42', s_u: null, profile: rec.profile, at: null }, '정규 10진으로');
+  const createdAt = '2026-11-28T01:02:03.000Z';
+  assert.equal((await readAttrRecord({ fetch: noFetch, localStorage: recordStorage({ ...rec, createdAt }) })).at, Date.parse(createdAt));
   assert.equal(await readAttrRecord({ fetch: noFetch, localStorage: recordStorage({ version: 6, auid: 'x1', profile: {} }) }), null);
   assert.equal(await readAttrRecord({ fetch: noFetch, localStorage: recordStorage({ version: 6, profile: {} }) }), null);
   assert.equal(await readAttrRecord({ fetch: noFetch, localStorage: recordStorage({ version: 6, auid: '42', s_u: S_OK, profile: {} }) }), null, 'version 6 기록에 salt 가 있으면 도구가 쓴 것이 아니다');
@@ -193,11 +196,21 @@ await t('takeGoogleReturn: state 불일치·10분 초과·저장분 없음은 pe
 });
 
 // ---- 래퍼 로그인의 Google 왕복(스펙 2026-11-20 zkwrapper §2.2, 계획 Task 4) ----
-await t('googleAuthUrl: prompt 는 늘 select_account — prompt=none 으로 조용히 토큰을 받는 주소를 만들지 않는다', async () => {
+// 2026-11-30(사용자 결정 — 로그인 중간에 Google 계정 고르기 화면이 없어야 한다): 기본은 prompt 를 보내지 않고 아는 계정을 login_hint 로 넘긴다.
+// select_account 는 select:true(더할·바꿀 계정을 고르는 자리)에서만. 호출자가 prompt 를 넘겨도 받지 않는다 — prompt=none 으로 조용히 토큰을 받는 주소는 만들지 않는다.
+await t('googleAuthUrl: 기본은 prompt 없음(login_hint 만), select:true 일 때만 select_account — prompt=none 은 만들지 않는다', async () => {
+  const base = { authorizeUrl: 'https://accounts.example/auth', clientId: 'wrap-1', redirectUri: 'https://127.0.0.1:5100/google-relay', nonce: 'wrap:' + 'ab'.repeat(32), walletOrigin: 'https://wallet.zkd.test:5100', rand: 'r1' };
   for (const extra of [{}, { prompt: 'none' }, { prompt: 'consent' }]) {
-    const { url, state } = googleAuthUrl({ authorizeUrl: 'https://accounts.example/auth', clientId: 'wrap-1', redirectUri: 'https://127.0.0.1:5100/google-relay', nonce: 'wrap:' + 'ab'.repeat(32), walletOrigin: 'https://wallet.zkd.test:5100', rand: 'r1', ...extra });
+    const { url, state } = googleAuthUrl({ ...base, ...extra });
     const q = new URL(url).searchParams;
-    assert.equal(q.get('prompt'), 'select_account'); assert.equal(q.get('response_type'), 'id_token'); assert.equal(q.get('nonce'), 'wrap:' + 'ab'.repeat(32)); assert.equal(q.get('state'), state);
+    assert.equal(q.get('prompt'), null, `prompt 를 보내지 않는다(${JSON.stringify(extra)})`); assert.equal(q.get('login_hint'), null);
+    assert.equal(q.get('response_type'), 'id_token'); assert.equal(q.get('nonce'), 'wrap:' + 'ab'.repeat(32)); assert.equal(q.get('state'), state);
+  }
+  const hinted = new URL(googleAuthUrl({ ...base, loginHint: 'me@example.com' }).url).searchParams;
+  assert.equal(hinted.get('prompt'), null); assert.equal(hinted.get('login_hint'), 'me@example.com');
+  for (const extra of [{}, { prompt: 'none' }, { loginHint: 'me@example.com' }]) {
+    const q = new URL(googleAuthUrl({ ...base, select: true, ...extra }).url).searchParams;
+    assert.equal(q.get('prompt'), 'select_account', `select:true ${JSON.stringify(extra)}`); assert.equal(q.get('login_hint'), null, '고르는 자리에는 힌트를 주지 않는다');
   }
 });
 await t('saveWrapperPending·takeWrapperReturn: state 가 맞으면 요청·오리진·토큰을 돌려주고 저장분을 지운다(1회용) — 저장분에는 공개값뿐', async () => {

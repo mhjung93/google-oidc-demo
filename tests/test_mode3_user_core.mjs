@@ -1,12 +1,13 @@
 // tests/test_mode3_user_core.mjs — 브라우저 사용자 코어를 Node 에서(메모리 kv·진짜 snarkjs) 격리 IdP·RP 에 대고 돌린다. 등록 → 로그인(RP 검증) → 재검증 →
-// 세션 요청 → 트랜잭션(RP 릴레이) → Selective disclosure proof(AttrGate) → 세션 폐기 → 잠금·해제 → 시연 가짜 증명·서명. :8545·build/mode3 필요. (chain)
+// 세션 요청 → 트랜잭션(RP 릴레이) → Selective disclosure proof(AttrGate) → 세션 끝내기(서비스 중계, 2026-12-07 RCL 제거) → 잠금·해제 → 시연 가짜 증명·서명.
+// :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { createMemKv } from '../mode3/user/core/kv_mem.js';
 import { createUserCore } from '../mode3/user/core/user_core.js';
-import { attrGateAt } from '../lib/mode3_onchain.js';
+import { attrGateAt, walletAt, PUB_INDEX } from '../lib/mode3_onchain.js';
 import * as snarkjs from 'snarkjs';
 
 // 정적 서버는 dist 가 없으면 기동을 거부한다 — 단독 실행도 되게 여기서 만든다.
@@ -86,7 +87,9 @@ try {
     assert.ok(reg && iss && lg, `용도: ${j(ps.map((x) => [x.kind, x.purpose]))}`);
     assert.equal(reg.kind, 'pi_idp'); assert.equal(reg.publicSignals.length, 10);
     assert.equal(iss.kind, 'pi_idp'); assert.equal(iss.publicSignals.length, 10); assert.equal(iss.arid, info.arid); assert.equal(iss.serviceName, 'zkONE');
-    assert.equal(lg.kind, 'pi_cred'); assert.equal(lg.publicSignals.length, 29);   // 2026-11-19: pk_trace·tag 다섯 칸이 빠졌다 assert.equal(lg.publicSignals[1], info.arid); assert.equal(lg.origin, info.origin); assert.equal(lg.serviceName, 'zkONE'); assert.equal(lg.r_s, rs1);
+    // 2026-11-19: pk_trace·tag 다섯 칸이, 2026-12-07(RCL 제거): 폐기 root·counter 가 빠졌다 — 27개
+    assert.equal(lg.kind, 'pi_cred'); assert.equal(lg.publicSignals.length, PUB_INDEX.COUNT);
+    assert.equal(lg.publicSignals[PUB_INDEX.ARID], info.arid); assert.equal(lg.origin, info.origin); assert.equal(lg.serviceName, 'zkONE'); assert.equal(lg.r_s, rs1);
     for (const x of ps) { assert.match(x.id, /^[0-9a-z-]+$/); assert.ok(Number.isFinite(x.at) && x.ms >= 0); assert.ok(x.proof?.pi_a && x.proof?.pi_b && x.proof?.pi_c, 'Groth16 증명 본체'); }
     assert.ok(ps.indexOf(lg) < ps.indexOf(iss) && ps.indexOf(iss) < ps.indexOf(reg), '최신이 앞');
     assert.deepEqual(new Set(ps.map((x) => x.id)).size, ps.length, 'id 는 서로 다르다');
@@ -182,13 +185,16 @@ try {
     assert.equal((await kv.get('txs')).length, 1); assert.equal((await core.health()).txs, 1);
     const tx = (await core.status()).body.txs[0]; assert.equal(tx.txHash, relay.txHash); assert.equal(tx.to.toLowerCase(), '0x000000000000000000000000000000000000dead'); assert.equal(tx.value, '0'); assert.equal(tx.serviceName, 'zkONE'); assert.equal(tx.ok, true);   // 보낸 트랜잭션 목록(2026-10-16)
   });
-  await t('증명 기록: 거래 증명(용도 tx)은 counter 가 그 거래의 nonce 이고, recordTx 뒤 txHash 가 붙는다', async () => {
+  // 2026-12-07(RCL 제거): 증명에 counter 가 없다 — 거래는 로그인 때의 π 를 그대로 다시 쓰고(등록부 root 가 같은 동안), 새 증명 기록이 생기지 않는다.
+  // recordTx 는 그 증명 기록에 거래 해시를 txHashes(여럿)로 단다.
+  await t('증명 기록: 거래는 로그인 때의 증명을 다시 쓴다(용도 tx 기록 없음) — recordTx 뒤 그 기록의 txHashes 에 거래 해시가 붙는다', async () => {
     const ps = (await core.proofs()).body.proofs;
     const tx = (await core.status()).body.txs[0];
-    const hit = ps.filter((x) => x.purpose === 'tx' && x.txHash === tx.txHash);
-    assert.equal(hit.length, 1, `txHash 가 붙은 거래 증명: ${j(ps.map((x) => [x.purpose, x.txHash ?? null]))}`);
-    assert.equal(hit[0].kind, 'pi_cred'); assert.equal(hit[0].publicSignals[28], String(tx.nonce)); assert.equal(hit[0].r_s, rs1);   // counter 는 마지막 공개 입력(29개 중 28)
-    assert.equal(ps.filter((x) => x.purpose === 'tx').length, 1, '같은 nonce 의 두 번째 prepareTx 는 캐시의 증명을 다시 쓴다 — 새 줄이 생기지 않는다');
+    const hit = ps.filter((x) => (x.txHashes ?? []).includes(tx.txHash));
+    assert.equal(hit.length, 1, `거래 해시가 붙은 증명: ${j(ps.map((x) => [x.purpose, x.txHashes ?? null]))}`);
+    assert.equal(hit[0].kind, 'pi_cred'); assert.equal(hit[0].purpose, 'login', '같은 root 이면 로그인 때의 π 를 그대로 쓴다'); assert.equal(hit[0].r_s, rs1);
+    assert.equal(hit[0].publicSignals.length, PUB_INDEX.COUNT); assert.equal('txHash' in hit[0], false, '옛 칸(txHash 하나)은 쓰지 않는다');
+    assert.equal(ps.filter((x) => x.purpose === 'tx').length, 0, '거래가 새 증명을 만들지 않았다');
   });
   await t('Selective disclosure proof: 나이·국가 집합 조건을 실어 AttrGate.claim → claimed(account) true, disclosedTxs 1', async () => {
     const year = new Date().getUTCFullYear();
@@ -216,30 +222,37 @@ try {
     const r = await rp.post(config.relayPath, { to: p.body.walletAddr, data: p.body.calldata }, { Origin: wallet.origin });
     assert.equal(r.status, 400); assert.equal(r.body.reason, 'relay_gas'); assert.match(String(r.body.detail), /BadSignature/);
   });
-  await t('증명 기록: 상한 준비 — 기록 40개를 채워 둔다(다음 사례의 세션 폐기 증명이 하나를 더한다)', async () => {
+  await t('증명 기록: 상한 준비 — 기록 40개를 채워 둔다(세션 끝내기는 증명을 만들지 않는다 — 그 뒤 로그인이 둘을 더한다)', async () => {
     const old = await kv.get('proofs'); assert.ok(Array.isArray(old) && old.length > 0);
     await kv.set('proofs', Array.from({ length: 40 }, (_, i) => ({ ...old[0], id: `filler-${i}`, purpose: 'filler' })));
   });
-  await t('세션 폐기: IdP 에 서명 요청 → 세션·세션키·캐시 삭제, 다음 게시 뒤 재검증은 세션 없음', async () => {
-    // 2026-10-23 리뷰 수정 1: bound 계산의 체인 읽기(provider.getCode)가 실패하면 503 chain_unavailable — 세션은 지워지지 않는다.
+  // 2026-12-07(RCL 제거): 옛 세션 폐기(core.revokeSession — π_IdP 로 zkIdP 에)는 없다. 이 방식(web)도 core.endSession 이 세션 키 서명을 그 서비스의
+  // /api/mode3/session/end 로 보내고, 서비스가 계정의 endSession 을 중계한다. 지갑은 서비스의 200 뒤 체인의 sessionBound 를 직접 읽어 확인한 뒤에만 지운다.
+  await t('세션 끝내기: 세션 키 서명을 서비스로 → 계정의 sessionBound 가 적히고 세션·세션키·캐시 삭제, 재검증은 세션 없음; 지갑이 체인을 못 읽으면 503 chain_unavailable·세션 유지', async () => {
+    const s0 = (await kv.get('sessions'))[rs1]; assert.ok(s0?.account, '전제: 세션에 계정 주소가 있다');
+    // 서비스는 끝냈지만 지갑이 확인 읽기(provider.getCode)를 못 하면 지우지 않는다 — 다시 하면 서비스가 already:true 로 답하고 그때 확인된다.
     const realGetCode = provider.getCode.bind(provider);
     provider.getCode = async () => { throw new Error('rpc down(test)'); };
     try {
-      const bad = await core.revokeSession({ r_s: rs1 });
+      const bad = await core.endSession({ r_s: rs1 });
       assert.equal(bad.status, 503, j(bad.body)); assert.equal(bad.body.reason, 'chain_unavailable');
       assert.ok((await kv.get('sessions'))[rs1], '503 이면 세션이 지워지지 않는다');
     } finally { provider.getCode = realGetCode; }
-    const r = await core.revokeSession({ r_s: rs1 }); assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.revoked, true);
-    assert.equal(r.body.rpNotified, true, '2026-10-21: RP 에 로그아웃을 알린다'); assert.ok(!(await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${rs1.slice(0, 8)}…`), 'RP 세션 목록에서 빠진다');
+    assert.notEqual(await walletAt(s0.account, provider).sessionBound(BigInt(s0.pk_i)), 0n, '서비스는 첫 요청에서 이미 끝냈다');
+    const r = await core.endSession({ r_s: rs1 }); assert.equal(r.status, 200, j(r.body));
+    assert.equal(r.body.ended, true); assert.equal(r.body.already, true, '두 번째 요청은 이미 끝난 것을 확인할 뿐이다'); assert.equal(r.body.txHash, null);
+    assert.equal(r.body.rpNotified, true); assert.ok(!(await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${rs1.slice(0, 8)}…`), 'RP 세션 목록에서 빠진다');
     assert.equal((await kv.get('sessions'))[rs1], undefined); assert.equal((await core.vault.readSecrets()).sessionKeys[rs1], undefined);
     assert.equal((await core.revalidate({ r_s: rs1, origin: info.origin })).status, 404);
   });
-  await t('증명 기록: 최근 30개만 남기고, 세션 폐기의 인증 증명(π_IdP, 용도 revoke_session)이 맨 앞이다', async () => {
+  await t('증명 기록: 세션 끝내기는 증명을 만들지 않는다(40개 그대로) — 다음 로그인의 두 증명이 맨 앞에 오고 최근 30개만 남는다', async () => {
+    assert.equal((await core.proofs()).body.proofs.length, 40, '세션 끝내기가 증명 기록을 늘렸다');
+    const lg = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(lg.status, 200, j(lg.body));
     const ps = (await core.proofs()).body.proofs;
     assert.equal(ps.length, 30);
-    const real = ps.filter((x) => x.purpose !== 'filler');
-    assert.ok(real.length >= 1 && real.every((x) => x.kind === 'pi_idp'), j(real.map((x) => [x.kind, x.purpose])));
-    assert.equal(ps[0].purpose, 'revoke_session'); assert.equal(ps[0].publicSignals.length, 10);
+    assert.deepEqual(ps.slice(0, 2).map((x) => [x.kind, x.purpose]), [['pi_cred', 'login'], ['pi_idp', 'issue']], j(ps.slice(0, 3).map((x) => [x.kind, x.purpose])));
+    assert.ok(ps.slice(2).every((x) => x.purpose === 'filler'));
+    assert.equal(ps[0].publicSignals.length, PUB_INDEX.COUNT); assert.equal(ps[1].publicSignals.length, 10);
   });
   await t('속성 변경: 바뀌면 userCred·세션·캐시를 버린다(다음 로그인이 새 C_u), 같으면 changed:false', async () => {
     const same = await core.saveProfile({ birthYear: '1990', country: 'KR' }); assert.equal(same.body.changed, false);
@@ -268,7 +281,7 @@ try {
   await t('복구 코드(2026-10-21): recoveryCode() 는 zkd1.시드; wipe 뒤 recover(uid, code) 로 같은 auid·슬롯이 돌아오고 로그인 PPID 가 같다; zkd0(옛 형식)은 뒤 32바이트를 무시하고 0 으로 채운다; 틀린 코드 401, 모르는 uid 404, 형식 오류 400, 등록된 채로는 409', async () => {
     const before = await kv.get('registration'); const uid = before.uid;
     const c = await core.recoveryCode(); assert.equal(c.status, 200, j(c.body)); assert.match(c.body.code, /^zkd1\.[A-Za-z0-9_-]{43}$/); assert.equal(c.body.format, 'seed');
-    const l0 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l0.status, 200, j(l0.body)); const ppid0 = l0.body.publicSignals[0];
+    const l0 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l0.status, 200, j(l0.body)); const ppid0 = l0.body.publicSignals[PUB_INDEX.PPID];
     assert.equal((await core.recover({ uid, code: c.body.code })).status, 409, '등록된 채로는 복구 불가');
     await core.wipe();
     assert.equal((await core.recover({ uid, code: 'nope' })).body.reason, 'bad_recovery_code');
@@ -277,7 +290,7 @@ try {
     const r = await core.recover({ uid, code: c.body.code }); assert.equal(r.status, 200, j(r.body));
     const after = await kv.get('registration'); assert.equal(after.auid, before.auid); assert.equal('pk_u' in after, false); assert.equal(after.slot, before.slot);
     assert.equal((await core.recoveryCode()).body.code, c.body.code, '복구 뒤 같은 코드');
-    const l1 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l1.status, 200, j(l1.body)); assert.equal(l1.body.publicSignals[0], ppid0, '같은 PPID');
+    const l1 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l1.status, 200, j(l1.body)); assert.equal(l1.body.publicSignals[PUB_INDEX.PPID], ppid0, '같은 PPID');
     // zkd0(시드 없는 옛 등록): 형식은 그대로 64바이트 — 뒤 32바이트(옛 sk_u 자리)는 읽을 때 무시하고 쓸 때 0 으로 채운다(스펙 no-pk-u §4.5).
     const sec = await core.vault.readSecrets();
     const raw = new Uint8Array(64); let v = BigInt(sec.s_u); for (let i = 31; i >= 0; i--) { raw[i] = Number(v & 0xffn); v >>= 8n; }
@@ -294,7 +307,7 @@ try {
     // 다음 테스트를 위해 시드 코드로 되돌려 둔다(같은 auid·같은 PPID)
     await core.wipe();
     assert.equal((await core.recover({ uid, code: c.body.code })).status, 200);
-    const l2 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l2.status, 200, j(l2.body)); assert.equal(l2.body.publicSignals[0], ppid0, 'zkd0 복구를 거쳐도 같은 PPID');
+    const l2 = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(l2.status, 200, j(l2.body)); assert.equal(l2.body.publicSignals[PUB_INDEX.PPID], ppid0, 'zkd0 복구를 거쳐도 같은 PPID');
   });
   await t('로그인 조건 강제(2026-10-21): MODE3_REQUIRE_DISCLOSURE=1 로 재기동한 RP 는 술어 없는 로그인을 predicate_unmet 으로 거절하고, 국가·나이 술어가 있는 로그인은 받는다', async () => {
     await stack.restartRp({ MODE3_REQUIRE_DISCLOSURE: '1' });

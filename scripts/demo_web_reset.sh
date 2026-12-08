@@ -16,7 +16,7 @@
 #                                                          Snap 서버(snap-mode3, :8082)를 띄운다. 브라우저에는 MetaMask Flask 가 필요하다. scripts/demo_snap_reset.sh 가 이 값을 넣어 부른다.
 #        WALLET_MODE=passkey bash scripts/demo_web_reset.sh   # 패스키 모드(2026-11-17, 스펙 2026-11-17-mode3-passkey-mode): 에이전트(MODE3_WALLET_SECRETS=passkey)만, MetaMask·Snap 서버 없음.
 #                                                             지갑은 http://localhost:5100, IdP·서비스는 http://127.0.0.1 주소로 띄운다 — 패스키는 localhost 의 어느 포트든 부를 수 있다(스펙 §2).
-#        TWO_CHAINS=1 bash scripts/demo_web_reset.sh   # 폐기 체인 분리(V10): 캐노니컬 로그는 :8546(chainId 31338), 거울·팩토리·계정은 :8545
+#        TWO_CHAINS=1 bash scripts/demo_web_reset.sh   # 등록부 체인 분리(V10): 캐노니컬 로그는 :8546(chainId 31338), 거울·팩토리·계정은 :8545
 #                                                       (런북 "폐기 체인을 별도 노드로" 절과 같은 순서 — IdP 가 :8546 에 게시하고 :8545 거울로 중계한다)
 # 주의: 이 스크립트가 내리는 것은 자기가 띄우는 종류의 프로세스(node cia.js 등, 명령줄이 정확히 일치하는 것)와 hardhat node 뿐이다.
 #       .env 는 건드리지 않는다. idp_state.json(Mode 2)도 건드리지 않는다. cia_state.json 등 Mode 3 상태 파일은 .bak-시각 으로 옮긴다.
@@ -37,7 +37,7 @@ echo "RESET_START $(date '+%H:%M:%S')  (logs: $LOGS)"
 pkill -f '^node (cia|mode3_rp|mode3_wallet_agent|mode3_user_static)\.js$' 2>/dev/null
 pkill -f '^bash scripts/run_mode3_rp2.sh' 2>/dev/null
 pkill -f '[.]bin/hardhat node$' 2>/dev/null
-pkill -f '[.]bin/hardhat node --port 8546$' 2>/dev/null   # TWO_CHAINS 의 폐기 체인 노드(지난 실행이 띄운 것)
+pkill -f '[.]bin/hardhat node --port 8546$' 2>/dev/null   # TWO_CHAINS 의 등록부 체인 노드(지난 실행이 띄운 것)
 pkill -f '[.]bin/mm-snap serve$' 2>/dev/null               # Snap 서버(:8082, 지난 snap 모드 실행이 띄운 것)
 sleep 2
 for port in 4100 5100 3100 3101 8545 8546 8082; do ss -ltn | grep -q ":$port " && echo "WARN :$port 가 아직 쓰이고 있다(다른 프로세스?) — 계속 진행"; done
@@ -51,7 +51,7 @@ done
 # 2. 사용자 페이지 번들
 if [ "$WALLET_MODE" = "web" ] && [ "${SKIP_BUILD:-0}" != "1" ]; then npm run user:build 2>&1 | grep -E "built|error" || { echo "build failed"; exit 1; }; fi
 
-# 3. 체인(응용 체인 :8545, TWO_CHAINS 면 폐기 체인 :8546 도 — chainId 가 같으면 서명이 두 체인을 못 가르므로 31338)
+# 3. 체인(응용 체인 :8545, TWO_CHAINS 면 등록부 체인 :8546 도 — chainId 가 같으면 서명이 두 체인을 못 가르므로 31338)
 TWO="${TWO_CHAINS:-0}"
 setsid nohup npx hardhat node > "$LOGS/hardhat.log" 2>&1 < /dev/null &
 timeout 40 bash -c 'until ss -ltn | grep -q ":8545 "; do sleep 1; done' && echo "hardhat :8545 up" || { echo "hardhat failed"; exit 1; }
@@ -63,7 +63,7 @@ fi
 # 4. 로그·거울 배포 → 주소 3개
 export CIA_ETH_ADDRESS="${CIA_ETH_ADDRESS:-0x19fA433ACfd5833A06325D8e815274aEd44B50Fa}"
 if [ "$TWO" = "1" ]; then
-  # 4a. 캐노니컬 로그를 폐기 체인에(스크립트는 거기에도 거울을 하나 배포하지만 쓰지 않는다 — 런북 2단계)
+  # 4a. 캐노니컬 로그를 등록부 체인에(스크립트는 거기에도 거울을 하나 배포하지만 쓰지 않는다 — 런북 2단계)
   npx hardhat run scripts/deploy_mode3_log.cjs --network revchain 2>&1 | grep -vE dotenv > "$LOGS/deploy_rev.log"
   LOGADDR=$(grep -oE "CIA_LOG_ADDRESS=0x[0-9a-fA-F]+" "$LOGS/deploy_rev.log" | head -1 | cut -d= -f2)
   [ -n "$LOGADDR" ] || { echo "revchain deploy failed — $LOGS/deploy_rev.log 확인"; exit 1; }

@@ -144,6 +144,8 @@ CHAIN=(
   tests/test_mode3_session_end.mjs
   # web 모드 정적 서버 — 번들을 스스로 만든다(esbuild devDependency)
   tests/test_mode3_user_static.mjs
+  # 브라우저 사용자 코어(mode3/user/core)를 Node 에서 — 메모리 kv·진짜 snarkjs, 격리 IdP·RP(릴레이 포함). 2026-12-08: 낡은 4 사례(세션 폐기·29칸)를 세션 끝내기·27칸으로 고쳐 되돌렸다
+  tests/test_mode3_user_core.mjs
   tests/test_mode3_user_static_passkey_web.mjs
   tests/test_mode3_user_core_oidc.mjs
 )
@@ -184,7 +186,6 @@ NOT_MAINTAINED=(
   tests/test_mode3_demo_full.mjs                  # 두 체인 각본(:8546 노드를 스스로 띄움) — 에이전트 스택 기동 실패
   tests/test_mode3_health.mjs                     # 에이전트 스택 기동 실패(syncRevocationTree)
   tests/test_rp_social_logins.mjs                 # 에이전트 스택 기동 실패(syncRevocationTree)
-  tests/test_mode3_user_core.mjs                  # web 방식 코어 — core.revokeSession·공개 입력 29개·증명 기록의 txHash(옛 모양), 4 FAIL
   tests/test_mode3_user_core_passkey.mjs          # passkey-web 코어 — loginFlow 사례가 공개 입력의 옛 색인(ps[25]·ps[26], 29칸 배치)을 쓴다, 1 FAIL
   tests/test_mode3_browser.mjs                    # 에이전트 기동 실패(syncRevocationTree)
   tests/test_mode3_wallet_snap_oidc_browser.mjs   # 에이전트 기동 실패(syncRevocationTree)

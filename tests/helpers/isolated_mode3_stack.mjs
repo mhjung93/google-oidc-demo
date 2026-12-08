@@ -82,7 +82,7 @@ function client(base, logFile) {
 export async function startIsolatedMode3Stack(opts = {}) {
   const { rp: withRp = true, rpEnv = {}, walletEnv = {}, ciaEnv = {}, extraRpOrigins = [], autoRelay = false, userMode = 'agent' } = opts;   // autoRelay: 아래 relayIfBehind 를 뒤에서 계속 돌린다(브라우저 각본용, V10)   // extraRpOrigins: 지갑 CORS 허용 목록에 더할 서비스 오리진(두 번째 서비스 시험용)   // userMode: 'web' 이면 지갑 자리에 mode3_user_static.js(태스크 5)
   // 2026-10-03 두 체인 각본(test_mode3_demo_full.mjs):
-  //   twoChains: true 면 캐노니컬 로그를 폐기 체인(revRpcUrl, 기본 :8546 — 호출자가 ensureRevChainNode 로 먼저 띄운다)에, 거울을
+  //   twoChains: true 면 캐노니컬 로그를 등록부 체인(revRpcUrl, 기본 :8546 — 호출자가 ensureRevChainNode 로 먼저 띄운다)에, 거울을
   //     응용 체인(appRpcUrl, 기본 CIA_RPC_URL 또는 :8545)에 둔다. 지갑은 MODE3_REV_CHAIN_RPC 로 캐노니컬을 읽고 RP 는 응용 체인만 본다.
   //   extraRps: [{ name, env }] — 두 번째 이후 서비스. 첫 RP 와 같은 방식으로 띄워 승인·활성화를 기다리고 rps[] 로 돌려준다.
   //     릴레이어 계정 인덱스는 RP 마다 다르게 준다(첫 RP 0, 다음 1, …) — 팩토리 배포 nonce 가 겹치지 않게(MODE3_DEMO.md 두 번째 서비스 절).
@@ -186,7 +186,7 @@ export async function startIsolatedMode3Stack(opts = {}) {
     // 오른다. 지갑은 새 자격증명 뒤 거울이 내 리프를 실을 때까지 기다리므로(registry_unpublished 폴링), 그 사이 릴레이를 대신
     // 눌러 주는 펌프가 필요하다 — 거울이 캐노니컬보다 뒤처졌을 때만 누른다(따라잡은 거울에 force 릴레이를 하면 캐노니컬
     // 하트비트가 하나 더 오른다).
-    // 캐노니컬은 폐기 체인, 거울은 응용 체인에서 각자 읽는다(2026-10-03 — 전에는 거울 provider 하나로 둘 다 읽어 두 체인에서 틀렸다).
+    // 캐노니컬은 등록부 체인, 거울은 응용 체인에서 각자 읽는다(2026-10-03 — 전에는 거울 provider 하나로 둘 다 읽어 두 체인에서 틀렸다).
     const canonC = new ethers.Contract(cia.logAddress, MODE3_ROOTS_ABI, cia.revProvider);
     const relay = async () => {
       const r = await cia.adminPost('/cia/admin/relay', {});

@@ -35,7 +35,7 @@ export async function startIsolatedCia(opts = {}) {
     const { startOidcIssuerStub } = await import('./oidc_issuer_stub.mjs');
     oidcStub = await startOidcIssuerStub(typeof oidc === 'object' ? oidc : {});
   }
-  // 두 체인(2026-10-03, test_mode3_demo_full.mjs): revRpcUrl 을 주면 캐노니컬 로그는 그 체인(폐기 체인)에, 거울은 appRpcUrl
+  // 두 체인(2026-10-03, test_mode3_demo_full.mjs): revRpcUrl 을 주면 캐노니컬 로그는 그 체인(등록부 체인)에, 거울은 appRpcUrl
   // (기본 CIA_RPC_URL 또는 :8545)에 배포한다. 둘 다 없으면 지금처럼 한 체인에 로그와 거울을 함께 둔다.
   const defaultRpc = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
   const twoChains = Boolean(opts.revRpcUrl);
@@ -46,9 +46,9 @@ export async function startIsolatedCia(opts = {}) {
   const adminSecret = randomBytes(16).toString('hex');
   const ethWallet = ethers.Wallet.createRandom();
   const provider = getProvider(appRpcUrl);                               // 응용 체인(거울·팩토리·계정). 단일 체인이면 유일한 체인
-  const revProvider = twoChains ? getProvider(revRpcUrl) : provider;     // 폐기 체인(캐노니컬 Mode3Log)
+  const revProvider = twoChains ? getProvider(revRpcUrl) : provider;     // 등록부 체인(캐노니컬 Mode3Log)
   const ciaEthWallet = ethWallet.connect(revProvider);   // 테스트가 CIA 몰래 로그에 직접 게시할 때 씀(크래시 복구 테스트) — 로그가 있는 체인
-  // CIA 의 이더 키는 두 체인 모두에서 가스가 필요하다 — 캐노니컬 게시는 폐기 체인, 거울 중계는 응용 체인.
+  // CIA 의 이더 키는 두 체인 모두에서 가스가 필요하다 — 캐노니컬 게시는 등록부 체인, 거울 중계는 응용 체인.
   await fundAddress(ethWallet.address, '1', revProvider);
   if (twoChains) await fundAddress(ethWallet.address, '1', provider);
   const { address: logAddress } = await deployMode3Log(ethWallet.address, revProvider);
