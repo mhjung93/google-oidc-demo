@@ -265,6 +265,14 @@ t('속성 도구의 리셋 표시(reset.json)는 래퍼면 walletKind zkwrapper 
   assert.equal(sh(`WALLET_MODE=passkey-web ZW=1; echo ${kind}`), 'zkwrapper');
   assert.equal(sh(`WALLET_MODE=passkey-web ZW=0; echo ${kind}`), 'passkey-web');
 });
+// 2026-12-08(최종 검토 I-1): artifacts/ 는 git 이 무시한다 — 컴파일이 동기화보다 뒤(5단계 배포)면 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보낸다
+t('컨트랙트 컴파일은 VM 동기화(rsync)보다 먼저, 모든 방식에서 — 출력은 $LOGS 의 파일로, 실패하면 BLOCKED', () => {
+  const c = idx(/^npx hardhat compile\b/), r = idx(/rsync -aR /);
+  assert.ok(c >= 0, '맨 바깥(들여 쓰지 않은) 컴파일 줄 없음'); assert.ok(r >= 0, '동기화 줄 없음');
+  assert.ok(c < r, `컴파일(${c + 1})이 동기화(${r + 1})보다 뒤`);
+  assert.ok(c < firstStop, `컴파일(${c + 1})이 내림(${firstStop + 1})보다 뒤 — 실패하면 라이브를 내리기 전에 멈춰야 한다`);
+  assert.match(lines[c], />\s*"\$LOGS\/[^"]+\.log" 2>&1 \|\| \{ echo "BLOCKED: [^"]*\$LOGS\/[^"]+\.log"; exit 1; \}$/);
+});
 
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);

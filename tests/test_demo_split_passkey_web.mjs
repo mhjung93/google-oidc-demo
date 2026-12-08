@@ -52,8 +52,8 @@ t('passkey-web 값 — 터널 끔·https 이름·AGENT_MODE=0', () => {
     'RP1_UI="https://zkone.zkd.test:$RP1_PORT"', 'RP2_UI="https://zktwo.zkd.test:$RP2_PORT"']) assert.ok(blk.includes(s), s);
 });
 
-// zkwrapper 의 래퍼 전용 클라이언트 ID 사전 검사(2026-11-20)는 tests/test_demo_split_zkwrapper.mjs 가 따로 본다 — 여기서는 passkey-web 공통의 다섯 개만 센다
-const blockedIdx = () => lines.map((l, i) => [l, i]).filter(([l]) => /BLOCKED/.test(l) && !/번들 빌드|snap-mode3|ZKWRAPPER_GOOGLE_CLIENT_ID/.test(l)).map(([, i]) => i);
+// zkwrapper 의 래퍼 전용 클라이언트 ID 사전 검사(2026-11-20)와 컨트랙트 컴파일(2026-12-08, 모든 방식)은 tests/test_demo_split_zkwrapper.mjs 가 따로 본다 — 여기서는 passkey-web 공통의 다섯 개만 센다
+const blockedIdx = () => lines.map((l, i) => [l, i]).filter(([l]) => /BLOCKED/.test(l) && !/번들 빌드|컨트랙트 컴파일|snap-mode3|ZKWRAPPER_GOOGLE_CLIENT_ID/.test(l)).map(([, i]) => i);
 t('사전 검사 — CA 파일·VM 주소(IPv4)·CA 이름 제약 망·hosts 를 보고 BLOCKED 로 종료(hosts 검사가 마지막)', () => {
   const b = blockedIdx();
   assert.equal(b.length, 5, `BLOCKED 줄 ${b.length}개`);

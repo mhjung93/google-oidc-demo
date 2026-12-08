@@ -168,6 +168,9 @@ if [ "$WALLET_MODE" = passkey-web ]; then
   ZKD_CA_DIR="$(cd "$ZKD_CA_DIR" && pwd)"; CACERT=(--cacert "$ZKD_CA_DIR/ca.crt")
   { node scripts/build_user_app.mjs && node scripts/build_attr_tool.mjs; } > "$LOGS/build_bundles.log" 2>&1 || { echo "BLOCKED: 번들 빌드 실패 — $LOGS/build_bundles.log"; exit 1; }
 fi
+# 컨트랙트 컴파일은 1단계 VM 동기화보다 먼저(2026-12-08 최종 검토 I-1). artifacts/ 는 git 이 무시해서, 전에는 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보내
+# 서비스가 옛 검증기·팩토리를 배포했다(첫 컴파일이 5단계 배포 때였다). 출력(dotenv 줄 포함)은 로그 파일로만 — 화면에는 실패 한 줄만.
+npx hardhat compile > "$LOGS/hardhat_compile.log" 2>&1 || { echo "BLOCKED: 컨트랙트 컴파일 실패 — $LOGS/hardhat_compile.log"; exit 1; }
 echo "SPLIT_START $(date '+%H:%M:%S')  (logs: $LOGS)"
 
 # 0. 내림

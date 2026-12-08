@@ -38,8 +38,8 @@ execFileSync('node', ['scripts/build_attr_tool.mjs'], { stdio: 'inherit' });
 const browser = await launchBrowser();
 // 지갑 자리와 발급 서버가 한 서버(mode3_zkwrapper.js)다 — 기본. MODE3_TEST_SPLIT=1 이면 Task 4 의 배치(지갑 정적 서버 + 따로 뜬 발급 서버)로 같은 사례를 돈다.
 const SPLIT = process.env.MODE3_TEST_SPLIT === '1';
-const KIND = 'zkwrapper';
-const EXPLORER = 'http://explorer.test';   // 2026-12-07: 탐색기 주소(가짜 — 링크의 href 만 본다). 세션 끝내기 결과·증명 기록의 거래 링크가 이 주소로 간다   // 서비스가 아는 지갑 종류 — 데모 스크립트처럼 래퍼 방식이면 배치와 관계없이 zkwrapper(서비스 페이지가 지갑 서버를 부르지 않는다)
+const KIND = 'zkwrapper';   // 서비스가 아는 지갑 종류 — 데모 스크립트처럼 래퍼 방식이면 배치와 관계없이 zkwrapper(서비스 페이지가 지갑 서버를 부르지 않는다)
+const EXPLORER = 'http://explorer.test';   // 2026-12-07: 탐색기 주소(가짜 — 링크의 href 만 본다). 세션 끝내기 결과·증명 기록의 거래 링크가 이 주소로 간다
 const stack = await startIsolatedMode3Stack({ userMode: SPLIT ? 'web' : 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
   walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: KIND },
   ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER },

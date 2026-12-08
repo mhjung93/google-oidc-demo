@@ -1,6 +1,7 @@
 // tests/test_mode3_session_end.mjs — 서비스의 세션 끝내기 중계(스펙 2026-12-07 no-rcl §3.1·§7): POST /api/mode3/session/end 와
 // 계정의 세션 키별 counter(sessionBound)로 끝난 세션의 로그인·재검증·세션 요청·중계를 거절하는지. 격리 zkIdP + 서비스 하나, 라이브러리로 로그인한다
 // (에이전트·브라우저 없음). 등록부(TRACE) 없는 구성이라 계정은 첫 로그인에 배포되지 않는다 — 미배포 계정의 끝내기 가지를 본다. :8545·build/mode3 필요. (chain)
+// 서비스는 지갑 종류 zkwrapper 로 띄운다 — 쿠키 세션의 장부 요청(/api/mode3/ledger)이 그 종류에서만 열린다(2026-12-08 최종 검토 I-3). 그 밖의 동작은 종류와 무관하다.
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
@@ -9,7 +10,7 @@ import { userOf, loginAtService, executeCalldata } from './helpers/mode3_flow.mj
 import { factoryAt, walletAt, signSessionEnd, walletInterface } from '../lib/mode3_onchain.js';
 import { createSessionKey, signSessionRequest } from '../lib/mode3_wallet.js';
 
-const stack = await startIsolatedMode3Stack({ userMode: 'web' });
+const stack = await startIsolatedMode3Stack({ userMode: 'web', rpEnv: { MODE3_WALLET_KIND: 'zkwrapper' } });
 const { cia, rp, wallet } = stack;
 const provider = getProvider();
 const chainId = (await provider.getNetwork()).chainId;
@@ -143,6 +144,35 @@ try {
     const r = await rp.post('/api/mode3/request', { r_s: C.r_s, body: 'balance', sig: await signSessionRequest(C.session.wallet, C.r_s, 'balance') });
     assert.equal(r.status, 401, j(r.body)); assert.equal(r.body.reason, 'revoked_session');
     assert.equal(await alive(C.r_s), false);
+  });
+
+  // 2026-12-08(최종 검토 I-3): zkIdP 로그인의 쿠키 세션도 계정에서 끝난 세션을 받지 않는다(스펙 §14-5) — 쿠키 확인(zkidCookieAlive)과 장부 요청의 게이트(sessionGate)를 따로 본다.
+  // 끝내기는 서비스를 거치지 않고 체인에서 한다 — 서비스의 끝내기 경로는 그 세션을 바로 잊어, sessionBound 를 읽지 않아도 거절되므로 그 확인을 시험하지 못한다.
+  // 세션마다 먼저 부른 쪽이 그 세션을 잊으므로 세션 둘로 나눈다: F 는 장부 요청 먼저, G 는 /api/rp/me 먼저.
+  const cookieLogin = async () => {
+    const L = await loginAtService(stack, u, { provider, submit: false });
+    const r = await rp.raw('/api/mode3/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof: L.proof, publicSignals: L.publicSignals, sig: L.sig, r_s: L.r_s }) });
+    assert.equal(r.status, 200, await r.text());
+    const cookie = r.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie, 'zkIdP 로그인이 쿠키를 주지 않았다');
+    const me = () => rp.get('/api/rp/me', { Cookie: cookie });
+    const ledger = () => rp.post('/api/mode3/ledger', { body: 'balance' }, { Cookie: cookie });
+    let m = await me(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.via, 'zkid');
+    m = await ledger(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.PPID, PPID);
+    await (await walletAt(account, await provider.getSigner(7)).endSession(L.session.pk_i, (await endBody(PPID, L.session)).sig)).wait();
+    assert.notEqual(await walletAt(account, provider).sessionBound(L.session.pk_i), 0n);
+    return { ...L, me, ledger };
+  };
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 낸 장부 요청(/api/mode3/ledger)은 401 revoked_session 이고 서비스가 그 세션을 잊는다', async () => {
+    const F = await cookieLogin();
+    const l = await F.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revoked_session');
+    assert.equal(await alive(F.r_s), false);
+    const m = await F.me(); assert.equal(m.status, 401, j(m.body)); assert.equal(m.body.reason, 'no_rp_session');
+  });
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 /api/rp/me 는 401 no_rp_session(로그인 안 됨)이고 서비스가 그 세션을 잊는다 — 그 뒤 장부 요청은 401 no_session', async () => {
+    const G = await cookieLogin();
+    const m = await G.me(); assert.equal(m.status, 401, j(m.body)); assert.equal(m.body.reason, 'no_rp_session');
+    assert.equal(await alive(G.r_s), false);
+    const l = await G.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'no_session');
   });
 
   await t('CORS: 지갑 오리진에만 ACAO(프리플라이트·실제), 다른 오리진은 없음', async () => {
