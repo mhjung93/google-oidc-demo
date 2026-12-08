@@ -102,8 +102,11 @@ try {
   // 2026-12-07(RCL 제거 뒤 검토 결정): 폐기 트리 대조가 하던 "상태 파일 유실" 거부를 등록부 규칙으로 다시 둔다 — 한 번도 게시하지 않았고 등록부도 빈
   // 상태 파일인데 체인 로그에는 게시 기록이 있으면(epoch > 0) 기동하지 않는다. 빈 상태 + 새 로그(epoch 0)는 그대로 뜬다(아래 다른 사례들이 그렇게 뜬다).
   await t('불일치 거부: 빈 상태 파일로 게시 기록이 있는 로그를 가리키면 기동하지 않는다(상태 파일 유실)', async () => {
-    const msg = await expectStartupRefused({ env: { CIA_LOG_ADDRESS: firstLog, CIA_ETH_PRIVATE_KEY: firstEthPrv } });
+    // 거부된 기동은 그 자리에 새 상태 파일을 쓰지 않는다 — 운영자가 백업을 그 경로로 되돌려 놓을 때 빈 파일이 덮여 있지 않게.
+    const lostState = path.join(keep, 'lost_cia_state.json');
+    const msg = await expectStartupRefused({ env: { CIA_STATE_FILE: lostState, CIA_LOG_ADDRESS: firstLog, CIA_ETH_PRIVATE_KEY: firstEthPrv } });
     assert.match(msg, /상태 파일이 비어 있는데 로그/); assert.match(msg, new RegExp(`온체인 epoch ${directEpoch}`));
+    assert.equal(fs.existsSync(lostState), false, '거부된 기동이 새 상태 파일을 써 두었다');
   });
 
   await t('V11: v11 이하 상태 파일(v4·v11)은 기동 거부 — 사유 한 줄에 "재시연 세트"', async () => {

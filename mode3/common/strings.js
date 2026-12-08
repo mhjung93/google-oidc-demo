@@ -240,6 +240,7 @@ window.DemoStrings = {
     rp_tx_content_transfer: { ko: '{to} 로 {value} ETH', en: '{value} ETH to {to}', ko_wr: '받는 주소 {to} · {value} ETH', en_wr: 'To {to} · {value} ETH' },
     rp_tx_content_buy: { ko: '구매 — 거래소가 {to} 에 {value} ETH 입금', en: 'Purchase — exchange funded {to} with {value} ETH' },
     rp_tx_content_claim: { ko: '조건 확인(AttrGate)', en: 'Condition check (AttrGate)' },
+    rp_tx_content_session_end: { ko: '세션 끝내기', en: 'Session end' },
     rp_tx_status_pending: { ko: '대기', en: 'Pending' },
     rp_tx_status_success: { ko: '성공', en: 'Success' },
     rp_tx_status_failed: { ko: '실패', en: 'Failed' },

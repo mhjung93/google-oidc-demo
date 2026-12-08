@@ -55,7 +55,7 @@ const RPC_URL = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
 const CHALLENGE_TTL_MS = Number(process.env.MODE3_CHALLENGE_TTL_MS) || 360_000;
 
 if (!LOG_ADDRESS) { console.error('[rp] CIA_LOG_ADDRESS 가 없다'); process.exit(1); }
-// V10: RP 는 폐기 체인의 캐노니컬 Mode3Log 를 직접 읽지 않고 자기 체인의 거울(Mode3Mirror)만 읽는다(설계 §2·§5).
+// V10: RP 는 등록부 체인의 캐노니컬 Mode3Log 를 직접 읽지 않고 자기 체인의 거울(Mode3Mirror)만 읽는다(설계 §2·§5).
 if (!MIRROR_ADDRESS) { console.error('[rp] MODE3_MIRROR_ADDRESS 가 없다 — 이 체인의 Mode3Mirror 주소(V10)'); process.exit(1); }
 
 // pk_CIA 고정(설계 §5 — 유일한 위조 방어선). env 가 있으면 그것, 없으면 기동 시 IdP 에서 한 번 받아
@@ -428,11 +428,17 @@ let disclosedLoginCount = 0;   // 공개 조건을 실은 로그인(mask ≠ 0 �
 
 // 2026-11-06: 재기동해도 관리자 화면의 로그인 기록이 비지 않게 로그 파일(LOGIN_LOG)에서 되살린다 — 전에는 메모리만이어서 재기동마다 비었다.
 // 조회 API 모양은 그대로(r_s 는 축약, 트랜스크립트·pk_i 는 내지 않는다). readLoginLog 는 함수 선언이라 여기서 불러도 된다.
-const logins = readLoginLog().map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null }));   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
 // 이 서비스에 로그인한 적 있는 (PPID, pk_i)(2026-12-07 검토 반영) — 세션 끝내기 중계(/api/mode3/session/end)의 문턱. 메모리 세션은 재기동·새 로그인의 대체로
 // 사라지므로 로그인 로그(zkid 줄의 PPID·pk_i)에서 기동 때 한 번 만들고, zkid 로그인이 성공할 때마다 더한다.
 const loginKey = (PPID, pk_i) => `${PPID}|${pk_i}`;
-const loggedInKeys = new Set(readLoginLog().filter((l) => (l.via ?? 'zkid') === 'zkid' && typeof l.PPID === 'string' && typeof l.pk_i === 'string').map((l) => loginKey(l.PPID, l.pk_i)));
+// 로그 파일은 기동 때 한 번만 읽어 둘(logins·loggedInKeys)을 함께 만든다 — 줄 배열(증명까지 든 줄)은 이 블록 밖에 남기지 않는다.
+const { logins, loggedInKeys } = (() => {
+  const lines = readLoginLog();
+  return {
+    logins: lines.map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null })),   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
+    loggedInKeys: new Set(lines.filter((l) => (l.via ?? 'zkid') === 'zkid' && typeof l.PPID === 'string' && typeof l.pk_i === 'string').map((l) => loginKey(l.PPID, l.pk_i))),
+  };
+})();
 // 릴레이가 보낸 트랜잭션 기록(2026-10-21, RP 관리자 페이지) — 로그인 기록과 같이 메모리만. RP 가 원래 아는 것(계정·PPID·calldata 의 받는 주소·금액)만 담는다.
 const relayedTxs = [];   // { at, txHash, account, PPID, kind, target, value, deployTxHash, status, blockNumber }
 // r_s 전문은 내지 않는다 — (PPID, 시각) 과 함께 RP 의 사용자 활동 기록이다(설계 2026-09-16 §5).
@@ -637,9 +643,10 @@ app.post('/api/mode3/login', async (req, res) => {
     for (const [k, s] of sessions) if (k !== rsStr && s.PPID === v.PPID.toString()) forgetSession(k);
     if (disclosure.mask !== '0' || disclosure.set) disclosedLoginCount++;
     logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, regRoot: v.regRoot.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString() });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11)
+    // 끝내기 문턱의 색인은 로그 파일 쓰기보다 먼저 더한다 — 쓰기가 던져도(500) 세션은 이미 만들어졌으므로 그 키를 끝낼 수 있어야 한다.
+    loggedInKeys.add(loginKey(v.PPID.toString(), v.pk_i.toString()));
     // §5 로그인 로그 — 전체 r_s 와 트랜스크립트(태그 포함). 개봉 요청의 재료다. 조회 API 로는 내지 않는다.
     fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
-    loggedInKeys.add(loginKey(v.PPID.toString(), v.pk_i.toString()));
     // wallet(2026-11-23): 이 PPID 의 스마트 계정 주소(CREATE2 라 배포 전에도 정해진다) — 화면이 로그인 직후부터 0x 주소를 보인다. 못 구하면 null(잔액 조회 때 다시).
     const wallet = await accountOfCached(v.PPID.toString()).catch(() => null);
     res.json({ ok: true, account: rpAccount, wallet, via: 'zkid', PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), r_s: rsStr, regRoot: v.regRoot.toString(), allowAgent: v.allowAgent.toString(), disclosure });
@@ -807,7 +814,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null }) {
  */
 async function sessionEnded(PPID, pk_i) {
   try {
-    const account = await accountOf(String(PPID));
+    const account = await accountOfCached(String(PPID));   // 주소는 PPID 로 정해진다 — 캐시가 던져도(RPC) 아래 catch 가 null 로 받는다
     if (!account || (await provider.getCode(account)) === '0x') return false;
     return (await walletAt(account, provider).sessionBound(BigInt(pk_i))) !== 0n;
   } catch { return null; }
@@ -1010,7 +1017,7 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     if (!verifier || !reg.factoryAddress) return res.status(503).json({ ok: false, reason: 'relay_inactive', detail: verifier ? 'no_factory' : inactiveReason() });
     const { PPID, pk_i, sig } = req.body ?? {};
     if (!isU256(PPID) || !isU256(pk_i) || typeof sig !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(sig)) return res.status(400).json({ ok: false, reason: 'malformed' });
-    const account = await accountOf(PPID);
+    const account = await accountOfCached(PPID);   // 주소는 PPID 로 정해진다(팩토리가 바뀌면 캐시 키도 바뀐다)
     if (!verifySessionEndSig({ chainId, wallet: account, pk_i: BigInt(pk_i), sig })) return res.status(400).json({ ok: false, reason: 'session_end_bad_sig' });
     const boundOf = () => walletAt(account, provider).sessionBound(BigInt(pk_i));
     const already = (bound) => { forgetSessionsOf(PPID, pk_i); return res.json({ ok: true, txHash: null, atNonce: (bound - 1n).toString(), already: true }); };
@@ -1023,25 +1030,35 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     }
     if (!takeRelaySlot(account)) return res.status(429).json({ ok: false, reason: 'relay_rate_limited' });
     const relayer = await provider.getSigner(RELAYER_INDEX);
-    if (!deployed) await (await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID))).wait();
+    let deployTxHash = null;
+    if (!deployed) { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); await dtx.wait(); deployTxHash = dtx.hash; }
     const w = walletAt(account, relayer);
+    // 실패 뒤 다시 읽기: 다른 요청이 먼저 끝냈으면(0 아님) 다시 보낸 요청과 같다. 다시 읽기조차 던지면(RPC 불통) 거래가 되돌려졌는지 알 수 없다 —
+    // 502 session_end_failed(되돌림) 가 아니라 503 chain_unavailable 로 닫는다.
+    const afterFailure = async (failed) => {
+      let bound;
+      try { bound = await boundOf(); } catch { return res.status(503).json({ ok: false, reason: 'chain_unavailable' }); }
+      if (bound !== 0n) return already(bound);
+      return res.status(502).json(failed);
+    };
     let gas;
     try { gas = await w.endSession.estimateGas(BigInt(pk_i), sig); }
-    catch (e) {
-      // 확인과 추정 사이에 다른 요청이 먼저 끝냈으면 다시 보낸 요청과 같다
-      const bound = await boundOf().catch(() => 0n);
-      if (bound !== 0n) return already(bound);
-      return res.status(502).json({ ok: false, reason: 'session_end_failed', detail: revertName(e) });
-    }
+    catch (e) { return afterFailure({ ok: false, reason: 'session_end_failed', detail: revertName(e) }); }
     const tx = await w.endSession(BigInt(pk_i), sig, { gasLimit: (gas * 12n) / 10n });
+    // 관리자 거래 목록(relayedTxs)에 남긴다 — 중계 거래와 같은 모양, 받는 쪽은 계정 자신(값 0). 그것이 부른 계정 배포는 deployTxHash 로.
+    const rec = { at: new Date().toISOString(), txHash: tx.hash, account, PPID, kind: 'session_end', target: account, value: '0', deployTxHash, status: 'pending', blockNumber: null };
+    relayedTxs.push(rec);
+    const settle = (r) => { rec.blockNumber = r?.blockNumber ?? null; rec.status = r?.status === 1 ? 'success' : 'failed'; };
     let rc;
     try { rc = await tx.wait(1, SESSION_END_WAIT_MS); }
     catch (e) {
+      // 되돌림이면 영수증이 함께 온다. 시간 초과·RPC 실패면 영수증이 오는 대로 목록의 상태를 채운다(응답은 먼저 돌려준다).
+      if (e?.receipt) settle(e.receipt);
+      else tx.wait().then(settle, () => { rec.status = 'failed'; });
       if (e?.code === 'TIMEOUT') return res.status(504).json({ ok: false, reason: 'session_end_timeout', detail: tx.hash });
-      const bound = await boundOf().catch(() => 0n);
-      if (bound !== 0n) return already(bound);
-      return res.status(502).json({ ok: false, reason: 'session_end_failed', detail: revertName(e), txHash: tx.hash });
+      return afterFailure({ ok: false, reason: 'session_end_failed', detail: revertName(e), txHash: tx.hash });
     }
+    settle(rc);
     const ev = rc.logs.filter((l) => l.address.toLowerCase() === account.toLowerCase())
       .map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
     const atNonce = ev ? BigInt(ev.args.atNonce) : (await boundOf()) - 1n;

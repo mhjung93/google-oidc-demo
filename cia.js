@@ -405,6 +405,23 @@ async function loadState() {
       if (existing && existing.loginId == null && loginId) { existing.loginId = loginId; state.loginIds[name] = a.uid; seeded = true; }
     }
   }
+  // 체인은 첫 persist() 바로 앞에서 읽는다 — 아래 "상태 파일 유실" 거부가 그 자리에 새 상태 파일을 써 두지 않게(백업을 그 경로로
+  // 되돌릴 때 빈 파일이 덮여 있지 않게). 다른 기동 거부(옛 상태 버전·속성 스키마)의 순서는 그대로다. 읽은 값은 뒤의 기동 대조가 쓴다.
+  let chain = null;
+  if (LOG_ADDRESS) {
+    try { chain = await readChain(); }
+    catch (e) { console.warn(`[cia] 기동 시 체인 확인 실패, root 대조 없이 계속 진행: ${e.message}`); }
+    // 상태 파일 유실(2026-12-07 RCL 제거 뒤 검토 결정): 한 번도 게시하지 않았고 등록부도 빈 상태인데 로그에는 게시 기록이 있으면 기동하지 않는다 —
+    // 그대로 게시하면 서명한 regRoot 가 체인의 SlotUpdated 재생 결과와 달라 전원이 막힌다. (전에는 폐기 트리 대조가 이 경우를 잡았다.)
+    // 빈 상태 + 새 로그(epoch 0)는 그대로 뜨고, 비어 있지 않은 상태 + 재배포한 로그는 아래 대조가 전 칸을 다시 싣는다. 게시 경로에는 두지 않는다.
+    // 판정에 쓰는 칸(epoch·registry.next·signedEpochMax·lastPublication)은 위의 스키마 기록·데모 시드도, 아래 리프 채움도 바꾸지 않는다.
+    const neverPublished = state.epoch === 0 && state.registry.next === 0 && !(state.signedEpochMax > 0) && state.lastPublication === null;
+    if (chain && neverPublished && chain.onchainEpoch > 0) {
+      console.error(`[cia] 기동 거부: 상태 파일이 비어 있는데 로그(${LOG_ADDRESS})에는 게시 기록이 있다(온체인 epoch ${chain.onchainEpoch}) — ` +
+        `상태 파일이 유실됐거나 다른 로그를 가리킨다. CIA_STATE_FILE 과 CIA_LOG_ADDRESS 를 확인할 것`);
+      process.exit(1);
+    }
+  }
   registry = await createRegistryTree(state.registry.depth);
   for (const [i, leaf] of Object.entries(state.registry.leaves)) registry.set(Number(i), BigInt(leaf));
   if (migrated.notes.length || schemaHashRecorded || seeded) persist();
@@ -417,24 +434,10 @@ async function loadState() {
     setSlot(uid, leaf); filled++;
   }
   if (filled) { console.warn(`[cia] 등록부: 활성 자격증명 ${filled}개의 슬롯을 채웠다 — 다음 게시에 나간다`); persist(); }
-  // 기동 시 대조. RPC 가 아직 안 떠 있으면 대조 없이 기동한다 — 발급은 headOf() 가 503 을 내거나
+  // 기동 시 대조(체인은 위에서 읽었다). RPC 가 아직 안 떠 있으면 대조 없이 기동한다 — 발급은 headOf() 가 503 을 내거나
   // (CIA_CHAIN_RPCS 도 없어 허용 목록이 비어 있으면) chainid 허용 목록 검사에서 503 을 내고,
   // 게시는 게시 직전 대조에서 다시 확인된다.
-  if (LOG_ADDRESS) {
-    let chain = null;
-    try { chain = await readChain(); }
-    catch (e) { console.warn(`[cia] 기동 시 체인 확인 실패, root 대조 없이 계속 진행: ${e.message}`); }
-    // 상태 파일 유실(2026-12-07 RCL 제거 뒤 검토 결정): 한 번도 게시하지 않았고 등록부도 빈 상태인데 로그에는 게시 기록이 있으면 기동하지 않는다 —
-    // 그대로 게시하면 서명한 regRoot 가 체인의 SlotUpdated 재생 결과와 달라 전원이 막힌다. (전에는 폐기 트리 대조가 이 경우를 잡았다.)
-    // 빈 상태 + 새 로그(epoch 0)는 그대로 뜨고, 비어 있지 않은 상태 + 재배포한 로그는 아래 대조가 전 칸을 다시 싣는다. 게시 경로에는 두지 않는다.
-    const neverPublished = state.epoch === 0 && state.registry.next === 0 && !(state.signedEpochMax > 0) && state.lastPublication === null;
-    if (chain && neverPublished && chain.onchainEpoch > 0) {
-      console.error(`[cia] 기동 거부: 상태 파일이 비어 있는데 로그(${LOG_ADDRESS})에는 게시 기록이 있다(온체인 epoch ${chain.onchainEpoch}) — ` +
-        `상태 파일이 유실됐거나 다른 로그를 가리킨다. CIA_STATE_FILE 과 CIA_LOG_ADDRESS 를 확인할 것`);
-      process.exit(1);
-    }
-    if (chain) await reconcileWithChain(chain, { fullRegistryRebuild: true });
-  }
+  if (chain) await reconcileWithChain(chain, { fullRegistryRebuild: true });
   try { selfChainId = (await ethWallet.provider.getNetwork()).chainId.toString(); }
   catch (e) { console.warn(`[cia] 기동 시 chainId 를 읽지 못했다 — health 의 chain.id 가 비고, CIA_CHAIN_RPCS 가 없으면 발급은 503: ${e.message}`); }
   if (CHAIN_RPCS.size === 0 && selfChainId) CHAIN_RPCS.set(selfChainId, RPC_URL);
@@ -2028,7 +2031,8 @@ async function waitPublishing() {
 async function publishNow({ heartbeat = false, wait = false } = {}) {
   const r = await withPublishLock(async () => {
     if (!LOG_ADDRESS) throw Object.assign(new Error('CIA_LOG_ADDRESS not configured'), { status: 503 });
-    // 게시 직전 대조(기동 시와 같은 규칙). 온체인 root 가 우리가 아는 어느 접두사와도 다르면 올리지 않는다.
+    // 게시 직전 대조(기동 시와 같은 함수). epoch 이 뒤처졌으면 체인 값으로 따라잡고, 등록부가 체인과 설명되지 않게 어긋나면
+    // (epoch 어긋남 또는 pendingSlots 가 빈 채로 root 가 다름) 0..next-1 전 칸을 다시 싣는다 — 거부하지 않는다(reconcileWithChain).
     let chain;
     try { chain = await readChain(); }
     catch (e) { throw Object.assign(new Error(`chain unavailable: ${e.message}`), { status: 503 }); }
@@ -2131,7 +2135,7 @@ async function heartbeatTick() {
 // 2026-10-05(전체 코드 리뷰 3·9번): 캐노니컬 게시 직후 뒤처진 거울에 바로 옮기고(scheduleRelayAfterPublish), 주기 틱(H_X 블록,
 // 거울 체인 X 기준)은 안전망이다. 거울이 따라잡은 상태면 아무것도 하지 않는다 — 예전에는 H 가 지나면 캐노니컬 하트비트를 새로
 // 만들어 옮겨, 캐노니컬 게시가 거울 수·짧은 H 에 비례해 늘었다(데모에서 15초마다 epoch +1). 거울의 신선도는 이제 캐노니컬 정규
-// 하트비트(CIA_HEARTBEAT_BLOCKS)가 정한다 — 그 주기(폐기 체인 시간)가 각 응용 체인 MAX_ROOT_AGE(시간)보다 짧아야 한다(스펙 §5).
+// 하트비트(CIA_HEARTBEAT_BLOCKS)가 정한다 — 그 주기(등록부 체인 시간)가 각 응용 체인 MAX_ROOT_AGE(시간)보다 짧아야 한다(스펙 §5).
 // 거울은 epoch 단조 증가만 받으므로 새 epoch 가 꼭 필요한 경우(불일치 복구·관리자 강제·게시 기록 없음)에만 하트비트를 만든다.
 let MIRRORS = [];   // [{ chainStr, address, provider, contract, sameChain }]
 /** 키를 읽고 loadState 가 selfChainId 를 정한 뒤에 부른다. 서명자는 ethWallet 과 같은 키를 거울 체인 provider 에 붙인 것이다.

@@ -335,6 +335,67 @@ await t('게시 경합: 두 사용자를 동시에 credential 폐기해도 두 �
   } finally { await cia7.stop(); }
 });
 
+// ---- 게시 도중 들어온 슬롯 변경(2026-12-07 RCL 제거 뒤 남긴 지적): 게시 tx 가 mempool 에 있는 동안(tx.wait() 중) 다른 사용자의 슬롯이
+// 바뀌면 그 변경은 이번 게시가 아니라 **다음** 게시로 나가야 한다. publishNow 가 pendingSlots 를 자기가 실은 개수만큼이 아니라 통째로
+// 비우면, 그 슬롯은 로컬 등록부·서명 root 에만 남고 SlotUpdated 로는 영영 안 나가 지갑의 재구성이 어긋난다. 옛 폐기 리프 판 테스트
+// (test_cia_register_issue.mjs, b1f5f0a 까지)를 슬롯으로 옮겼다 — automine 을 꺼서 첫 게시의 tx.wait() 를 붙잡아 둔다.
+// 슬롯 변경은 모두 즉시 게시를 부르므로 /cia/publish 에 실을 슬롯 하나는 체인 접수증(requestRevocation)으로 만든다 — 다음 게시가 (slot, 0) 을 싣는다. ----
+await t('게시 도중 들어온 슬롯 변경은 다음 게시로 나간다: 첫 게시는 슬롯 하나만 싣고, 둘째 슬롯은 그 뒤 게시로 — regRoot 가 로컬과 같아진다', async () => {
+  const cia10 = await startIsolatedCia();
+  const log10 = new ethers.Contract(cia10.logAddress, MODE3_LOG_ABI, provider);
+  let automineOff = false, epoch0;
+  const until = async (what, cond) => {
+    const deadline = Date.now() + 15_000;
+    while (!(await cond())) {
+      assert.ok(Date.now() < deadline, `${what} — 15초 안에 오지 않았다`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const mempoolHasTx = async () => (await provider.send('eth_pendingTransactions', [])).length > 0;
+  try {
+    try {
+      const v1 = userOf(await cia10.registerUser('12345', 'password123'), '12345', TESTUSER_ATTRS);
+      const v2 = userOf(await cia10.registerUser('67890', 'alicepw'), '67890', ALICE_ATTRS);
+      const i1 = await issueV11(cia10, v1, { arid, provider, blind_u: randomScalar() });
+      assert.equal(i1.r.status, 200, j(i1.r.body));
+      const i2 = await issueV11(cia10, v2, { arid, provider, blind_u: randomScalar() });
+      assert.equal(i2.r.status, 200, j(i2.r.body));
+      // /cia/publish 몫의 슬롯 하나: alice 자기 폐기(즉시 게시로 슬롯 1 = 0) → 접수증 제출 → 다음 게시가 (슬롯 1, 0) 을 실어야 한다.
+      const rv = await cia10.post('/cia/account/self_revoke', { uid: '67890', pwd: 'alicepw' });
+      assert.equal(rv.status, 200, j(rv.body));
+      const rc = rv.body.receipt;
+      const logW = new ethers.Contract(cia10.logAddress, MODE3_LOG_ABI, await provider.getSigner(0));
+      await (await logW.requestRevocation(rc.slot, rc.epochAtRequest, rc.requestedAt, rc.sig)).wait();
+      assert.equal((await cia10.get('/cia/state')).body.pendingSlots, 0, '전제: IdP 쪽 백로그는 비어 있다(접수증 슬롯은 게시 때 체인에서 읽는다)');
+      epoch0 = Number(await log10.epoch());
+
+      await provider.send('evm_setAutomine', [false]); automineOff = true;
+      const publishing = cia10.adminPost('/cia/publish', {});
+      await until('첫 게시 tx 가 mempool 에', mempoolHasTx);
+      // 첫 게시가 tx.wait() 에 걸린 사이 testuser 의 자격증명을 은퇴시킨다 — 슬롯 0 이 바뀌고, 폐기의 즉시 게시는 게시 잠금을 기다린다.
+      const revoking = cia10.adminPost('/cia/revoke', { uid: '12345', scope: 'credential' });
+      await until('폐기의 슬롯 변경이 백로그에(첫 게시가 아직 안 끝나 2칸)', async () => (await cia10.get('/cia/state')).body.pendingSlots === 2);
+      await provider.send('evm_mine', []);
+      const pub = await publishing;
+      assert.equal(pub.status, 200, j(pub.body)); assert.equal(pub.body.published, true, j(pub.body));
+      assert.equal(pub.body.slots, 1, '첫 게시는 접수증 슬롯 하나만 실었어야 한다');
+      await until('둘째 게시 tx(폐기의 즉시 게시가 잠금을 이어받아 보낸 것)가 mempool 에', mempoolHasTx);
+      await provider.send('evm_mine', []);
+      const r = await revoking;
+      assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, 1); assert.equal(r.body.published, true, j(r.body));
+    } finally {
+      if (automineOff) await provider.send('evm_setAutomine', [true]);
+    }
+    const s = (await cia10.get('/cia/state')).body;
+    assert.equal(s.pendingSlots, 0);
+    assert.equal(b32(s.regRoot), await log10.regRoot(), '체인 regRoot 가 로컬 등록부와 같아야 한다');
+    assert.equal(s.epoch, epoch0 + 2, '게시는 둘이어야 한다');
+    const slotsAt = async (ep) => (await log10.queryFilter(log10.filters.SlotUpdated(BigInt(ep)), 0, 'latest')).map((e) => [Number(e.args.index), BigInt(e.args.leaf)]);
+    assert.deepEqual(await slotsAt(epoch0 + 1), [[1, 0n]], '첫 게시 = 접수증 슬롯(1, 0) 하나');
+    assert.deepEqual(await slotsAt(epoch0 + 2), [[0, 0n]], '그 뒤 게시 = 도중에 바뀐 슬롯(0, 0) 하나');
+  } finally { await cia10.stop(); }
+});
+
 // ---- 은퇴 슬롯 방어(V10 Task 6, Task 5 리뷰 이월): 옛 백업을 복원하면 체인에선 이미 은퇴한 슬롯(isRetired)의 0 아닌 리프가
 // 되살아나고, 기동 대조(epoch 어긋남)가 그것을 pendingSlots 로 다시 싣는다. 그대로 올리면 SlotIsRetired 로 매번 거절돼 root 가
 // 늙는다 — 게시 직전에 그 슬롯을 0 으로 바꿔 실어야 한다. 이 상태는 어느 관리자 엔드포인트로도 만들 수 없어(tamper 는 활성

@@ -3,6 +3,7 @@
 // (에이전트·브라우저 없음). 등록부(TRACE) 없는 구성이라 계정은 첫 로그인에 배포되지 않는다 — 미배포 계정의 끝내기 가지를 본다. :8545·build/mode3 필요. (chain)
 // 서비스는 지갑 종류 zkwrapper 로 띄운다 — 쿠키 세션의 장부 요청(/api/mode3/ledger)이 그 종류에서만 열린다(2026-12-08 최종 검토 I-3). 그 밖의 동작은 종류와 무관하다.
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
@@ -16,7 +17,47 @@ const provider = getProvider();
 const chainId = (await provider.getNetwork()).chainId;
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (what, cond, ms = 20_000) => {
+  const deadline = Date.now() + ms;
+  while (!(await cond())) { assert.ok(Date.now() < deadline, `${what} — ${ms / 1000}초 안에 오지 않았다`); await new Promise((r) => setTimeout(r, 200)); }
+};
+/**
+ * 끄고 켤 수 있는 RPC 중계(2026-12-07 RCL 제거 뒤 남긴 지적) — 서비스의 CIA_RPC_URL 로 주고 메서드 단위로 끊는다. 평소에는 그대로 :8545 로 중계한다.
+ * block(methods): 그 메서드만 JSON-RPC 오류로 돌려준다(배치 안의 다른 요청은 그대로 중계). failFrom(method): 그 메서드를 처음 본 요청부터 전부 오류.
+ * open(): 다시 그대로. 테스트 도우미에 서비스의 RPC 를 끊는 수단이 없어 여기 둔다.
+ */
+async function startRpcProxy(upstream) {
+  let blocked = new Set(), failFrom = null, failing = false;
+  const server = http.createServer(async (req, res) => {
+    try {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const msg = JSON.parse(raw);
+      const list = Array.isArray(msg) ? msg : [msg];
+      if (failFrom && list.some((m) => m.method === failFrom)) failing = true;
+      const isBlocked = (m) => failing || blocked.has(m.method);
+      const pass = list.filter((m) => !isBlocked(m));
+      let answers = [];
+      if (pass.length) {
+        const up = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pass) });
+        answers = await up.json();
+      }
+      const byId = new Map(answers.map((a) => [a.id, a]));
+      const out = list.map((m) => (isBlocked(m) ? { jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'rpc proxy: blocked' } } : byId.get(m.id)));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(Array.isArray(msg) ? out : out[0]));
+    } catch (e) { res.writeHead(502); res.end(String(e.message)); }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    block(methods) { blocked = new Set(methods); },
+    failFrom(method) { failFrom = method; failing = false; },
+    open() { blocked = new Set(); failFrom = null; failing = false; },
+    close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
+  };
+}
+let proxy = null;
 const end = (body, origin = wallet.origin) => rp.post('/api/mode3/session/end', body, { Origin: origin });
 const relay = (body) => rp.post('/api/mode3/relay', body, { Origin: wallet.origin });
 const alive = async (r_s) => (await rp.post('/api/mode3/sessions/check', { r_s: [r_s] }, { Origin: wallet.origin })).body.alive[r_s];
@@ -91,6 +132,15 @@ try {
     const ev = rc.logs.map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
     assert.equal(ev.args.pk_i, A.session.pk_i); assert.equal(ev.args.atNonce, 0n);
     assert.equal(await alive(A.r_s), false, '서비스 세션이 남아 있다');
+    // 관리자 거래 목록(/api/mode3/txs)에 그 거래가 session_end 로 남는다 — 그것이 부른 계정 배포의 거래 해시도 함께
+    const txs = await rp.get('/api/mode3/txs', rp.adminHeaders);
+    assert.equal(txs.status, 200, j(txs.body));
+    const rec = txs.body.txs.find((x) => x.txHash === first.body.txHash);
+    assert.ok(rec, `관리자 거래 목록에 끝내기 거래가 없다: ${j(txs.body.txs)}`);
+    assert.equal(rec.kind, 'session_end'); assert.equal(rec.account.toLowerCase(), account.toLowerCase()); assert.equal(rec.PPID, PPID);
+    assert.equal(rec.status, 'success'); assert.equal(rec.blockNumber, rc.blockNumber); assert.equal(rec.value, '0');
+    assert.match(String(rec.deployTxHash), /^0x[0-9a-f]{64}$/, '미배포 계정이었으니 배포 거래 해시가 있어야 한다');
+    assert.equal((await provider.getTransactionReceipt(rec.deployTxHash)).status, 1);
   });
 
   await t('같은 요청을 다시 보내면 거래 없이 200 already:true — txHash null, 같은 atNonce', async () => {
@@ -222,12 +272,54 @@ try {
     assert.equal(await walletAt(account, provider).sessionBound(E.session.pk_i), 0n);
   });
 
+  // ---- 체인을 읽지 못할 때(2026-12-07 RCL 제거 뒤 남긴 지적): 서비스를 RPC 중계 뒤로 다시 띄워(한도는 기본값으로 되돌린다 — 재기동이 메모리의 한도 창도 비운다)
+  // 메서드 단위로 끊는다. eth_getCode 는 sessionEnded 만 쓴다(검증기의 root 읽기는 eth_blockNumber·eth_call) — 그것만 끊으면 sessionEnded 가 null 인 자리를 본다.
+  await t('체인을 못 읽으면(sessionEnded → null) 로그인은 503 chain_unavailable — 세션을 만들지 않는다; 다시 읽히면 같은 세션 키로 로그인된다', async () => {
+    proxy = await startRpcProxy(process.env.CIA_RPC_URL || 'http://127.0.0.1:8545');
+    await stack.restartRp({ MODE3_RELAY_RATE: '', CIA_RPC_URL: proxy.url });
+    const k = createSessionKey();
+    proxy.block(['eth_getCode']);
+    let L;
+    try { L = await loginAtService(stack, u, { provider, session: k }); } finally { proxy.open(); }
+    assert.equal(L.r.status, 503, j(L.r.body)); assert.equal(L.r.body.reason, 'chain_unavailable');
+    assert.notEqual(await alive(L.r_s), true, '체인을 못 읽었는데 서비스 세션이 생겼다');
+    const L2 = await loginAtService(stack, u, { provider, session: k });
+    assert.equal(L2.r.status, 200, j(L2.r.body)); assert.equal(L2.r.body.ok, true, j(L2.r.body));
+  });
+
+  await t('체인을 못 읽으면(sessionEnded → null) 세션 요청(/api/mode3/request)은 503 chain_unavailable — 세션은 잊지 않는다; 다시 읽히면 200', async () => {
+    const C = await loginAtService(stack, u, { provider });
+    assert.equal(C.r.body.ok, true, j(C.r.body));
+    const request = async () => rp.post('/api/mode3/request', { r_s: C.r_s, body: 'balance', sig: await signSessionRequest(C.session.wallet, C.r_s, 'balance') });
+    proxy.block(['eth_getCode']);
+    let r;
+    try { r = await request(); } finally { proxy.open(); }
+    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'chain_unavailable');
+    assert.equal(await alive(C.r_s), true, '체인을 못 읽었다고 세션을 잊으면 안 된다');
+    const ok = await request();
+    assert.equal(ok.status, 200, j(ok.body));
+  });
+
+  await t('세션 끝내기: 가스 추정이 실패한 뒤 sessionBound 를 다시 읽지 못하면(RPC 불통) 503 chain_unavailable — 되돌림(502 session_end_failed)이라 말하지 않는다, 거래 없음', async () => {
+    const H = await loginAtService(stack, u, { provider });
+    assert.equal(H.r.body.ok, true, j(H.r.body));
+    const n0 = await sentByRelayer();
+    proxy.failFrom('eth_estimateGas');
+    let r;
+    try { r = await end(await endBody(PPID, H.session)); } finally { proxy.open(); }
+    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'chain_unavailable');
+    assert.equal(await sentByRelayer(), n0, '중계 계정이 거래를 냈다');
+    assert.equal(await walletAt(account, provider).sessionBound(H.session.pk_i), 0n);
+    const ok = await end(await endBody(PPID, H.session));
+    assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.already, false);
+  });
+
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {
     await stack.restartRp({ MODE3_RELAY_RATE: '', MODE3_RP_FACTORY_ADDRESS: cia.logAddress }, { waitActive: false });
-    await sleep(1500);
+    await until('서비스가 팩토리 상수 조회 실패를 health 에 싣는다', async () => (await rp.get('/mode3/health')).body?.inactiveReason === 'factory_constants_unavailable');
     const r = await end(await endBody(PPID, createSessionKey()));
     assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'relay_inactive');
   });
-} finally { await stack.stop(); provider.destroy(); }
+} finally { await stack.stop(); if (proxy) await proxy.close(); provider.destroy(); }
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);
