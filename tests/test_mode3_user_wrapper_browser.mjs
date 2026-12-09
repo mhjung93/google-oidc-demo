@@ -332,6 +332,19 @@ try {
     await waitText(p, '#adminVerdict', '등록부 상태', 15_000);   // 결과 카드는 처리 중을 거쳐 그려진다
     { const v = (await text(p, '#adminVerdict')).replace(/\s+/g, ' '); assert.ok(v.includes('등록부 칸') && !/undefined/.test(v), v); }
     await shot(p, 'admin_registry_state');
+    // 2026-12-08(남긴 지적 B12): "게시" 버튼 — 실은 등록부 칸 수로 말한다. 슬롯 변경은 모두 바로 게시되므로 지금은 실을 것이 없다:
+    // 실제로 한 번 눌러 "올릴 변경이 없다" 를 보고, 칸이 실린 게시는 서비스 응답을 가로채(같은 모양의 본문) 그 수가 문구에 나오는지 본다
+    { const resP = p.waitForResponse((r) => r.url().endsWith('/cia/publish') && r.request().method() === 'POST', { timeout: 60_000 });
+      await p.click('#publishBtn');
+      const body = await (await resP).json(); assert.equal(body.published, false, `시험 전제: 실을 칸이 없다: ${j(body)}`);
+      await waitText(p, '#publishVerdict', '올릴 변경이 없어 게시하지 않았습니다', 30_000);
+      await p.route('**/cia/publish', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: j({ published: true, heartbeat: false, epoch: Number(body.epoch) + 1, regRoot: body.regRoot, txHash: '0x' + 'cd'.repeat(32), slots: 3 }) }));
+      try {
+        await p.click('#publishBtn');
+        await waitText(p, '#publishVerdict', `판 ${Number(body.epoch) + 1} · 등록부 칸 3개를 체인에 올렸습니다`, 30_000);
+        assert.ok(!/undefined|NaN/.test(await text(p, '#publishVerdict')));
+        await shot(p, 'admin_publish');
+      } finally { await p.unroute('**/cia/publish'); } }
     await p.close();
     // 다른 사용자(Q)가 가입한다 — 첫 발급이 등록부 칸 하나를 채우고 바로 게시한다. Q 는 지우지 않는다: 지우면 그 칸이 0 으로 돌아가 root 도 처음 값으로 돌아간다.
     // 이메일 클레임이 없는 계정이라 뒤 사례의 계정 수(accounts — 이메일 아이디만 센다)를 바꾸지 않는다.
@@ -606,17 +619,46 @@ try {
     return { r_s, s };
   };
   const consoleH = createConsoleHelpers({ provider: chainRead });
+  /** 그 브라우저의 지갑 세션 가운데 C_u(cf) 위에 발급된 것의 r_s — zkIdP 는 세션을 기록하지 않으므로(2026-12-07) 세션이 사는지는 그 자격증명이 지금 C_u 의 것인지로 본다(2026-12-08). */
+  const liveOn = async (B, cf) => { const pg = await B.ctx.newPage(); await pg.goto(`${wallet.base}/user`); const d = await idbDump(pg); await pg.close(); return Object.entries(d.sessions ?? {}).filter(([, x]) => String(x.credential?.Cf_u) === String(cf)).map(([k]) => k).sort(); };
   const googleTrips = (B, n0) => B.reqs.slice(n0).filter((r) => r.url.startsWith(google.authorizeUrl));
-  await t('세션 끝내기: 패스키 창을 닫으면 끝내지 않는다 — 결과 칸이 까닭을 말하고, 세션·세션 키가 남고 체인의 counter 도 0, Google 로 가지 않는다', async () => {
+  await t('세션 끝내기: 패스키 창을 닫으면 끝내지 않는다 — 결과 칸이 까닭("패스키 확인을 취소했습니다")을 말하고, 세션·세션 키가 남고 체인의 counter 도 0, Google 로 가지 않는다', async () => {
     const page = await openUser(await A.ctx.newPage()), n0 = A.reqs.length;
     await page.evaluate(() => localStorage.setItem('__cancelOnce', '1'));   // 다음 패스키 확인 한 번을 취소로(출금 사례가 이 브라우저에 건 장치)
     const { r_s, s } = await endSessionOnHome(page, info2.arid);
     await waitText(page, '#sessionVerdict', '세션을 끝내지 못했습니다', 30_000);   // 버튼·확인 창·성공 문구와 같은 말("끝내기")로 실패도 말한다(2026-11-29)
+    // 2026-12-08(남긴 지적 B12): 제목만이 아니라 까닭 — 사유 passkey_cancelled 의 문장
+    await waitText(page, '#sessionVerdict', '패스키 확인을 취소했습니다', 5_000);
     assert.ok(A.dialogs.at(-1)?.includes('zkTWO') && A.dialogs.at(-1)?.includes('되돌릴 수 없습니다') && !A.dialogs.at(-1)?.includes('Google'), `확인 창: ${A.dialogs.at(-1)}`);
-    assert.ok((await idbDump(page)).sessions?.[r_s], '끝내지 못했는데 지갑에서 세션이 지워졌다');
+    { const d = await idbDump(page); assert.ok(d.sessions?.[r_s], '끝내지 못했는데 지갑에서 세션이 지워졌다'); assert.ok(d[`sk:${r_s}`], '끝내지 못했는데 세션 키(암호문)가 지워졌다'); }
     assert.equal((await consoleH.session({ account: s.account, pk_i: s.pk_i })).bound, '0', '체인에서 끝났다');
     assert.deepEqual(googleTrips(A, n0), [], 'Google 로 갔다'); assert.equal(new URL(page.url()).pathname, '/user');
     await shot(page, 'user_session_end_cancelled');
+    await page.close();
+  });
+  // 2026-12-08(남긴 지적 B12·B17): 끝내기가 실패한 경우마다 결과 칸의 문장 — 서비스의 응답을 가로채 만든다(서비스로 보내지 않아 체인에는 아무것도 없다)
+  await t('세션 끝내기가 실패한 문장: 서비스에 닿지 않음(rp_unreachable)·체인에서 확인되지 않음(unconfirmed)·체인을 못 읽음(chain_unavailable) — 세션·세션 키가 남고 counter 는 0', async () => {
+    const page = await openUser(await A.ctx.newPage());
+    const cases = [
+      ['rp_unreachable', (route) => route.abort('connectionrefused'), '서비스에 닿지 않아 끝내지 못했습니다'],
+      ['unconfirmed', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: j({ ok: true, txHash: '0x' + 'ab'.repeat(32), atNonce: '0', already: false }) }), '서비스는 끝냈다고 답했지만 체인에서 아직 확인되지 않았습니다'],
+      ['chain_unavailable', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: j({ ok: false, reason: 'chain_unavailable' }) }), '다시 누르면 됩니다: 이미 끝났으면 그것을 확인하고'],
+    ];
+    for (const [name, handler, needle] of cases) {
+      // 앞 시도의 버튼 잠금은 결과를 그린 뒤 목록을 다시 그리며 풀린다 — 풀린 버튼을 누른다(잠긴 버튼의 click 은 아무 일도 하지 않는다)
+      await page.waitForFunction(() => { const bs = [...document.querySelectorAll('#sessionActions button')]; return bs.length > 0 && !bs.some((b) => b.disabled); }, null, { timeout: 15_000 });
+      await page.route('**/api/mode3/session/end', handler);
+      try {
+        const { r_s, s } = await endSessionOnHome(page, info2.arid);
+        await waitText(page, '#sessionVerdict', needle, 30_000);
+        const v = await text(page, '#sessionVerdict');
+        assert.ok(v.includes('세션을 끝내지 못했습니다') && v.includes('그대로입니다'), `${name}: ${v}`);
+        if (name === 'chain_unavailable') assert.ok(!/hardhat|\.env|CIA_LOG_ADDRESS/.test(v), `${name}: 끝내기 결과에 설정 안내가 나왔다: ${v}`);
+        const d = await idbDump(page); assert.ok(d.sessions?.[r_s], `${name}: 세션이 지워졌다`); assert.ok(d[`sk:${r_s}`], `${name}: 세션 키가 지워졌다`);
+        assert.equal((await consoleH.session({ account: s.account, pk_i: s.pk_i })).bound, '0', `${name}: 체인에서 끝났다`);
+        await shot(page, `user_session_end_${name}`);
+      } finally { await page.unroute('**/api/mode3/session/end'); }
+    }
     await page.close();
   });
   await t('세션 끝내기: 확인 창 → 패스키 한 번 → "체인에 기록하는 중" → 결과에 거래 해시(탐색기 링크) — 계정의 counter 가 적히고 다른 서비스의 세션은 그대로, 서비스 화면은 "세션이 끝났습니다", Google 에 가지 않는다', async () => {
@@ -640,7 +682,8 @@ try {
     await page.waitForFunction((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = box && [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); return b && b.dataset.t6old !== '1'; }, s.PPID, { timeout: 4_000 });
     { const st = await endBtnOf(s.PPID); assert.equal(st?.old, false, '목록이 다시 그려지지 않았다'); assert.ok(st.disabled && st.busy, `다시 그린 버튼이 잠겨 있지 않다: ${j(st)}`); }
     assert.ok((await text(page, '#sessionVerdict')).includes('체인에 기록하는 중'), '시험 전제: 아직 체인을 기다리는 중이다');
-    await page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)).click(); }, s.PPID);
+    // 잠긴 버튼의 click() 은 아무 일도 하지 않는다 — 잠금을 잠깐 풀고 눌러 화면의 가드(끝내는 중인 r_s) 자체를 탄다(2026-12-08 남긴 지적 B12)
+    await page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); b.disabled = false; b.click(); b.disabled = true; }, s.PPID);
     await new Promise((r) => setTimeout(r, 500));
     await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 60_000);
     assert.equal(A.dialogs.length - d0, 1, `확인 창이 다시 떴다: ${j(A.dialogs.slice(d0))}`); assert.equal(endPosts(), 1, '서비스로 끝내기 요청이 두 번 갔다');
@@ -963,12 +1006,15 @@ try {
       const ppid2 = await login(E, rp2);
       assert.equal(await login(E, rp), ppid1);
       const cf0 = (await acct()).activeCf_u;
+      // 전제(2026-12-08 되살림): 기기 1 에 지금 C_u 위의 세션이 둘(zkONE·zkTWO) — 그래야 아래 "C_u 가 그대로" 가 그 세션들이 산다는 뜻이다
+      const live0 = await liveOn(E, cf0); assert.ok(live0.length >= 2, j(live0));
       // 기기 2(같은 패스키, 빈 저장소): 조건을 거는 zkTWO 에 바로 — Google 로 가기 전에 멈추지 않고, 로그인 뒤 속성·PPID·C_u 가 기기 1 과 같다
       E2.reqs.length = 0;
       // 기기 2 는 새로 만들지 않고 "이미 있는 패스키로 로그인" 을 고른다(2026-11-26 — 다른 기기·휴대폰의 패스키를 쓰는 길). 만들지 않았다
       assert.equal(await login(E2, rp2, { first: 'existing' }), ppid2, '기기 2 의 PPID 가 다르다'); assert.equal(E2.hits.create, 0, `기기 2 가 패스키를 새로 만들었다: ${j(E2.hits)}`);
       assert.equal(E2.reqs.filter((r) => r.url.includes('/cia/wrapper/vault')).length, 1, '사본을 한 번 받는다');
       assert.equal((await acct()).activeCf_u, cf0, 'C_u 가 바뀌었다 — 다른 기기의 세션이 다시 확인해야 한다');
+      assert.deepEqual(await liveOn(E, cf0), live0, '기기 1 의 세션이 지금 C_u 위에 남아 있지 않다');
       { const v = await attrsOn(E2); assert.deepEqual([v.year, v.country], ['1991', 'KR'], '내 속성 카드에 되찾은 값이 없다'); assert.deepEqual(v.reg, { birthYear: '1991', country: 'KR' }); }
       // 서비스로 간 응답에 속성이 없다(창이 떼고 보낸다)
       assert.ok(!E2.reqs.some((r) => r.url.startsWith(rp2.base) && /birthYear|restoredAttr/.test(r.body)), '서비스로 속성이 갔다');
@@ -1028,6 +1074,8 @@ try {
       const ppid2 = await login(F, rp2);
       assert.equal(await login(F, rp), ppid1);
       const cf0 = (await acct()).activeCf_u;
+      // 전제(2026-12-08 되살림): 지금 C_u 위의 세션이 둘(zkONE·zkTWO) — 아래의 "C_u 가 그대로" 단언이 앞 세션들이 산다는 뜻이 되게
+      { const live0 = await liveOn(F, cf0); assert.ok(live0.length >= 2, j(live0)); }
 
       // 모두 지우기 → 서비스에서 바로 로그인: 로그인이 사본을 읽어 값·C_u 를 맞춘다(/user 를 열지 않아도)
       // 확인 창은 무엇이 돌아오고 무엇이 사라지는지 말한다. 로그인에 반영된 값만 있을 때는 속성을 잃는다고 하지 않는다

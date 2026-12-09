@@ -582,19 +582,27 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const c = document.createElement('code'); c.className = 'proof-tx-hash'; c.textContent = Demo.short(h); c.title = h; txList.append(c);
       if (cfg.explorerUrl) { const a = document.createElement('a'); a.className = 'proof-tx-link'; a.href = `${cfg.explorerUrl}/tx/${h}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; txList.append(' ', a); }
     });
-    const rows = PUB_ROWS[rec.kind] ?? [];
-    const shown = rows.filter(([first]) => all || pubDefault(rec.kind, first));
+    // 옛 형식(2026-12-08): 이 브라우저가 RCL 제거 전의 빌드로 만든 π_RP 기록은 공개 입력이 29개다 — 지금 회로의 칸 이름을 붙이면 틀린 이름이 된다.
+    // 이름을 옮겨 맞추지 않는다: 번호와 값만, 모두 보이고 위에 한 줄 안내.
+    const old = rec.kind === 'pi_cred' && values.length !== PUB_INDEX.COUNT;
+    const oldNote = $('proofOldNote');
+    oldNote.hidden = !old; oldNote.textContent = old ? (tt('user_proof_old_format', { n: String(values.length) }) || '') : '';
+    const rows = old ? values.map((_, i) => [i, 1, null]) : (PUB_ROWS[rec.kind] ?? []);
+    const shown = rows.filter(([first]) => all || old || pubDefault(rec.kind, first));
     $('proofInputsTitle').textContent = tt('user_proof_inputs_title', { shown: shown.reduce((n, r) => n + r[1], 0), total: values.length }) || '공개 입력';
     const table = $('proofInputs'); table.textContent = '';
     const head = table.createTHead().insertRow();
-    for (const [k, fb] of [['user_proof_col_no', '번호'], ['user_proof_col_name', '이름'], ['user_proof_col_value', '값']]) { const th = document.createElement('th'); th.textContent = tt(k) || fb; head.appendChild(th); }
+    const cols = old ? [['user_proof_col_no', '번호'], ['user_proof_col_value', '값']] : [['user_proof_col_no', '번호'], ['user_proof_col_name', '이름'], ['user_proof_col_value', '값']];
+    for (const [k, fb] of cols) { const th = document.createElement('th'); th.textContent = tt(k) || fb; head.appendChild(th); }
     const body = table.createTBody();
     for (const [first, count, name] of shown) {
-      const row = body.insertRow(); row.dataset.pub = name;
+      const row = body.insertRow(); if (name) row.dataset.pub = name;
       const no = row.insertCell(); no.className = 'pn'; no.textContent = count === 1 ? `[${first}]` : `[${first}–${first + count - 1}]`;
-      const d = row.insertCell(); d.className = 'pd';
-      const nm = document.createElement('strong'); nm.textContent = name; const ds = document.createElement('div'); ds.className = 'muted'; ds.textContent = tt(pubDescKey(rec.kind, name)) || '';
-      d.append(nm, ds);
+      if (!old) {
+        const d = row.insertCell(); d.className = 'pd';
+        const nm = document.createElement('strong'); nm.textContent = name; const ds = document.createElement('div'); ds.className = 'muted'; ds.textContent = tt(pubDescKey(rec.kind, name)) || '';
+        d.append(nm, ds);
+      }
       const v = row.insertCell(); v.className = 'pv';
       for (let i = first; i < first + count; i++) {
         if (!edit) { const c = document.createElement('code'); c.textContent = values[i]; v.appendChild(c); continue; }
@@ -605,7 +613,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         v.appendChild(inp);
       }
     }
-    const more = $('proofMoreBtn'); more.hidden = rows.every(([first]) => pubDefault(rec.kind, first));
+    const more = $('proofMoreBtn'); more.hidden = old || rows.every(([first]) => pubDefault(rec.kind, first));
     more.dataset.i18n = all ? 'user_proof_less_btn' : 'user_proof_more_btn'; more.textContent = tt(more.dataset.i18n) || more.textContent;
     $('proofEditBtn').hidden = edit; $('proofResetBtn').hidden = !edit;
     $('proofBody').textContent = JSON.stringify({ pi_a: rec.proof.pi_a, pi_b: rec.proof.pi_b, pi_c: rec.proof.pi_c }, null, 1);
@@ -849,11 +857,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 서비스 주소가 없는(또는 알아볼 수 없는) 세션은 끝낼 곳이 없다 — 확인 창을 띄우기 전에 코어와 같은 사유로 멈춘다(2026-12-08 최종 검토). 그래서 확인 창에는 늘 서비스 이름이 있다.
     if (!svc || typeof c?.origin !== 'string' || !/^https?:\/\//.test(c.origin)) { setVerdict(el, false, fail, { reason: 'session_no_origin' }); return; }
     if (!window.confirm(tt('confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
-    if (endingSessions.has(r_s)) return;
-    endingSessions.add(r_s); markEnding(btn);
+    if (endingSessions.has(r_s)) return;   // 확인 창이 떠 있는 동안 다른 클릭이 시작했다 — 이 줄은 try 밖이어야 한다(finally 가 그 클릭의 표시를 지우지 않게)
     const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');
-    pendingVerdict(el, stepKey(WRAP ? 'passkey' : 'chain'));
     try {
+      // 표시·첫 진행 줄도 try 안에서 — 여기서 던져도 finally 가 버튼을 푼다(2026-12-08)
+      endingSessions.add(r_s); markEnding(btn);
+      pendingVerdict(el, stepKey(WRAP ? 'passkey' : 'chain'));
       const { status, body: b } = await withUnlock(() => core.endSession({ r_s, onStep: (k) => pendingVerdict(el, stepKey(k)) }));
       if (status === 200) {
         progress.revoked = true;
@@ -865,6 +874,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
           ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) }));
       } else if (b?.reason === 'rp_unreachable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unreachable') || '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다.' }));
       else if (b?.reason === 'session_end_failed' && b?.detail === 'unconfirmed') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unconfirmed') || '체인에서 아직 확인되지 않았습니다 — 세션은 그대로입니다.' }));
+      // 체인을 못 읽었다(2026-12-08): 서비스가 거래를 보낸 뒤일 수도 있어 끝났는지 모른다 — 다시 눌러도 된다는 것까지 말한다(일반 chain_unavailable 문구는 설정을 말한다)
+      else if (b?.reason === 'chain_unavailable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_chain_unavailable') || '체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다 — 이 브라우저의 세션은 그대로입니다.' }));
       else {
         $('sessionLog').textContent = `세션 끝내기 실패 — ${errText(status, b ?? {})}`;
         setVerdict(el, false, fail, { reason: b?.reason ?? `HTTP ${status}`, detail: safeDetail(b) });

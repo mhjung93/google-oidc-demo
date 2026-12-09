@@ -1064,7 +1064,7 @@
           }
         }
         const tm = wb.timings ?? {};
-        log(`2. 스냅 π+σ ${ms(t0)} (동기화 ${tm.syncMs} ms, 발급 ${tm.issueMs} ms, 증명 ${tm.proveMs} ms, 캐시 히트=${wb.cacheHit}, 새 발급=${wb.issued})\n   root=${wb.root}`);
+        log(`2. 스냅 π+σ ${ms(t0)} (동기화 ${tm.syncMs} ms, 발급 ${tm.issueMs} ms, 증명 ${tm.proveMs} ms, 캐시 히트=${wb.cacheHit}, 새 발급=${wb.issued})\n   regRoot=${wb.regRoot}`);
 
         t0 = Date.now();
         // id_token(2026-11-09 Phase 1): 지갑이 zkIdP 발급 응답에서 그대로 넘긴 zkIdP ID 토큰 — RP 가 검증하고 name(속성 커밋먼트)을 계정에 고정한다. 없으면 null.

@@ -119,12 +119,25 @@ t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐�
   for (const k of ['admin_revoked_sessions_title', 'admin_revoked_sessions_desc', 'admin_revoked_sessions_empty', 'admin_col_cfs', 'admin_col_chain', 'admin_col_maxh', 'admin_col_revoked_at',
     'admin_col_session', 'admin_col_expiry', 'admin_col_bound']) assert.equal(k in S.ui, false, k);
 });
+// 2026-12-08(남긴 지적 B13): 영어 문구에 아포스트로피(' ’)를 쓰지 않는다 — 이 브랜치(RCL 제거)가 쓰거나 고친 문구에만 건다.
+// 그전부터 있던 영어 문구(스냅·passkey-web 화면 것 포함)에는 아직 아포스트로피가 남아 있어 파일 전체에는 걸지 않는다(규칙이 생기기 전의 문구다).
+t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없다', () => {
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin']) {
+    assert.ok(S.reasons[k], k);
+    for (const [where, v] of en(S.reasons[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${where} 에 아포스트로피: ${v}`);
+  }
+  for (const k of ['wallet_session_end_chain_unavailable', 'wallet_session_end_unconfirmed', 'wallet_session_end_unreachable', 'user_proof_old_format', 'rp_tx_content_session_end']) {
+    assert.ok(S.ui[k], k);
+    for (const [where, v] of en(S.ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${where} 에 아포스트로피: ${v}`);
+  }
+});
 // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 확인 창 → 패스키 → 체인 기록이다 — Google 을 말하지 않고, 서비스의 사유와 결과 문구가 ko·en 에 있다(영어에 아포스트로피 없음).
 t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Google 을 말하지 않는다; 진행·결과·사유가 ko·en 에 있다; 폐기 목록·Google 왕복 문구가 없다', () => {
   const ui = S.ui, R = S.reasons;
   assert.equal(ui.confirm_end_session.ko, '{svc} 세션을 끝냅니다. 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.');
   for (const l of ['ko', 'en']) assert.equal(/Google/.test(S.text(ui.confirm_end_session, l)), false, l);
-  for (const k of ['wallet_session_end_passkey', 'wallet_session_end_chain', 'wallet_session_end_summary', 'wallet_session_end_tx', 'wallet_session_end_unreachable', 'wallet_session_end_unconfirmed', 'wallet_session_ended_svc']) { assert.ok(ui[k]?.ko, k); assert.ok(ui[k]?.en, k); assert.equal(/['’]/.test(ui[k].en), false, `${k}.en 에 아포스트로피`); }
+  for (const k of ['wallet_session_end_passkey', 'wallet_session_end_chain', 'wallet_session_end_summary', 'wallet_session_end_tx', 'wallet_session_end_unreachable', 'wallet_session_end_unconfirmed', 'wallet_session_end_chain_unavailable', 'wallet_session_ended_svc']) { assert.ok(ui[k]?.ko, k); assert.ok(ui[k]?.en, k); assert.equal(/['’]/.test(ui[k].en), false, `${k}.en 에 아포스트로피`); }
   assert.equal(ui.wallet_session_end_passkey.ko, '패스키를 확인하는 중…'); assert.equal(ui.wallet_session_end_chain.ko, '체인에 기록하는 중…');
   assert.equal(ui.wallet_session_end_summary.ko, '계정이 이 세션 키의 거래를 더 받지 않습니다.');
   assert.equal(ui.wallet_session_end_unreachable.ko, '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다. 다시 시도하거나, 급하면 계정을 폐기합니다.');

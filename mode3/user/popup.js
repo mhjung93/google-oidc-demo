@@ -735,10 +735,14 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   const wback = WRAP ? takeWrapperReturn({ hash: location.hash, storage: window.sessionStorage, now: Date.now() }) : null;
   if (wback) {
     history.replaceState(null, '', `${location.pathname}?authorize=1`);
-    // 요청의 종류(req.type — /user 가 떠나기 전에 남긴 것)마다 귀로 하나. 없으면 서비스의 로그인이다.
+    // 요청의 종류(req.type — /user 가 떠나기 전에 남긴 것)마다 귀로 하나. 서비스의 로그인(mode3-authorize)과 이어받을 저장분이 없는 귀환은 finishWrapper 가 잇는다.
     const WRAP_RETURN = { 'mode3-revoke-account': finishWrapperAccount, 'mode3-envelope-add': finishWrapperBackupAdd, 'mode3-envelope-remove': finishWrapperBackupRemove,
       'mode3-link-begin': finishWrapperLinkBegin, 'mode3-link-finish': finishWrapperLinkFinish, 'mode3-link-remove': finishWrapperLinkRemove };
-    (WRAP_RETURN[wback.pend?.req?.type] ?? finishWrapper)(wback);
+    const wtype = wback.pend?.req?.type;
+    // 모르는 종류(2026-12-08): 이 빌드에 귀로가 없는 /user 의 동작 — 예: 옛 빌드가 남긴 'mode3-end-session'(세션 끝내기가 Google 을 다녀오던 때, 10분 창).
+    // 서비스 로그인의 귀로로 떨어뜨리지 않는다 — 아무것도 하지 않고(저장분은 takeWrapperReturn 이 이미 지웠다) /user 로 돌아간다.
+    const finishUnknown = () => location.replace('/user');
+    (typeof wtype === 'string' && Object.hasOwn(WRAP_RETURN, wtype) ? WRAP_RETURN[wtype] : !wback.pend || wtype === 'mode3-authorize' ? finishWrapper : finishUnknown)(wback);
     return;
   }
   const gback = PK && !WRAP ? takeGoogleReturn({ hash: location.hash, storage: window.sessionStorage, now: Date.now() }) : null;

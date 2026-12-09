@@ -122,12 +122,14 @@
       // brief(2026-11-13 화면 리뷰): 입력 검증처럼 뻔한 실패는 사유의 제목과 조치를 한 줄로 — 원인 줄을 따로 두지 않는다.
       const oneLine = Boolean(brief && r && !ok && !summary);
       if (summary || r) { const p = document.createElement('p'); p.className = 'summary'; p.textContent = summary ?? (oneLine ? `${r.title} — ${r.action}` : r.title); el.appendChild(p); }
-      // link(2026-12-07 세션 끝내기 결과): { label, text, title, href } 한 줄 — 거래 해시처럼 긴 값은 줄인 글자(text)와 전체(title). href 가 있으면 새 탭 링크, 없으면 글자만.
+      // link(2026-12-07 세션 끝내기 결과): { label, text, title, href } 한 줄 — 거래 해시처럼 긴 값은 줄인 글자(text)와 전체(title). href 가 http:·https: 주소면 새 탭 링크,
+      // 아니면(없거나 다른 스킴 — 2026-12-08) 글자만.
       if (link?.text) {
         const p = document.createElement('p'); p.className = 'summary verdict-link';
         if (link.label) p.append(`${link.label} `);
-        const a = document.createElement(link.href ? 'a' : 'code'); a.textContent = link.text; if (link.title) a.title = link.title;
-        if (link.href) { a.href = link.href; a.target = '_blank'; a.rel = 'noopener'; }
+        const web = typeof link.href === 'string' && /^https?:/i.test(link.href);
+        const a = document.createElement(web ? 'a' : 'code'); a.textContent = link.text; if (link.title) a.title = link.title;
+        if (web) { a.href = link.href; a.target = '_blank'; a.rel = 'noopener'; }
         p.append(a); el.appendChild(p);
       }
       if (r && !ok && !oneLine) { const c = document.createElement('p'); c.className = 'cause'; c.textContent = r.cause; el.appendChild(c); const a = document.createElement('p'); a.className = 'action'; a.textContent = r.action; el.appendChild(a); }

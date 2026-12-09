@@ -404,6 +404,8 @@
       <!-- 2026-12-07(스펙 no-rcl): 한 증명이 여러 거래에 실린다(등록부 root 가 같은 동안) — 거래마다 줄인 해시(전체는 title)와 탐색기 링크를 ui.js 가 #proofTxList 에 그린다 -->
       <p id="proofTxRow" hidden><span data-i18n="user_proof_tx_row">이 증명이 실린 거래:</span> <span id="proofTxList"></span></p>
       <h4 id="proofInputsTitle"></h4>
+      <!-- 2026-12-08: 공개 입력 수가 지금 회로(PUB_INDEX.COUNT)와 다른 옛 기록(RCL 제거 전의 29칸)은 칸 이름 없이 번호와 값만 — 그 안내 한 줄 -->
+      <p id="proofOldNote" class="muted" hidden></p>
       <table class="list" id="proofInputs"></table>
       <p class="row-actions"><button id="proofMoreBtn" type="button" class="btn-ghost" data-i18n="user_proof_more_btn">전체 보기</button>
         <button id="proofEditBtn" type="button" class="btn-ghost" data-i18n="user_proof_edit_btn">값 바꿔 보기</button>
