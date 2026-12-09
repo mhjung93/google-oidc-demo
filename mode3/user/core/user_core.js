@@ -5,7 +5,7 @@
 // 저장(kv): registration = 공개 부분만({ uid, auid, slot, provider, profile, attrs, userCred:{C_u_pt,Cf_u,issuedAt}|null } — 에이전트 snap 모드의
 // stripSecrets 와 같은 경계), secrets = 금고 암호문({ s_u, blind_u, sessionKeys: r_s → 세션 개인키 hex }) — 래퍼 방식(2026-12-03)은 secrets·unlock 이 없고
 // `sk:<r_s>`(세션 키 하나의 암호문)·`blind`(blind_u 의 암호문)를 둔다: 푸는 키는 패스키 확인 때만 생기고 저장하지 않는다(vault.js createPrfVault),
-// sessions = r_s → 에이전트 세션 레코드에서 sessionPrivKey·witness 를 뺀 것 + origin·account·sessionAddress·proofCache, txs = 기록한 tx 배열,
+// sessions = r_s → 에이전트 세션 레코드에서 sessionPrivKey·witness 를 뺀 것 + origin·account·sessionAddress·proofCaches(술어별 π 캐시), txs = 기록한 tx 배열,
 // demo = 시연 덮어쓰기 1회분. 에이전트와 달리 상태는 kv 가 정본이다 — 읽고 바꾼 뒤 곧바로 다시 쓴다(팝업·다른 탭이 같은 kv 를 본다).
 // provider = 'demo'(데모 계정) 또는 IdP 의 OIDC provider(Google 등록, 스펙 2026-10-16). 이 필드가 생기기 전의 registration 에는 없다.
 import { ethers } from 'ethers';
@@ -583,15 +583,38 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   }
   /** 사용자 자격증명을 바꿔 앉힌다(null 이면 버린다). 옛 자격증명의 세션은 다음 게시에 죽으므로 지금 지우고 증명 캐시도 비운다. */
   async function replaceUserCred(src, userCred) { await src.setUserCred(userCred); await dropSessions(); }
-  /** lastSync(status 의 lastRegRoot)에 남길 거울 뷰. 트리는 남기지 않는다(쓰는 곳이 없다). skipSync 는 세션의 proofCache 를 쓴다. */
+  /** lastSync(status 의 lastRegRoot)에 남길 거울 뷰. 트리는 남기지 않는다(쓰는 곳이 없다). skipSync 는 세션의 π 캐시(proofCaches)를 쓴다. */
   const syncSnapshot = (synced) => ({ regRoot: synced.regRoot.toString(), epoch: synced.epoch.toString(), head: synced.head.toString(), chainId: synced.chainId.toString(), lastPublishedBlock: synced.mirror.lastPublishedBlock.toString(), canonicalEpoch: synced.canonical.epoch.toString() });
   /** registryCheck 에 넘길 캐노니컬 최신 뷰(V10 — 내 슬롯 확인은 캐노니컬 최신으로). */
   const canonicalView = (synced) => ({ registry: synced.canonical.registry, regRoot: synced.canonical.regRoot, regEpoch: synced.canonical.epoch });
   // d.sel ?? d.setSel: 지갑이 계산한 disclosure 는 {sel,root}, parseExecuteReceipt 가 읽은 온체인 값은 {setSel,setRoot} — 둘 다 받는다.
   const discStrings = (d) => (d ? { mask: d.mask.toString(), lo: d.lo.map(String), hi: d.hi.map(String), set: (d.sel ?? d.setSel ?? 0n) !== 0n ? { sel: (d.sel ?? d.setSel).toString(), root: (d.root ?? d.setRoot).toString() } : null } : null);
-  /** 세션 π 캐시 키 — (체인, 거울의 regRoot, 술어). 세션마다 항목 하나(sessions[r_s].proofCache). 2026-12-07(스펙 no-rcl §8): 폐기 root 도 counter 도 없다 —
+  /** 세션 π 캐시 키 — (체인, 거울의 regRoot, 술어). 2026-12-07(스펙 no-rcl §8): 폐기 root 도 counter 도 없다 —
    *  같은 세션의 로그인·재검증·거래가 등록부 root 가 바뀔 때까지 같은 π 를 쓴다(nonce 는 세션 키 서명이 묶는다). */
   const proofCacheKey = (chainId, regRoot, discKey) => `${chainId}:${regRoot}|${discKey}`;
+  /** 키의 술어 부분(discKey)과 나머지(체인·regRoot). */
+  const keyDisc = (key) => String(key).slice(String(key).lastIndexOf('|') + 1);
+  const keyRoot = (key) => String(key).slice(0, String(key).lastIndexOf('|'));
+  /** 세션의 π 캐시 칸 — 술어(discKey)별 sessions[r_s].proofCaches[discKey] = { key, proof, publicSignals, regRoot, n }(n = 만든 차례, 클수록 최근).
+   *  2026-12-08(남긴 지적 B3): 전에는 세션마다 한 칸(proofCache)이라 조건 서비스에서 재검증(술어 없음)이 술어 π 를 덮어 다음 조건 거래가 다시 증명했다.
+   *  옛 한 칸만 있는 레코드는 그 칸의 키의 술어 칸으로 읽는다(다음 저장이 새 모양으로 옮긴다). */
+  const PROOF_CACHE_SLOTS = 4;
+  const proofCachesOf = (s) => {
+    if (s?.proofCaches && typeof s.proofCaches === 'object') return s.proofCaches;
+    if (s?.proofCache?.key) return { [keyDisc(s.proofCache.key)]: { ...s.proofCache, n: 0 } };
+    return {};
+  };
+  /** 방금 만든 π 를 그 술어 칸에 넣는다. 등록부 root(또는 체인)가 다른 칸은 모두 버리고, 칸이 PROOF_CACHE_SLOTS 를 넘으면 가장 오래 전에 만든 것부터 버린다. */
+  function putProofCache(rec, discKey, entry) {
+    const old = Object.entries(proofCachesOf(rec));
+    const n = old.reduce((m, [, e]) => Math.max(m, Number(e.n) || 0), 0) + 1;
+    const kept = old.filter(([d, e]) => d !== discKey && keyRoot(e.key) === keyRoot(entry.key)).sort((a, b) => (Number(a[1].n) || 0) - (Number(b[1].n) || 0));
+    while (kept.length >= PROOF_CACHE_SLOTS) kept.shift();
+    rec.proofCaches = Object.fromEntries([...kept, [discKey, { ...entry, n }]]);
+    delete rec.proofCache;
+  }
+  /** 가장 최근에 만든 칸(시연의 "마지막 증명 그대로 다시 내기"용) — 없으면 null. */
+  const latestProofCache = (s) => Object.values(proofCachesOf(s)).reduce((a, e) => (!a || (Number(e.n) || 0) > (Number(a.n) || 0) ? e : a), null);
 
   /** 보관 스키마(에이전트 schemaFor 의 등가). hashHint(IdP 응답의 schemaHash)가 보관 해시와 다를 때만 즉시 다시 받는다.
    *  검증 실패 상태면 Error{ reason:'schema_invalid' } — 술어가 있는 요청·등록·속성 저장만 부른다. */
@@ -724,7 +747,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         r_rp: r_rp.toString(), auid_s: req.auid_s.toString(), arid_s: req.arid_s.toString(),
         credential: r.body, pk_i: session.pk_i.toString(), issuedAt: new Date(now()).toISOString(),
         // 이 세션이 어느 RP 오리진의 것인지 남긴다(2026-09-25 리뷰 D-4) — 세션 경로가 요청 오리진과 대조한다. 호출자가 인증서와 대조를 마친 값이다.
-        origin, account, sessionAddress: session.wallet.address, proofCache: null,
+        origin, account, sessionAddress: session.wallet.address, proofCaches: {},
         // 2026-10-16: 화면 표기용 서비스 이름(RP 가 보낸 값 — 팝업이 오리진 대조 뒤 48자로 다듬어 넘긴다). 검증에 쓰지 않는다.
         serviceName: typeof serviceName === 'string' && serviceName ? serviceName.slice(0, 48) : null,
         // RP 가 알린 AttrGate 정책(2026-10-16) — 선택 공개 폼의 기본값용(허용 국가·최소 나이). 검증은 체인의 AttrGate 가 한다.
@@ -734,7 +757,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (replaced.length) await delSessionKeys(replaced);
     return { r, demo: ov ? 'override:issue' : undefined };
   }
-  /** 에이전트 proveSession 의 등가. 세션의 성명으로 거울의 지금 regRoot 에 대한 π 를 만든다(캐시, disclosure 별 — 세션마다 항목 하나).
+  /** 에이전트 proveSession 의 등가. 세션의 성명으로 거울의 지금 regRoot 에 대한 π 를 만든다(캐시 — 술어(disclosure)별 칸, proofCachesOf).
    *  V9: 사용자 자격증명의 활성 여부는 등록부로 본다 — 내 슬롯이 내 자격증명이 아니면 throw('revoked'). 2026-12-07(스펙 no-rcl §8): 세션이 끝났는지는
    *  계정의 sessionBound(pk_i)로 본다 — 0 이 아니면 throw('revoked_session'), 읽지 못하면 throw('chain_unavailable'). 세션이 없으면 throw('no_session').
    *  시연 덮어쓰기(scope='prove')가 걸려 있으면 증명 실패를 throw('demo_proof_failed') 로. disclosure 가 없으면(mask 0) 기본 π. 증명은 주입된 fullProve.cred 로 만든다.
@@ -765,7 +788,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (bound !== 0n) throw tag('revoked_session');
     }
     const key = proofCacheKey(synced.chainId, synced.regRoot, discKey);
-    const pc = s.proofCache;
+    const pc = proofCachesOf(s)[discKey];
     let cached = pc && pc.key === key ? { proof: pc.proof, publicSignals: pc.publicSignals, regRoot: BigInt(pc.regRoot) } : null;
     const cacheHit = Boolean(cached);
     let proveFlowMs = 0;
@@ -806,7 +829,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       timings.proveMs = now() - t;
       proveFlowMs = tick() - tp;
       const entry = { key: proofCacheKey(synced.chainId, cached.regRoot, discKey), proof: cached.proof, publicSignals: cached.publicSignals, regRoot: cached.regRoot.toString() };
-      await updateSessions((all) => { if (all[rsKey]) all[rsKey].proofCache = entry; });
+      await updateSessions((all) => { if (all[rsKey]) putProofCache(all[rsKey], discKey, entry); });
     }
     const regRoot = cached.regRoot.toString();
     flowStep('prove_session', proveFlowMs, { cacheHit });
@@ -819,6 +842,20 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const fakeProof = await takeOverride('fake_proof');
     const proof = fakeProof ? { ...cached.proof, pi_a: cached.proof.pi_c, pi_c: cached.proof.pi_a } : cached.proof;
     return { proof, publicSignals: cached.publicSignals, sig, pk_i: s.pk_i, r_s: rsKey, regRoot, cacheHit, allowAgent: s.allowAgent, max_height: s.credential.max_height, ...(fakeProof ? { demo: 'override:fake_proof' } : {}) };
+  }
+  /** 세션 끝내기 거래 해시를 체인에서 확인한다: 영수증에 계정(account)이 낸 SessionEnded(pk_i) 로그가 있으면 그 해시, 아니면 null(없음·못 읽음·다른 거래).
+   *  다른 체인 읽기처럼 시간 제한을 둔다(끝내기 확인의 sessionBound 와 같은 3초). */
+  async function sessionEndTxOf(txHash, account, pk_i) {
+    if (!txHash) return null;
+    try {
+      const rc = await bounded(provider.getTransactionReceipt(txHash), 3000);
+      for (const l of rc?.logs ?? []) {
+        if (String(l.address).toLowerCase() !== String(account).toLowerCase()) continue;
+        let ev; try { ev = walletInterface.parseLog({ topics: [...l.topics], data: l.data }); } catch { continue; }
+        if (ev?.name === 'SessionEnded' && BigInt(ev.args.pk_i) === BigInt(pk_i)) return txHash;
+      }
+    } catch { /* 못 읽음 — 보이지 않는다 */ }
+    return null;
   }
   /** 에이전트 sessionMatchesRequester 의 등가(origin 은 Origin 헤더 자리). 남의 RP 세션은 "없는 것"과 같이 다룬다. 있는 단서는 전부 본다:
    *  요청 오리진과 세션 오리진이 둘 다 있으면 같아야 하고, arid 가 있으면 세션 arid 와 같아야 한다. */
@@ -1452,9 +1489,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const timings = { syncMs: 0, issueMs: 0, proveMs: 0 };
       // 시연용: 동기화를 건너뛰고 이 세션의 마지막 π 를 그 regRoot 그대로 재제출한다(RP 의 stale_registry_root 거절을 보이기 위해).
       // 에이전트는 프로세스 메모리의 lastSync 로 캐시 항목을 찾았지만, web 모드에서는 RP 동작마다 새 팝업 페이지가 열려 lastSync 가 늘 비어 있다 —
-      // 그래서 kv(IndexedDB)에 남은 세션의 proofCache 를 쓴다. 세션마다 항목이 하나라 마지막 π 가 술어 π(tx 의 선택 공개)일 수도 있다.
+      // 그래서 kv(IndexedDB)에 남은 세션의 π 캐시를 쓴다. 술어별 칸 가운데 가장 최근에 만든 것 — 술어 π(tx 의 선택 공개)일 수도 있다(한 칸이던 때와 같은 뜻).
       if (skipSync) {
-        const pc = s.proofCache;
+        const pc = latestProofCache(s);
         if (!pc) return R(409, { reason: 'no_cached_proof' });
         const priv = await sessionKeyOf(rsKey, src.keys);
         if (!priv) return R(404, { reason: 'no_session' });
@@ -1613,11 +1650,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     },
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의
-     *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 그때의 nonce 를 적는다. zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
+     *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 c + 1 을 적는다(c = 끝낸 순간의 계정 nonce). zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
      *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션·세션 키·π 캐시를 지운다 — 지갑은 서비스가 아니라
      *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
      *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 세션을 지우지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다).
      *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다).
+     *  돌려주는 txHash 는 영수증에서 이 계정·이 세션 키의 SessionEnded 를 확인한 것만이다(sessionEndTxOf — 아니면 null).
      *  onStep(선택): 화면의 진행 줄 — 'passkey'(래퍼: 세션 키를 꺼내려고 패스키를 묻기 직전), 'chain'(서비스에 보내 체인 기록을 기다리기 직전). 던져도 동작은 계속한다. */
     async endSession({ r_s, onStep = null } = {}) {
       if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
@@ -1655,8 +1693,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (bound === null) return R(503, { reason: 'chain_unavailable' });
       if (bound === 0n) return R(502, { reason: 'session_end_failed', detail: 'unconfirmed' });
       await deleteSession(rsKey);
+      // 거래 해시도 서비스의 말을 그대로 옮기지 않는다(2026-12-08 남긴 지적 B4): 그 거래의 영수증에 이 계정이 낸 이 세션 키의 SessionEnded 가 있을 때만 보인다 —
+      // 못 읽거나 맞지 않으면 null(끝난 것은 위에서 sessionBound 로 확인했으므로 성공은 그대로). 이미 끝나 있던 경우(already)는 서비스가 해시를 모른다.
+      const already = body.already === true;
+      const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
       // rpNotified: 서비스가 끝내면서 그 세션을 잊었다(로그아웃과 같다) — 따로 알리지 않는다.
-      return R(200, { ended: true, txHash, atNonce: (bound - 1n).toString(), already: body.already === true, rpNotified: true });
+      return R(200, { ended: true, txHash: shown, atNonce: (bound - 1n).toString(), already, rpNotified: true });
     },
     /** 래퍼 방식의 계정 자기 폐기(2026-11-24 스펙 home-and-account-recovery 2부): Google 을 다녀오는 왕복 — 1회용 요청 키에 묶인 Google 토큰 + "계정 폐기" 에 대한
      *  서명으로 /cia/account/self_revoke 를 부른다. 패스키는 쓰지 않는다(A2 — 기기를 잃었을 때 쓰는 기능이다). 토큰의 계정이 이 브라우저의 등록 계정과 다르면

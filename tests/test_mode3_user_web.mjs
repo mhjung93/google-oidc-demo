@@ -62,7 +62,7 @@ try {
     // 2026-11-05: "지갑 연결" 버튼은 뺐다(로그인에 필요 없는 MetaMask 배지였다).   // 2026-10-16: 지갑 연결 = MetaMask 계정 연결(헤드리스엔 확장이 없어 '없습니다' 류 문구) — 2026-10-21: 로그인 전에(로그인 뒤엔 버튼이 숨는다)
     await viaPopup(async () => { await rpPage.click('#loginBtn'); await rpPage.click('#idpLoginBtn'); }, async (popup) => { await waitText(popup, '#authSummary', rp.origin); await approve(popup); popupDump = await pageDump(popup).catch(() => ''); });
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
-    const d = await idbDump(userPage); const s = Object.values(d.sessions)[0]; assert.ok(s?.proofCache?.proof, '증명 캐시가 저장됐다'); assert.ok(!('sessionPrivKey' in s)); account = s.account;
+    const d = await idbDump(userPage); const s = Object.values(d.sessions)[0]; assert.ok(s?.proofCaches?.['0']?.proof, '증명 캐시가 저장됐다'); assert.ok(!('sessionPrivKey' in s)); account = s.account;
     assert.ok(popupDump !== null && !popupDump.includes('"s_u"') && !popupDump.includes('sessionPrivKey'));
     assert.equal(await rpPage.$eval('#loginBtn', (b) => b.hidden), true, '로그인 뒤 로그인 버튼 숨김');   // 2026-10-21
   });

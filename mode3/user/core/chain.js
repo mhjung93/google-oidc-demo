@@ -1,9 +1,12 @@
-// mode3/user/core/chain.js — 거울 뷰 동기화(V10 규칙, mode3_wallet_agent.js syncAll 과 같다). 증분 체크포인트는 없다(계획 R2): 등록부 트리를 창세기부터 재생한다.
+// mode3/user/core/chain.js — 거울 뷰 동기화(V10 규칙, mode3_wallet_agent.js syncAll 에서 옮겨 왔다 — 에이전트는 RCL 제거(2026-12-07)에 맞추지 않아 아직 폐기 트리도 읽는 옛 모양이다).
+// 증분 체크포인트는 없다(계획 R2): 등록부 트리를 창세기부터 재생한다.
 // 2026-12-07(스펙 no-rcl §8): 폐기 목록(RCL)은 없다 — 등록부만 읽는다. 세션이 끝났는지는 계정의 세션 키별 counter(sessionBound)로 본다.
 import { ethers } from 'ethers';
 import { syncRegistryTree } from '../../../lib/mode3_wallet.js';
 import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
 import { factoryAt, walletAt } from '../../../lib/mode3_onchain.js';
+import { bounded } from '../../../lib/mode3_health.js';
+const SESSION_BOUND_MS = 3000;
 const tagged = (reason, msg) => Object.assign(new Error(msg ?? reason), { reason });
 export function createChain({ provider, canonProvider = provider, logAddress, mirrorAddress }) {
   const mirror = mirrorAddress ? new ethers.Contract(mirrorAddress, MODE3_ROOTS_ABI, provider) : null;
@@ -19,7 +22,7 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
       const [regRoot, epoch, last] = await Promise.all([mirror.regRoot({ blockTag }), mirror.epoch({ blockTag }), mirror.lastPublishedBlock({ blockTag })]);
       return { regRoot: BigInt(regRoot), epoch: BigInt(epoch), head, lastPublishedBlock: BigInt(last) };
     },
-    /** 에이전트 syncAll 과 같은 반환 모양(폐기 트리 없이). RPC 실패는 chain_unavailable, 거울·캐노니컬 불일치는 sync_unstable 로 태그한다.
+    /** 에이전트 syncAll 의 반환 모양에서 폐기 트리 칸을 뺀 것. RPC 실패는 chain_unavailable, 거울·캐노니컬 불일치는 sync_unstable 로 태그한다.
      *  돌려주는 regRoot·epoch·registry 는 **거울 뷰**다(RP·계정 컨트랙트가 거울만 읽는다). canonical 은 캐노니컬 최신 — 내 슬롯 확인용. */
     async syncAll() {
       const m = missing(); if (m) throw tagged('chain_unavailable', m);
@@ -49,11 +52,14 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
       try { const a = await factoryAt(factoryAddress, provider).computeAddress(BigInt(PPID)); acct.set(k, a); return a; } catch { return null; }
     },
     /** 계정의 세션 키별 counter(스펙 no-rcl §3.1): 0 = 끝난 적 없음, 아니면 c + 1(c = 끝낸 순간의 계정 nonce). 계정이 아직 배포되지 않았으면(코드 없음) 0n,
-     *  읽지 못하면 null — 호출자가 chain_unavailable 로 다룬다. */
+     *  읽지 못하면 null — 호출자가 chain_unavailable 로 다룬다. 3초 안에 답이 없어도 못 읽은 것과 같다(로그인·재검증·거래·끝내기 확인이 모두 이 읽기를 거친다 —
+     *  RPC 가 멈추면 화면이 끝없이 기다리지 않게. 다른 체인 읽기의 1.2초보다 넉넉히 두어 정상 응답을 놓치지 않는다). */
     async sessionBound(account, pk_i) {
       try {
-        if ((await provider.getCode(account)) === '0x') return 0n;
-        return BigInt(await walletAt(account, provider).sessionBound(BigInt(pk_i)));
+        return await bounded((async () => {
+          if ((await provider.getCode(account)) === '0x') return 0n;
+          return BigInt(await walletAt(account, provider).sessionBound(BigInt(pk_i)));
+        })(), SESSION_BOUND_MS);
       } catch { return null; }
     },
     factory: (address) => factoryAt(address, provider),
