@@ -1034,10 +1034,10 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     if (!deployed) { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); await dtx.wait(); deployTxHash = dtx.hash; }
     const w = walletAt(account, relayer);
     // 실패 뒤 다시 읽기: 다른 요청이 먼저 끝냈으면(0 아님) 다시 보낸 요청과 같다. 다시 읽기조차 던지면(RPC 불통) 거래가 되돌려졌는지 알 수 없다 —
-    // 502 session_end_failed(되돌림) 가 아니라 503 chain_unavailable 로 닫는다.
-    const afterFailure = async (failed) => {
+    // 502 session_end_failed(되돌림) 가 아니라 503 chain_unavailable 로 닫는다. 거래를 이미 보낸 뒤면(txHash) 502·504 처럼 그 해시를 싣는다.
+    const afterFailure = async (failed, txHash = null) => {
       let bound;
-      try { bound = await boundOf(); } catch { return res.status(503).json({ ok: false, reason: 'chain_unavailable' }); }
+      try { bound = await boundOf(); } catch { return res.status(503).json({ ok: false, reason: 'chain_unavailable', ...(txHash ? { txHash } : {}) }); }
       if (bound !== 0n) return already(bound);
       return res.status(502).json(failed);
     };
@@ -1056,7 +1056,7 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
       if (e?.receipt) settle(e.receipt);
       else tx.wait().then(settle, () => { rec.status = 'failed'; });
       if (e?.code === 'TIMEOUT') return res.status(504).json({ ok: false, reason: 'session_end_timeout', detail: tx.hash });
-      return afterFailure({ ok: false, reason: 'session_end_failed', detail: revertName(e), txHash: tx.hash });
+      return afterFailure({ ok: false, reason: 'session_end_failed', detail: revertName(e), txHash: tx.hash }, tx.hash);
     }
     settle(rc);
     const ev = rc.logs.filter((l) => l.address.toLowerCase() === account.toLowerCase())

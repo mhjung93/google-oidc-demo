@@ -244,10 +244,22 @@ try {
     assert.equal(r.body.rpNotified, true); assert.ok(!(await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${rs1.slice(0, 8)}…`), 'RP 세션 목록에서 빠진다');
     assert.equal((await kv.get('sessions'))[rs1], undefined); assert.equal((await core.vault.readSecrets()).sessionKeys[rs1], undefined);
     assert.equal((await core.revalidate({ r_s: rs1, origin: info.origin })).status, 404);
-  });
-  await t('증명 기록: 세션 끝내기는 증명을 만들지 않는다(40개 그대로) — 다음 로그인의 두 증명이 맨 앞에 오고 최근 30개만 남는다', async () => {
     assert.equal((await core.proofs()).body.proofs.length, 40, '세션 끝내기가 증명 기록을 늘렸다');
-    const lg = await core.login(loginBody(await challenge()), { verifiedOrigin: info.origin }); assert.equal(lg.status, 200, j(lg.body));
+    // 보통의 성공 모양: 새 세션으로 다시 로그인하고(서비스에도) 끝낸다 — 서비스가 거래를 보내고, 지갑은 그 영수증에서 이 계정·이 세션 키의
+    // SessionEnded 를 확인한 해시만 돌려준다(2026-12-08 남긴 지적 B4).
+    const ch = await challenge();
+    const lg = await core.login(loginBody(ch), { verifiedOrigin: info.origin }); assert.equal(lg.status, 200, j(lg.body));
+    assert.equal((await rp.post('/api/mode3/login', { proof: lg.body.proof, publicSignals: lg.body.publicSignals, sig: lg.body.sig, r_s: ch.r_s })).body.ok, true);
+    const rs2 = BigInt(ch.r_s).toString();
+    const s2 = (await kv.get('sessions'))[rs2]; assert.ok(s2?.account, '새 세션에 계정 주소가 있다');
+    const e = await core.endSession({ r_s: rs2 }); assert.equal(e.status, 200, j(e.body));
+    assert.equal(e.body.ended, true); assert.equal(e.body.already, false);
+    assert.match(String(e.body.txHash), /^0x[0-9a-fA-F]{64}$/, '지갑이 확인한 거래 해시가 없다');
+    assert.equal((await provider.getTransactionReceipt(e.body.txHash)).status, 1);
+    assert.notEqual(await walletAt(s2.account, provider).sessionBound(BigInt(s2.pk_i)), 0n);
+    assert.equal((await kv.get('sessions'))[rs2], undefined); assert.equal((await core.vault.readSecrets()).sessionKeys[rs2], undefined);
+  });
+  await t('증명 기록: 세션 끝내기는 증명을 만들지 않는다 — 앞 사례의 로그인이 남긴 두 증명이 맨 앞이고(그 뒤의 끝내기가 아무것도 더하지 않았다) 최근 30개만 남는다', async () => {
     const ps = (await core.proofs()).body.proofs;
     assert.equal(ps.length, 30);
     assert.deepEqual(ps.slice(0, 2).map((x) => [x.kind, x.purpose]), [['pi_cred', 'login'], ['pi_idp', 'issue']], j(ps.slice(0, 3).map((x) => [x.kind, x.purpose])));

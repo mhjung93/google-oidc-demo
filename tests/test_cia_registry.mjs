@@ -384,7 +384,8 @@ await t('게시 도중 들어온 슬롯 변경은 다음 게시로 나간다: �
       const r = await revoking;
       assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, 1); assert.equal(r.body.published, true, j(r.body));
     } finally {
-      if (automineOff) await provider.send('evm_setAutomine', [true]);
+      // 중간에 단언이 실패하면 mempool 에 거래가 남는다 — 한 번 채굴해 같은 노드의 뒤 사례가 물려받지 않게 한다.
+      if (automineOff) { await provider.send('evm_setAutomine', [true]); await provider.send('evm_mine', []); }
     }
     const s = (await cia10.get('/cia/state')).body;
     assert.equal(s.pendingSlots, 0);

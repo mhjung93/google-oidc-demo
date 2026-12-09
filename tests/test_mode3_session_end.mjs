@@ -308,10 +308,26 @@ try {
     let r;
     try { r = await end(await endBody(PPID, H.session)); } finally { proxy.open(); }
     assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'chain_unavailable');
+    assert.equal('txHash' in r.body, false, '보내기 전의 실패에는 거래 해시가 없다');
     assert.equal(await sentByRelayer(), n0, '중계 계정이 거래를 냈다');
     assert.equal(await walletAt(account, provider).sessionBound(H.session.pk_i), 0n);
     const ok = await end(await endBody(PPID, H.session));
     assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.already, false);
+  });
+
+  await t('세션 끝내기: 거래를 보낸 뒤 영수증 대기와 재조회가 모두 실패하면(RPC 불통) 503 chain_unavailable 에 그 거래 해시를 싣는다 — 다시 보내면 already:true', async () => {
+    const H2 = await loginAtService(stack, u, { provider });
+    assert.equal(H2.r.body.ok, true, j(H2.r.body));
+    // 보내기(eth_sendTransaction)와 그 거래 조회(eth_getTransactionByHash)는 지나가고, 영수증 조회부터 끊는다
+    proxy.failFrom('eth_getTransactionReceipt');
+    let r;
+    try { r = await end(await endBody(PPID, H2.session)); } finally { proxy.open(); }
+    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'chain_unavailable');
+    assert.match(String(r.body.txHash), /^0x[0-9a-f]{64}$/, '보낸 거래의 해시가 없다');
+    assert.equal((await provider.getTransactionReceipt(r.body.txHash)).status, 1, '그 해시는 실제로 들어간 끝내기 거래다');
+    assert.notEqual(await walletAt(account, provider).sessionBound(H2.session.pk_i), 0n);
+    const again = await end(await endBody(PPID, H2.session));
+    assert.equal(again.status, 200, j(again.body)); assert.equal(again.body.already, true);
   });
 
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {
