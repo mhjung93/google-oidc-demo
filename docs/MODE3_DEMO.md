@@ -11,7 +11,7 @@ Mode 2 데모(:3000/:4000/:5001)와 **공존**한다. 포트·상태 파일이 �
 | 프로세스 | 포트 | 명령 | 상태 파일 |
 |---|---|---|---|
 | hardhat 노드 | :8545 | `npx hardhat node` | — |
-| 폐기 체인 노드 (선택, V10) | :8546 | `HARDHAT_CHAIN_ID=31338 npx hardhat node --port 8546` | — — 아래 "폐기 체인을 별도 노드로" 절. 기본 데모는 :8545 하나에 로그와 거울을 함께 둔다 |
+| 등록부 체인 노드 (선택, V10) | :8546 | `HARDHAT_CHAIN_ID=31338 npx hardhat node --port 8546` | — — 아래 "등록부 체인을 별도 노드로" 절. 기본 데모는 :8545 하나에 로그와 거울을 함께 둔다 |
 | IdP | :4100 | `node cia.js` | `cia_state.json`, `cia_keys.json` |
 | 스냅 에이전트 | :5100 | `node mode3_wallet_agent.js` | `mode3_wallet_state.json` |
 | 사용자 페이지(web 모드, 선택) | :5100 | `npm run user:build && node mode3_user_static.js` | — (비밀은 브라우저 IndexedDB 에 암호문) — 에이전트 대신 띄운다 |
@@ -147,18 +147,18 @@ RP 서버는 포트·이름·오리진·등록 파일이 전부 환경 변수라
    접근할 수 있으니, 잔액이 있는 데모를 진행 중이면 먼저 빼낸다. 팩토리가 이미 있으면 RP 는 env 대신 **팩토리의 값**을
    쓰고 경고한다(2026-09-23) — env 를 바꿨는데 안 먹는다면 그 경고를 보라.
 
-V10 환경 변수(2026-10-02). **`CIA_RPC_URL` 의 뜻이 프로세스마다 다르다** — IdP 에게는 캐노니컬(폐기 체인) RPC, RP·스냅에게는
-자기가 검증·실행하는 응용 체인 RPC 다. 체인 하나 데모에서는 둘 다 :8545 라 차이가 안 보이지만, 폐기 체인을 따로 띄우면 `.env` 에
-넣지 말고 프로세스마다 준다(아래 "폐기 체인을 별도 노드로").
+V10 환경 변수(2026-10-02). **`CIA_RPC_URL` 의 뜻이 프로세스마다 다르다** — IdP 에게는 캐노니컬(등록부 체인) RPC, RP·스냅에게는
+자기가 검증·실행하는 응용 체인 RPC 다. 체인 하나 데모에서는 둘 다 :8545 라 차이가 안 보이지만, 등록부 체인을 따로 띄우면 `.env` 에
+넣지 말고 프로세스마다 준다(아래 "등록부 체인을 별도 노드로").
 
 | 키 | 누가 | 뜻 |
 |---|---|---|
-| `CIA_RPC_URL` | IdP | 캐노니컬 `Mode3Log` 가 있는 폐기 체인 RPC(기본 `http://127.0.0.1:8545`). 게시·접수증 서명의 chainid 가 여기서 나온다 |
+| `CIA_RPC_URL` | IdP | 캐노니컬 `Mode3Log` 가 있는 등록부 체인 RPC(기본 `http://127.0.0.1:8545`). 게시·접수증 서명의 chainid 가 여기서 나온다 |
 | `CIA_RPC_URL` | RP·스냅 | 자기 응용 체인 RPC(거울·팩토리·계정이 있는 곳, 기본 같음) |
 | `CIA_LOG_ADDRESS` | IdP·RP·스냅 | 캐노니컬 로그. RP 는 `rp_info` 에 **표시만** 하고 읽지 않는다 |
 | `MODE3_MIRROR_ADDRESS` | RP·스냅(필수) | 이 체인의 거울. RP 검증기·팩토리·스냅의 증명 root 가 전부 이것 기준 |
 | `MODE3_REV_CHAIN_RPC` | 스냅·`hardhat.config.cjs` | 스냅: 캐노니컬을 읽을 RPC(기본 `CIA_RPC_URL`). 트리는 캐노니컬 이벤트를 **거울 epoch 까지만** 재생해 만든다. hardhat: `--network revchain` 의 URL(기본 `http://127.0.0.1:8546`) |
-| `HARDHAT_CHAIN_ID` | `hardhat.config.cjs` | `npx hardhat node` 의 chainid(기본 31337). 두 번째 노드(폐기 체인)를 31338 로 띄울 때만 |
+| `HARDHAT_CHAIN_ID` | `hardhat.config.cjs` | `npx hardhat node` 의 chainid(기본 31337). 두 번째 노드(등록부 체인)를 31338 로 띄울 때만 |
 | `CIA_MIRRORS` | IdP | `chainid=거울주소,…` — 중계 대상. 각 chainid 가 `CIA_CHAIN_RPCS` 에 있어야 한다 |
 | `CIA_CHAIN_RPCS` | IdP | 응용 체인 RPC 맵(세션 발급 + 거울 중계). 비어 있으면 지금처럼 `CIA_RPC_URL` 의 체인 하나로 채워지지만, 그 기본값은 `CIA_MIRRORS` 검사보다 늦게 생기므로 **거울을 쓰면 응용 체인을 명시적으로 적어야 한다** |
 | `CIA_MIRROR_HEARTBEAT_BLOCKS` | IdP | 거울 릴레이 안전망 주기 H_X(그 거울 체인의 블록 수, 기본 50, `0` = 릴레이 전체 끔). 뒤처진 거울을 이 주기 안에 옮긴다. 따라잡은 거울을 위해 캐노니컬 하트비트를 새로 만들지는 않는다(2026-10-05) |
@@ -238,8 +238,8 @@ RP 는 등록 파일이 없거나 승인 전이면 IdP 에 등록/조회하므�
 **곧바로** 뒤처진 거울에 그 게시를 옮긴다(`CIA_MIRROR_RELAY_ON_PUBLISH`, 기본 켬). 그래서 폐기·발급이 RP 에 보이는 시점은
 "캐노니컬 게시 + 거울 체인 tx 하나" 다. 거울마다 `CIA_MIRROR_POLL_MS`(5초) 틱은 안전망으로 남아, 중계가 실패했거나 누가 중간
 epoch 만 올려 둔 거울을 `CIA_MIRROR_HEARTBEAT_BLOCKS`(50블록) 안에 따라잡게 한다. **따라잡은 거울을 위해 캐노니컬 하트비트를 새로
-만들지는 않는다** — 거울의 신선도는 캐노니컬 정규 하트비트(`CIA_HEARTBEAT_BLOCKS`, 폐기 체인 블록)가 정한다. 그러므로
-`CIA_HEARTBEAT_BLOCKS` 의 시간(폐기 체인 블록 × 블록 시간)이 각 응용 체인의 `MODE3_MAX_ROOT_AGE` 시간(응용 체인 블록 × 블록
+만들지는 않는다** — 거울의 신선도는 캐노니컬 정규 하트비트(`CIA_HEARTBEAT_BLOCKS`, 등록부 체인 블록)가 정한다. 그러므로
+`CIA_HEARTBEAT_BLOCKS` 의 시간(등록부 체인 블록 × 블록 시간)이 각 응용 체인의 `MODE3_MAX_ROOT_AGE` 시간(응용 체인 블록 × 블록
 시간)보다 짧아야 한다 — 아니면 그 체인의 거울이 늙어 전원 `root_too_old`·`RootTooOld` 로 막힌다. hardhat 은 tx 가 있을 때만
 블록을 만들므로, 한가한 데모에서 하트비트 주기를 보려면 블록을 따로 캐야 한다. 시연 중 즉시 중계를 손으로 하고 싶으면
 관리자 시크릿으로 부른다:
@@ -255,7 +255,7 @@ curl -s -X POST -H "X-CIA-Admin-Secret: $CIA_ADMIN_SECRET" http://127.0.0.1:4100
 `CIA_MIRROR_RELAY_ON_PUBLISH=0` 으로 IdP 를 띄운다 — 그러면 계정 폐기 직후 거울이 뒤처진 동안 RP 가 옛 root 로 요청을
 받다가, 다음 주기 틱이나 위 relay 뒤에 `revalidate_required` 로 바뀌는 장면을 볼 수 있다(자동 각본 13 과 같다).
 
-### 폐기 체인을 별도 노드로 (선택, V10)
+### 등록부 체인을 별도 노드로 (선택, V10)
 
 > 한 번에(2026-10-16): `TWO_CHAINS=1 bash scripts/demo_web_reset.sh` — 아래 1~4단계를 web 모드(localhost 오리진)로 돈다.
 
@@ -273,10 +273,10 @@ curl -s -X POST -H "X-CIA-Admin-Secret: $CIA_ADMIN_SECRET" http://127.0.0.1:4100
 로컬 상태(epoch·root)가 어긋나면 기동을 거부하고, RP 는 등록 파일의 옛 팩토리(로그 주소 = 옛 거울)를 그대로 물고 떠서 스냅이 새
 거울과 맞지 않는 팩토리를 `bad_factory` 로 거절한다.
 
-1. 폐기 체인: `HARDHAT_CHAIN_ID=31338 npx hardhat node --port 8546` (다른 터미널에 상주).
-2. 로그를 폐기 체인에 배포: `CIA_ETH_ADDRESS=<ethAddress> npx hardhat run scripts/deploy_mode3_log.cjs --network revchain`
+1. 등록부 체인: `HARDHAT_CHAIN_ID=31338 npx hardhat node --port 8546` (다른 터미널에 상주).
+2. 로그를 등록부 체인에 배포: `CIA_ETH_ADDRESS=<ethAddress> npx hardhat run scripts/deploy_mode3_log.cjs --network revchain`
    (`revchain` = `http://127.0.0.1:8546`, `MODE3_REV_CHAIN_RPC` 로 바꿀 수 있다). 이 단계에서는 `CIA_LOG_ADDRESS` 를 `.env` 에
-   넣는다. 스크립트는 한 흐름이라 폐기 체인 위에도 거울을 하나 배포하지만 무해하고, 거울 관련 `.env` 줄은 3단계의 출력으로 채운다.
+   넣는다. 스크립트는 한 흐름이라 등록부 체인 위에도 거울을 하나 배포하지만 무해하고, 거울 관련 `.env` 줄은 3단계의 출력으로 채운다.
 3. 거울을 응용 체인(:8545)에 배포: `CIA_ETH_ADDRESS=<ethAddress> MODE3_CANONICAL_LOG_ADDRESS=<2의 로그> MODE3_CANONICAL_CHAIN_ID=31338
    npx hardhat run scripts/deploy_mode3_log.cjs --network localhost` — 이 모드는 로그를 배포하지 않고 `canonicalChainId=31338`
    을 가리키는 거울만 배포한다. 이 모드의 출력은 두 노드 구성용이다 — `MODE3_MIRROR_ADDRESS`·`CIA_MIRRORS=31337=…` 와
@@ -292,7 +292,7 @@ curl -s -X POST -H "X-CIA-Admin-Secret: $CIA_ADMIN_SECRET" http://127.0.0.1:4100
    스냅은 캐노니컬 이벤트를 :8546 에서 읽어 :8545 거울의 epoch 까지만 재생한다. RP 는 :8545 만 본다.
 
 노드 둘이면 블록 높이가 서로 독립이다 — 거울의 root 나이·세션 만료(`max_height`)는 응용 체인(:8545) 블록 기준이고, 캐노니컬
-하트비트(`CIA_HEARTBEAT_BLOCKS`)는 폐기 체인 블록 기준이다. 재시연할 때는 두 노드를 함께 다시 띄운다.
+하트비트(`CIA_HEARTBEAT_BLOCKS`)는 등록부 체인 블록 기준이다. 재시연할 때는 두 노드를 함께 다시 띄운다.
 
 스냅 에이전트를 `MODE3_WALLET_SECRETS=snap` 으로 띄우면 MetaMask/Snap 경로가 된다(아래 "MetaMask / 스냅 경로" 절). 기본은 `file` 이다.
 
@@ -1210,7 +1210,7 @@ RP(`mode3_rp.js`)는 사용자 오리진에만 `POST /api/mode3/relay`·`GET /ap
 
 ### 기동 순서
 
-> **한 번에(2026-10-16):** `bash scripts/demo_web_reset.sh` — 전부 내림 → Mode 3 상태 파일 백업 → hardhat 새로 → 로그·거울 배포 → 번들 빌드 → IdP·사용자 페이지·zkONE·zkTWO 를 **localhost 오리진**으로 기동. RP 는 승인 대기로 두고(`AUTO_APPROVE=1` 이면 자동 승인), 로그는 `/tmp/mode3-demo/`. `TWO_CHAINS=1` 이면 아래 "폐기 체인을 별도 노드로" 구성(캐노니컬 로그 :8546 chainId 31338, 거울 :8545)으로 띄운다. 브라우저도 localhost 주소로 열고, IdP 를 초기화했으면 사용자 페이지의 "모두 지우기"로 등록을 맞춘다.
+> **한 번에(2026-10-16):** `bash scripts/demo_web_reset.sh` — 전부 내림 → Mode 3 상태 파일 백업 → hardhat 새로 → 로그·거울 배포 → 번들 빌드 → IdP·사용자 페이지·zkONE·zkTWO 를 **localhost 오리진**으로 기동. RP 는 승인 대기로 두고(`AUTO_APPROVE=1` 이면 자동 승인), 로그는 `/tmp/mode3-demo/`. `TWO_CHAINS=1` 이면 아래 "등록부 체인을 별도 노드로" 구성(캐노니컬 로그 :8546 chainId 31338, 거울 :8545)으로 띄운다. 브라우저도 localhost 주소로 열고, IdP 를 초기화했으면 사용자 페이지의 "모두 지우기"로 등록을 맞춘다.
 > **관리자 비밀번호(2026-11-05, 사용자 요청):** 관리자 페이지는 비밀번호 화면을 먼저 보인다. IdP `/admin` 은 `CIA_ADMIN_SECRET`(두 스크립트의 기본값 `idp`), RP `/admin` 은 `MODE3_RP_ADMIN_SECRET`(없으면 RP 이름 소문자 — zkONE `zkone`, zkTWO `zktwo`). RP 의 로그인 기록·거래 기록·개봉 요청/조회 API 는 `X-RP-Admin-Secret` 헤더가 없으면 401 이다(세션 목록 `GET /api/mode3/sessions` 는 고객 페이지가 쓰므로 그대로 열려 있다). 맞은 비밀번호는 그 탭의 sessionStorage 에만 남아 탭을 닫으면 다시 묻는다. `ADMIN_OPEN=1` 로 띄우면 IdP 관리자만 예전처럼 비밀번호 없이 열린다.
 >
 > **데모 설정(2026-10-21):** 두 스크립트(`demo_web_reset.sh`·`demo_split_start.sh`)는 데모 편의로 다음을 기본으로 켠다 — 모두 **데모 전용**이며 코드 기본값은 꺼짐이다. ① `CIA_ADMIN_OPEN=1`: IdP 관리자 경로가 시크릿을 묻지 않는다 — **2026-11-05 부터 기본은 끔(`ADMIN_OPEN=1` 로 켬)**, 위 관리자 비밀번호 참고. 2026-11-03 리뷰 뒤: 목록 GET 은 그대로 열려 있지만 상태를 바꾸는 POST 는 `X-CIA-Admin-Secret` 헤더가(자리표시 `open` 이라도) 있어야 한다 — 교차 사이트 폼으로 승인·게시가 눌리지 않게(관리자 페이지·데모 스크립트는 이미 헤더를 보낸다). ② `MODE3_HEIGHT_GRID=5`: 만료(max_height) 올림 단위(`HEIGHT_GRID=100` 으로 원래대로). ③ `MODE3_DEMO_GENERATION=<실행 시각>`: 사용자 페이지가 기억한 세대와 다르면 브라우저의 옛 등록·세션을 스스로 지운다(리셋마다 "모두 지우기"를 누르지 않게; 이 설정 이전에 등록한 브라우저만 처음 한 번 수동). ④ zkTWO 에 `MODE3_REQUIRE_DISCLOSURE=1`: 로그인 때 국가 집합·나이 술어를 서버가 요구한다(없으면 `predicate_unmet`) — zkONE 은 누구나. 2026-11-03 리뷰 뒤: **재검증에도** 같은 요구를 적용한다. 스냅 에이전트는 로그인 때의 술어를 재검증 π 에 다시 싣으므로 속성이 그대로면 통과하고, 바뀌었으면 `predicate_unmet` 으로 세션이 끝나 다시 로그인해야 한다(web 모드 코어는 술어 없이 재검증하므로 zkTWO 재검증이 실패한다 — web 모드는 일시 중지 상태). 그 밖에 RP 관리자 페이지의 거래 기록(`GET /api/mode3/txs`, 메모리만)·거래 해시 복사 버튼, RP 페이지의 "입금·구매(시연)"(옛 "출금 신청"→"현재 잔액 확인" 자리 — `body:'balance'` 세션 요청에 KRW 장부와 세션 계정의 실제 ETH 잔액을 돌려준다; 2026-11-05 B안, 위 S3′), 사용자 페이지 세션 폐기 → RP 로그아웃 알림, RP 가 모르는 세션의 로그아웃도 묘비(사용자 페이지가 지운다).

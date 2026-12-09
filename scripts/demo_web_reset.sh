@@ -17,7 +17,7 @@
 #        WALLET_MODE=passkey bash scripts/demo_web_reset.sh   # 패스키 모드(2026-11-17, 스펙 2026-11-17-mode3-passkey-mode): 에이전트(MODE3_WALLET_SECRETS=passkey)만, MetaMask·Snap 서버 없음.
 #                                                             지갑은 http://localhost:5100, IdP·서비스는 http://127.0.0.1 주소로 띄운다 — 패스키는 localhost 의 어느 포트든 부를 수 있다(스펙 §2).
 #        TWO_CHAINS=1 bash scripts/demo_web_reset.sh   # 등록부 체인 분리(V10): 캐노니컬 로그는 :8546(chainId 31338), 거울·팩토리·계정은 :8545
-#                                                       (런북 "폐기 체인을 별도 노드로" 절과 같은 순서 — IdP 가 :8546 에 게시하고 :8545 거울로 중계한다)
+#                                                       (런북 "등록부 체인을 별도 노드로" 절과 같은 순서 — IdP 가 :8546 에 게시하고 :8545 거울로 중계한다)
 # 주의: 이 스크립트가 내리는 것은 자기가 띄우는 종류의 프로세스(node cia.js 등, 명령줄이 정확히 일치하는 것)와 hardhat node 뿐이다.
 #       .env 는 건드리지 않는다. idp_state.json(Mode 2)도 건드리지 않는다. cia_state.json 등 Mode 3 상태 파일은 .bak-시각 으로 옮긴다.
 set -u
