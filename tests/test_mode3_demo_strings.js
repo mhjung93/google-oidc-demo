@@ -123,7 +123,7 @@ t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐�
 // 그전부터 있던 영어 문구(스냅·passkey-web 화면 것 포함)에는 아직 아포스트로피가 남아 있어 파일 전체에는 걸지 않는다(규칙이 생기기 전의 문구다).
 t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없다', () => {
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
-  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin']) {
+  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account']) {
     assert.ok(S.reasons[k], k);
     for (const [where, v] of en(S.reasons[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${where} 에 아포스트로피: ${v}`);
   }
@@ -141,8 +141,9 @@ t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Goog
   assert.equal(ui.wallet_session_end_passkey.ko, '패스키를 확인하는 중…'); assert.equal(ui.wallet_session_end_chain.ko, '체인에 기록하는 중…');
   assert.equal(ui.wallet_session_end_summary.ko, '계정이 이 세션 키의 거래를 더 받지 않습니다.');
   assert.equal(ui.wallet_session_end_unreachable.ko, '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다. 다시 시도하거나, 급하면 계정을 폐기합니다.');
-  for (const k of ['session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) { assert.ok(R[k]?.[l]?.[f], `${k}.${l}.${f}`); if (l === 'en') assert.equal(/['’]/.test(R[k].en[f]), false, `${k}.en.${f} 에 아포스트로피`); }
+  for (const k of ['session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) { assert.ok(R[k]?.[l]?.[f], `${k}.${l}.${f}`); if (l === 'en') assert.equal(/['’]/.test(R[k].en[f]), false, `${k}.en.${f} 에 아포스트로피`); }
   assert.match(R.session_no_origin.ko.cause, /서비스 주소가 없어/); assert.match(R.session_no_origin.ko.action, /계정 폐기/);
+  assert.match(R.session_no_account.ko.cause, /계정 주소를 알 수 없어/); assert.match(R.session_no_account.ko.action, /계정 폐기/);
   for (const k of ['wallet_session_revoked_now', 'user_trip_end_title', 'flow_rp_root', 'user_pub_s_revRoot', 'user_pub_s_counter']) assert.equal(k in ui, false, k);
   assert.equal('ko_wr' in ui.wallet_session_revoked, false, '래퍼 화면은 그 문구를 쓰지 않는다');
   // 래퍼 화면에 보이는 문구에는 폐기 목록·폐기 체인이 없다(남은 것은 스냅·에이전트 화면의 문구다)

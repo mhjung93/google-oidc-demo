@@ -45,7 +45,7 @@ try {
    *  blockIssue: 다음 /cia/issue 요청을 서버로 보내지 않고 fetch 가 실패한다(한 번만) — 발급이 받아들여지지 않은 실패. swapNext: 다음 derive 가 요청과 다른 그 credential 을 돌려준다(한 번만).
    *  ends: 서비스의 세션 끝내기(/api/mode3/session/end)로 간 본문. endMode(한 번만): 'unreachable' 이면 서비스로 보내지 않고 fetch 가 실패하고, 'lose' 면 보낸 뒤 응답을 잃는다(fetch 가 실패),
    *  'fake' 면 서비스로 보내지 않고 체인에 아무것도 내지 않은 채 200 성공을 꾸며 답한다(거짓말하는 서비스). 'unknown' 이면 서비스로 보내지 않고 409 session_end_unknown 으로
-   *  답한다(그 세션을 모르는 서비스). 'wronghash' 면 서비스로 보내 끝내게 하고, 답의 txHash 만 b.wrongHash(다른 거래의 해시)로 바꿔친다.
+   *  답한다(그 세션을 모르는 서비스 — b.wrongHash 가 있으면 답에 txHash 로 싣는다). 'wronghash' 면 서비스로 보내 끝내게 하고, 답의 txHash 만 b.wrongHash(다른 거래의 해시)로 바꿔친다.
    *  chainProxy: 체인 RPC 를 가로챈다 — chainFail(method, args) 가 'hang' 이면 그 호출이 끝나지 않고, 참이면 거절된다(chainDown 과 따로, 둘 다 없으면 그대로 간다).
    *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. */
   // 같은 패스키(같은 credential·같은 salt)는 어느 브라우저에서나 같은 PRF 를 낸다(2026-12-03: 사본 열쇠가 PRF 에서 오므로 대역도 그래야 "같은 패스키의 새 브라우저" 가 된다)
@@ -90,7 +90,7 @@ try {
         if (mode === 'unreachable') throw new TypeError('fetch failed(테스트 — 서비스에 닿지 못했다)');
         if (mode === 'lose') { await globalThis.fetch(url, init); throw new TypeError('fetch failed(테스트 — 응답을 잃었다)'); }
         if (mode === 'fake') return new Response(JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), atNonce: '0', already: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-        if (mode === 'unknown') return new Response(JSON.stringify({ ok: false, reason: 'session_end_unknown' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+        if (mode === 'unknown') return new Response(JSON.stringify({ ok: false, reason: 'session_end_unknown', ...(b.wrongHash ? { txHash: b.wrongHash } : {}) }), { status: 409, headers: { 'Content-Type': 'application/json' } });
         if (mode === 'wronghash') { const res = await globalThis.fetch(url, init); const body = await res.json(); return new Response(JSON.stringify({ ...body, txHash: b.wrongHash }), { status: res.status, headers: { 'Content-Type': 'application/json' } }); }
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
@@ -749,7 +749,7 @@ try {
   // 계정의 sessionBound 읽기(eth_call) — 이것만 끊어 세션 확인 자리를 본다(동기화·nonce 읽기는 그대로 간다)
   const SB_SEL = walletInterface.getFunction('sessionBound').selector;
   const sessionBoundCall = (p, a) => p === 'call' && String(a[0]?.data ?? '').startsWith(SB_SEL);
-  let firstEnd = null;
+  let firstEnd = null, predCase = null;
   await t('세션 끝내기(endSession): 패스키 한 번 → 서비스가 그 세션 키의 서명으로 endSession 을 보낸다 — 200, 세션·세션 키 암호문·증명 캐시가 지워지고 계정의 sessionBound = atNonce + 1, zkIdP 로는 아무것도 가지 않는다', async () => {
     const a = await wlogin(E, 'g-end'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
     const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
@@ -792,6 +792,19 @@ try {
       assert.ok(await sessionOf(E, live.ch)); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);
     } finally { await put(s.origin); }
   });
+  // 2026-12-09(검토): 계정 주소도 팩토리 주소도 없는 세션 — 끝낼 계정을 모른다. 다시 해도 소용없으므로 chain_unavailable 이 아니라 따로 말한다
+  await t('계정 주소·팩토리 주소가 없는 세션: 패스키를 묻지 않고 409 session_no_account — 세션·세션 키가 남는다', async () => {
+    const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
+    const put = async (x) => { const all = await E.kv.get('sessions'); all[rs] = { ...all[rs], ...x }; await E.kv.set('sessions', all); };
+    await put({ account: null, factoryAddress: null });
+    try {
+      const c = E.calls, n = E.ends.length, steps = [];
+      const r = await E.core.endSession({ r_s: rs, onStep: (k) => steps.push(k) });
+      assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'session_no_account');
+      assert.equal(E.calls - c, 0, '패스키를 물었다'); assert.equal(E.ends.length, n, '서비스로 보냈다'); assert.deepEqual(steps, [], '진행 단계를 알렸다');
+      assert.ok(await sessionOf(E, live.ch)); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);
+    } finally { await put({ account: s.account, factoryAddress: s.factoryAddress }); }
+  });
   await t('서비스가 200 성공이라 해도 체인에서 끝나지 않았으면(sessionBound 0) 502 session_end_failed(unconfirmed) — 세션·세션 키·증명 캐시가 남는다', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
     assert.ok(s.proofCaches?.['0'], '시험 전제: 증명 캐시가 있다');
@@ -806,9 +819,10 @@ try {
   // 2026-12-08(남긴 지적 B2): 서비스가 거절한 끝내기 — 그 상태·사유 그대로, 아무것도 지우지 않는다
   await t('서비스가 끝내기를 거절하면(409 session_end_unknown) 그 상태·사유 그대로 — 세션·세션 키가 남고 체인에서도 끝나지 않는다', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
-    E.endMode = 'unknown';
-    const r = await E.core.endSession({ r_s: rs });
+    E.endMode = 'unknown'; E.wrongHash = firstEnd.txHash;   // 거절하면서 엉뚱한 거래 해시(같은 계정의 다른 세션 키를 끝낸 거래)를 싣는다
+    let r; try { r = await E.core.endSession({ r_s: rs }); } finally { E.wrongHash = null; }
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'session_end_unknown');
+    assert.equal('txHash' in r.body, false, `실패 응답이 확인하지 않은 거래 해시를 넘겼다: ${j(r.body)}`);
     assert.ok(await sessionOf(E, live.ch), '서비스가 거절했는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '서비스가 거절했는데 세션 키를 지웠다');
     assert.equal(await boundOf(s.account, s.pk_i), 0n);
   });
@@ -949,12 +963,37 @@ try {
     const O = browser(undefined, 'Y2lkLU9UMg'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
     const o = await wlogin(O, 'g-other2'); assert.equal(o.r.status, 200, j(o.r.body)); assert.notEqual(o.r.body.regRoot, r.body.regRoot, '시험 전제: 가입이 등록부 root 를 바꿨다');
     p = E.proves; const rv4 = await revalidate(E, ch); assert.equal(rv4.status, 200, j(rv4.body)); assert.equal(E.proves - p, 1); assert.equal(rv4.body.regRoot, o.r.body.regRoot);
+    // 새 root 로 만든 첫 칸이 옛 root 의 다른 칸(술어 칸)까지 모두 버렸다 — 제 칸만 덮어쓰는 것과 구별한다
+    s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches), ['0'], `옛 root 의 칸이 남았다: ${j(Object.keys(s.proofCaches))}`);
     p = E.proves; const tx3 = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D }); assert.equal(tx3.status, 200, j(tx3.body)); assert.equal(E.proves - p, 1, '등록부 root 가 바뀌었는데 옛 술어 증명을 썼다'); assert.equal(tx3.body.regRoot, o.r.body.regRoot);
     s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches).sort(), ['0', dk].sort());
     for (const e of Object.values(s.proofCaches)) assert.equal(e.regRoot, o.r.body.regRoot, '옛 root 의 칸이 남았다');
     // 시연의 "마지막 증명 그대로 다시 내기": 가장 최근에 만든 칸(방금의 술어 증명)
     const sk = await E.core.revalidate({ r_s: rs, skipSync: true, arid: info.arid, origin: info.origin });
     assert.equal(sk.status, 200, j(sk.body)); assert.deepEqual(sk.body.publicSignals.map(String), decodeExecuteCalldata(tx3.body.calldata).pub.map(String));
+    predCase = { ch, rs, to, dk };
+  });
+  // 2026-12-09(검토): 칸 상한 — 세션마다 4칸, 넘으면 가장 먼저 만든 칸부터 버린다
+  await t('증명 캐시 칸은 세션마다 4개까지: 술어 다섯(앞 사례의 술어 하나 + 새 술어 넷 — 술어 없는 칸까지 여섯 번 만듦) → 4칸, 가장 먼저 만든 칸들이 빠지고 마지막 술어는 남는다; 빠진 술어를 다시 청하면 새로 증명한다', async () => {
+    assert.ok(predCase, '시험 전제: 앞 사례의 술어 세션');
+    const { ch, rs, to, dk } = predCase;
+    let s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches).sort(), ['0', dk].sort(), '시험 전제: 칸 둘(술어 없음·술어 하나)');
+    const D = (lo) => [{ lo: String(lo), hi: '2000' }];
+    const made = [];
+    for (const lo of [1901, 1902, 1903, 1904]) {
+      const before = Object.keys((await sessionOf(E, ch)).proofCaches);
+      const p = E.proves; const tx = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D(lo) });
+      assert.equal(tx.status, 200, j(tx.body)); assert.equal(E.proves - p, 1, `새 술어(${lo})는 새로 증명한다`);
+      const after = Object.keys((await sessionOf(E, ch)).proofCaches);
+      made.push(after.find((k) => !before.includes(k)));
+      assert.ok(after.length <= 4, `칸이 4개를 넘었다: ${after.length}`);
+    }
+    s = await sessionOf(E, ch); const keys = Object.keys(s.proofCaches);
+    assert.equal(keys.length, 4, j(keys));
+    assert.equal(keys.includes('0'), false, '가장 먼저 만든 칸(술어 없음)이 남았다'); assert.equal(keys.includes(dk), false, '두 번째로 만든 칸이 남았다');
+    assert.ok(keys.includes(made.at(-1)), '마지막으로 만든 칸이 없다'); assert.deepEqual(keys.slice().sort(), made.slice().sort());
+    const p = E.proves; const rv = await revalidate(E, ch); assert.equal(rv.status, 200, j(rv.body)); assert.equal(E.proves - p, 1, '빠진 칸(술어 없음)을 다시 청했는데 새로 증명하지 않았다');
+    s = await sessionOf(E, ch); assert.equal(Object.keys(s.proofCaches).length, 4); assert.equal(Object.keys(s.proofCaches).includes(made[0]), false, '그다음으로 오래된 칸이 빠지지 않았다');
   });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });

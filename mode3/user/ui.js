@@ -856,6 +856,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const el = $('sessionVerdict'), fail = 'wallet_session_revoke_failed';
     // 서비스 주소가 없는(또는 알아볼 수 없는) 세션은 끝낼 곳이 없다 — 확인 창을 띄우기 전에 코어와 같은 사유로 멈춘다(2026-12-08 최종 검토). 그래서 확인 창에는 늘 서비스 이름이 있다.
     if (!svc || typeof c?.origin !== 'string' || !/^https?:\/\//.test(c.origin)) { setVerdict(el, false, fail, { reason: 'session_no_origin' }); return; }
+    // 계정 주소도 팩토리 주소도 없는 세션도 끝낼 수 없다 — 코어와 같은 사유로 확인 창 전에 멈춘다(2026-12-09 검토. 다시 눌러도 소용없으니 "다시 누르면 된다" 문장을 보이지 않는다)
+    if (!c?.account && !c?.factoryAddress) { setVerdict(el, false, fail, { reason: 'session_no_account' }); return; }
     if (!window.confirm(tt('confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
     if (endingSessions.has(r_s)) return;   // 확인 창이 떠 있는 동안 다른 클릭이 시작했다 — 이 줄은 try 밖이어야 한다(finally 가 그 클릭의 표시를 지우지 않게)
     const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');

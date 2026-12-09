@@ -1654,7 +1654,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션·세션 키·π 캐시를 지운다 — 지갑은 서비스가 아니라
      *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
      *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 세션을 지우지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다).
-     *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다).
+     *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다), 계정 주소도 팩토리 주소도 없는 세션은 409 session_no_account.
      *  돌려주는 txHash 는 영수증에서 이 계정·이 세션 키의 SessionEnded 를 확인한 것만이다(sessionEndTxOf — 아니면 null).
      *  onStep(선택): 화면의 진행 줄 — 'passkey'(래퍼: 세션 키를 꺼내려고 패스키를 묻기 직전), 'chain'(서비스에 보내 체인 기록을 기다리기 직전). 던져도 동작은 계속한다. */
     async endSession({ r_s, onStep = null } = {}) {
@@ -1663,13 +1663,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const s = (await getSessions())[rsKey];
       if (!s) return R(404, { reason: 'no_session' });
       if (typeof s.origin !== 'string' || !/^https?:\/\//.test(s.origin)) return R(409, { reason: 'session_no_origin' });
+      // 계정 주소도 팩토리 주소도 없는 세션(서비스가 로그인 때 factoryAddress 를 주지 않았다): 끝낼 계정을 알 수 없다 — 다시 해도 소용없으므로 패스키를 묻기 전에 따로 말한다(2026-12-09 검토).
+      if (!s.account && !s.factoryAddress) return R(409, { reason: 'session_no_account' });
       const step = (k) => { try { if (typeof onStep === 'function') onStep(k); } catch { /* 화면의 표시일 뿐이다 */ } };
       if (!WRAP && !(await vault.key())) return LOCKED();
       if (WRAP) step('passkey');
       const priv = await sessionKeyOf(rsKey);   // 래퍼: 세션 키를 읽으려면 패스키를 확인한다(금고 키가 저장소에 없다)
       if (!priv) return R(404, { reason: 'no_session' });
       const account = s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
-      if (!account) return R(503, { reason: 'chain_unavailable', detail: s.factoryAddress ? '계정 주소를 읽지 못했다' : '서비스가 로그인 때 factoryAddress 를 주지 않았다' });
+      if (!account) return R(503, { reason: 'chain_unavailable', detail: '계정 주소를 읽지 못했다' });   // 팩토리는 있다(위에서 걸렀다) — 체인 읽기 실패
       // 체인 id 는 이 세션의 자격증명이 묶인 체인(발급 때 chain.chainId() 로 정했다) — 계정이 있는 체인이다.
       const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i) });
       step('chain');
@@ -1685,7 +1687,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
       if (res.status !== 200 || body?.ok !== true) {
         const reason = typeof body?.reason === 'string' ? body.reason : 'session_end_failed';
-        return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(txHash ? { txHash } : {}) });
+        // 실패 응답의 거래 해시도 성공과 같이 확인한 것만 넘긴다(2026-12-09 검토 — B4 와 같은 규칙). 보낸 뒤 체인을 못 읽은 503 은 진짜 해시를 싣는다.
+        const shownFail = await sessionEndTxOf(txHash, account, s.pk_i);
+        return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(shownFail ? { txHash: shownFail } : {}) });
       }
       // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
       // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 서비스가 already: true 로 답하고 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
