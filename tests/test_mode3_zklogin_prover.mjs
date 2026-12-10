@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -32,7 +33,7 @@ const {
   computeNonce, currentEpoch, generateRandomness, generateSalt,
 } = await import('../lib/mode3_zklogin.js');
 const { makeIssuer, googleLikePayload, fakeGoogleClientId } = await import('./helpers/zklogin_token.mjs');
-const { spawnServer, stopChild } = await import('./helpers/isolated_mode3_stack.mjs');
+const { spawnServer, stopChild, PINNED_ENV } = await import('./helpers/isolated_mode3_stack.mjs');
 const { freePort } = await import('./helpers/isolated_cia.mjs');
 
 let failed = 0;
@@ -41,6 +42,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zk-prover-'));
 const children = [];
 const servers = [];
+// 실패 경로의 마지막 그물(검토 M-5): 처리되지 않은 오류로 finally 를 건너뛰고 끝나도 띄운 자식은 내린다(exit 에서는 동기 kill 만 된다)
+process.on('exit', () => { for (const c of children) if (c.exitCode === null && c.signalCode === null) { try { c.kill('SIGKILL'); } catch { /* */ } } });
 
 // ─── 대역 Google: RSA 키 + JWKS ───
 const issuer = makeIssuer(), stranger = makeIssuer();
@@ -58,10 +61,12 @@ const eph = ephPublicKeyParts(new Uint8Array(randomBytes(32)));
 const maxEpoch = currentEpoch() + 2;
 const randomness = generateRandomness();
 const nonce = await computeNonce({ ephHi: eph.hi, ephLo: eph.lo, maxEpoch, randomness });
-const aud = fakeGoogleClientId();
+const aud = fakeGoogleClientId(), otherAud = fakeGoogleClientId(), strangerAud = fakeGoogleClientId();
 const sub = '1' + Array.from(randomBytes(20), (b) => String(b % 10)).join('');
 const salt = generateSalt();
-const jwt = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce }));
+// 증명 서버는 만료된 토큰을 받지 않는다(검토 M-1) — 도우미의 기본 now 는 지난 시각이라 지금 시각을 준다
+const nowSec = () => Math.floor(Date.now() / 1000);
+const jwt = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec() }));
 const body = (over = {}) => ({ jwt, salt: salt.toString(), ephHi: eph.hi.toString(), ephLo: eph.lo.toString(), maxEpoch: String(maxEpoch), randomness: randomness.toString(), ...over });
 
 const ALLOWED = 'https://zkone.example:3100', OTHER = 'https://evil.example';
@@ -79,13 +84,14 @@ async function startWallet(tag, env = {}) {
   children.push(child);
   return { base: `http://127.0.0.1:${port}`, child, log: () => fs.readFileSync(path.join(tmp, `${tag}.log`), 'utf8') };
 }
-const W0 = await startWallet('wallet0');
-const W1 = await startWallet('wallet1', { MODE3_ZKLOGIN_PROVER_URL: P });
 const viaWallet = (w, b, origin = ALLOWED) => fetch(`${w.base}/zklogin/prove`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(b) });
 const direct = (b) => fetch(`${P}/prove`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
 const jsonOf = async (r) => ({ status: r.status, body: await r.json().catch(() => null), headers: r.headers });
 
 try {
+  // 자식은 모두 이 try 안에서 띄운다 — 띄우다 실패해도 finally 가 앞서 띄운 것을 내린다(검토 M-5)
+  const W0 = await startWallet('wallet0');
+  const W1 = await startWallet('wallet1', { MODE3_ZKLOGIN_PROVER_URL: P });
   // ─── 지갑 서버: 증명 자료 두 이름에만 서비스 오리진 CORS ───
   await t('지갑 /zk/zklogin_like_final.zkey·zklogin_like.wasm — 허용 오리진이면 ACAO 와 Vary: Origin, Content-Length = 파일 크기', async () => {
     for (const [n, f] of [['zklogin_like_final.zkey', ZKEY], ['zklogin_like.wasm', WASM]]) {
@@ -132,6 +138,15 @@ try {
     const no = await fetch(`${W1.base}/zklogin/prove`, { method: 'OPTIONS', headers: { Origin: OTHER, 'Access-Control-Request-Method': 'POST' } });
     assert.equal(no.status, 204); assert.equal(no.headers.get('access-control-allow-origin'), null);
   });
+  await t('지갑 /zklogin/prove — 몸 파서 오류도 zklogin_ 사유와 허용 오리진의 ACAO(깨진 JSON 400 zklogin_bad_request, 256kb 넘음 413 zklogin_payload_too_large)', async () => {
+    const post = (raw, origin = ALLOWED) => fetch(`${W1.base}/zklogin/prove`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) }, body: raw }).then(jsonOf);
+    let r = await post('{"jwt":');
+    assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_bad_request'); assert.equal(r.headers.get('access-control-allow-origin'), ALLOWED);
+    r = await post(JSON.stringify({ jwt: 'x'.repeat(300 * 1024) }));
+    assert.equal(r.status, 413); assert.equal(r.body?.reason, 'zklogin_payload_too_large'); assert.equal(r.headers.get('access-control-allow-origin'), ALLOWED);
+    r = await post('{"jwt":', OTHER);
+    assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_bad_request'); assert.equal(r.headers.get('access-control-allow-origin'), null, '허용되지 않은 오리진엔 ACAO 없음');
+  });
   await t('지갑 /zklogin/prove — 허용되지 않은 오리진·오리진 없음은 증명 서버로 넘기지 않는다(403 zklogin_origin_not_allowed)', async () => {
     for (const o of [OTHER, null]) {
       const r = await jsonOf(await viaWallet(W1, body(), o));
@@ -141,9 +156,11 @@ try {
 
   // ─── 증명 서버 ───
   const proverLog = path.join(tmp, 'prover.log');
-  const prover = await spawnServer('mode3_zklogin_prover.js', { env: { MODE3_ZKLOGIN_PROVER_PORT: String(proverPort), MODE3_ZKLOGIN_JWKS_URL: JWKS_URL }, readyUrl: `${P}/health`, logFile: proverLog });
+  // aud 허용 목록(검토 M-1): 시작 스크립트가 두 서비스의 Google 클라이언트 ID 를 준다 — 여기서는 둘(맞는 요청의 aud 가 그 하나)
+  const prover = await spawnServer('mode3_zklogin_prover.js', { env: { MODE3_ZKLOGIN_PROVER_PORT: String(proverPort), MODE3_ZKLOGIN_JWKS_URL: JWKS_URL, MODE3_ZKLOGIN_AUD_ALLOW: `${otherAud}, ${aud}` }, readyUrl: `${P}/health`, logFile: proverLog });
   children.push(prover);
   const health = async () => (await fetch(`${P}/health`)).json();
+  const descendants = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
 
   await t('증명 서버 /health — { ok, ready: true, busy: false }', async () => {
     assert.deepEqual(await health(), { ok: true, ready: true, busy: false });
@@ -155,24 +172,41 @@ try {
     for (const c of mine) assert.equal(c[1].split(':')[0], '0100007F', `듣는 주소 ${c[1]}`);
   });
   await t('긴 토큰 → 400 zklogin_token_too_long(msgBytes·maxBytes) — 지갑을 거쳐도 같은 응답(16kb 넘는 몸도 지갑이 받는다)', async () => {
-    const long = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, extra: { pad: 'x'.repeat(40_000) } }));
+    const long = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec(), extra: { pad: 'x'.repeat(40_000) } }));
     const d = await jsonOf(await direct(body({ jwt: long })));
     assert.equal(d.status, 400); assert.equal(d.body?.reason, 'zklogin_token_too_long'); assert.equal(d.body?.maxBytes, ZKLOGIN_CIRCUIT.maxBytes); assert.ok(d.body?.msgBytes > ZKLOGIN_CIRCUIT.maxBytes);
     const w = await jsonOf(await viaWallet(W1, body({ jwt: long })));
     assert.equal(w.status, 400); assert.deepEqual(w.body, d.body); assert.equal(w.headers.get('access-control-allow-origin'), ALLOWED);
   });
   await t('모르는 kid → 400 zklogin_wrong_key', async () => {
-    const r = await jsonOf(await direct(body({ jwt: stranger.sign(undefined, googleLikePayload({ sub, aud, nonce })) })));
+    const r = await jsonOf(await direct(body({ jwt: stranger.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec() })) })));
     assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_wrong_key');
   });
   await t('아는 kid 인데 그 키의 서명이 아니다 → 400 zklogin_bad_signature(증명을 시작하지 않는다)', async () => {
-    const forged = stranger.sign({ alg: 'RS256', kid: issuer.kid, typ: 'JWT' }, googleLikePayload({ sub, aud, nonce }));
+    const forged = stranger.sign({ alg: 'RS256', kid: issuer.kid, typ: 'JWT' }, googleLikePayload({ sub, aud, nonce, now: nowSec() }));
     const r = await jsonOf(await direct(body({ jwt: forged })));
     assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_bad_signature');
   });
   await t('nonce 가 임시 키를 가리키지 않는다 → 400 zklogin_nonce_mismatch(buildZkLoginInput 의 사유 그대로)', async () => {
     const r = await jsonOf(await direct(body({ maxEpoch: String(maxEpoch + 1) })));
     assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_nonce_mismatch');
+  });
+  // 토큰 하나로 수 GB 증명을 다시 돌리지 못하게(검토 M-1): 서명이 맞아도 만료된 토큰·exp 가 수가 아닌 토큰·허용 목록 밖의 aud 는 증명을 시작하지 않는다
+  await t('만료된 토큰·exp 가 수가 아닌 토큰 → 400 zklogin_token_expired, 허용 목록 밖의 aud → 400 zklogin_wrong_aud — 증명 자식을 띄우지 않는다', async () => {
+    const cases = [
+      ['zklogin_token_expired', googleLikePayload({ sub, aud, nonce, now: nowSec() - 3601 })],
+      ['zklogin_token_expired', googleLikePayload({ sub, aud, nonce, now: nowSec(), extra: { exp: String(nowSec() + 3600) } })],
+      ['zklogin_wrong_aud', googleLikePayload({ sub, aud: strangerAud, nonce, now: nowSec() })],
+    ];
+    for (const [reason, payload] of cases) {
+      const t0 = Date.now();
+      const r = await jsonOf(await direct(body({ jwt: issuer.sign(undefined, payload) })));
+      assert.equal(r.status, 400, reason); assert.equal(r.body?.reason, reason);
+      assert.ok(Date.now() - t0 < 5000, `${reason} 가 ${Date.now() - t0}ms 걸렸다`);
+      assert.deepEqual(descendants(prover.pid), [], '증명 자식이 떴다');
+      assert.equal((await health()).busy, false);
+    }
+    assert.doesNotMatch(fs.readFileSync(proverLog, 'utf8'), /증명 완료|증명 실패/);
   });
   await t('모양이 틀린 몸 → 400 zklogin_bad_request(빠진 칸·10진 아닌 수·JSON 아님)', async () => {
     for (const b of [{ jwt }, body({ salt: '0x12' }), body({ randomness: 7 })]) {
@@ -185,9 +219,9 @@ try {
   await t('거절된 요청 뒤에는 busy 가 아니다', async () => { assert.equal((await health()).busy, false); });
 
   // 증명 자식을 죽인다 — 메모리 부족으로 커널이 죽인 것과 같다. 서버는 500 zklogin_prove_failed 를 내고 busy 를 푼다(같은 서버가 계속 답한다).
-  const descendants = (pid) => { try { return fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).map(Number); } catch { return []; } };
   await t('증명 중 자식이 죽으면(SIGKILL — OOM 과 같은 모양) 500 zklogin_prove_failed, busy 가 풀리고 서버는 살아 있다', async () => {
     const pending = direct(body());
+    pending.catch(() => {});   // 아래 단언이 먼저 던져도 이 요청의 거절이 처리되지 않은 rejection 이 되지 않게(검토 M-5)
     let kid = null;
     for (let i = 0; i < 100 && !kid; i++) { await sleep(100); kid = descendants(prover.pid)[0] ?? null; }
     assert.ok(kid, '증명 자식을 찾지 못했다');
@@ -206,7 +240,7 @@ try {
     let peakKb = 0, busySeen = false, worstHealthMs = 0, second = null;
     const sampleMem = () => { for (const c of descendants(prover.pid)) { try { peakKb = Math.max(peakKb, Number(/VmRSS:\s+(\d+)/.exec(fs.readFileSync(`/proc/${c}/status`, 'utf8'))?.[1] ?? 0)); } catch { /* 끝났다 */ } } };
     let done = false;
-    pending.finally(() => { done = true; });
+    pending.then(() => { done = true; }, () => { done = true; });   // finally 는 거절을 그대로 넘겨 처리되지 않은 rejection 이 된다(검토 M-5)
     while (!done) {
       sampleMem();
       const h0 = Date.now();
@@ -250,7 +284,7 @@ try {
     fs.mkdirSync(dir);
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
-    const c = await spawnServer('mode3_zklogin_prover.js', { env: { MODE3_ZKLOGIN_PROVER_PORT: String(port), MODE3_ZKLOGIN_JWKS_URL: JWKS_URL, MODE3_ZKLOGIN_DIR: dir }, readyUrl: `${base}/health`, logFile: path.join(tmp, 'prover_nozk.log') });
+    const c = await spawnServer('mode3_zklogin_prover.js', { env: { MODE3_ZKLOGIN_PROVER_PORT: String(port), MODE3_ZKLOGIN_JWKS_URL: JWKS_URL, MODE3_ZKLOGIN_DIR: dir, MODE3_ZKLOGIN_AUD_ALLOW: '' }, readyUrl: `${base}/health`, logFile: path.join(tmp, 'prover_nozk.log') });
     children.push(c);
     assert.deepEqual(await (await fetch(`${base}/health`)).json(), { ok: true, ready: false, busy: false });
     const post = () => fetch(`${base}/prove`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body()) }).then(jsonOf);
@@ -266,11 +300,30 @@ try {
     await stopChild(c);
   });
 
-  await t('증명 서버·지갑 서버의 출력에 토큰의 서명 조각·salt·난수·sub 가 없다(사유와 시간만)', async () => {
+  // 포트가 이미 차 있으면(검토 M-2): 거짓 "듣는다" 줄을 찍고 조용히 0 으로 끝나지 않는다 — 한 줄을 남기고 0 이 아닌 코드로 끝난다
+  await t('증명 서버: 포트가 이미 차 있으면 "at http://" 줄 없이 0 이 아닌 코드로 끝난다', async () => {
+    const port = await freePort();
+    const dummy = http.createServer((req, res) => res.end('dummy'));
+    await new Promise((r) => dummy.listen(port, '127.0.0.1', r));
+    servers.push(dummy);
+    const logFile = path.join(tmp, 'prover_busyport.log');
+    const out = fs.openSync(logFile, 'a');
+    const c = spawn('node', ['mode3_zklogin_prover.js'], { cwd: ROOT_DIR, env: { ...process.env, ...PINNED_ENV, MODE3_ZKLOGIN_PROVER_PORT: String(port), MODE3_ZKLOGIN_JWKS_URL: JWKS_URL }, stdio: ['ignore', out, out] });
+    children.push(c);
+    const code = await new Promise((resolve) => { const k = setTimeout(() => resolve('timeout'), 20_000); c.once('exit', (cd) => { clearTimeout(k); resolve(cd); }); });
+    const log = fs.readFileSync(logFile, 'utf8');
+    assert.notEqual(code, 'timeout', `끝나지 않았다: ${log}`); assert.notEqual(code, 0, log);
+    assert.doesNotMatch(log, /증명 서버 at http:/); assert.match(log, /EADDRINUSE/);
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), 'dummy', '원래 리스너가 그대로다');
+  });
+
+  await t('증명 서버·지갑 서버의 출력에 토큰의 서명 조각·salt·난수·sub·aud 가 없다(사유와 시간만) · aud 허용 목록은 개수만, 없으면 제한 없음 한 줄', async () => {
     const sig = jwt.split('.')[2];
     const logs = [fs.readFileSync(proverLog, 'utf8'), fs.readFileSync(path.join(tmp, 'prover_nozk.log'), 'utf8'), W0.log(), W1.log()].join('\n');
-    for (const [k, v] of [['서명 조각', sig.slice(20, 60)], ['salt', salt.toString()], ['난수', randomness.toString()], ['sub', sub], ['payload 조각', jwt.split('.')[1].slice(10, 50)]]) assert.equal(logs.includes(v), false, `${k} 가 로그에 있다`);
+    for (const [k, v] of [['서명 조각', sig.slice(20, 60)], ['salt', salt.toString()], ['난수', randomness.toString()], ['sub', sub], ['payload 조각', jwt.split('.')[1].slice(10, 50)], ['aud', aud], ['다른 aud', otherAud], ['남의 aud', strangerAud]]) assert.equal(logs.includes(v), false, `${k} 가 로그에 있다`);
     assert.match(fs.readFileSync(proverLog, 'utf8'), /증명 완료/);
+    assert.match(fs.readFileSync(proverLog, 'utf8'), /aud 허용 2개/);
+    assert.match(fs.readFileSync(path.join(tmp, 'prover_nozk.log'), 'utf8'), /aud 를 제한하지 않는다/);
   });
 } finally {
   for (const c of children.reverse()) await stopChild(c);

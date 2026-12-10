@@ -489,12 +489,14 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.match(S.text(ui.rp_zklogin_c_server, 'ko'), /토큰과 salt 를 그 서버에 보냅니다/);
     assert.equal(/Sui 주소|Sui address/.test(Object.keys(ui).filter((k) => k.startsWith('rp_zklogin_')).map((k) => S.text(ui[k], 'ko') + S.text(ui[k], 'en')).join(' ')), false, 'zk_addr 를 "Sui 주소" 라 부른다');
     for (const k of ['zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_prover_unavailable', 'zklogin_prover_unreachable', 'zklogin_bad_signature', 'zklogin_keys_unavailable', 'zklogin_prove_failed', 'zklogin_prover_busy',
-      'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
+      'zklogin_token_expired', 'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
       'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof']) {
       const r = S.reasons[k]; assert.ok(r, k);
       for (const l of ['ko', 'en']) { const x = S.reasonText(r, l); for (const f of ['title', 'cause', 'action']) assert.ok(x[f], `${k}.${l}.${f}`); assert.equal(/세션 키/.test(Object.values(x).join(' ')), false, `${k}.${l}`); }
     }
     assert.match(S.reasons.zklogin_wrong_key.ko.action, /다시 눌러/);
+    // 증명 서버의 만료 거절(Task 4 검토 M-1) — 래퍼 화면에서도 "zkLogin 으로 로그인" 을 다시 누르라고 말한다
+    for (const l of ['ko', 'en']) assert.match(S.reasonText(S.reasons.zklogin_token_expired, l).action, l === 'ko' ? /"zkLogin 으로 로그인" 을 다시 눌러/ : /"Sign in with zkLogin" again/);
     assert.match(S.reasons.zklogin_assets_unavailable.ko.action, /증명 서버로 만들기/);
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   // 다른 문구는 그대로 바뀐다(keepTerms 는 그 항목에만)

@@ -9,8 +9,12 @@
 // 자식이 메모리 부족 등으로 죽으면 500 zklogin_prove_failed 를 내고 busy 를 푼다(서버는 계속 뜬다). 브라우저가 떠나면 자식을 내린다.
 // 받은 값은 저장하지 않고 어떤 로그에도 토큰·salt·난수를 찍지 않는다(사유와 걸린 시간만). 자식의 오류 출력도 그대로 옮기지 않는다(입력 값이 섞일 수 있다).
 //   MODE3_ZKLOGIN_PROVER_PORT(기본 5400) · MODE3_ZKLOGIN_JWKS_URL · MODE3_ZKLOGIN_DIR(기본 build/zklogin) · MODE3_ZKLOGIN_PROVE_TIMEOUT_MS(기본 5분) · MODE3_ZKLOGIN_HEAP_MB(자식 힙, 기본 12288)
+//   MODE3_ZKLOGIN_AUD_ALLOW(쉼표 목록 — 증명해 줄 토큰의 aud, 시작 스크립트가 두 서비스의 Google 클라이언트 ID 를 준다. 없으면 aud 를 제한하지 않는다: 테스트·단독 실행)
+// 다시 돌리기 막기(Task 4 검토 M-1): 지갑 서버의 Origin 검사는 브라우저의 남 오리진만 막는다 — 브라우저 밖에서는 Origin 을 마음대로 적는다. 그래서 서명을 확인한 뒤
+// 증명 앞에서 만료된 토큰(exp 가 없거나 수가 아니어도)과 허용 목록 밖의 aud 를 거절한다. 토큰 하나로 수 GB 증명을 다시 돌릴 수 있는 시간이 토큰 수명(약 1시간)으로 준다.
 // .env 를 읽지 않는다(필요한 값이 없다).
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fork } from 'node:child_process';
 import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
@@ -50,6 +54,7 @@ async function startServer() {
   const JWKS_URL = process.env.MODE3_ZKLOGIN_JWKS_URL || GOOGLE_DEFAULTS.jwksUrl;
   const PROVE_TIMEOUT_MS = Number(process.env.MODE3_ZKLOGIN_PROVE_TIMEOUT_MS) || 5 * 60_000;
   const HEAP_MB = Number(process.env.MODE3_ZKLOGIN_HEAP_MB) || 12288;
+  const AUD_ALLOW = (process.env.MODE3_ZKLOGIN_AUD_ALLOW || '').split(',').map((x) => x.trim()).filter(Boolean);   // 값은 찍지 않는다(개수만)
   const JWKS_TTL_MS = 10 * 60_000, JWKS_REFETCH_COOLDOWN_MS = 30_000, JWKS_TIMEOUT_MS = 5_000;
   const ready = () => fs.existsSync(WASM) && fs.existsSync(ZKEY);
   const log = (line) => console.log(`[zklogin-prover] ${line}`);
@@ -136,6 +141,11 @@ async function startServer() {
       let sigOk = false;
       try { sigOk = cryptoVerify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), createPublicKey({ key: key.jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url')); } catch { sigOk = false; }
       if (!sigOk) return fail(400, 'zklogin_bad_signature');
+      // 만료·aud(검토 M-1) — 서명이 맞는 토큰만 여기 온다. 본문은 buildZkLoginInput 이 이미 JSON 으로 읽었다
+      let claims = null;
+      try { claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { claims = null; }
+      if (typeof claims?.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) return fail(400, 'zklogin_token_expired');
+      if (AUD_ALLOW.length && !AUD_ALLOW.includes(built.meta.aud)) return fail(400, 'zklogin_wrong_aud');
       const r = await proveInChild(built.input, (c) => { current = c; if (gone) c.kill('SIGKILL'); });
       if (gone) { log('브라우저가 떠나 증명을 그만뒀다'); return; }
       if (!r.msg?.ok) {
@@ -159,5 +169,10 @@ async function startServer() {
   process.on('unhandledRejection', (e) => log(`unhandledRejection: ${e?.name ?? 'Error'}`));
   const stop = () => { try { current?.kill('SIGKILL'); } catch { /* */ } process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
-  app.listen(PORT, '127.0.0.1', () => log(`Mode 3 zkLogin 증명 서버 at http://127.0.0.1:${PORT} (ready=${ready()}, 자식 힙 ${HEAP_MB}MB)`));
+  if (!AUD_ALLOW.length) log('aud 를 제한하지 않는다 — MODE3_ZKLOGIN_AUD_ALLOW 가 없다(테스트·단독 실행). 서명이 맞고 만료되지 않은 토큰이면 어느 클라이언트 ID 의 것이든 증명한다');
+  // 듣지 못하면(포트가 차 있음 등 — 검토 M-2) 한 줄을 남기고 0 이 아닌 코드로 끝난다. "듣는다" 줄은 실제로 들을 때만 찍는다
+  const server = http.createServer(app);
+  server.on('error', (e) => { log(`듣지 못했다 — 127.0.0.1:${PORT} ${e?.code ?? e?.name ?? 'Error'}`); process.exit(1); });
+  server.on('listening', () => log(`Mode 3 zkLogin 증명 서버 at http://127.0.0.1:${PORT} (ready=${ready()}, 자식 힙 ${HEAP_MB}MB, ${AUD_ALLOW.length ? `aud 허용 ${AUD_ALLOW.length}개` : 'aud 제한 없음'})`));
+  server.listen(PORT, '127.0.0.1');
 }

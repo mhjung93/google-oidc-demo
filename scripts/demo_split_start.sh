@@ -352,9 +352,22 @@ fi
 ZKLOGIN_PROVER_URL=""
 if [ "$ZW" = 1 ]; then
   if [ -f build/zklogin/zklogin_like_final.zkey ]; then
-    MODE3_ZKLOGIN_PROVER_PORT="${ZKLOGIN_PROVER_PORT:-5400}" setsid nohup node mode3_zklogin_prover.js > "$LOGS/zklogin_prover.log" 2>&1 < /dev/null &
-    ZKLOGIN_PROVER_URL="http://127.0.0.1:${ZKLOGIN_PROVER_PORT:-5400}"
-    echo "zkLogin 증명 서버 up(:${ZKLOGIN_PROVER_PORT:-5400}) — $LOGS/zklogin_prover.log"
+    # 증명해 줄 토큰의 aud(Task 4 검토 M-1) = 두 서비스의 Google 클라이언트 ID — 위 사전 검사의 ZW_DENY(서비스가 실제로 받는 값과 같은 식)다. 환경으로만 넘기고 출력하지 않는다.
+    MODE3_ZKLOGIN_PROVER_PORT="${ZKLOGIN_PROVER_PORT:-5400}" MODE3_ZKLOGIN_AUD_ALLOW="${ZW_DENY:-}" setsid nohup node mode3_zklogin_prover.js > "$LOGS/zklogin_prover.log" 2>&1 < /dev/null &
+    ZKLOGIN_PROVER_PID=$!; ZKLOGIN_PROVER_UP=0
+    # 뜬 것을 확인한 뒤에만 주소를 넘긴다(검토 M-2): 그 포트에 방금 띄운 프로세스가 듣고 /health 가 답해야 한다 — 포트가 이미 차 있으면 증명 서버는 곧 끝나고, 남의 /health 는 믿지 않는다
+    for i in $(seq 1 30); do
+      kill -0 "$ZKLOGIN_PROVER_PID" 2>/dev/null || break
+      ss -ltnp 2>/dev/null | grep ":${ZKLOGIN_PROVER_PORT:-5400} " | grep -q "pid=$ZKLOGIN_PROVER_PID," && curl -s -m 2 -o /dev/null "http://127.0.0.1:${ZKLOGIN_PROVER_PORT:-5400}/health" && { ZKLOGIN_PROVER_UP=1; break; }
+      sleep 1
+    done
+    if [ "$ZKLOGIN_PROVER_UP" = 1 ]; then
+      ZKLOGIN_PROVER_URL="http://127.0.0.1:${ZKLOGIN_PROVER_PORT:-5400}"
+      echo "zkLogin 증명 서버 up(:${ZKLOGIN_PROVER_PORT:-5400}) — $LOGS/zklogin_prover.log"
+    else
+      kill "$ZKLOGIN_PROVER_PID" 2>/dev/null || true
+      echo "WARN zkLogin 증명 서버가 뜨지 않았다(:${ZKLOGIN_PROVER_PORT:-5400}) — 증명 서버 없이 계속한다(서비스 화면은 증명 서버를 쓸 수 없다고 말한다). $LOGS/zklogin_prover.log"
+    fi
   else echo "zkLogin 증명 자료 없음 — 건너뜀(bash scripts/build_zklogin_circuit.sh compile·setup)"; fi
 fi
 

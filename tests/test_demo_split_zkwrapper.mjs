@@ -283,26 +283,51 @@ t('zkLogin: zkwrapper 에서도 서비스의 role.env 에 돌아올 주소(https
   assert.equal(run('web'), 'MODE3_RP_GOOGLE_CLIENT_ID=svc-1', 'web 방식은 그대로(돌아올 주소 없음)');
   for (const re of [/\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP1_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP1_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP1"/, /\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP2_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP2_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP2"/]) assert.match(src, re);
 });
-t('zkLogin 증명 서버: zkwrapper 이고 증명 키가 있으면 띄워 주소를 zkWrapper 에 넘긴다, 없으면 한 줄 건너뜀, 다른 방식은 아무것도 안 한다', () => {
+t('zkLogin 증명 서버: zkwrapper 이고 증명 키가 있으면 띄우고, 뜬 것을 확인한 뒤에만 주소를 zkWrapper 에 넘긴다(검토 M-2), 없으면 한 줄 건너뜀, 다른 방식은 아무것도 안 한다', () => {
   const a = idx(/^ZKLOGIN_PROVER_URL=""$/); assert.ok(a >= 0, '블록 없음');
   let b = a; while (b < lines.length && lines[b] !== 'fi') b++;
   const zw = idx(/setsid nohup node mode3_zkwrapper\.js/), common0 = idx(/^COMMON="/), aud = idx(/setsid nohup node mode3_auditors\.js/);
   assert.ok(a > aud && b < common0 && b < zw, `순서: 감사자 ${aud + 1} < 증명 서버 ${a + 1}..${b + 1} < COMMON ${common0 + 1}·zkWrapper ${zw + 1}`);
   assert.match(lines[zw - 1], /MODE3_ZKLOGIN_PROVER_URL="\$ZKLOGIN_PROVER_URL"/);
   const body = lines.slice(a, b + 1).join('\n');
+  // aud 허용 목록(검토 M-1): 위 사전 검사의 ZW_DENY(두 서비스가 실제로 받는 Google 클라이언트 ID)를 환경으로만 넘긴다 — 출력하는 줄이 없다
+  const deny = idx(/^  ZW_DENY="/); assert.ok(deny >= 0 && deny < a, 'ZW_DENY 가 증명 서버 블록보다 먼저 정해진다');
+  assert.match(body, /MODE3_ZKLOGIN_AUD_ALLOW="\$\{ZW_DENY:-\}"[^\n]*setsid nohup node mode3_zklogin_prover\.js/);
+  assert.equal(/(echo|printf)[^\n]*(ZW_DENY|AUD_ALLOW)/.test(body), false, '클라이언트 ID 를 출력하는 줄');
+  // 기다림은 유한하다(seq)
+  assert.match(body, /for i in \$\(seq 1 \d+\); do/);
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkp-'));
   try {
-    // setsid 를 셸 함수로 바꿔 실제로 띄우지 않고 무엇을 띄우려 했는지만 적는다
-    const run = (env) => spawnSync('bash', ['-c', `setsid() { echo "SPAWN port=$MODE3_ZKLOGIN_PROVER_PORT $*" >> spawn.txt; }\n${body}\necho "URL=$ZKLOGIN_PROVER_URL"; wait; cat spawn.txt 2>/dev/null; rm -f spawn.txt`], { cwd: d, encoding: 'utf8', env: { PATH: process.env.PATH, LOGS: d, ...env } }).stdout.trim();
-    let out = run({ ZW: '1' });
-    assert.match(out, /^zkLogin 증명 자료 없음 — 건너뜀/m); assert.match(out, /^URL=$/m); assert.doesNotMatch(out, /SPAWN/);
+    // setsid·ss·curl·sleep 을 셸 함수로 바꿔 실제로 띄우지 않는다: setsid 는 무엇을 띄우려 했는지 적고 sleep 으로 남는다(DIE 면 바로 끝난다).
+    // ss 는 SS_OWNER=self 면 그 포트의 주인으로 방금 띄운 것($!)을, other 면 다른 pid 를 댄다. curl 은 CURL_OK 면 답한다.
+    const fakes = `setsid() { echo "SPAWN port=$MODE3_ZKLOGIN_PROVER_PORT aud=$MODE3_ZKLOGIN_AUD_ALLOW $*" >> spawn.txt; [ -n "\${DIE:-}" ] && return 1; exec sleep 5; }
+ss() { [ -n "\${SS_OWNER:-}" ] && echo "LISTEN 0 511 127.0.0.1:\${ZKLOGIN_PROVER_PORT:-5400} 0.0.0.0:* users:((\\"node\\",pid=$([ "$SS_OWNER" = self ] && echo $! || echo 1),fd=20))"; true; }
+curl() { [ -n "\${CURL_OK:-}" ]; }
+sleep() { :; }`;
+    const run = (env) => {
+      const r = spawnSync('bash', ['-c', `set -u\n${fakes}\n${body}\necho "URL=$ZKLOGIN_PROVER_URL"; P=$!; command sleep 0.2; kill -0 $P 2>/dev/null && echo ALIVE; kill $P 2>/dev/null; wait 2>/dev/null; echo "@@"; cat spawn.txt 2>/dev/null; rm -f spawn.txt`], { cwd: d, encoding: 'utf8', env: { PATH: process.env.PATH, LOGS: d, ZW_DENY: 'svc-aaa,svc-bbb', ...env }, timeout: 20000 });
+      const [out, spawned = ''] = r.stdout.split('@@\n');
+      return { out: out.trim(), spawned: spawned.trim(), err: r.stderr };
+    };
+    let r = run({ ZW: '1' });
+    assert.match(r.out, /^zkLogin 증명 자료 없음 — 건너뜀/m); assert.match(r.out, /^URL=$/m); assert.equal(r.spawned, '');
     fs.mkdirSync(path.join(d, 'build/zklogin'), { recursive: true }); fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_final.zkey'), '');
-    out = run({ ZW: '1' });
-    assert.match(out, /^URL=http:\/\/127\.0\.0\.1:5400$/m); assert.match(out, /^SPAWN port=5400 nohup node mode3_zklogin_prover\.js$/m); assert.match(out, /zkLogin 증명 서버 up\(:5400\)/);
-    out = run({ ZW: '1', ZKLOGIN_PROVER_PORT: '5999' });
-    assert.match(out, /^URL=http:\/\/127\.0\.0\.1:5999$/m); assert.match(out, /^SPAWN port=5999 /m);
-    out = run({ ZW: '0' });
-    assert.equal(out, 'URL=', 'zkwrapper 가 아니면 조용하다');
+    r = run({ ZW: '1', SS_OWNER: 'self', CURL_OK: '1' });
+    assert.match(r.out, /^URL=http:\/\/127\.0\.0\.1:5400$/m, r.out + r.err); assert.match(r.out, /zkLogin 증명 서버 up\(:5400\)/);
+    assert.equal(r.spawned, 'SPAWN port=5400 aud=svc-aaa,svc-bbb nohup node mode3_zklogin_prover.js');
+    assert.equal(r.out.includes('svc-aaa') || r.out.includes('svc-bbb') || r.err.includes('svc-aaa'), false, '클라이언트 ID 를 출력한다');
+    r = run({ ZW: '1', SS_OWNER: 'self', CURL_OK: '1', ZKLOGIN_PROVER_PORT: '5999' });
+    assert.match(r.out, /^URL=http:\/\/127\.0\.0\.1:5999$/m); assert.match(r.spawned, /^SPAWN port=5999 /m);
+    // 포트의 주인이 다른 프로세스면(그 /health 가 답해도) 믿지 않는다 — 띄운 것을 내리고 주소 없이 계속한다
+    r = run({ ZW: '1', SS_OWNER: 'other', CURL_OK: '1' });
+    assert.match(r.out, /^URL=$/m); assert.match(r.out, /^WARN zkLogin 증명 서버가 뜨지 않았다\(:5400\)/m); assert.doesNotMatch(r.out, /증명 서버 up/); assert.doesNotMatch(r.out, /ALIVE/, '띄운 것을 내리지 않았다');
+    // 띄운 것이 곧 끝나면(포트가 차 있어 증명 서버가 0 이 아닌 코드로 끝난 것과 같다) 기다리지 않고 같은 한 줄
+    r = run({ ZW: '1', DIE: '1', CURL_OK: '1' });
+    assert.match(r.out, /^URL=$/m); assert.match(r.out, /^WARN zkLogin 증명 서버가 뜨지 않았다\(:5400\)/m);
+    r = run({ ZW: '1' });
+    assert.match(r.out, /^URL=$/m); assert.match(r.out, /^WARN zkLogin 증명 서버가 뜨지 않았다/m, '/health 가 답하지 않으면 주소를 넘기지 않는다');
+    r = run({ ZW: '0' });
+    assert.equal(r.out, 'URL=', 'zkwrapper 가 아니면 조용하다');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 t('zkLogin 증명 서버: stop_local 이 포트의 주인이 mode3_zklogin_prover.js 일 때만 내린다(감사자와 같은 방식)', () => {
