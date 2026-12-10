@@ -192,5 +192,25 @@ await t('buildZkLoginInput: 긴 토큰은 zklogin_token_too_long(msgBytes·maxBy
   await assert.rejects(() => buildZkLoginInput({ jwt: ok, ...ctx, maxEpoch: ctx.maxEpoch + 1 }), (e) => e.reason === 'zklogin_nonce_mismatch');
 });
 
+await t('buildZkLoginInput: 클레임 자리는 해독한 바이트의 자리 — sub 앞에 한글 name 이 있어도 자리의 바이트가 ,"sub":" 이다(리뷰 M1)', async () => {
+  const payload = JSON.stringify({ iss: 'https://accounts.google.com', name: '홍길동 Ünïcode', aud, sub, nonce });
+  const { input } = await buildZkLoginInput({ jwt: issuer.sign(undefined, payload), ...ctx });
+  const bytes = new TextEncoder().encode(payload);
+  const at = (off, k) => String.fromCharCode(...bytes.slice(off, off + 5 + k.length));
+  for (const k of ['sub', 'aud', 'iss', 'nonce']) assert.equal(at(input[`${k}_off`], k), `${payload[payload.indexOf(`"${k}":"`) - 1]}"${k}":"`, k);
+  assert.ok(input.sub_off > payload.indexOf('"sub":"') - 1, 'UTF-16 자리가 아니라 바이트 자리');
+});
+
+await t('buildZkLoginInput: 숫자 입력이 정수가 아니거나 필드 밖이면 zklogin_bad_request(detail = 칸 이름), 서명이 전부 0 이면 zklogin_token_shape:signature_zero(리뷰 M3)', async () => {
+  const jwt = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce }));
+  const F = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+  for (const [field, key, bad] of [['eph_hi', 'ephHi', 'abc'], ['eph_lo', 'ephLo', -1n], ['max_epoch', 'maxEpoch', 1.5], ['randomness', 'randomness', F], ['salt', 'salt', undefined], ['salt', 'salt', '12x']]) {
+    await assert.rejects(() => buildZkLoginInput({ jwt, ...ctx, [key]: bad }), (e) => e.reason === 'zklogin_bad_request' && e.detail === field, `${key}=${String(bad)}`);
+  }
+  const [h, p] = jwt.split('.');
+  const zeroSig = `${h}.${p}.${Buffer.alloc(256).toString('base64url')}`;
+  assert.equal(await shapeOf(zeroSig), 'zklogin_token_shape:signature_zero');
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); }
 console.log('\n모두 통과');

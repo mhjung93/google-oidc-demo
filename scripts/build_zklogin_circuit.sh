@@ -22,8 +22,13 @@ SNARKJS=(node --max-old-space-size=16384 node_modules/snarkjs/build/cli.cjs)
 avail_gb() { free -g | awk '/^Mem:/ { print $7 }'; }
 need_mem() {
   local need=$1 what=$2 have
-  have=$(avail_gb)
-  if [ "$have" -lt "$need" ] && [ "${FORCE:-}" != "1" ]; then
+  have=$(avail_gb || true)
+  # free 의 출력을 읽지 못하면(빈 값·숫자 아님) 검사가 조용히 통과하지 않게 멈춘다(리뷰 M4)
+  if ! [[ "$have" =~ ^[0-9]+$ ]] && [ "${FORCE:-}" != "1" ]; then
+    echo "BLOCKED: $what 전에 사용 가능 메모리를 읽지 못했다(free -g 의 available 칸: '${have}'). 메모리를 직접 확인하고 FORCE=1 로 넘긴다." >&2
+    exit 3
+  fi
+  if [[ "$have" =~ ^[0-9]+$ ]] && [ "$have" -lt "$need" ] && [ "${FORCE:-}" != "1" ]; then
     echo "BLOCKED: $what 에는 사용 가능 메모리 ${need}GB 가 필요하다(지금 ${have}GB). 다른 무거운 프로세스(라이브 데모 등)를 내리거나 FORCE=1 로 넘긴다." >&2
     exit 3
   fi

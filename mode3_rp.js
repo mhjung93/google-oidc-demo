@@ -30,6 +30,7 @@ import { openAccountStore, AccountError } from './lib/mode3_rp_accounts.js';
 import { openCustody, custodySeedFileOf } from './lib/mode3_rp_custody.js';
 import { socialConfigFromEnv, mountRpSocial, setRpSession, jwtPublicView } from './lib/mode3_rp_social.js';
 import { listenMaybeTls } from './lib/mode3_tls.js';
+import { loadZkLogin, mountZkLogin } from './lib/mode3_rp_zklogin.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MODE3_RP_PORT) || 3100;
@@ -134,6 +135,11 @@ catch (e) { console.error(`[rp] 기동 중단 — ${e.name === 'CustodyError' ? 
 if (!accountStore.custodyKey()) accountStore.setCustodyKey(custody.fingerprint);
 const EXPLORER_URL = /^https?:\/\/[^\s/]+/.test(process.env.MODE3_EXPLORER_URL || '') ? process.env.MODE3_EXPLORER_URL.replace(/\/+$/, '') : null;   // 보관 주소의 탐색기 링크(없으면 링크 없음)
 const SOCIAL = socialConfigFromEnv(process.env, { publicOrigin: PUBLIC_ORIGIN });
+// zkLogin 비교 로그인(스펙 2026-12-10 zklogin-comparison-login §6): 이 서비스의 Google 클라이언트 ID 로 받은 토큰에 대한 zkLogin 식 증명을 확인만 한다(계정·세션 없음).
+// 켜짐 = Google 클라이언트 ID + 돌아올 주소 + 검증 키(MODE3_RP_ZKLOGIN_DIR, 기본 build/zklogin). 증명 자료는 지갑 서버(WALLET_ORIGIN)가 낸다.
+// MODE3_RP_ZKLOGIN_SHARED_ID=1: 두 서비스가 클라이언트 ID 하나를 함께 쓴다(결과 카드가 그렇게 덧붙인다).
+const ZKLOGIN = loadZkLogin({ google: SOCIAL.google, dir: process.env.MODE3_RP_ZKLOGIN_DIR || path.join(__dirname, 'build', 'zklogin'), assetsOrigin: WALLET_ORIGIN, sharedClientId: process.env.MODE3_RP_ZKLOGIN_SHARED_ID === '1' });
+console.log(`[rp] zkLogin 비교 로그인: ${ZKLOGIN.public.enabled ? '켜짐' : `꺼짐(${ZKLOGIN.public.reason})`}`);
 // zkIdP ID 토큰 검증: 키는 MODE3_CIA_URL 의 JWKS 에서(서버 간), issuer 는 같은 곳의 discovery 문서에서 읽는다 — IdP 의 CIA_PUBLIC_URL 과 이 RP 의
 // MODE3_CIA_URL 이 다른 형태(127.0.0.1 vs VM 주소)여도 된다. sub·aud 는 호출자가 π_RP 의 공개 신호(auid_s·arid_s)로 넘긴다 — 토큰이 이 증명의 것임을 묶는다.
 const idpJwks = createRemoteJWKSet(new URL(`${CIA_URL}/.well-known/jwks.json`), { cooldownDuration: 5_000, cacheMaxAge: 600_000 });
@@ -448,6 +454,8 @@ const discOf = (d) => ({ mask: d.mask.toString(), lo: d.lo.map(String), hi: d.hi
 
 // ---- 앱 ----
 const app = express();
+// zkLogin 비교 로그인의 확인 경로 — 쿠키 세션·전역 JSON 파서(256kb)보다 먼저 붙인다: 몸 상한은 64kb 이고, 이 요청은 쿠키 세션을 지나지 않는다(세션·계정·로그인 기록을 만들지 않는다).
+mountZkLogin(app, { verifier: ZKLOGIN.verifier });
 // 본문 상한은 IdP(cia.js) 와 같은 256kb(2026-10-26 리뷰 E1). 정상 로그인 본문은 수 KB, 릴레이 calldata 도 수십 KB 안이다.
 // 더 크면 기록해 둔 트랜스크립트가 개봉 요청에서 IdP 상한에 걸리는 비대칭이 생긴다(기록은 정규 proof 로만 하지만 이중 방어).
 app.use(express.json({ limit: '256kb' }));
@@ -541,6 +549,7 @@ app.get('/api/mode3/rp_info', (req, res) => {
   res.json({ name: RP_NAME, requireDisclosure: REQUIRE_DISCLOSURE,   // 2026-10-15: 페이지 브랜드(zkONE/zkTWO) 표기용
        status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null, predicates: currentPredicates(),
        social: { google: { enabled: SOCIAL.google.enabled, clientId: SOCIAL.google.clientId, authorizeUrl: SOCIAL.google.authorizeUrl, redirectUri: SOCIAL.google.redirectUri }, naver: { enabled: SOCIAL.naver.enabled }, zkoidc: { enabled: ZKOIDC.enabled && ZKOIDC.clientId() !== null } },   // zkoidc: zkIdP 일반 OIDC(비교용, 2026-11-19)   // 2026-11-10 RP 소셜 버튼
+       zklogin: ZKLOGIN.public,   // 2026-12-10 zkLogin 비교 로그인(스펙 zklogin-comparison-login §6) — enabled·reason·클라이언트 ID·돌아올 주소·증명 자료 오리진·회로 크기
        oidc: pkCIA.oidc });   // 2026-10-16: IdP 의 public_keys.oidc 중계 — 페이지는 enabled·provider, 2026-11-09 부터 providers.{google,naver}.enabled(버튼 활성)를 본다
 });
 

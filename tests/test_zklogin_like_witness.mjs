@@ -156,6 +156,14 @@ await t('음성: sub 자리를 다른 값 안의 가짜 무늬로 — 값 안의
   for (const off of [fakeAt, fakeAt + 1, fakeAt - 1]) await mustReject({ ...tok.input, sub_off: off });
 });
 
+await t('양성: sub 앞에 한글 name 클레임(UTF-8 여러 바이트)이 있어도 클레임 자리가 바이트 기준이라 witness·r1cs 가 성립한다(리뷰 M1)', async () => {
+  const payload = JSON.stringify({ iss: 'https://accounts.google.com', name: '홍길동', azp: aud, aud, sub, nonce, iat: 1765350000, exp: 1765353600 });
+  const tok = await buildZkLoginInput({ jwt: issuer.sign(undefined, payload), ...ctx });
+  const w = await witness(tok.input);
+  assert.deepEqual(pubOf(w), await expectedPublic({ sub, aud, iss: 'https://accounts.google.com', salt, modulus: issuer.n }));
+  assert.equal(await r1csHolds(tok.input), true);
+});
+
 // 서명 대상이 정확히 target 바이트인 토큰: kid 길이와 jti 길이를 골라 맞춘다
 function tokenOfLength(target) {
   const b64len = (n) => Math.ceil((n * 4) / 3);

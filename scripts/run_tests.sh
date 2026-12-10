@@ -16,7 +16,7 @@
 #                                        # build/mode3 zkey·wasm 필요(Mode3Wallet.test.mjs 가 실제 π 를 만든다)
 #   bash scripts/run_tests.sh browser    # chain 의 조건 + Chrome(또는 Chromium) 필요. Playwright 로 페이지를 띄운다
 #   bash scripts/run_tests.sh snap       # snap-mode3/node_modules 필요(cd snap-mode3 && npm install)
-#   bash scripts/run_tests.sh zklogin    # build/zklogin/ 산출물 필요(bash scripts/build_zklogin_circuit.sh compile — 약 100만 제약, 수 분·수 GB)
+#   bash scripts/run_tests.sh zklogin    # build/zklogin/ 산출물 필요(bash scripts/build_zklogin_circuit.sh compile·setup — 약 100만 제약, 수 분·수 GB; 증명 테스트는 사용 가능 메모리 10GB)
 #   bash scripts/run_tests.sh live       # 데모 스택(:3000/:4000/:5001) + 관리자 시크릿 필요
 #   bash scripts/run_tests.sh all
 #
@@ -207,8 +207,11 @@ SNAP=(
 
 # zkLogin 비교 로그인의 회로(2026-12-10 스펙 zklogin-comparison-login) — build/zklogin/ 의 r1cs·sym·wasm 이 필요하다(없으면 BLOCKED).
 # 회로가 커서(약 100만 제약) 컴파일을 테스트가 하지 않고 circuit 그룹에도 넣지 않는다 — 먼저 bash scripts/build_zklogin_circuit.sh compile.
+# 서비스의 확인(test_mode3_zklogin_verify.mjs)은 증명 키(zklogin_like_final.zkey — setup)도 필요하고, 증명 한 번에 30~45초·메모리 약 8.4GB 를 쓴다
+# (사용 가능 메모리 10GB 미만이면 BLOCKED). 이 루프는 파일을 하나씩 차례로 돌린다 — 두 무거운 테스트가 겹치지 않는다.
 ZKLOGIN=(
   tests/test_zklogin_like_witness.mjs
+  tests/test_mode3_zklogin_verify.mjs
 )
 
 # 살아있는 데모 스택과 IDP_ADMIN_SECRET이 필요하다.
