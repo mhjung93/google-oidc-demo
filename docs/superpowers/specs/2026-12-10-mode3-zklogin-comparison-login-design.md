@@ -76,7 +76,7 @@ Sui TypeScript SDK 소스(`MystenLabs/ts-sdks` 의 `packages/sui/src/zklogin/` �
   - Google 에 다녀오는 길은 서비스 화면에 이미 있는 리디렉션식 로그인(`startGoogleRedirect`·`finishGoogleRedirect`, 지갑 서버의 `/google-relay` 를 거친다)과 같은 방식이다. 다른 점 셋:
     nonce 는 서버가 낸 것이 아니라 ①의 값 · `prompt=select_account` 를 붙이지 않는다 · 돌아온 토큰을 **서버에 내지 않고** 브라우저가 쥔다(증명 서버 버튼을 누를 때만 나간다).
     대기 표시는 따로 둔다(`rp.zkloginPending` — 임시 키·난수·만료·state 를 sessionStorage 에, 10분).
-  - 그 리디렉션식 로그인은 지금 passkey-web 방식에서만 켜진다(래퍼 방식의 서비스는 돌아올 주소를 받지 않고 Google 버튼을 숨긴다). 래퍼 방식에서도 서비스가 돌아올 주소를 받게 한다(§8) — Google 버튼은 계속 숨긴다.
+  - 래퍼 방식의 서비스도 이미 돌아올 주소를 받는다(시작 스크립트가 zkwrapper 를 안에서 passkey-web 으로 바꿔 다루므로 — 2026-12-10 구현 중 확인, 처음 설계 때는 받지 않는다고 잘못 읽었다). 서비스 화면의 Google 버튼은 래퍼 방식에서 CSS 로 숨겨져 있고 그대로 둔다.
   진행 표시: "Google 에서 돌아왔습니다 → 증명 자료를 받는 중({mb}MB) → 증명을 만드는 중({s}초 경과) → 서비스가 확인하는 중".
 - **salt**: 브라우저(이 서비스 오리진의 저장소)에 무작위로 만들어 둔다 — 같은 브라우저·같은 Google 계정이면 같은 zk_addr. (zkLogin 의 salt 서비스는 흉내 내지 않는다 — 카드에 한 줄로 적는다.)
 - **결과 카드 "zkLogin 으로 로그인됨"**:
@@ -99,7 +99,8 @@ Sui TypeScript SDK 소스(`MystenLabs/ts-sdks` 의 `packages/sui/src/zklogin/` �
 
 ## 7. 지갑 서버(:5100)와 증명 서버
 
-- 증명 키·wasm: 지금의 `GET /zk/:name`(이름 목록에 있는 것만 내준다)에 두 이름을 더하고, **그 둘에만** 서비스 오리진(`MODE3_RP_ORIGIN` 목록)의 CORS 읽기를 연다. 다른 자료의 규칙은 그대로.
+- 증명 키·wasm: 지금의 `GET /zk/:name`(이름 목록에 있는 것만 내준다)에 두 이름을 더하고, **그 둘에만** 서비스 오리진의 CORS 읽기를 연다. 다른 자료의 규칙은 그대로.
+  서비스 오리진 목록은 그 서버가 이미 아는 것(`config().rpOrigins`)이다 — 래퍼 방식의 :5100 은 zkIdP 서버(`cia.js`)라 **승인된 서비스**의 오리진이고, 정적 지갑 서버면 `MODE3_RP_ORIGIN` 목록이다. 이 두 자료는 `no-cache`(ETag 재확인)로 낸다 — 키를 같은 이름으로 다시 만들어도 옛 것이 남지 않게.
 - `POST /zklogin/prove` → 증명 서버로 넘김. 몸 `{ jwt, salt, ephPk, maxEpoch, randomness }` → `{ proof, publicSignals, timings }`. 서비스 오리진만(CORS). 한 번에 하나만 돌린다(동시 요청은 `429`).
   받은 토큰·salt 는 저장하지 않고 로그에도 남기지 않는다.
 - `mode3_zklogin_prover.js`: 127.0.0.1 에만 듣는다. 시작 스크립트가 감사자 프로세스처럼 띄우고 내린다(zkIdP 방식일 때, 산출물이 있을 때만 — 없으면 건너뛰고 화면의 "증명 서버로 만들기" 가 쓸 수 없다고 말한다).
@@ -107,7 +108,7 @@ Sui TypeScript SDK 소스(`MystenLabs/ts-sdks` 의 `packages/sui/src/zklogin/` �
 ## 8. 시작 스크립트·배포
 
 - `scripts/demo_split_start.sh`: 증명 서버 기동·정지 · 서비스에 검증 키 경로 · 서비스 VM 에 보내는 목록(`FILES`)에 검증 키(`build/zklogin/zklogin_like_vkey.json`)만 추가(증명 키는 보내지 않는다) ·
-  **래퍼 방식에서도 서비스에 돌아올 주소(`MODE3_RP_GOOGLE_REDIRECT_URI` = `https://127.0.0.1:5100/google-relay`)를 준다**(지금은 passkey-web 에서만 준다).
+  서비스에 가는 돌아올 주소(`MODE3_RP_GOOGLE_REDIRECT_URI` = `https://127.0.0.1:5100/google-relay`)는 래퍼 방식에서도 이미 간다(바꿀 것 없음 — 테스트 `tests/test_demo_split_zkwrapper.mjs` 가 고정한다).
   서비스별 클라이언트 ID(`RP1_GOOGLE_CLIENT_ID`·`RP2_GOOGLE_CLIENT_ID`)는 지금 변수 그대로 — 사용자가 Google 콘솔에서 만든다(승인된 리디렉션 URI 는 위의 주소).
   zkIdP 서버는 이미 서비스의 ID 로 나온 토큰을 받지 않는다(`MODE3_RP_GOOGLE_CLIENT_ID_DENY`) — 그대로 둔다. 두 서비스가 같은 ID 를 쓰면 결과 카드가 "이 데모에서는 두 서비스가 ID 하나를 함께 씁니다" 를 덧붙인다.
 - 번들: 서비스 화면이 쓰는 zkLogin 코드(입력 준비·증명·주소 계산)는 새 번들 `mode3/common/dist/zklogin.js` 로 만든다(새 스크립트 `scripts/build_zklogin_app.mjs` — 지갑 번들과 같은 esbuild, 시작 스크립트가 부른다).
