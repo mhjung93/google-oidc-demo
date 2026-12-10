@@ -531,7 +531,7 @@ function seenOf(req, account) {
     received: { arid: String(reg.arid), pk_i: s.pk_i, max_height: s.max_height, regRoot: s.regRoot, r_s: rsShort(req.session.rs), hasIdToken: Boolean(s.idToken) } } : null; }
   return null;
 }
-mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: ({ account, via }) => {
+mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: ({ account, via }) => {
   const at = new Date().toISOString();
   logins.push({ via, rpAccount: account, PPID: '', at, regRoot: '', r_s: '', allowAgent: '0', disclosure: null });
   fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via, rpAccount: account }) + '\n', { mode: 0o600 });
@@ -824,19 +824,24 @@ async function sessionEnded(PPID, pk_i) {
 }
 /** 그 (PPID, pk_i) 의 서비스 세션을 모두 잊는다(끝난 세션 키로 로그인을 거절할 때 — 로그아웃과 같다). */
 function forgetSessionsOf(PPID, pk_i) { for (const [k, s] of sessions) if (s.PPID === PPID && s.pk_i === pk_i) forgetSession(k); }
+/** 장부 요청 가운데 읽기(아무것도 움직이거나 바꾸지 않는 것) — 'balance' 하나다. deposit·buy·withdraw 는 움직이는 동작이다(2026-12-10 스펙 §15.4). */
+const isLedgerRead = (body) => body === 'balance';
 /**
  * r_s 세션이 지금 요청을 받을 수 있는지 — 세션키 서명 요청(/api/mode3/request)과 zkWrapper 의 쿠키 장부 요청(/api/mode3/ledger)이 같은 검사를 쓴다.
+ * read(2026-12-10 스펙 §15.4): 장부 읽기(/api/mode3/ledger 의 balance)만 — 만료·세션 끝남은 보지 않고 잊지도 않는다(/api/rp/me 와 같다). regRoot 일치·root 나이는 그대로 본다.
  * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
  * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
  */
-async function sessionGate(rsKey, s) {
+async function sessionGate(rsKey, s, { read = false } = {}) {
   const view = await verifier.refreshChainView().catch(() => null);
   if (view) lastRootAge = Number(view.head - view.lastPublishedBlock);   // health 표시용(§1.1)
   if (!view) return { status: 503, reason: 'chain_unavailable' };
-  if (view.head > BigInt(s.max_height)) { forgetSession(rsKey); return { status: 401, reason: 'expired' }; }
-  const ended = await sessionEnded(s.PPID, s.pk_i);
-  if (ended === null) return { status: 503, reason: 'chain_unavailable' };
-  if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
+  if (!read) {
+    if (view.head > BigInt(s.max_height)) { forgetSession(rsKey); return { status: 401, reason: 'expired' }; }
+    const ended = await sessionEnded(s.PPID, s.pk_i);
+    if (ended === null) return { status: 503, reason: 'chain_unavailable' };
+    if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
+  }
   if (view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).
   // IdP 게시가 멈추면 새 로그인뿐 아니라 이미 있는 세션의 요청도 함께 멈춘다. 세션 상태가 아니라 게시 생존의
@@ -878,7 +883,7 @@ app.post('/api/mode3/ledger', async (req, res) => {
     const rsKey = req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? req.session.rs : null;
     const s = rsKey ? sessions.get(rsKey) : null;
     if (!s) return res.status(401).json({ ok: false, reason: 'no_session' });
-    const g = await sessionGate(rsKey, s);
+    const g = await sessionGate(rsKey, s, { read: isLedgerRead(body) });   // 읽기는 끝난·만료된 세션에도 답한다(스펙 §15.4) — 입금·구매는 지금처럼 거절하고 잊는다
     if (g) return res.status(g.status).json({ ok: false, reason: g.reason });
     requestCount++;
     const acctId = s.rpAccount ?? accountStore.loginOrCreate('zkid', { PPID: s.PPID }).id;
@@ -949,9 +954,17 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
 //   순서: 로그인한 키 → 서명(relay_bad_sig) → 이미 보냄(repeat) → 전송. 거절·repeat 답은 모두 속도 제한 자리를 돌려준다(그 계정의 한도를 쓰지 않는다).
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
-const RELAY_REJECT_GAS = (() => { const g = BigInt(process.env.MODE3_RELAY_REJECT_GAS || 200_000); return g > RELAY_GAS_CAP ? RELAY_GAS_CAP : g; })();   // 거절될 거래의 가스 한도(중계 상한 이하)
+// 거절될 거래의 가스 한도 — 주면 정수이고 21000 ≤ 값 ≤ 중계 상한이어야 한다. 아니면 기동하지 않는다(조용히 자르거나 고치지 않는다).
+// 주지 않으면 200000 과 중계 상한 가운데 작은 값(상한을 낮춰 띄운 서비스가 이 값 때문에 기동을 거부하지 않게).
+const RELAY_REJECT_GAS = (() => {
+  const raw = process.env.MODE3_RELAY_REJECT_GAS || (RELAY_GAS_CAP < 200_000n ? RELAY_GAS_CAP : 200_000n).toString();
+  const g = /^[0-9]{1,12}$/.test(raw) ? BigInt(raw) : null;
+  if (g === null || g < 21_000n || g > RELAY_GAS_CAP) { console.error(`[rp] MODE3_RELAY_REJECT_GAS(${raw}) 는 21000 이상 중계 가스 상한(${RELAY_GAS_CAP}) 이하의 정수여야 한다`); process.exit(1); }
+  return g;
+})();
 const REJECT_REVERTS = new Set(['SessionBounded', 'Expired']);
-// `${계정 소문자}|${pk_i}` → { txHash, rejected, at } — 거절될 거래를 이미 한 번 보낸 (계정, 세션 키). 메모리뿐이라 재기동하면 비고, 그때마다 키당 한 번 더 보낼 수 있다(받아들인 한계).
+// `${계정 소문자}|${pk_i}` → { hash: Promise<txHash>, rejected, at } — 거절될 거래를 이미 한 번 보낸(또는 보내는 중인) (계정, 세션 키). 메모리뿐이라 재기동하면 비고,
+// 그때마다 키당 한 번 더 보낼 수 있다(받아들인 한계). 보내기 **전에** 자리를 잡는다(동시에 온 같은 요청이 모두 보내지 않게) — 해시 없이 보내기가 실패하면 자리를 지운다.
 const forwardedRejects = new Map();
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
 app.options('/api/mode3/relay', relayCors);
@@ -995,7 +1008,7 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     const relayer = await provider.getSigner(RELAYER_INDEX);
     let deployTxHash = null;
     if ((await provider.getCode(to)) === '0x') { const dtx = await factory.connect(relayer).deploy(ppid); await dtx.wait(); deployTxHash = dtx.hash; }
-    let gas, rejected = null;
+    let gas, rejected = null, onceKey = null, reservation = null;
     try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
     catch (e) {
       const name = revertName(e);
@@ -1004,20 +1017,31 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
       const pk_i = dec.pub[PUB_INDEX.PK_I], ppidStr = ppid.toString();
       const known = loggedInKeys.has(loginKey(ppidStr, pk_i)) || [...sessions.values()].some((x) => x.PPID === ppidStr && x.pk_i === pk_i);
       if (!known) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name }); }
-      if (!executeSigOk({ chainId, wallet: to, dec })) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_bad_sig' }); }
-      const once = forwardedRejects.get(`${to.toLowerCase()}|${pk_i}`);
-      if (once) { giveBackRelaySlot(to); return res.json({ ok: true, txHash: once.txHash, rejected: once.rejected, repeat: true }); }
+      if (!executeSigOk({ chainId, wallet: expected, dec })) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_bad_sig' }); }
+      onceKey = `${expected.toLowerCase()}|${pk_i}`;
+      const once = forwardedRejects.get(onceKey);
+      if (once) {
+        giveBackRelaySlot(to);
+        const first = await once.hash.catch(() => null);
+        if (!first) return res.status(502).json({ ok: false, reason: 'relay_send_failed' });   // 처음 요청의 보내기가 해시 없이 실패했다 — 자리는 지워졌다(다시 내면 된다)
+        return res.json({ ok: true, txHash: first, rejected: once.rejected, repeat: true });
+      }
+      // 자리를 여기서(await 없이) 잡는다 — 위의 get 과 이 set 사이에 다른 요청이 끼지 못한다
+      let settle; reservation = { hash: new Promise((ok, no) => { settle = { ok, no }; }), rejected: name, at: new Date().toISOString() };
+      reservation.settle = settle; reservation.hash.catch(() => {});
+      forwardedRejects.set(onceKey, reservation);
+      if (forwardedRejects.size > 5000) forwardedRejects.delete(forwardedRejects.keys().next().value);
       rejected = name;
     }
     if (!rejected && gas > RELAY_GAS_CAP) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: `gas ${gas} > cap ${RELAY_GAS_CAP}` });
     const gasLimit = rejected ? RELAY_REJECT_GAS : (gas * 12n) / 10n > RELAY_GAS_CAP ? RELAY_GAS_CAP : (gas * 12n) / 10n;
     let txHash;
     try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
-    catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
-    if (rejected) {
-      forwardedRejects.set(`${to.toLowerCase()}|${dec.pub[PUB_INDEX.PK_I]}`, { txHash, rejected, at: new Date().toISOString() });
-      if (forwardedRejects.size > 5000) forwardedRejects.delete(forwardedRejects.keys().next().value);
+    catch (e) {
+      txHash = sentTxHashOf(e);
+      if (!txHash) { if (reservation) { forwardedRejects.delete(onceKey); reservation.settle.no(e); } throw e; }
     }
+    if (reservation) reservation.settle.ok(txHash);
     const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
     const rec = { at: new Date().toISOString(), txHash, account: to, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
       target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected };

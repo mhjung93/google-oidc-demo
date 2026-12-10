@@ -1606,7 +1606,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  (기다리지 않는다 — 화면이 다시 부른다). 요청값 disclosure 는 calldata 의 pub 에서 되돌린다. 처음 보는 txHash 면 txs 에 한 번 남긴다
      *  (health 의 txs·disclosedTxs 가 다시 읽기를 넘긴다).
      *  2026-12-10(스펙 §15.2): 되돌려진 거래(status 0)면 체인을 직접 읽어 사유를 가린다 — 그 세션 키의 sessionBound 가 0 이 아니면 'SessionBounded'(+ atNonce),
-     *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 둘 다 아니면 null. 그 둘이면 세션·세션 키·π 캐시를 지운다(sessionRemoved: true) —
+     *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 둘 다 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null. 그 둘이면 세션·세션 키·π 캐시를 지운다(sessionRemoved: true) —
      *  세션이 끝났다는 것을 지갑이 아는 길은 이 거절뿐이다. sessionBound 를 못 읽으면 사유를 가리지 않고(null) 지우지 않는다 — 다시 부르면 그때 가린다.
      *  응답에는 늘 rejected(그 밖의 거래는 null)·sessionRemoved 가 있고, 되돌려진 거래는 ok: false 다. 보낸 거래 기록(txs)의 항목에도 rejected 를 남긴다. */
     async recordTx({ r_s, txHash } = {}) {
@@ -1627,8 +1627,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const result = receiptResult(receipt, walletAddr, disclosure);
       // 되돌려진 거래의 사유(2026-12-10 스펙 §15.2) — 계정이 실행하지 않았으므로 ok 는 false 다(Executed 이벤트가 없다)
       let rejection = { rejected: null };
-      if (receipt.status === 0) {
-        result.ok = false;
+      if (receipt.status === 0) result.ok = false;
+      // 사유는 이 세션의 거래일 때만 가린다 — 이 세션의 계정으로 갔고(위의 not_our_tx 검사) 호출 데이터의 세션 키가 이 세션의 것. 같은 계정의 다른 세션 키가 낸 거절 거래로 이 세션을 지우지 않는다.
+      if (receipt.status === 0 && dec && String(dec.pub[PUB_INDEX.PK_I]) === String(s.pk_i)) {
         const bound = await chain.sessionBound(walletAddr, s.pk_i);
         if (bound === null) rejection = { rejected: null };
         else if (bound !== 0n) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };

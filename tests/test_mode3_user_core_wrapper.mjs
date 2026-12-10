@@ -809,6 +809,7 @@ try {
     assert.equal(await sessionOf(E, a.ch), undefined, '거절을 본 뒤에도 세션(과 증명 캐시)이 남았다'); assert.equal(await E.kv.get(`sk:${rs}`), undefined, '세션 키 암호문이 남았다');
     assert.equal((await E.core.status()).body.sessions[rs], undefined);
     const h = await txOf(E, relay.body.txHash); assert.ok(h, '보낸 거래 기록에 없다'); assert.equal(h.rejected, 'SessionBounded'); assert.equal(h.ok, false);
+    endedCase.rejectedTx = relay.body.txHash;
   });
   let live = null;
   await t('서비스에 닿지 않으면 502 rp_unreachable — 세션·세션 키가 남고 체인에서도 끝나지 않아, 재검증이 그대로 된다', async () => {
@@ -1052,10 +1053,16 @@ try {
     s = await sessionOf(E, ch); assert.equal(Object.keys(s.proofCaches).length, 4); assert.equal(Object.keys(s.proofCaches).includes(made[0]), false, '그다음으로 오래된 칸이 빠지지 않았다');
   });
   // 2026-12-10(스펙 §15.2, Review Focus 2): 거절된 거래인데 체인을 못 읽어 사유를 가리지 못하면 지우지 않는다 — 다시 읽히면 그때 지운다
-  await t('되돌려진 거래인데 체인(sessionBound)을 못 읽으면 recordTx 가 rejected null·sessionRemoved false — 세션이 남는다; 다시 읽히면 SessionBounded 로 지우고 기록에도 적는다', async () => {
+  await t('다른 세션 키의 거절 거래는 이 세션을 가리지 않는다; 되돌려진 거래인데 체인(sessionBound)을 못 읽으면 recordTx 가 rejected null·sessionRemoved false — 세션이 남는다; 다시 읽히면 SessionBounded 로 지우고 기록에도 적는다', async () => {
     const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
     const rs = BigInt(a.ch.r_s).toString();
     const e = await E.core.endSession({ r_s: rs }); assert.equal(e.status, 200, j(e.body));
+    // 2026-12-10 검토(F3): 같은 계정의 **다른 세션 키**가 낸 거절 거래로는 이 세션을 가리지도 지우지도 않는다(끝낸 세션이어도)
+    assert.ok(endedCase?.rejectedTx, '시험 전제: 앞 사례의 다른 세션 키의 거절 거래');
+    const other = await E.core.recordTx({ r_s: rs, txHash: endedCase.rejectedTx });
+    assert.equal(other.status, 200, j(other.body)); assert.equal(other.body.status, 0);
+    assert.equal(other.body.rejected, null, `다른 세션 키의 거래로 이 세션을 거절됐다고 했다: ${j(other.body)}`); assert.equal(other.body.sessionRemoved, false);
+    assert.ok(await sessionOf(E, a.ch), '다른 세션 키의 거래로 세션을 지웠다');
     const tx = await E.core.prepareTx({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' }); assert.equal(tx.status, 200, j(tx.body));
     const relay = await rp.post('/api/mode3/relay', { to: tx.body.walletAddr, data: tx.body.calldata }, { Origin: wallet.origin });
     assert.equal(relay.status, 200, j(relay.body)); assert.equal(relay.body.rejected, 'SessionBounded');

@@ -238,6 +238,20 @@ try {
     assert.notEqual(await alive(L.r_s), true, '끝난 세션 키로 서비스 세션이 생겼다');
   });
 
+  // 2026-12-10 검토(F2): 한 번만 중계는 동시에 온 같은 요청에도 — 보내기 전에 자리를 잡는다
+  await t('동시에 온 같은 거절 거래 요청 다섯: 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash 이고 넷은 repeat', async () => {
+    const Z = await loginAtService(stack, u, { provider }); assert.equal(Z.r.body.ok, true, j(Z.r.body));
+    await (await walletAt(account, await provider.getSigner(7)).endSession(Z.session.pk_i, (await endBody(PPID, Z.session)).sig)).wait();
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: Z.proof, publicSignals: Z.publicSignals, session: Z.session });
+    const n0 = await sentByRelayer();
+    const rs = await Promise.all(Array.from({ length: 5 }, () => relay({ to: x.walletAddr, data: x.calldata })));
+    for (const r of rs) { assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', j(r.body)); }
+    assert.equal(new Set(rs.map((r) => r.body.txHash)).size, 1, `답의 거래 해시가 여럿이다: ${j(rs.map((r) => r.body))}`);
+    assert.equal(rs.filter((r) => r.body.repeat === true).length, 4, j(rs.map((r) => r.body)));
+    assert.equal(await sentByRelayer(), n0 + 1, '동시 요청이 거래를 여럿 냈다');
+    assert.equal((await provider.waitForTransaction(rs[0].body.txHash)).status, 0);
+  });
+
   await t('다른 세션 키로 새로 로그인하면 정상 — 그 세션의 거래도 중계된다', async () => {
     B = await loginAtService(stack, u, { provider });
     assert.equal(B.r.body.ok, true, j(B.r.body)); assert.equal(B.r.body.PPID, PPID);
@@ -280,11 +294,20 @@ try {
     assert.equal(r.status, 200, await r.text());
     const cookie = r.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie, 'zkIdP 로그인이 쿠키를 주지 않았다');
     const me = () => rp.get('/api/rp/me', { Cookie: cookie });
-    const ledger = () => rp.post('/api/mode3/ledger', { body: 'balance' }, { Cookie: cookie });
+    const ledger = () => rp.post('/api/mode3/ledger', { body: 'balance' }, { Cookie: cookie });   // 장부 읽기
+    const ledgerMove = () => rp.post('/api/mode3/ledger', { body: `deposit:${Date.now()}` }, { Cookie: cookie });   // 장부를 바꾸는 동작
+    const rpRead = () => rp.post('/api/rp/ledger', { body: 'balance' }, { Cookie: cookie });
     const rpLedger = () => rp.post('/api/rp/ledger', { body: `deposit:${Date.now()}` }, { Cookie: cookie });
     let m = await me(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.via, 'zkid');
     m = await ledger(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.PPID, PPID);
-    return { ...L, cookie, me, ledger, rpLedger };
+    return { ...L, cookie, me, ledger, ledgerMove, rpRead, rpLedger };
+  };
+  const listed = async (L) => (await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.PPID === PPID && x.pk_i === L.session.pk_i.toString());
+  /** 끝났거나 만료된 세션의 읽기: 장부 읽기(두 경로)가 200 이고 서비스가 그 세션을 잊지 않는다(목록·sessions/check 모두 살아 있다). */
+  const readsStayOpen = async (L) => {
+    const a = await L.ledger(); assert.equal(a.status, 200, `장부 읽기(/api/mode3/ledger balance)가 닫혔다: ${j(a.body)}`); assert.equal(a.body.PPID, PPID);
+    const b = await L.rpRead(); assert.equal(b.status, 200, `장부 읽기(/api/rp/ledger balance)가 닫혔다: ${j(b.body)}`); assert.ok(b.body.balance);
+    assert.equal(await alive(L.r_s), true, '읽기가 서비스 세션을 잊었다(지갑의 sessions/check 가 지운다)'); assert.ok(await listed(L), '서비스의 세션 목록에서 빠졌다');
   };
   const endOnChain = async (L) => {
     await (await walletAt(account, await provider.getSigner(7)).endSession(L.session.pk_i, (await endBody(PPID, L.session)).sig)).wait();
@@ -293,7 +316,7 @@ try {
 
   // 2026-12-10(스펙 §15.4): 유효 블록이 지난 세션도 서비스가 미리 거르지 않는다 — 그 거래는 계정이 Expired 로 거절한다. 읽기(/api/rp/me)는 열려 있고,
   // 재검증은 expired, 체인에 가지 않는 장부 요청은 401 expired 이고 그때 서비스가 그 세션을 잊는다.
-  await t('유효 블록이 지난 세션: 중계가 보낸 거래를 계정이 Expired 로 거절한다(200 rejected Expired, 영수증 status 0) — 그 쿠키로 /api/rp/me 는 200, 재검증은 expired, 장부는 401 expired', async () => {
+  await t('유효 블록이 지난 세션: 중계가 보낸 거래를 계정이 Expired 로 거절한다(200 rejected Expired, 영수증 status 0) — 그 쿠키로 /api/rp/me·장부 읽기는 200(세션을 잊지 않는다), 재검증은 expired, 장부를 바꾸는 입금은 401 expired 이고 잊는다', async () => {
     const head = BigInt(await provider.getBlockNumber());
     const X = await cookieLogin({ maxHeight: head + 12n });
     const mh = BigInt(X.publicSignals[PUB_INDEX.MAX_HEIGHT]); assert.equal(mh, head + 12n);
@@ -317,18 +340,19 @@ try {
     assert.equal(await alive(X.r_s), true, '읽기가 서비스 세션을 잊었다');
     const rv = await rp.post('/api/mode3/revalidate', { r_s: X.r_s, proof: X.proof, publicSignals: X.publicSignals, sig: X.sig });
     assert.deepEqual(rv.body, { ok: false, reason: 'expired' }, j(rv.body));
-    const l = await X.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'expired');
+    await readsStayOpen(X);
+    const l = await X.ledgerMove(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'expired');
     assert.equal(await alive(X.r_s), false);
     const m2 = await X.me(); assert.equal(m2.status, 401, j(m2.body)); assert.equal(m2.body.reason, 'no_rp_session');
   });
 
   // 2026-12-08(최종 검토 I-3)·2026-12-10(스펙 §15.4): 체인에서 끝낸 세션의 쿠키 — 읽기(/api/rp/me)는 열려 있고, 자산을 움직이는 장부 요청은 쿠키 확인(zkidCookieAlive)·
   // 게이트(sessionGate)가 거절한다(§14-5 의 방어 그대로). 끝내기는 서비스를 거치지 않고 체인에서 한다. 세션마다 먼저 거절한 쪽이 그 세션을 잊으므로 세션 둘로 나눈다.
-  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 /api/rp/me 는 200(읽기) — 장부 요청(/api/mode3/ledger)은 401 revoked_session 이고 서비스가 그 세션을 잊는다(그 뒤 읽기도 401)', async () => {
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 /api/rp/me·장부 읽기(balance)는 200 이고 세션을 잊지 않는다 — 장부를 바꾸는 입금(/api/mode3/ledger)은 401 revoked_session 이고 서비스가 그 세션을 잊는다(그 뒤 읽기도 401)', async () => {
     const F = await cookieLogin(); await endOnChain(F);
     const m = await F.me(); assert.equal(m.status, 200, `끝난 세션의 쿠키로 읽기가 닫혔다: ${j(m.body)}`); assert.equal(m.body.via, 'zkid');
-    assert.equal(await alive(F.r_s), true, '읽기가 서비스 세션을 잊었다');
-    const l = await F.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revoked_session');
+    await readsStayOpen(F);
+    const l = await F.ledgerMove(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revoked_session');
     assert.equal(await alive(F.r_s), false);
     const m2 = await F.me(); assert.equal(m2.status, 401, j(m2.body)); assert.equal(m2.body.reason, 'no_rp_session');
   });
@@ -338,6 +362,19 @@ try {
     const l = await G.rpLedger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'no_rp_session');
     assert.equal(await alive(G.r_s), false);
     const l2 = await G.ledger(); assert.equal(l2.status, 401, j(l2.body)); assert.equal(l2.body.reason, 'no_session');
+  });
+
+  // 2026-12-10 검토(F6): 끝난 세션의 쿠키 읽기는 등록부 root 가 그대로일 때만 — 다른 사용자가 가입해 root 가 움직이면 지금처럼 닫힌다
+  let al = null;
+  await t('쿠키 세션의 읽기는 등록부 root 가 바뀌면 닫힌다: 끝낸 세션 + 다른 사용자의 가입·로그인 → /api/rp/me 401 no_rp_session, 장부 읽기 401 revalidate_required', async () => {
+    const H = await cookieLogin(); await endOnChain(H);
+    assert.equal((await H.me()).status, 200, '시험 전제: 끝낸 세션의 읽기는 열려 있다');
+    const before = (await rp.get('/api/mode3/sessions')).body.sessions.find((x) => x.pk_i === H.session.pk_i.toString()).regRoot;
+    al = userOf(await cia.registerUser('67890', 'alicepw'), '67890');
+    const S = await loginAtService(stack, al, { provider }); assert.equal(S.r.body.ok, true, j(S.r.body));
+    assert.notEqual(S.r.body.regRoot, before, '시험 전제: 가입이 등록부 root 를 바꿨다');
+    const m = await H.me(); assert.equal(m.status, 401, j(m.body)); assert.equal(m.body.reason, 'no_rp_session');
+    const l = await H.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revalidate_required');
   });
 
   await t('CORS: 지갑 오리진에만 ACAO(프리플라이트·실제), 다른 오리진은 없음', async () => {
@@ -355,7 +392,7 @@ try {
     D = await loginAtService(stack, u, { provider }); assert.equal(D.r.body.ok, true, j(D.r.body));
     E = await loginAtService(stack, u, { provider }); assert.equal(E.r.body.ok, true, j(E.r.body));
     assert.equal(await alive(D.r_s), false, '전제: 새 로그인이 옛 세션을 대체했다');
-    const al = userOf(await cia.registerUser('67890', 'alicepw'), '67890');
+    assert.ok(al, '시험 전제: 앞 사례가 alice 를 가입시켰다');
     const S2 = await loginAtService(stack, al, { provider }); assert.equal(S2.r.body.ok, true, j(S2.r.body));
     const S2b = await loginAtService(stack, al, { provider }); assert.equal(S2b.r.body.ok, true, j(S2b.r.body));
     const acct2 = await factory.computeAddress(BigInt(S2.r.body.PPID));
@@ -450,6 +487,12 @@ try {
     await until('서비스가 팩토리 상수 조회 실패를 health 에 싣는다', async () => (await rp.get('/mode3/health')).body?.inactiveReason === 'factory_constants_unavailable');
     const r = await end(await endBody(PPID, createSessionKey()));
     assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'relay_inactive');
+  });
+  // 2026-12-10 검토(F4): 거절될 거래의 가스 한도는 기동 때 검사한다 — 21000 미만·중계 상한 초과·정수가 아니면 기동하지 않는다(맨 끝 — 서비스가 내려간 채 끝난다)
+  await t('MODE3_RELAY_REJECT_GAS 가 범위 밖이면 서비스가 기동하지 않는다(정수, 21000 ≤ 값 ≤ 중계 상한)', async () => {
+    for (const v of ['100', '1.5', '99999999']) {
+      await assert.rejects(stack.restartRp({ MODE3_RELAY_REJECT_GAS: v, MODE3_RP_FACTORY_ADDRESS: '' }), (e) => /MODE3_RELAY_REJECT_GAS/.test(String(e.message)), v);
+    }
   });
 } finally { await stack.stop(); if (proxy) await proxy.close(); provider.destroy(); }
 console.log(`거절된 거래의 gasUsed — SessionBounded: ${rejectedGas.SessionBounded ?? '-'}, Expired: ${rejectedGas.Expired ?? '-'}`);
