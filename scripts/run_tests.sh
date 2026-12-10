@@ -84,6 +84,8 @@ UNIT=(
   tests/test_mode3_oidc_verifier.mjs
   tests/test_mode3_oidc_link.mjs
   tests/test_mode3_tls.mjs
+  # zkLogin 비교 로그인의 회로 밖 계산(2026-12-10) — Sui SDK 시험 벡터·nonce·주소. 회로 산출물 없이 돈다
+  tests/test_mode3_zklogin_lib.mjs
 )
 
 CIRCUIT=(
