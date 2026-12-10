@@ -685,7 +685,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-23(사용자 요청): PPID 숫자와 스마트 계정 주소를 따로 보인다 — 용어 사전의 'PPID' 이름표는 "PPID 스마트 계정 주소" 라 숫자에 붙이면 서비스 화면의 0x 주소와 달라 보였다.
       kvRow(dl, tt('wallet_session_ppid') || 'PPID', shortCode(c.PPID, 12));
       if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, termEl('PPID'), ac); }
-      kvRow(dl, tt('wallet_session_expiry') || '만료', WRAP ? expiryText(c.max_height, s?.head) : (tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height)));
+      // 끝낸 세션(2026-12-10 검토)에는 남은 블록을 보이지 않는다 — "N블록 남음" 이 아직 쓸 수 있는 세션처럼 읽혔다
+      kvRow(dl, tt('wallet_session_expiry') || '만료', WRAP ? (c.ended ? tt('wallet_session_expires_until', { h: String(c.max_height) }) || String(c.max_height) : expiryText(c.max_height, s?.head)) : (tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height)));
       const agent = document.createElement('span');
       agent.className = `badge ${c.allowAgent === '1' ? 'ok' : 'muted'}`;
       agent.textContent = tt(c.allowAgent === '1' ? 'rp_agent_yes' : 'rp_agent_no') || c.allowAgent;
@@ -1180,9 +1181,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       detail,
     }));
   }
-  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다. */
-  function showTxRejected(rejected, rec, txHash) {
-    const known = rec?.rejected === rejected;
+  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다.
+   *  해시는 서비스 화면과 같은 규칙(32바이트 hex)일 때만 링크로 — 아니면 글자도 링크도 없이 문장만(2026-12-10 검토). */
+  function showTxRejected(rejected, rec, txHashIn) {
+    const known = rec?.rejected === rejected, txHash = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null;
     const n = known ? rec.atNonce ?? null : null, h = known ? rec.maxHeight ?? null : null;
     setVerdict($('txVerdict'), false, 'tx_rejected', () => {
       const why = rejected === 'SessionBounded' ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
@@ -1236,9 +1238,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
     const rec = await recordTx(f.r_s, relay.txHash);
-    // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것을 먼저, 못 가렸으면 서비스의 답 — 서비스가 처음 거절 거래를 다시 알려 줬고(repeat) 세션이 이미 지워졌으면 recordTx 가 404 다
-    { const rejected = (rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected : null) ?? relay.rejected ?? null;
-      if ((rejected === 'SessionBounded' || rejected === 'Expired') && (rec.status !== 200 || rec.body?.status === 0)) { txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`); showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash); return; } }
+    // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
+    // 세션이 이미 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
+    { const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
+      if (rejected === 'SessionBounded' || rejected === 'Expired') {
+        txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`);
+        showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash);
+        // 서비스에도 그 세션을 잊으라고 알린다(최선 노력 — 서비스 화면이 자기 거절 뒤에 하는 것과 같다). 거절을 보낸 그 서비스의 릴레이와 같은 오리진·같은 CORS 경로다
+        if (rpOrigin) fetch(`${rpOrigin}/api/mode3/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ r_s: String(f.r_s) }) }).catch(() => { /* 서비스가 받지 못해도 지갑은 이미 지웠다 */ });
+        return;
+      } }
     if (rec.status !== 200) {
       txLog(errText(rec.status, rec.body));
       txFailed('wallet_tx_record_failed', rec.body.reason ?? `HTTP ${rec.status}`, safeDetail(rec.body));

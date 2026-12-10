@@ -603,10 +603,12 @@
     // 데모 초기화 확인(2026-10-21 세션 생존 확인에서): 탭이 보일 때 2초마다 서버 목록과 대조한다(restoreSession 과 같은 대조).
     // 2026-12-10(스펙 §15.5, 사용자 지시): 이 확인은 세션이 끝났다고 알리지 않는다 — 띠·"로그아웃됨" 을 띄우던 것을 없앴다. 끝낸·만료된 세션은 서비스에 남고(목록에 있다),
     // 그 밖의 까닭(서비스 재시작·다른 탭의 로그아웃)으로 목록에서 사라져도 화면은 그대로 두고 사용자의 다음 동작이 그 사유를 보인다. 열어 둔 탭에서 데모가 초기화됐을 때만
-    // (서비스 번호 arid 가 바뀜) 말없이 로그아웃 상태로 바꾼다. 초기화가 아니었던 세션은 다시 묻지 않는다(quietGone — 2초마다 서비스 정보를 다시 읽지 않게).
-    let aliveChecking = false, quietGone = null;
+    // (서비스 번호 arid 가 바뀜) 말없이 로그아웃 상태로 바꾼다. 초기화가 아니었던 빠진 세션(quietGone)은 10초마다만 다시 본다 — 2초마다 서비스 정보를 다시 읽지 않되,
+    // 그 뒤에 데모가 초기화되면 여전히 말없이 로그아웃한다(2026-12-10 검토 — 그전에는 한 번 본 뒤 다시 보지 않았다)
+    let aliveChecking = false, quietGone = null, quietAt = 0;
     async function checkSessionAlive() {
-      if (!currentSession || currentSession === quietGone || aliveChecking || document.hidden) return;
+      if (!currentSession || aliveChecking || document.hidden) return;
+      if (currentSession === quietGone && Date.now() - quietAt < 10_000) return;
       aliveChecking = true;
       try {
         const r = await fetch('/api/mode3/sessions'); if (!r.ok) return;
@@ -615,7 +617,7 @@
         if (!(sessions ?? []).some((x) => x.r_s === `${String(currentSession).slice(0, 8)}…`)) {
           const gone = currentSession, reset = await wasDemoReset(info?.arid ?? null);
           if (currentSession !== gone) return;   // 정보를 읽는 사이 새로 로그인했다
-          if (!reset) { quietGone = gone; return; }
+          if (!reset) { quietGone = gone; quietAt = Date.now(); return; }
           setSession(null); sessionEndedReason = null; renderSessionBar(); refreshMe();
         }
       } catch { /* RP 서버를 못 읽으면 그대로 둔다 */ } finally { aliveChecking = false; }

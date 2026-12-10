@@ -885,11 +885,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };
         for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await core.recordTx({ r_s: req.r_s, txHash: relay.txHash }); if (rec.status === 202) await new Promise((res) => setTimeout(res, 700)); }
         // 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 체인에 실패한 거래로 남았다. 서비스 화면이 거절 문장과 거래 링크를 보이고
-        // 그때 세션이 끝난 화면으로 바뀐다(그 화면의 결과 칸이 정본). 사유는 지갑이 체인에서 가린 것(recordTx — 그 세션을 지웠다)을 먼저, 못 가렸으면 서비스의 답을 쓴다.
-        // 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)이면 그 세션이 이미 지워져 recordTx 가 404 no_session 이다 — 그래도 오류로 떨어뜨리지 않고 거절로 돌려준다.
+        // 그때 세션이 끝난 화면으로 바뀐다(그 화면의 결과 칸이 정본). 사유는 지갑이 체인에서 가린 것(recordTx 의 영수증 status 0 — 그 세션을 지웠다)이다.
+        // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)이고 그 세션은 이미 지워졌다.
+        // 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않는다(지갑이 체인에서 확인하지 않았다 — 2026-12-10 검토) — 아래의 tx_pending·기록 실패로 간다.
         // reason 은 같은 뜻의 세션 사유(revoked_session·expired)다 — 서비스 화면이 rejected 를 모르는 옛 빌드여도 끝난 세션으로 읽는다.
-        const rejected = (rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected : null) ?? relay.rejected ?? null;
-        if ((rejected === 'SessionBounded' || rejected === 'Expired') && (rec.status !== 200 || rec.body?.status === 0)) {
+        const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
+        if (rejected === 'SessionBounded' || rejected === 'Expired') {
           step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); if (WRAP) say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
           const known = rec.status === 200 && rec.body?.rejected === rejected;
           return reply({ ok: false, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', rejected, atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null,
