@@ -943,10 +943,16 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
 //   보내기 전에 세션 키 서명을 오프체인으로 확인한다(executeSigOk) — SessionBounded 는 계정에서 서명 검사보다 먼저 나므로, 확인하지 않으면 체인에 공개된
 //   끝난 세션의 증명을 베껴 아무 payload 나 붙여 중계 계정의 가스를 쓰게 할 수 있다. 틀리면 400 relay_bad_sig 이고 속도 제한에서 쓴 자리를 돌려준다(남의 한도를 깎지 않는다).
 //   그 밖의 되돌림은 지금처럼 400 relay_gas 로 보내지 않는다.
+//   거절될 거래를 보내는 길의 규칙 둘(2026-12-10 보안 검토 — 거절된 거래는 체인에 남고 계정 nonce 를 올리지 않으므로, 그 호출 데이터(맞는 서명 포함)를 누구나 다시 낼 수 있다):
+//   (1) 이 서비스에 로그인한 적 있는 (PPID, pk_i) 만 — /api/mode3/session/end 와 같은 문턱. 아니면 바꾸기 전처럼 400 relay_gas(되돌림 이름).
+//   (2) 계정·세션 키마다 한 번만 보낸다(forwardedRejects) — 다시 오면 보내지 않고 처음 거래의 해시로 200 { repeat: true }.
+//   순서: 로그인한 키 → 서명(relay_bad_sig) → 이미 보냄(repeat) → 전송. 거절·repeat 답은 모두 속도 제한 자리를 돌려준다(그 계정의 한도를 쓰지 않는다).
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
 const RELAY_REJECT_GAS = (() => { const g = BigInt(process.env.MODE3_RELAY_REJECT_GAS || 200_000); return g > RELAY_GAS_CAP ? RELAY_GAS_CAP : g; })();   // 거절될 거래의 가스 한도(중계 상한 이하)
 const REJECT_REVERTS = new Set(['SessionBounded', 'Expired']);
+// `${계정 소문자}|${pk_i}` → { txHash, rejected, at } — 거절될 거래를 이미 한 번 보낸 (계정, 세션 키). 메모리뿐이라 재기동하면 비고, 그때마다 키당 한 번 더 보낼 수 있다(받아들인 한계).
+const forwardedRejects = new Map();
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
 app.options('/api/mode3/relay', relayCors);
 const relayHits = new Map();   // to(소문자) → [ms, …] 지난 60초
@@ -994,8 +1000,13 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     catch (e) {
       const name = revertName(e);
       if (!REJECT_REVERTS.has(name)) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name });
-      // 계정이 거절할 거래(스펙 §15.3) — 세션 키 서명이 맞을 때만 보낸다. 틀리면 거래도 한도 소모도 없다.
+      // 계정이 거절할 거래(스펙 §15.3) — 로그인한 적 있는 세션 키이고 서명이 맞고 아직 보낸 적이 없을 때만 보낸다. 그 밖에는 거래도 한도 소모도 없다.
+      const pk_i = dec.pub[PUB_INDEX.PK_I], ppidStr = ppid.toString();
+      const known = loggedInKeys.has(loginKey(ppidStr, pk_i)) || [...sessions.values()].some((x) => x.PPID === ppidStr && x.pk_i === pk_i);
+      if (!known) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name }); }
       if (!executeSigOk({ chainId, wallet: to, dec })) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_bad_sig' }); }
+      const once = forwardedRejects.get(`${to.toLowerCase()}|${pk_i}`);
+      if (once) { giveBackRelaySlot(to); return res.json({ ok: true, txHash: once.txHash, rejected: once.rejected, repeat: true }); }
       rejected = name;
     }
     if (!rejected && gas > RELAY_GAS_CAP) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: `gas ${gas} > cap ${RELAY_GAS_CAP}` });
@@ -1003,6 +1014,10 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     let txHash;
     try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
     catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
+    if (rejected) {
+      forwardedRejects.set(`${to.toLowerCase()}|${dec.pub[PUB_INDEX.PK_I]}`, { txHash, rejected, at: new Date().toISOString() });
+      if (forwardedRejects.size > 5000) forwardedRejects.delete(forwardedRejects.keys().next().value);
+    }
     const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
     const rec = { at: new Date().toISOString(), txHash, account: to, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
       target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected };
