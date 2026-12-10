@@ -2,13 +2,15 @@
 // 계정의 세션 키별 counter(sessionBound)로 끝난 세션의 로그인·재검증·세션 요청·중계를 거절하는지. 격리 zkIdP + 서비스 하나, 라이브러리로 로그인한다
 // (에이전트·브라우저 없음). 등록부(TRACE) 없는 구성이라 계정은 첫 로그인에 배포되지 않는다 — 미배포 계정의 끝내기 가지를 본다. :8545·build/mode3 필요. (chain)
 // 서비스는 지갑 종류 zkwrapper 로 띄운다 — 쿠키 세션의 장부 요청(/api/mode3/ledger)이 그 종류에서만 열린다(2026-12-08 최종 검토 I-3). 그 밖의 동작은 종류와 무관하다.
+// 2026-12-10(스펙 §15): 끝냈거나 유효 블록이 지난 세션을 서비스가 미리 거르지 않는다 — 끝내기 뒤에도 서비스 세션이 남고, 그 세션의 거래는 중계가 그대로 보내
+// 계정이 거절한다(SessionBounded·Expired — 실패한 거래가 체인에 남는다). 체인에 가지 않는 동작(세션 요청·장부)과 로그인·재검증은 지금처럼 거절한다.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
-import { getProvider } from './helpers/mode3_chain.mjs';
+import { getProvider, mineBlocks } from './helpers/mode3_chain.mjs';
 import { userOf, loginAtService, executeCalldata } from './helpers/mode3_flow.mjs';
-import { factoryAt, walletAt, signSessionEnd, walletInterface } from '../lib/mode3_onchain.js';
+import { factoryAt, walletAt, signSessionEnd, walletInterface, PUB_INDEX } from '../lib/mode3_onchain.js';
 import { createSessionKey, signSessionRequest } from '../lib/mode3_wallet.js';
 
 const stack = await startIsolatedMode3Stack({ userMode: 'web', rpEnv: { MODE3_WALLET_KIND: 'zkwrapper' } });
@@ -64,6 +66,13 @@ const alive = async (r_s) => (await rp.post('/api/mode3/sessions/check', { r_s: 
 // 서비스의 중계 계정(MODE3_RELAYER_INDEX 기본 0). 테스트 중에 이 계정으로 거래를 내는 것은 서비스뿐이다 — "거래가 없었다" 를 nonce 로 본다.
 const relayerAddr = await (await provider.getSigner(0)).getAddress();
 const sentByRelayer = () => provider.getTransactionCount(relayerAddr);
+/** 관리자 거래 목록(/api/mode3/txs)의 그 거래 — 영수증이 와 상태가 채워질 때까지 기다린다. */
+const adminTx = async (txHash) => {
+  let rec = null;
+  await until('관리자 거래 목록의 상태', async () => { rec = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === txHash); return Boolean(rec) && rec.status !== 'pending'; });
+  return rec;
+};
+const rejectedGas = {};   // 거절된 거래의 gasUsed(보고용) — 사유별
 try {
   const info = (await rp.get('/api/mode3/rp_info')).body;
   const factory = factoryAt(info.factoryAddress, provider);
@@ -121,7 +130,7 @@ try {
   });
 
   let first;
-  await t('끝내기: 서비스가 아는 세션이면 계정을 배포하고 endSession 을 보낸다 — 200, sessionBound = atNonce + 1, 서비스 세션이 사라진다', async () => {
+  await t('끝내기: 서비스가 아는 세션이면 계정을 배포하고 endSession 을 보낸다 — 200, sessionBound = atNonce + 1, 서비스 세션은 남는다(화면이 먼저 알리지 않게 — 스펙 §15.4)', async () => {
     first = await end(await endBody(PPID, A.session));
     assert.equal(first.status, 200, j(first.body));
     assert.equal(first.body.ok, true); assert.equal(first.body.already, false); assert.match(first.body.txHash, /^0x[0-9a-f]{64}$/); assert.equal(first.body.atNonce, '0');
@@ -131,7 +140,8 @@ try {
     assert.equal(rc.status, 1); assert.equal(rc.to.toLowerCase(), account.toLowerCase());
     const ev = rc.logs.map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
     assert.equal(ev.args.pk_i, A.session.pk_i); assert.equal(ev.args.atNonce, 0n);
-    assert.equal(await alive(A.r_s), false, '서비스 세션이 남아 있다');
+    assert.equal(await alive(A.r_s), true, '끝내기가 서비스 세션을 잊었다');
+    assert.ok((await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.PPID === PPID && x.pk_i === A.session.pk_i.toString()), '서비스의 세션 목록에서 빠졌다');
     // 관리자 거래 목록(/api/mode3/txs)에 그 거래가 session_end 로 남는다 — 그것이 부른 계정 배포의 거래 해시도 함께
     const txs = await rp.get('/api/mode3/txs', rp.adminHeaders);
     assert.equal(txs.status, 200, j(txs.body));
@@ -149,13 +159,51 @@ try {
     assert.equal(again.status, 200, j(again.body));
     assert.deepEqual(again.body, { ok: true, txHash: null, atNonce: '0', already: true });
     assert.equal(await sentByRelayer(), n0, '다시 보낸 요청이 거래를 냈다');
+    assert.equal(await alive(A.r_s), true, '다시 보낸 끝내기가 서비스 세션을 잊었다');
   });
 
-  await t('끝난 세션의 옛 증명: 그 세션 키로 낸 거래의 중계는 400 relay_gas(SessionBounded), 같은 세션 키로 다시 로그인하면 revoked_session', async () => {
+  await t('끝난 세션의 거래: 중계가 미리 거르지 않고 보낸다 — 200 rejected SessionBounded, 영수증 status 0(실패한 거래가 체인에 남는다), 계정 nonce 그대로, 관리자 목록에 rejected', async () => {
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: A.session });
-    assert.equal(x.nonce, 0n);
+    assert.equal(x.nonce, 0n); assert.equal(x.deployNeeded, false);
+    const n0 = await sentByRelayer();
     const r = await relay({ to: x.walletAddr, data: x.calldata });
-    assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, 'relay_gas'); assert.match(String(r.body.detail), /SessionBounded/);
+    assert.equal(r.status, 200, j(r.body));
+    assert.equal(r.body.ok, true); assert.equal(r.body.rejected, 'SessionBounded'); assert.equal(r.body.deployed, false); assert.equal(r.body.deployTxHash, null); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/);
+    const rc = await provider.waitForTransaction(r.body.txHash);
+    assert.equal(rc.status, 0, '계정이 거절하지 않았다'); assert.equal(rc.to.toLowerCase(), account.toLowerCase());
+    rejectedGas.SessionBounded = rc.gasUsed;
+    assert.equal(await sentByRelayer(), n0 + 1, '중계 계정이 거래 하나를 냈어야 한다');
+    assert.equal(await walletAt(account, provider).nonce(), 0n, '거절된 거래가 계정 nonce 를 올렸다');
+    assert.equal(await walletAt(account, provider).sessionBound(A.session.pk_i), 1n);
+    const rec = await adminTx(r.body.txHash);
+    assert.equal(rec.rejected, 'SessionBounded'); assert.equal(rec.status, 'failed'); assert.equal(rec.blockNumber, rc.blockNumber); assert.equal(rec.account.toLowerCase(), account.toLowerCase());
+  });
+
+  await t('같은 증명에 서명이 틀린 payload(증명만 베낀 쪽): 400 relay_bad_sig — 거래 없음(중계 계정 nonce 그대로), 그 계정의 중계 한도도 그대로(분당 한도를 넘게 보내도 다음 요청이 200)', async () => {
+    const thief = createSessionKey();   // 증명은 끝난 세션 A 의 것(체인에 공개돼 있다), payload 는 아무거나, 서명은 다른 키
+    const bad = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: thief, to: thief.wallet.address });
+    // 서명만 A 의 키로 하고 payload 를 바꿔치기한 것(서명이 덮은 값과 다름)도 같다
+    const good = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: A.session });
+    const dGood = walletInterface.decodeFunctionData('execute', good.calldata);
+    const swapped = walletInterface.encodeFunctionData('execute', [{ ...dGood[0].toObject(), to: thief.wallet.address }, dGood[1], dGood[2], dGood[3], dGood[4], dGood[5]]);
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 12; i++) {
+      const r = await relay({ to: bad.walletAddr, data: i % 2 ? swapped : bad.calldata });
+      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.equal(r.body.reason, 'relay_bad_sig', `${i}`); assert.equal('txHash' in r.body, false);
+    }
+    assert.equal(await sentByRelayer(), n0, '틀린 서명의 요청이 거래를 냈다');
+    assert.equal(await walletAt(account, provider).nonce(), 0n);
+    // 한도(분당 10)가 깎이지 않았다 — 서명이 맞는 다음 요청은 그대로 보내진다
+    const ok = await relay({ to: good.walletAddr, data: good.calldata });
+    assert.equal(ok.status, 200, `틀린 서명의 요청이 그 계정의 중계 한도를 썼다: ${j(ok.body)}`); assert.equal(ok.body.rejected, 'SessionBounded');
+    assert.equal((await provider.waitForTransaction(ok.body.txHash)).status, 0);
+  });
+
+  await t('끝난 세션 키의 재검증·로그인은 여전히 revoked_session — 서비스가 그 세션을 잊는다', async () => {
+    assert.equal(await alive(A.r_s), true, '시험 전제: 끝내기 뒤에도 서비스 세션이 남아 있다');
+    const rv = await rp.post('/api/mode3/revalidate', { r_s: A.r_s, proof: A.proof, publicSignals: A.publicSignals, sig: A.sig });
+    assert.deepEqual(rv.body, { ok: false, reason: 'revoked_session' }, j(rv.body));
+    assert.equal(await alive(A.r_s), false);
     const L = await loginAtService(stack, u, { provider, session: A.session });
     assert.deepEqual(L.r.body, { ok: false, reason: 'revoked_session' }, j(L.r.body));
     assert.notEqual(await alive(L.r_s), true, '끝난 세션 키로 서비스 세션이 생겼다');
@@ -196,33 +244,67 @@ try {
     assert.equal(await alive(C.r_s), false);
   });
 
-  // 2026-12-08(최종 검토 I-3): zkIdP 로그인의 쿠키 세션도 계정에서 끝난 세션을 받지 않는다(스펙 §14-5) — 쿠키 확인(zkidCookieAlive)과 장부 요청의 게이트(sessionGate)를 따로 본다.
-  // 끝내기는 서비스를 거치지 않고 체인에서 한다 — 서비스의 끝내기 경로는 그 세션을 바로 잊어, sessionBound 를 읽지 않아도 거절되므로 그 확인을 시험하지 못한다.
-  // 세션마다 먼저 부른 쪽이 그 세션을 잊으므로 세션 둘로 나눈다: F 는 장부 요청 먼저, G 는 /api/rp/me 먼저.
-  const cookieLogin = async () => {
-    const L = await loginAtService(stack, u, { provider, submit: false });
+  // zkIdP 로그인으로 만든 쿠키 세션(쿠키 장부 /api/mode3/ledger·/api/rp/ledger 가 쓴다). maxHeight 를 주면 그 유효 블록으로 로그인한다.
+  const cookieLogin = async ({ maxHeight } = {}) => {
+    const L = await loginAtService(stack, u, { provider, submit: false, maxHeight });
     const r = await rp.raw('/api/mode3/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof: L.proof, publicSignals: L.publicSignals, sig: L.sig, r_s: L.r_s }) });
     assert.equal(r.status, 200, await r.text());
     const cookie = r.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie, 'zkIdP 로그인이 쿠키를 주지 않았다');
     const me = () => rp.get('/api/rp/me', { Cookie: cookie });
     const ledger = () => rp.post('/api/mode3/ledger', { body: 'balance' }, { Cookie: cookie });
+    const rpLedger = () => rp.post('/api/rp/ledger', { body: `deposit:${Date.now()}` }, { Cookie: cookie });
     let m = await me(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.via, 'zkid');
     m = await ledger(); assert.equal(m.status, 200, j(m.body)); assert.equal(m.body.PPID, PPID);
+    return { ...L, cookie, me, ledger, rpLedger };
+  };
+  const endOnChain = async (L) => {
     await (await walletAt(account, await provider.getSigner(7)).endSession(L.session.pk_i, (await endBody(PPID, L.session)).sig)).wait();
     assert.notEqual(await walletAt(account, provider).sessionBound(L.session.pk_i), 0n);
-    return { ...L, me, ledger };
   };
-  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 낸 장부 요청(/api/mode3/ledger)은 401 revoked_session 이고 서비스가 그 세션을 잊는다', async () => {
-    const F = await cookieLogin();
+
+  // 2026-12-10(스펙 §15.4): 유효 블록이 지난 세션도 서비스가 미리 거르지 않는다 — 그 거래는 계정이 Expired 로 거절한다. 읽기(/api/rp/me)는 열려 있고,
+  // 재검증은 expired, 체인에 가지 않는 장부 요청은 401 expired 이고 그때 서비스가 그 세션을 잊는다.
+  await t('유효 블록이 지난 세션: 중계가 보낸 거래를 계정이 Expired 로 거절한다(200 rejected Expired, 영수증 status 0) — 그 쿠키로 /api/rp/me 는 200, 재검증은 expired, 장부는 401 expired', async () => {
+    const head = BigInt(await provider.getBlockNumber());
+    const X = await cookieLogin({ maxHeight: head + 12n });
+    const mh = BigInt(X.publicSignals[PUB_INDEX.MAX_HEIGHT]); assert.equal(mh, head + 12n);
+    const now = BigInt(await provider.getBlockNumber());
+    await mineBlocks(Number(mh - now) + 1, provider);
+    assert.ok(BigInt(await provider.getBlockNumber()) > mh, '시험 전제: head > max_height');
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: X.proof, publicSignals: X.publicSignals, session: X.session });
+    const n0 = await walletAt(account, provider).nonce();
+    const r = await relay({ to: x.walletAddr, data: x.calldata });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.ok, true); assert.equal(r.body.rejected, 'Expired');
+    const rc = await provider.waitForTransaction(r.body.txHash);
+    assert.equal(rc.status, 0, '계정이 거절하지 않았다'); assert.ok(BigInt(rc.blockNumber) > mh);
+    rejectedGas.Expired = rc.gasUsed;
+    assert.equal(await walletAt(account, provider).nonce(), n0, '거절된 거래가 계정 nonce 를 올렸다');
+    assert.equal((await adminTx(r.body.txHash)).rejected, 'Expired');
+    const m = await X.me(); assert.equal(m.status, 200, `만료된 세션의 쿠키로 읽기가 닫혔다: ${j(m.body)}`); assert.equal(m.body.via, 'zkid');
+    assert.equal(await alive(X.r_s), true, '읽기가 서비스 세션을 잊었다');
+    const rv = await rp.post('/api/mode3/revalidate', { r_s: X.r_s, proof: X.proof, publicSignals: X.publicSignals, sig: X.sig });
+    assert.deepEqual(rv.body, { ok: false, reason: 'expired' }, j(rv.body));
+    const l = await X.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'expired');
+    assert.equal(await alive(X.r_s), false);
+    const m2 = await X.me(); assert.equal(m2.status, 401, j(m2.body)); assert.equal(m2.body.reason, 'no_rp_session');
+  });
+
+  // 2026-12-08(최종 검토 I-3)·2026-12-10(스펙 §15.4): 체인에서 끝낸 세션의 쿠키 — 읽기(/api/rp/me)는 열려 있고, 자산을 움직이는 장부 요청은 쿠키 확인(zkidCookieAlive)·
+  // 게이트(sessionGate)가 거절한다(§14-5 의 방어 그대로). 끝내기는 서비스를 거치지 않고 체인에서 한다. 세션마다 먼저 거절한 쪽이 그 세션을 잊으므로 세션 둘로 나눈다.
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 /api/rp/me 는 200(읽기) — 장부 요청(/api/mode3/ledger)은 401 revoked_session 이고 서비스가 그 세션을 잊는다(그 뒤 읽기도 401)', async () => {
+    const F = await cookieLogin(); await endOnChain(F);
+    const m = await F.me(); assert.equal(m.status, 200, `끝난 세션의 쿠키로 읽기가 닫혔다: ${j(m.body)}`); assert.equal(m.body.via, 'zkid');
+    assert.equal(await alive(F.r_s), true, '읽기가 서비스 세션을 잊었다');
     const l = await F.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revoked_session');
     assert.equal(await alive(F.r_s), false);
-    const m = await F.me(); assert.equal(m.status, 401, j(m.body)); assert.equal(m.body.reason, 'no_rp_session');
+    const m2 = await F.me(); assert.equal(m2.status, 401, j(m2.body)); assert.equal(m2.body.reason, 'no_rp_session');
   });
-  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 /api/rp/me 는 401 no_rp_session(로그인 안 됨)이고 서비스가 그 세션을 잊는다 — 그 뒤 장부 요청은 401 no_session', async () => {
-    const G = await cookieLogin();
-    const m = await G.me(); assert.equal(m.status, 401, j(m.body)); assert.equal(m.body.reason, 'no_rp_session');
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 쿠키 장부(/api/rp/ledger)는 401 no_rp_session 이고 서비스가 그 세션을 잊는다 — 그 뒤 /api/mode3/ledger 는 401 no_session', async () => {
+    const G = await cookieLogin(); await endOnChain(G);
+    const m = await G.me(); assert.equal(m.status, 200, j(m.body));
+    const l = await G.rpLedger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'no_rp_session');
     assert.equal(await alive(G.r_s), false);
-    const l = await G.ledger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'no_session');
+    const l2 = await G.ledger(); assert.equal(l2.status, 401, j(l2.body)); assert.equal(l2.body.reason, 'no_session');
   });
 
   await t('CORS: 지갑 오리진에만 ACAO(프리플라이트·실제), 다른 오리진은 없음', async () => {
@@ -337,5 +419,6 @@ try {
     assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'relay_inactive');
   });
 } finally { await stack.stop(); if (proxy) await proxy.close(); provider.destroy(); }
+console.log(`거절된 거래의 gasUsed — SessionBounded: ${rejectedGas.SessionBounded ?? '-'}, Expired: ${rejectedGas.Expired ?? '-'}`);
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);

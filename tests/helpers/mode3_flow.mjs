@@ -55,15 +55,15 @@ export async function proveV11(issued, { arid, pk_CIA, provider, logAddress, reg
 // stack 은 startIsolatedMode3Stack 의 결과({ cia, rp, relayIfBehind }). user 는 userOf(...) — user.blind_u 가 없으면 여기서 하나 정해 둔다
 // (같은 사용자가 다시 로그인해도 C_u 가 바뀌지 않게 — 바뀌면 zkIdP 가 슬롯을 갈아 끼워 등록부 root 가 움직인다).
 /** 챌린지 → 발급(issueV11) → 거울 맞추기 → π_RP → POST /api/mode3/login. session 을 주면 그 세션 키로(같은 키로 다시 로그인하는 사례).
- *  submit:false 면 로그인 요청을 보내지 않는다(r = null) — 호출자가 본문을 바꿔 보내는 사례. */
-export async function loginAtService(stack, user, { provider, session = createSessionKey(), body = {}, submit = true } = {}) {
+ *  submit:false 면 로그인 요청을 보내지 않는다(r = null) — 호출자가 본문을 바꿔 보내는 사례. maxHeight 를 주면 그 유효 블록으로(없으면 head + 300 — 만료 사례가 짧은 수명을 준다). */
+export async function loginAtService(stack, user, { provider, session = createSessionKey(), body = {}, submit = true, maxHeight } = {}) {
   const { cia, rp } = stack;
   if (user.blind_u === undefined) user.blind_u = randomScalar();
   const info = (await rp.get('/api/mode3/rp_info')).body;
   const keys = (await cia.get('/cia/public_keys')).body;
   const pk_CIA = { x: BigInt(keys.pk_CIA.x), y: BigInt(keys.pk_CIA.y) };
   const ch = (await rp.post('/api/mode3/challenge')).body;
-  const iss = await issueV11(cia, user, { arid: info.arid, provider, r_s: BigInt(ch.r_s), r_rp: BigInt(ch.r_rp), blind_u: user.blind_u, session });
+  const iss = await issueV11(cia, user, { arid: info.arid, provider, r_s: BigInt(ch.r_s), r_rp: BigInt(ch.r_rp), blind_u: user.blind_u, session, ...(maxHeight !== undefined ? { max_height: BigInt(maxHeight) } : {}) });
   if (iss.r.status !== 200) throw new Error(`발급 실패(${iss.r.status}): ${JSON.stringify(iss.r.body)}`);
   await stack.relayIfBehind();   // 서비스와 계정은 거울을 읽는다 — 캐노니컬 최신으로 증명하므로 거울을 먼저 맞춘다
   const { proof, publicSignals } = await proveV11(iss, { arid: info.arid, pk_CIA, provider, logAddress: cia.logAddress });

@@ -227,8 +227,9 @@ try {
     await kv.set('proofs', Array.from({ length: 40 }, (_, i) => ({ ...old[0], id: `filler-${i}`, purpose: 'filler' })));
   });
   // 2026-12-07(RCL 제거): 옛 세션 폐기(core.revokeSession — π_IdP 로 zkIdP 에)는 없다. 이 방식(web)도 core.endSession 이 세션 키 서명을 그 서비스의
-  // /api/mode3/session/end 로 보내고, 서비스가 계정의 endSession 을 중계한다. 지갑은 서비스의 200 뒤 체인의 sessionBound 를 직접 읽어 확인한 뒤에만 지운다.
-  await t('세션 끝내기: 세션 키 서명을 서비스로 → 계정의 sessionBound 가 적히고 세션·세션키·캐시 삭제, 재검증은 세션 없음; 지갑이 체인을 못 읽으면 503 chain_unavailable·세션 유지', async () => {
+  // /api/mode3/session/end 로 보내고, 서비스가 계정의 endSession 을 중계한다. 지갑은 서비스의 200 뒤 체인의 sessionBound 를 직접 읽어 확인한 뒤에만 ended 를 적는다.
+  // 2026-12-10(스펙 §15.2): 끝내도 세션·세션 키·캐시를 지우지 않는다 — 그 세션의 거래가 체인에서 거절된 뒤에 지운다. 재검증은 지금처럼 닫힌다(revoked_session, 그때 지운다).
+  await t('세션 끝내기: 세션 키 서명을 서비스로 → 계정의 sessionBound 가 적히고 지갑은 ended 만 적는다(세션·세션키·캐시와 서비스 세션이 남는다), 재검증은 revoked_session; 지갑이 체인을 못 읽으면 503 chain_unavailable·ended 없음', async () => {
     const s0 = (await kv.get('sessions'))[rs1]; assert.ok(s0?.account, '전제: 세션에 계정 주소가 있다');
     // 서비스는 끝냈지만 지갑이 확인 읽기(provider.getCode)를 못 하면 지우지 않는다 — 다시 하면 서비스가 already:true 로 답하고 그때 확인된다.
     const realGetCode = provider.getCode.bind(provider);
@@ -237,13 +238,18 @@ try {
       const bad = await core.endSession({ r_s: rs1 });
       assert.equal(bad.status, 503, j(bad.body)); assert.equal(bad.body.reason, 'chain_unavailable');
       assert.ok((await kv.get('sessions'))[rs1], '503 이면 세션이 지워지지 않는다');
+      assert.equal((await kv.get('sessions'))[rs1].ended, undefined, '확인하지 못했는데 ended 를 적었다');
     } finally { provider.getCode = realGetCode; }
     assert.notEqual(await walletAt(s0.account, provider).sessionBound(BigInt(s0.pk_i)), 0n, '서비스는 첫 요청에서 이미 끝냈다');
     const r = await core.endSession({ r_s: rs1 }); assert.equal(r.status, 200, j(r.body));
     assert.equal(r.body.ended, true); assert.equal(r.body.already, true, '두 번째 요청은 이미 끝난 것을 확인할 뿐이다'); assert.equal(r.body.txHash, null);
-    assert.equal(r.body.rpNotified, true); assert.ok(!(await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${rs1.slice(0, 8)}…`), 'RP 세션 목록에서 빠진다');
+    assert.equal(r.body.rpNotified, true);
+    const bound1 = await walletAt(s0.account, provider).sessionBound(BigInt(s0.pk_i));
+    assert.equal((await kv.get('sessions'))[rs1]?.ended?.atNonce, (bound1 - 1n).toString(), '세션에 ended 가 적히지 않았다');
+    assert.ok((await kv.get('sessions'))[rs1].proofCaches, '끝내기가 증명 캐시를 지웠다'); assert.notEqual((await core.vault.readSecrets()).sessionKeys[rs1], undefined, '끝내기가 세션 키를 지웠다');
+    const rv = await core.revalidate({ r_s: rs1, origin: info.origin });
+    assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked_session', '끝낸 세션의 재검증은 닫힌다');
     assert.equal((await kv.get('sessions'))[rs1], undefined); assert.equal((await core.vault.readSecrets()).sessionKeys[rs1], undefined);
-    assert.equal((await core.revalidate({ r_s: rs1, origin: info.origin })).status, 404);
     assert.equal((await core.proofs()).body.proofs.length, 40, '세션 끝내기가 증명 기록을 늘렸다');
     // 보통의 성공 모양: 새 세션으로 다시 로그인하고(서비스에도) 끝낸다 — 서비스가 거래를 보내고, 지갑은 그 영수증에서 이 계정·이 세션 키의
     // SessionEnded 를 확인한 해시만 돌려준다(2026-12-08 남긴 지적 B4).
@@ -257,7 +263,9 @@ try {
     assert.match(String(e.body.txHash), /^0x[0-9a-fA-F]{64}$/, '지갑이 확인한 거래 해시가 없다');
     assert.equal((await provider.getTransactionReceipt(e.body.txHash)).status, 1);
     assert.notEqual(await walletAt(s2.account, provider).sessionBound(BigInt(s2.pk_i)), 0n);
-    assert.equal((await kv.get('sessions'))[rs2], undefined); assert.equal((await core.vault.readSecrets()).sessionKeys[rs2], undefined);
+    assert.equal((await kv.get('sessions'))[rs2]?.ended?.txHash, e.body.txHash); assert.notEqual((await core.vault.readSecrets()).sessionKeys[rs2], undefined);
+    assert.ok((await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${rs2.slice(0, 8)}…`), '끝내기가 서비스 세션을 잊었다(스펙 §15.4)');
+    assert.deepEqual((await core.status()).body.sessions[rs2]?.ended, (await kv.get('sessions'))[rs2].ended, 'status 의 세션 항목에 ended 가 없다');
   });
   await t('증명 기록: 세션 끝내기는 증명을 만들지 않는다 — 앞 사례의 로그인이 남긴 두 증명이 맨 앞이고(그 뒤의 끝내기가 아무것도 더하지 않았다) 최근 30개만 남는다', async () => {
     const ps = (await core.proofs()).body.proofs;

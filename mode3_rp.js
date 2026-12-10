@@ -20,7 +20,7 @@ import { randomScalar } from './lib/mode3_credential.js';
 import { createShare, combinePublicKey, verifyShare } from './lib/mode3_trace.js';
 import { traceRegistryAt } from './lib/mode3_trace_chain.js';
 import { signOpenRequest, signOpenResult } from './lib/mode3_opening.js';
-import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX } from './lib/mode3_onchain.js';
+import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX, executeSigOk } from './lib/mode3_onchain.js';
 import { setRoot } from './lib/mode3_set_tree.js';
 import { buildRpHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, slotIndexOf, encodeMembers, schemaInfo } from './lib/mode3_attr_schema.js';
@@ -477,14 +477,17 @@ const REQUIRE_DISCLOSURE = process.env.MODE3_REQUIRE_DISCLOSURE === '1';
  * zkIdP 로 만든 쿠키 세션이 아직 유효한지(리뷰 I1) — 그 r_s 세션이 살아 있고, /api/mode3/request 와 같은 게이트(만료 블록·세션 끝남·regRoot 일치)를 지나야 한다.
  * 등록부 폐기로 regRoot 가 바뀌면 r_s 세션은 재검증 전까지 요청을 받지 않는데(revalidate_required), 쿠키 경로가 그 사이 거래소 보관 출금까지 하면 폐기를 우회한다.
  * 재검증(/api/mode3/revalidate)이 세션의 regRoot 를 새로 묶으면 다시 열린다. 계정에서 끝난 세션(sessionBound ≠ 0)은 잊는다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
+ * read(2026-12-10 스펙 §15.4): 읽기 경로(/api/rp/me)만 — 만료·세션 끝남은 보지 않는다(서비스 화면이 먼저 알리지 않게). 그 세션이 서비스에 남아 있고 regRoot 가 같아야 하는 것은 그대로다.
+ *   잃는 것: 끝났거나 만료된 세션의 쿠키로 잔액·기록을 계속 읽을 수 있다(움직이는 동작은 read 없이 불러 지금처럼 거절한다).
  */
-async function zkidCookieAlive(req) {
+async function zkidCookieAlive(req, { read = false } = {}) {
   if (req.session?.via !== 'zkid') return true;
   const rs = typeof req.session.rs === 'string' ? req.session.rs : null;
   const s = rs ? sessions.get(rs) : null;
   if (!s || !verifier) return false;
   const view = await verifier.refreshChainView().catch(() => null);
   if (!view) return false;
+  if (read) return view.regRoot.toString() === s.regRoot;
   if (view.head > BigInt(s.max_height)) { forgetSession(rs); return false; }
   const ended = await sessionEnded(s.PPID, s.pk_i);
   if (ended !== false) { if (ended) forgetSession(rs); return false; }
@@ -819,7 +822,7 @@ async function sessionEnded(PPID, pk_i) {
     return (await walletAt(account, provider).sessionBound(BigInt(pk_i))) !== 0n;
   } catch { return null; }
 }
-/** 그 (PPID, pk_i) 의 서비스 세션을 모두 잊는다(세션 끝내기 뒤 — 로그아웃과 같다). */
+/** 그 (PPID, pk_i) 의 서비스 세션을 모두 잊는다(끝난 세션 키로 로그인을 거절할 때 — 로그아웃과 같다). */
 function forgetSessionsOf(PPID, pk_i) { for (const [k, s] of sessions) if (s.PPID === PPID && s.pk_i === pk_i) forgetSession(k); }
 /**
  * r_s 세션이 지금 요청을 받을 수 있는지 — 세션키 서명 요청(/api/mode3/request)과 zkWrapper 의 쿠키 장부 요청(/api/mode3/ledger)이 같은 검사를 쓴다.
@@ -935,8 +938,15 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
 //   → Groth16 오프체인 확인(2026-10-26 리뷰 E2) → 속도 제한 → (코드 없으면 deploy) → estimateGas ≤ cap → 전송.
 // 증명 확인이 배포보다 앞이어야 한다 — arid 는 공개이고 to 는 PPID 로 맞출 수 있어, 없으면 PPID 만 바꿔 가며 릴레이어 가스로
 // 빈 계정을 끝없이 배포시킬 수 있다(속도 제한은 대상별이라 매번 새 키). 속도 제한보다도 앞에 둬 틀린 증명이 남의 몫을 깎지 않게 한다.
+// 2026-12-10(스펙 §15.3): 가스 추정이 SessionBounded(끝낸 세션 키)·Expired(유효 블록이 지난 성명)로 되돌려지면 버리지 않고 그대로 보낸다 —
+//   계정이 거절하고 실패한 거래가 체인에 남는다(그것이 사용자가 세션이 끝났음을 아는 길이다). 가스 한도는 고정값 RELAY_REJECT_GAS.
+//   보내기 전에 세션 키 서명을 오프체인으로 확인한다(executeSigOk) — SessionBounded 는 계정에서 서명 검사보다 먼저 나므로, 확인하지 않으면 체인에 공개된
+//   끝난 세션의 증명을 베껴 아무 payload 나 붙여 중계 계정의 가스를 쓰게 할 수 있다. 틀리면 400 relay_bad_sig 이고 속도 제한에서 쓴 자리를 돌려준다(남의 한도를 깎지 않는다).
+//   그 밖의 되돌림은 지금처럼 400 relay_gas 로 보내지 않는다.
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
+const RELAY_REJECT_GAS = (() => { const g = BigInt(process.env.MODE3_RELAY_REJECT_GAS || 200_000); return g > RELAY_GAS_CAP ? RELAY_GAS_CAP : g; })();   // 거절될 거래의 가스 한도(중계 상한 이하)
+const REJECT_REVERTS = new Set(['SessionBounded', 'Expired']);
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
 app.options('/api/mode3/relay', relayCors);
 const relayHits = new Map();   // to(소문자) → [ms, …] 지난 60초
@@ -948,6 +958,13 @@ function takeRelaySlot(account) {
   hits.push(now); relayHits.set(key, hits);
   return true;
 }
+/** takeRelaySlot 이 쓴 자리 하나를 돌려준다 — 그 요청이 남의 몫을 깎으면 안 되는 이유(틀린 서명)로 거절됐을 때. */
+function giveBackRelaySlot(account) {
+  const hits = relayHits.get(account.toLowerCase());
+  if (hits?.length) hits.pop();
+}
+/** 보낸 거래의 해시 — hardhat 노드는 되돌려진 거래를 채굴하고도 eth_sendTransaction 에 오류로 답한다(그 오류의 data.txHash). 해시가 없으면 null. */
+const sentTxHashOf = (e) => { const h = e?.error?.data?.txHash ?? e?.info?.error?.data?.txHash ?? null; return typeof h === 'string' && /^0x[0-9a-fA-F]{64}$/.test(h) ? h : null; };
 const isAddr = (v) => typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v);
 const revertName = (e) => { try { const n = e?.data ? walletInterface.parseError(e.data)?.name : null; if (n) return n; } catch { /* 모르는 에러 */ } return e?.revert?.name ?? e?.shortMessage ?? e?.message ?? 'revert'; };
 app.post('/api/mode3/relay', relayCors, async (req, res) => {
@@ -972,20 +989,28 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     const relayer = await provider.getSigner(RELAYER_INDEX);
     let deployTxHash = null;
     if ((await provider.getCode(to)) === '0x') { const dtx = await factory.connect(relayer).deploy(ppid); await dtx.wait(); deployTxHash = dtx.hash; }
-    let gas;
+    let gas, rejected = null;
     try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
-    catch (e) { return res.status(400).json({ ok: false, reason: 'relay_gas', detail: revertName(e) }); }
-    if (gas > RELAY_GAS_CAP) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: `gas ${gas} > cap ${RELAY_GAS_CAP}` });
-    const gasLimit = (gas * 12n) / 10n > RELAY_GAS_CAP ? RELAY_GAS_CAP : (gas * 12n) / 10n;
-    const tx = await relayer.sendTransaction({ to, data, gasLimit });
+    catch (e) {
+      const name = revertName(e);
+      if (!REJECT_REVERTS.has(name)) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name });
+      // 계정이 거절할 거래(스펙 §15.3) — 세션 키 서명이 맞을 때만 보낸다. 틀리면 거래도 한도 소모도 없다.
+      if (!executeSigOk({ chainId, wallet: to, dec })) { giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_bad_sig' }); }
+      rejected = name;
+    }
+    if (!rejected && gas > RELAY_GAS_CAP) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: `gas ${gas} > cap ${RELAY_GAS_CAP}` });
+    const gasLimit = rejected ? RELAY_REJECT_GAS : (gas * 12n) / 10n > RELAY_GAS_CAP ? RELAY_GAS_CAP : (gas * 12n) / 10n;
+    let txHash;
+    try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
+    catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
     const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
-    const rec = { at: new Date().toISOString(), txHash: tx.hash, account: to, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
-      target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null };
+    const rec = { at: new Date().toISOString(), txHash, account: to, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
+      target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected };
     relayedTxs.push(rec);
-    // 영수증이 오면 상태를 채운다. 계정 안 호출이 실패했으면(Executed.success=false) 트랜잭션이 들어갔어도 실패로 본다.
-    tx.wait().then((rc) => { rec.blockNumber = rc?.blockNumber ?? null; rec.status = rc?.status === 1 && parseExecuteReceipt(rc, to).executed?.success !== false ? 'success' : 'failed'; },
+    // 영수증이 오면 상태를 채운다. 계정 안 호출이 실패했으면(Executed.success=false) 트랜잭션이 들어갔어도 실패로 본다. 거절된 거래(rejected)는 되돌려져 status 0 이다.
+    provider.waitForTransaction(txHash).then((rc) => { rec.blockNumber = rc?.blockNumber ?? null; rec.status = rc?.status === 1 && parseExecuteReceipt(rc, to).executed?.success !== false ? 'success' : 'failed'; },
       () => { rec.status = 'failed'; });
-    res.json({ ok: true, txHash: tx.hash, deployed: Boolean(deployTxHash), deployTxHash });
+    res.json({ ok: true, txHash, ...(rejected ? { rejected } : {}), deployed: Boolean(deployTxHash), deployTxHash });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
@@ -1005,8 +1030,9 @@ app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
 // 지갑(사용자 페이지)이 그 세션 키로 서명한 끝내기를 이 서비스의 중계 계정이 계정 컨트랙트의 endSession 으로 보낸다. 권한은 서명이다 — zkIdP 는 모른다.
 // 검사 순서: 활성 → 형식 → 서명(오프체인, 컨트랙트 _recover 와 같은 규칙 — 되돌려질 거래에 가스를 쓰지 않게)
 //   → 이 서비스에 로그인한 적 있는 (PPID, pk_i) 인가(메모리 세션 또는 로그인 로그의 색인 loggedInKeys — 모르면 session_end_unknown, 한도·배포·거래 없음)
-//   → (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창) → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초)
-//   → 그 pk_i 의 서비스 세션을 잊는다.
+//   → (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창) → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초).
+// 2026-12-10(스펙 §15.4): 끝내도 그 pk_i 의 서비스 세션(r_s)을 잊지 않는다 — 서비스 화면이 그대로 있어야 한다(끝났다는 것은 그 세션의 거래가 체인에서 거절될 때 안다).
+//   체인에 가지 않는 동작(세션 요청·장부·쿠키의 연결·떼기)은 sessionGate·zkidCookieAlive 가 계정의 sessionBound 를 보고 지금처럼 거절한다.
 // 로그인한 적 있는 키만 받는 까닭(2026-12-07 검토 반영): PPID 는 체인에 공개돼 있어(execute 의 공개 입력) 계약은 아무 키의 끝내기도 받지만, 서비스가 그것을
 // 중계하면 누구나 남의 계정의 중계 한도를 다 쓰고 중계 계정의 가스·계정의 저장 칸을 쓰게 할 수 있다 — 중계 경로처럼 남의 몫을 깎는 요청은 한도에 닿기 전에 거른다.
 const SESSION_END_WAIT_MS = 30_000;
@@ -1020,7 +1046,7 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     const account = await accountOfCached(PPID);   // 주소는 PPID 로 정해진다(팩토리가 바뀌면 캐시 키도 바뀐다)
     if (!verifySessionEndSig({ chainId, wallet: account, pk_i: BigInt(pk_i), sig })) return res.status(400).json({ ok: false, reason: 'session_end_bad_sig' });
     const boundOf = () => walletAt(account, provider).sessionBound(BigInt(pk_i));
-    const already = (bound) => { forgetSessionsOf(PPID, pk_i); return res.json({ ok: true, txHash: null, atNonce: (bound - 1n).toString(), already: true }); };
+    const already = (bound) => res.json({ ok: true, txHash: null, atNonce: (bound - 1n).toString(), already: true });
     const known = loggedInKeys.has(loginKey(PPID, pk_i)) || [...sessions.values()].some((s) => s.PPID === PPID && s.pk_i === pk_i);
     if (!known) return res.status(409).json({ ok: false, reason: 'session_end_unknown' });
     const deployed = (await provider.getCode(account)) !== '0x';
@@ -1062,7 +1088,6 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     const ev = rc.logs.filter((l) => l.address.toLowerCase() === account.toLowerCase())
       .map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
     const atNonce = ev ? BigInt(ev.args.atNonce) : (await boundOf()) - 1n;
-    forgetSessionsOf(PPID, pk_i);
     res.json({ ok: true, txHash: tx.hash, atNonce: atNonce.toString(), already: false });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
