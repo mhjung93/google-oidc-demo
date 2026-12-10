@@ -3,8 +3,9 @@
 //   ② zkLogin → 대역 Google(서비스의 클라이언트 ID) → 중계 화면 → 진행 줄 → 결과 카드(zk_addr = lib 계산, Google 이 본 것, 걸린 시간 넷, 조건 문장 셋)
 //      토큰은 서비스 서버로 가지 않는다(/api/rp/google 을 부르지 않고, /api/rp/zklogin/verify 의 몸은 { proof, publicSignals } 뿐) · 쿠키·로그인 기록·세션 없음
 //   ⑤ "증명 서버로 만들기"(브라우저 증명이 끝난 뒤) ③ 새로 고침 → 카드 없음·다시 돌지 않음 ⑥ zkIdP 로그인(두 번 누르기) ④ 두 번째 zkLogin → 같은 zk_addr·마지막 zkIdP 증명 시간
-//   ⑦ Google 이 access_denied ⑧ 긴 토큰 → 증명 전에 길이 안내 ⑩ 증명 자료 404 → 실패 안내·증명 서버 권유 → 증명 서버로 채운 카드의 조건 문장
-//   ⑫ 브라우저 증명의 상한(테스트만 작게) → 실패 안내·잠금 풀림·증명 서버 권유·다시 돌지 않음 ⑨ zkLogin 꺼진 서비스 → 잠긴 버튼과 이유
+//   ⑦ Google 이 access_denied ⑧ 긴 토큰 → 증명 전에 길이 안내 ⑩a 떠나기 전 확인(HEAD)이 404 → Google 로 가지 않고 실패 안내·잠금 풀림
+//   ⑩b 확인은 통과하고 돌아온 뒤 받기가 404 → 실패 안내·증명 서버 권유 → 증명 서버로 채운 카드의 조건 문장
+//   ⑫ 브라우저 증명의 상한(테스트만 작게) → 실패 안내·잠금 풀림·증명 서버 권유·다시 돌지 않음 ⑬ 끝나지 않은 지난 증명의 표시(탭이 죽은 뒤) ⑨ zkLogin 꺼진 서비스 → 잠긴 버튼과 이유
 // 필요: hardhat :8545, build/mode3(π_RP), build/zklogin(wasm·증명 키·검증 키), Chrome. 증명이 무겁다(브라우저 둘·증명 서버 하나, 한 번에 하나) — 사용 가능 메모리를 보고 모자라면 BLOCKED.
 //   node tests/test_mode3_zklogin_browser.mjs   (MODE3_SHOT_DIR=… 이면 화면 캡처, MODE3_BROWSER_DEBUG=1 이면 콘솔 출력) — zklogin 그룹
 // Google 클라이언트 ID·토큰·salt 는 찍지 않는다.
@@ -168,6 +169,8 @@ try {
     const trip = await zkLoginTrip({ onWorking: async () => {
       await page.waitForFunction(() => /증명을 만드는 중\(\d+초 경과\)/.test(document.getElementById('zkloginVerdict').textContent), null, { timeout: 240_000 });
       sawProgress = await flat('#zkloginVerdict'); await shot('zk_progress');
+      // 증명 중 표시(최종 검토 m-7): 탭이 죽으면 새로 고친 화면이 이것을 보고 한 줄을 남긴다
+      assert.match(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')) ?? '', /^\d+$/, '증명 중인데 표시가 없다');
       // 증명 중에는 선택 창의 두 버튼이 잠기고 그 까닭을 말한다(두 번 누르기·증명 중 zkIdP 로그인 — Review Focus 5)
       await openChooser();
       const lock = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled, bar: document.getElementById('sessionBarBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility() ? document.getElementById('loginModalNote').textContent : '' }));
@@ -176,6 +179,7 @@ try {
     } });
     measured.browser1 = { ...(await lastResult()), rss: sampler.stop() };
     assert.equal(await cardState(), 'done', await flat('#zkloginCard'));
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')), null, '끝났는데 증명 중 표시가 남았다');
     assert.ok(sawProgress.includes('Google 에서 돌아왔습니다') && sawProgress.includes('증명 자료'), sawProgress);
     // Google 로 간 요청: 서비스의 ID·id_token·openid·돌아올 주소·27자 nonce·state(이 오리진) — prompt 없음
     const auth = new URL(trip.find((r) => r.url.startsWith(svcGoogle.authorizeUrl)).url);
@@ -199,7 +203,12 @@ try {
     assert.ok(!card.includes('승인 창이 증명 단계에서 잰 값'), 'zkIdP 시간이 없는데 그 시간의 조건 문장이 있다');
     assert.ok(card.includes('1,011,709') && card.includes('20,529'), `제약 수 둘: ${card}`);
     for (const s of ['zkLogin 이 증명하는 내용을 같은 식으로 다시 만든 것입니다', '같은 증명기(snarkjs)·같은 브라우저로 잰 값입니다', '증명 서버(전용 증명기)에 맡겨 몇 초에 끝낸다고 알려져 있습니다', '토큰과 salt 를 그 서버에 보냅니다',
-      `/${ZKLOGIN_CIRCUIT.maxBytes}바이트`, 'Sui TypeScript SDK 의 시험 벡터와 같은 값을 냅니다', '임시 키로 서명하지 않습니다']) assert.ok(card.includes(s), `조건 문장 "${s}" 가 없다`);
+      `/${ZKLOGIN_CIRCUIT.maxBytes}바이트`, 'Sui TypeScript SDK 의 시험 벡터와 같은 값을 냅니다', '임시 키로 서명하지 않습니다',
+      '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면이 zkLogin 증명 자료를 받았는지, 증명 서버를 썼는지 봅니다.']) assert.ok(card.includes(s), `조건 문장 "${s}" 가 없다`);
+    // 조정자 결정: zkIdP 서버가 보는 것의 문장은 "증명 자료·증명 서버는 zkIdP 서버와 같은 기계" 문장 바로 뒤
+    const lis = await page.$$eval('#zkDetails li', (ls) => ls.map((l) => l.textContent));
+    const wi = lis.findIndex((x) => x.startsWith('증명 자료(wasm·증명 키)와 증명 서버는 이 데모에서 zkIdP 서버와 같은 기계에 있습니다'));
+    assert.ok(wi >= 0 && lis[wi + 1]?.startsWith('그래서 이 데모에서는 zkIdP 서버가'), JSON.stringify(lis));
     assert.equal(await page.$eval('#zkDetails', (d) => d.open), false, '"자세히" 는 접혀 있다');
     // 스레드: 워커 안에서 snarkjs 가 띄운 워커 수 = 4(이 기계의 기본 수보다 적을 때)
     const r = measured.browser1;
@@ -213,10 +222,13 @@ try {
     assert.ok(!toRp.some((x) => /eyJ[A-Za-z0-9_-]{10,}\./.test(x.url + x.body)), '토큰 모양이 서비스로 갔다');
     const ver = toRp.filter((x) => x.url === `${rp.base}/api/rp/zklogin/verify`);
     assert.equal(ver.length, 1); assert.deepEqual(Object.keys(JSON.parse(ver[0].body)).sort(), ['proof', 'publicSignals']);
-    // 지갑 서버(zkIdP 서버)에는 증명 자료 GET 과 중계 화면만 — POST 는 없다(증명 서버 버튼을 누르기 전)
+    // 지갑 서버(zkIdP 서버)에는 떠나기 전 증명 키 HEAD 하나(최종 검토 I-1·m-1)·증명 자료 GET·중계 화면만 — POST 는 없다(증명 서버 버튼을 누르기 전)
     const toWallet = trip.filter((x) => x.url.startsWith(wallet.base));
-    assert.ok(!toWallet.some((x) => x.method !== 'GET'), j(toWallet.map((x) => `${x.method} ${x.url.slice(0, 60)}`)));
-    assert.ok(toWallet.some((x) => x.url.startsWith(`${wallet.base}/zk/zklogin_like_final.zkey`)));
+    assert.ok(!toWallet.some((x) => x.method !== 'GET' && !(x.method === 'HEAD' && x.url === `${wallet.base}/zk/zklogin_like_final.zkey`)), j(toWallet.map((x) => `${x.method} ${x.url.slice(0, 60)}`)));
+    assert.ok(toWallet.some((x) => x.method === 'GET' && x.url.startsWith(`${wallet.base}/zk/zklogin_like_final.zkey`)));
+    const headAt = trip.findIndex((x) => x.method === 'HEAD' && x.url === `${wallet.base}/zk/zklogin_like_final.zkey`), googleAt = trip.findIndex((x) => x.url.startsWith(svcGoogle.authorizeUrl));
+    assert.equal(trip.filter((x) => x.method === 'HEAD').length, 1, 'HEAD 확인이 하나가 아니다');
+    assert.ok(headAt >= 0 && headAt < googleAt, `증명 키 HEAD(${headAt})가 Google 로 떠나기(${googleAt}) 전에 없다`);
     // 쿠키·로그인 기록·세션 없음
     assert.ok(!resps.some((x) => x.url.includes('/api/rp/zklogin/') && x.setCookie), 'zkLogin 확인이 쿠키를 심었다');
     assert.equal((await logins()).length, 0, '로그인 기록이 생겼다');
@@ -325,13 +337,42 @@ try {
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('Google 토큰이 이 회로가 받는 길이보다 깁니다'), v);
       assert.match(v, new RegExp(`\\d+/${ZKLOGIN_CIRCUIT.maxBytes}바이트`));
-      assert.ok(!trip.some((x) => x.url.includes('/zk/zklogin_like')), '증명 자료를 받았다(증명을 시작했다)');
+      // 떠나기 전 확인(HEAD 하나, 최종 검토 I-1·m-1)은 받기가 아니다 — 받기(GET)가 없어야 한다
+      assert.ok(!trip.some((x) => x.method !== 'HEAD' && x.url.includes('/zk/zklogin_like')), '증명 자료를 받았다(증명을 시작했다)');
       await shot('zk_too_long');
     } finally { svcGoogle.setNextClaims({}); }
   });
 
-  await t('⑩ 증명 자료 경로가 404 → "증명 자료를 받지 못했습니다" 와 "증명 서버로 만들기" 권유(버튼이 보인다) → 누르면 증명 서버의 증명으로 카드를 채우고, 조건 문장은 "같은 브라우저" 가 아니라 증명 서버가 만들었다고 말한다', async () => {
-    await page.route('**/zk/zklogin_like_final.zkey', (r) => r.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': new URL(rp.base).origin, 'Content-Type': 'application/json' }, body: '{"reason":"zk_assets_unavailable"}' }));
+  // 최종 검토 I-1·m-1: Google 로 떠나기 전에 이 화면에서 증명 키에 닿는지 본다(HEAD, CORS, 약 5초). 404·꺼짐·CORS·브라우저의 로컬 네트워크 차단·시간 초과면 떠나지 않는다
+  const zkey404 = (r) => r.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': new URL(rp.base).origin, 'Content-Type': 'application/json' }, body: '{"reason":"zk_assets_unavailable"}' });
+  await t('⑩a 떠나기 전 확인: 증명 키 경로가 404 → 대역 Google·중계 화면으로 가지 않고 "증명 자료를 받지 못했습니다"(원인 셋·할 일), 버튼 잠금이 풀린다, 증명 서버 버튼은 없다(토큰이 없다)', async () => {
+    await openRp();
+    await page.route('**/zk/zklogin_like_final.zkey', zkey404);
+    try {
+      await openChooser();
+      const n0 = reqs.length;
+      await page.click('#zkloginBtn');
+      await page.waitForFunction(() => document.getElementById('zkloginCard').dataset.state === 'failed', null, { timeout: 30_000 });
+      await page.waitForTimeout(1000);
+      const after = reqs.slice(n0);
+      assert.ok(after.some((x) => x.method === 'HEAD' && x.url === `${wallet.base}/zk/zklogin_like_final.zkey`), j(after.map((x) => `${x.method} ${x.url.slice(0, 80)}`)));
+      assert.ok(!after.some((x) => x.url.startsWith(svcGoogle.authorizeUrl) || x.url.startsWith(`${wallet.base}/google-relay`)), `Google 로 떠났다: ${j(after.map((x) => x.url.slice(0, 80)))}`);
+      assert.equal(new URL(page.url()).origin, new URL(rp.base).origin);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginPending')), null, '떠나지 않았는데 대기 표시를 남겼다');
+      const v = await flat('#zkloginVerdict');
+      assert.ok(v.includes('증명 자료를 받지 못했습니다'), v);
+      for (const s of ['zkIdP 서버가 꺼져 있을 수 있습니다.', '그 서버에 증명 자료가 없을 수 있습니다.', '브라우저가 이 서비스 화면에서 그 서버로 가는 요청을 막았을 수 있습니다', '로컬 네트워크']) assert.ok(v.includes(s), `"${s}" 가 없다: ${v}`);
+      const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, idp: document.getElementById('idpLoginBtn').disabled, bar: document.getElementById('sessionBarBtn').disabled,
+        close: document.getElementById('zkloginCloseBtn').checkVisibility() && !document.getElementById('zkloginCloseBtn').disabled, server: document.getElementById('zkloginServerBtn').checkVisibility() }));
+      assert.deepEqual(st, { zk: false, idp: false, bar: false, close: true, server: false }, '잠금이 풀리지 않았다');
+      await shot('zk_assets_preflight');
+      await page.click('#zkloginCloseBtn'); assert.equal(await cardState(), 'hidden');
+    } finally { await page.unroute('**/zk/zklogin_like_final.zkey'); }
+  });
+
+  await t('⑩b 떠나기 전 확인은 통과하고 돌아온 뒤 받기(GET)가 404 → "증명 자료를 받지 못했습니다" 와 "증명 서버로 만들기" 권유(버튼이 보인다) → 누르면 증명 서버의 증명으로 카드를 채우고, 조건 문장은 "같은 브라우저" 가 아니라 증명 서버가 만들었다고 말한다', async () => {
+    // HEAD 는 그대로 통과시키고 받기(GET)만 깨뜨린다 — 확인한 뒤 서버가 꺼지거나 받기가 막힌 장면
+    await page.route('**/zk/zklogin_like_final.zkey', (r) => (r.request().method() === 'HEAD' ? r.fallback() : zkey404(r)));
     try {
       await zkLoginTrip({ timeout: 120_000 });
       assert.equal(await cardState(), 'failed');
@@ -372,6 +413,7 @@ try {
       } });
       assert.deepEqual(during, { idp: true, zk: true, bar: true, note: true, close: true }, '증명 중의 잠금');
       assert.equal(await cardState(), 'failed', await flat('#zkloginCard'));
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')), null, '상한으로 끝났는데 증명 중 표시가 남았다');
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('브라우저에서 증명을 만들지 못했습니다') && v.includes('5분') && v.includes('증명 서버로 만들기'), v);
       const after = await page.evaluate(() => ({ modal: !document.getElementById('loginModal').hidden, idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled,
@@ -387,6 +429,26 @@ try {
       assert.equal(await cardState(), 'failed');
       assert.equal(await page.evaluate(() => /증명을 만드는 중/.test(document.getElementById('zkloginVerdict').textContent)), false, '진행 줄이 다시 센다');
     } finally { await page.unroute('**/common/dist/zklogin.js'); }
+  });
+
+  // 최종 검토 m-7: 탭이 죽으면(렌더러 메모리 부족 등) 새로 고친 화면이 아무 말도 하지 않았다 — 증명 중 표시가 남아 있으면 한 줄을 보이고 지운다. 다시 돌지 않는다
+  await t('⑬ 증명 중 표시(rp.zkloginRunning)가 남은 채로 열면 "지난 zkLogin 증명이 끝나지 않았습니다…" 한 줄이 한 번 나오고, 다시 새로 고치면 없다(아무것도 다시 돌지 않는다)', async () => {
+    await openRp();
+    await page.evaluate(() => sessionStorage.setItem('rp.zkloginRunning', String(Date.now() - 60_000)));
+    const n0 = reqs.length;
+    await page.reload(); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 20_000 });
+    const LINE = '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요.';
+    await page.waitForFunction((line) => (document.getElementById('zkloginVerdict').textContent ?? '').includes(line), LINE, { timeout: 10_000 });
+    assert.equal(await cardState(), 'failed');
+    assert.equal(await page.$$eval('#zkloginVerdict p', (ps) => ps.length), 1, '한 줄이 아니다');
+    assert.equal((await page.evaluate(() => document.body.innerText)).split(LINE).length - 1, 1, '그 줄이 한 번이 아니다');
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')), null, '표시를 지우지 않았다');
+    await shot('zk_interrupted');
+    await page.reload(); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 20_000 });
+    await page.waitForTimeout(1500);
+    assert.equal(await cardState(), 'hidden', '다시 새로 고쳤는데 카드가 있다');
+    assert.equal((await page.evaluate(() => document.body.innerText)).includes('지난 zkLogin 증명이 끝나지 않았습니다'), false);
+    assert.ok(!reqs.slice(n0).some((x) => x.url.includes('/zk/zklogin_like') || x.url.includes('/zklogin/') || x.url.startsWith(svcGoogle.authorizeUrl)), '무언가 다시 돌았다');
   });
 
   await t('⑨ zkLogin 이 꺼진 서비스(Google 클라이언트 ID 없음) → 선택 창의 zkLogin 버튼이 잠기고 이유 한 줄, zkIdP 버튼은 그대로', async () => {

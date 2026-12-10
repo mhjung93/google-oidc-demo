@@ -12,6 +12,8 @@ const ASSETS = { wasm: '/zk/zklogin_like.wasm', zkey: '/zk/zklogin_like_final.zk
 const WORKER_URL = '/common/dist/zklogin_worker.js';
 /** 브라우저 증명(받기 포함)의 상한 — 증명 서버(mode3_zklogin_prover.js 의 PROVE_TIMEOUT_MS 기본값)와 같은 5분. snarkjs 의 하위 워커가 메모리 실패로 조용히 멈추면 끝나지 않으므로(검토 m3) 넘으면 워커를 내린다. */
 export const BROWSER_PROVE_TIMEOUT_MS = 5 * 60_000;
+/** 떠나기 전 확인(checkAssets)의 상한 — 닿지 않는 서버를 오래 기다리지 않는다. 브라우저가 로컬 네트워크 권한을 묻는 동안 넘으면 실패로 끝나고, 허용한 뒤 다시 누르면 된다. */
+export const ASSETS_CHECK_TIMEOUT_MS = 5_000;
 const fail = (reason, extra = {}) => Object.assign(new Error(reason), { reason, ...extra });
 const b64url = (str) => btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const randHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -40,6 +42,18 @@ export async function begin(z) {
   const u = new URL(z.authorizeUrl);
   for (const [k, v] of Object.entries({ client_id: z.clientId, response_type: 'id_token', scope: 'openid', redirect_uri: z.redirectUri, nonce, state })) u.searchParams.set(k, v);
   return u.toString();
+}
+
+/**
+ * 떠나기 전 확인(최종 검토 I-1·m-1): 이 화면에서 지갑 서버(assetsOrigin)의 증명 키에 닿는가 — HEAD 하나(CORS, 상한 ASSETS_CHECK_TIMEOUT_MS).
+ * 서버가 꺼졌거나 자료가 없거나(404) 이 서비스가 CORS 목록에 없거나 브라우저가 로컬 네트워크 요청을 막았거나 시간이 넘으면 zklogin_assets_unavailable 로 던진다 —
+ * 그러면 화면은 Google 로 떠나지 않는다(다녀온 뒤에야 받기가 실패하는 일을 막는다). 받기 자체(워커)의 실패는 그대로 따로 잡힌다.
+ */
+export async function checkAssets(assetsOrigin, timeoutMs = ASSETS_CHECK_TIMEOUT_MS) {
+  let r;
+  try { r = await fetch(assetsOrigin + ASSETS.zkey, { method: 'HEAD', mode: 'cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(timeoutMs) }); }
+  catch (e) { throw fail('zklogin_assets_unavailable', { detail: `check: ${e?.name ?? 'Error'}` }); }
+  if (!r.ok) throw fail('zklogin_assets_unavailable', { detail: `check: HTTP ${r.status}` });
 }
 
 /** 토큰 머리의 kid(서명 확인 없이 — 어느 공개키로 증명할지 고르는 데만 쓴다). */

@@ -283,7 +283,7 @@ t('zkLogin: zkwrapper 에서도 서비스의 role.env 에 돌아올 주소(https
   assert.equal(run('web'), 'MODE3_RP_GOOGLE_CLIENT_ID=svc-1', 'web 방식은 그대로(돌아올 주소 없음)');
   for (const re of [/\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP1_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP1_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP1"/, /\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP2_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP2_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP2"/]) assert.match(src, re);
 });
-t('zkLogin 증명 서버: zkwrapper 이고 증명 키가 있으면 띄우고, 뜬 것을 확인한 뒤에만 주소를 zkWrapper 에 넘긴다(검토 M-2), 없으면 한 줄 건너뜀, 다른 방식은 아무것도 안 한다', () => {
+t('zkLogin 증명 서버: zkwrapper 이고 증명 키·wasm·검증 키가 모두 있으면 띄우고(최종 검토 m-2 — 하나라도 없으면 빠진 이름을 대고 건너뜀), 뜬 것을 확인한 뒤에만 주소를 zkWrapper 에 넘긴다(검토 M-2), 없으면 한 줄 건너뜀, 다른 방식은 아무것도 안 한다', () => {
   const a = idx(/^ZKLOGIN_PROVER_URL=""$/); assert.ok(a >= 0, '블록 없음');
   let b = a; while (b < lines.length && lines[b] !== 'fi') b++;
   const zw = idx(/setsid nohup node mode3_zkwrapper\.js/), common0 = idx(/^COMMON="/), aud = idx(/setsid nohup node mode3_auditors\.js/);
@@ -310,8 +310,15 @@ sleep() { :; }`;
       return { out: out.trim(), spawned: spawned.trim(), err: r.stderr };
     };
     let r = run({ ZW: '1' });
-    assert.match(r.out, /^zkLogin 증명 자료 없음 — 건너뜀/m); assert.match(r.out, /^URL=$/m); assert.equal(r.spawned, '');
+    assert.match(r.out, /^zkLogin 증명 자료 없음\(zklogin_like_final\.zkey·zklogin_like\.wasm·zklogin_like_vkey\.json\) — 건너뜀/m); assert.match(r.out, /^URL=$/m); assert.equal(r.spawned, '');
+    // 최종 검토 m-2: 증명 키만 있고 wasm·검증 키가 없으면 띄우지 않는다(띄우면 ready:false 로 떠 "up" 이라 말하고 누르면 503) — 빠진 것을 이름으로 댄다
     fs.mkdirSync(path.join(d, 'build/zklogin'), { recursive: true }); fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_final.zkey'), '');
+    r = run({ ZW: '1', SS_OWNER: 'self', CURL_OK: '1' });
+    assert.match(r.out, /^zkLogin 증명 자료 없음\(zklogin_like\.wasm·zklogin_like_vkey\.json\) — 건너뜀/m); assert.match(r.out, /^URL=$/m); assert.equal(r.spawned, '', '증명 키만으로 띄웠다');
+    fs.mkdirSync(path.join(d, 'build/zklogin/zklogin_like_js'), { recursive: true }); fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_js/zklogin_like.wasm'), '');
+    r = run({ ZW: '1', SS_OWNER: 'self', CURL_OK: '1' });
+    assert.match(r.out, /^zkLogin 증명 자료 없음\(zklogin_like_vkey\.json\) — 건너뜀/m); assert.equal(r.spawned, '', '검증 키 없이 띄웠다');
+    fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_vkey.json'), '{}');
     r = run({ ZW: '1', SS_OWNER: 'self', CURL_OK: '1' });
     assert.match(r.out, /^URL=http:\/\/127\.0\.0\.1:5400$/m, r.out + r.err); assert.match(r.out, /zkLogin 증명 서버 up\(:5400\)/);
     assert.equal(r.spawned, 'SPAWN port=5400 aud=svc-aaa,svc-bbb nohup node mode3_zklogin_prover.js');
@@ -381,6 +388,10 @@ t('zkLogin: 서비스 화면 번들(scripts/build_zklogin_app.mjs)은 zkwrapper 
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 t('zkLogin: 머리말 사용법에 증명 서버 한 줄', () => { assert.ok(lines.slice(0, 60).some((l) => /^#\s+ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts\/demo_split_start\.sh/.test(l))); });
+// 최종 검토 m-8: 증명 키를 다시 만든 뒤 SYNC 없이 띄우면 서비스 VM 이 옛 검증 키를 쓴다 — 머리말에 한 줄
+t('zkLogin: 머리말에 "증명 키를 다시 만들었으면 SYNC=1" 한 줄(아니면 모든 zkLogin 이 zklogin_bad_proof)', () => {
+  assert.ok(lines.slice(0, 60).some((l) => /^#.*증명 키를 다시 만들었으면.*SYNC=1.*zklogin_bad_proof/.test(l)), '그 줄이 없다');
+});
 
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);

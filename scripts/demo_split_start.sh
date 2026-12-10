@@ -43,7 +43,8 @@
 #        WALLET_MODE=zkwrapper ZKWRAPPER_GOOGLE_CLIENT_ID=… bash scripts/demo_split_start.sh  # (2026-11-20 스펙 zkwrapper) 별도 IdP 없이 zkWrapper: 이 PC 의 한 서버(:5100, https://zkwrapper.zkd.test — 2026-11-25 전에는 wallet.zkd.test)가
 #                                                          # 지갑 화면과 발급(Google 토큰 → 세션 토큰)을 함께 맡는다. IdP VM 에는 아무것도 띄우지 않는다. passkey-web 과 같은 데모 CA·hosts 가 필요하고,
 #                                                          # 래퍼 전용 Google 클라이언트 ID(서비스의 ID 와 달라야 한다 — 같으면 멈춘다)의 승인된 리디렉션 URI 에 https://127.0.0.1:5100/google-relay 가 있어야 한다.
-#        ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-10 zkLogin 비교 로그인) build/zklogin/zklogin_like_final.zkey 가 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(없으면 건너뜀). stop 이 내린다
+#        ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-10 zkLogin 비교 로그인) build/zklogin/ 에 증명 키·wasm·검증 키가 모두 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(하나라도 없으면 그 이름을 대고 건너뜀). stop 이 내린다
+#        (zkLogin) 증명 키를 다시 만들었으면(groth16 setup) SYNC=1 로 다시 띄운다 — 아니면 서비스 VM 이 옛 검증 키를 써서 모든 zkLogin 이 zklogin_bad_proof 로 끝난다
 # 주소는 SPLIT_HOST_IP·SPLIT_IDP_IP·SPLIT_RP1_IP·SPLIT_RP2_IP·SPLIT_SSH_USER 로 바꿀 수 있다. 로그는 DEMO_LOG_DIR(기본 /tmp/mode3-split).
 # 새 체인은 Ethernal 플러그인을 싣지 않는 최소 hardhat 설정으로 띄운다 — 프로젝트 설정은 노드 기동 때 .env 의 Ethernal 워크스페이스를 초기화한다.
 # 사용자 페이지는 이 VM 의 .env 를 읽지 않는다(DOTENV_CONFIG_PATH) — 라이브 IdP 의 고정 공개키 같은 값이 섞이지 않게.
@@ -347,11 +348,14 @@ if [ "$ZW" = 1 ] && [ "${TRACE:-1}" != 0 ]; then
     else echo "WARN 추적 기록 등록부 배포 실패 — $LOGS/trace_setup.log (추적 기록 없이 계속한다)"; fi
   else echo "추적 기록: 산출물이 없어 건너뛴다(bash scripts/build_mode3_circuit.sh pi_trace && npx hardhat compile)"; fi
 fi
-# 5c. zkLogin 증명 서버(2026-12-10 스펙 zklogin-comparison-login §4·§7) — zkwrapper 방식에서만, 증명 키가 있을 때만. 127.0.0.1 에만 듣고 zkIdP 서버(:5100)의
+# 5c. zkLogin 증명 서버(2026-12-10 스펙 zklogin-comparison-login §4·§7) — zkwrapper 방식에서만, 증명 키·wasm·검증 키가 모두 있을 때만. 127.0.0.1 에만 듣고 zkIdP 서버(:5100)의
 #     /zklogin/prove 가 그리로 넘긴다. 증명 한 번에 메모리 약 8.4GB — 한 번에 하나만 받는다. 없으면 서비스 화면의 "증명 서버로 만들기" 가 쓸 수 없다고 말한다.
 ZKLOGIN_PROVER_URL=""
 if [ "$ZW" = 1 ]; then
-  if [ -f build/zklogin/zklogin_like_final.zkey ]; then
+  # 증명 키만 보면 wasm 이 없을 때도 띄워 "up" 이라 말하고 누르면 503 이었다(최종 검토 m-2) — 셋 다 있어야 띄우고, 빠진 것은 이름으로 댄다
+  ZKLOGIN_MISSING=""
+  for f in build/zklogin/zklogin_like_final.zkey build/zklogin/zklogin_like_js/zklogin_like.wasm build/zklogin/zklogin_like_vkey.json; do [ -f "$f" ] || ZKLOGIN_MISSING="${ZKLOGIN_MISSING:+$ZKLOGIN_MISSING·}${f##*/}"; done
+  if [ -z "$ZKLOGIN_MISSING" ]; then
     # 증명해 줄 토큰의 aud(Task 4 검토 M-1) = 두 서비스의 Google 클라이언트 ID — 위 사전 검사의 ZW_DENY(서비스가 실제로 받는 값과 같은 식)다. 환경으로만 넘기고 출력하지 않는다.
     MODE3_ZKLOGIN_PROVER_PORT="${ZKLOGIN_PROVER_PORT:-5400}" MODE3_ZKLOGIN_AUD_ALLOW="${ZW_DENY:-}" setsid nohup node mode3_zklogin_prover.js > "$LOGS/zklogin_prover.log" 2>&1 < /dev/null &
     ZKLOGIN_PROVER_PID=$!; ZKLOGIN_PROVER_UP=0
@@ -368,7 +372,7 @@ if [ "$ZW" = 1 ]; then
       kill "$ZKLOGIN_PROVER_PID" 2>/dev/null || true
       echo "WARN zkLogin 증명 서버가 뜨지 않았다(:${ZKLOGIN_PROVER_PORT:-5400}) — 증명 서버 없이 계속한다(서비스 화면은 증명 서버를 쓸 수 없다고 말한다). $LOGS/zklogin_prover.log"
     fi
-  else echo "zkLogin 증명 자료 없음 — 건너뜀(bash scripts/build_zklogin_circuit.sh compile·setup)"; fi
+  else echo "zkLogin 증명 자료 없음($ZKLOGIN_MISSING) — 건너뜀(bash scripts/build_zklogin_circuit.sh compile·setup)"; fi
 fi
 
 # 6. 역할별 설정 파일(각 VM 에 자기 것만, 권한 600)과 기동

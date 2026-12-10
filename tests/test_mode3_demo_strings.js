@@ -490,7 +490,7 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.equal(/Sui 주소|Sui address/.test(Object.keys(ui).filter((k) => k.startsWith('rp_zklogin_')).map((k) => S.text(ui[k], 'ko') + S.text(ui[k], 'en')).join(' ')), false, 'zk_addr 를 "Sui 주소" 라 부른다');
     for (const k of ['zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_prover_unavailable', 'zklogin_prover_unreachable', 'zklogin_bad_signature', 'zklogin_keys_unavailable', 'zklogin_prove_failed', 'zklogin_prover_busy',
       'zklogin_token_expired', 'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
-      'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof']) {
+      'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof', 'zklogin_token_reuse_limit']) {
       const r = S.reasons[k]; assert.ok(r, k);
       for (const l of ['ko', 'en']) { const x = S.reasonText(r, l); for (const f of ['title', 'cause', 'action']) assert.ok(x[f], `${k}.${l}.${f}`); assert.equal(/세션 키/.test(Object.values(x).join(' ')), false, `${k}.${l}`); }
     }
@@ -523,6 +523,36 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     // m6: 영어 문구가 가리키는 zkIdP 버튼 이름 = 래퍼 화면의 영어 버튼 글자
     assert.equal(S.text(ui.rp_idp_btn, 'en'), 'Sign in with zkIdP');
     for (const k of ['rp_zklogin_seen_contrast', 'rp_zklogin_zkidp_none', 'home_user_1']) assert.match(S.text(ui[k], 'en'), /Sign in with zkIdP/, k);
+    // 최종 검토 m-5: 래퍼 화면의 영어 문구가 zkIdP 버튼을 버튼에 없는 이름("zkIdP sign-in")으로 따옴표 쳐 부르지 않는다 — 사용자 화면 셋 전부, ui·사유
+    for (const page of ['wallet', 'rp', 'attr']) {
+      S.page = page; const hits = [];
+      for (const [k, e] of Object.entries(ui)) if (/"zkIdP sign-in"/.test(S.text(e, 'en'))) hits.push(k);
+      for (const [k, r] of Object.entries(S.reasons)) if (/"zkIdP sign-in"/.test(Object.values(S.reasonText(r, 'en')).join(' '))) hits.push(`reason:${k}`);
+      assert.deepEqual(hits, [], `${page}: 버튼에 없는 이름 "zkIdP sign-in"`);
+    }
+    S.page = 'rp';
+    assert.match(S.text(ui.home_op_3, 'en'), /"Sign in with zkIdP" button/);
+    // 최종 검토 m-4: 잰 값(이 회로의 RSA 536,212 제약)은 잰 값으로, zkLogin 수치에서 나온 배수는 조건을 달아(알려진 값으로 치면 약 3.4배)
+    const circ = { ko: S.text(ui.rp_zklogin_c_circuit, 'ko'), en: S.text(ui.rp_zklogin_c_circuit, 'en') };
+    assert.match(circ.ko, /536,212 제약입니다\(이 회로에서 잰 값\)/); assert.match(circ.ko, /7분의 1 정도로 알려져 있어 — 그 값으로 치면 약 3\.4배/);
+    assert.match(circ.en, /536,212 constraints \(measured on this circuit\)/); assert.match(circ.en, /known to be about one seventh[\s\S]*about 3\.4×/);
+    for (const l of ['ko', 'en']) assert.equal(/3\.5/.test(circ[l]), false, `${l}: 확인하지 않은 3.5배`);
+    // 최종 검토 I-1·m-1: 떠나기 전 확인이 실패해도 같은 사유 — 원인 셋을 한 문장씩, 할 일(로컬 네트워크 허용·다시), 돌아온 뒤면 "증명 서버로 만들기"
+    const au = S.reasonText(S.reasons.zklogin_assets_unavailable, 'ko'), aue = S.reasonText(S.reasons.zklogin_assets_unavailable, 'en');
+    for (const s of ['zkIdP 서버가 꺼져 있을 수 있습니다.', '그 서버에 증명 자료가 없을 수 있습니다.', '브라우저가 이 서비스 화면에서 그 서버로 가는 요청을 막았을 수 있습니다']) assert.ok(au.cause.includes(s), `원인 "${s}"`);
+    assert.match(au.action, /로컬 네트워크/); assert.match(au.action, /"로그인" → "zkLogin 으로 로그인" 을 다시/); assert.match(au.action, /증명 서버로 만들기/);
+    assert.match(aue.cause, /may be down/); assert.match(aue.cause, /may not have the proving files/); assert.match(aue.cause, /may have blocked the request/); assert.match(aue.action, /local network/);
+    // 최종 검토 m-3: 같은 토큰의 재증명 제한
+    for (const l of ['ko', 'en']) { const x = S.reasonText(S.reasons.zklogin_token_reuse_limit ?? {}, l); for (const f of ['title', 'cause', 'action']) assert.ok(x?.[f], `zklogin_token_reuse_limit.${l}.${f}`); }
+    assert.match(S.reasons.zklogin_token_reuse_limit.ko.cause, /3번까지만/); assert.match(S.reasons.zklogin_token_reuse_limit.ko.action, /"zkLogin 으로 로그인" 을 다시 누르세요/);
+    // 최종 검토 m-7: 끝나지 않은 지난 증명(탭이 죽었다) — 한 줄
+    assert.equal(S.text(ui.rp_zklogin_interrupted, 'ko'), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요.');
+    assert.match(S.text(ui.rp_zklogin_interrupted, 'en'), /about 5 GB[\s\S]*"Log in" → "Sign in with zkLogin"/);
+    // 최종 검토 m-8: 키를 다시 만든 뒤 SYNC 없이 띄우면 서비스가 옛 검증 키를 쓴다 — 짧은 한 마디
+    assert.match(S.reasons.zklogin_bad_proof.ko.cause, /옛 검증 키/); assert.match(S.reasons.zklogin_bad_proof.ko.action, /SYNC=1/);
+    // 조정자 결정(최종 검토 "판단하지 않은 것" 1): 이 데모에서는 zkIdP 서버가 zkLogin 을 쓴 서비스를 본다 — "자세히" 의 한 문장
+    assert.equal(S.text(ui.rp_zklogin_c_where_seen, 'ko'), '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면이 zkLogin 증명 자료를 받았는지, 증명 서버를 썼는지 봅니다. "zkIdP 로 로그인" 에서는 서비스 화면이 승인 창을 여는 것 말고 zkIdP 서버에 요청을 보내지 않습니다.');
+    assert.match(S.text(ui.rp_zklogin_c_where_seen, 'en'), /zkIdP server sees which service’s page[\s\S]*"Sign in with zkIdP"/);
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   // 화면·번들·증명 서버가 쓰는 zklogin_ 사유 리터럴(기본값·fail(…) 포함 — 위 reason: 훑기가 못 보는 꼴, 회로 파일 이름 zklogin_like* 는 빼고)이 전부 사전에 있다; 화면의 꼬리표 없는 오류 기본값은 zklogin_page_error
   const root = new URL('../', import.meta.url), missing = [];

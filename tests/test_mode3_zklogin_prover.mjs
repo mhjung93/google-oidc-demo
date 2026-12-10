@@ -2,6 +2,7 @@
 //   node tests/test_mode3_zklogin_prover.mjs
 // build/zklogin/ 의 증명 키·wasm·검증 키가 필요하다(없으면 BLOCKED). 성공하는 증명은 한 번만 만든다(30~45초·메모리 약 8.4GB) — "그 증명이 도는 동안 두 번째 요청 → 429" 도
 // 그 증명에 얹는다. 증명 자식을 일부러 죽이는 사례(메모리 부족으로 OOM killer 가 죽인 것과 같은 모양)는 증명을 시작한 지 몇 초 안에 끊는다.
+// 같은 토큰의 재증명 제한(3번, 최종 검토 m-3)도 같은 방법으로 센다 — 증명 자식이 뜨자마자 죽여 실제 증명을 더 만들지 않는다(증명 서버에 시험용 손잡이는 없다).
 // 시작 전에 사용 가능 메모리를 본다(기본 10GB 미만이면 BLOCKED — MODE3_ZKLOGIN_MIN_GB 로 바꾼다). tests/test_mode3_zklogin_verify.mjs(역시 증명한다)와 겹쳐 돌리지 않는다.
 // 지갑 서버는 실제 mode3_user_static.js(web 방식, 체인 없이 뜬다 — 체인 주소는 닫힌 포트)를 빈 포트에 띄운다. zkIdP 서버(cia.js)는 같은 mountUserApp 을 붙인다.
 // 클라이언트 ID·토큰·salt 는 찍지 않는다.
@@ -231,6 +232,40 @@ try {
     const r = await jsonOf(await pending);
     assert.equal(r.status, 500); assert.equal(r.body?.reason, 'zklogin_prove_failed');
     assert.deepEqual(await health(), { ok: true, ready: true, busy: false });
+  });
+
+  // 같은 토큰의 재증명은 3번까지(최종 검토 m-3). 실제 증명을 더 만들지 않으려고 위 사례처럼 증명 자식이 뜨자마자 죽인다 — 증명을 시작한 것이라 한 번으로 센다
+  // (증명 서버 코드에는 시험용 손잡이가 없다). 맞는 요청의 토큰(jwt)은 위 사례와 아래 성공 증명이 두 번 쓰므로 여기서는 새 토큰을 쓴다.
+  await t('같은 토큰으로 증명을 3번 시작하면 4번째는 증명 앞에서 429 { ok:false, zklogin_token_reuse_limit }(자식 없음) — busy 429 는 세지 않고, 다른 토큰은 그대로 받는다', async () => {
+    const tokenR = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec(), extra: { reuse_case: 1 } }));
+    const startAndKill = async (tok, { busyProbe = false } = {}) => {
+      const pending = direct(body({ jwt: tok })).then(jsonOf);
+      pending.catch(() => {});
+      let kid = null;
+      for (let i = 0; i < 100 && !kid; i++) { await sleep(100); kid = descendants(prover.pid)[0] ?? null; }
+      assert.ok(kid, '증명 자식을 찾지 못했다');
+      let probe = null;
+      if (busyProbe) probe = await jsonOf(await direct(body({ jwt: tok })));
+      process.kill(kid, 'SIGKILL');
+      const r = await pending;
+      assert.equal(r.status, 500); assert.equal(r.body?.reason, 'zklogin_prove_failed');
+      return probe;
+    };
+    const probe = await startAndKill(tokenR, { busyProbe: true });   // 1번째 시작 — 그동안의 같은 토큰 요청은 busy 429(세지 않는다)
+    assert.equal(probe.status, 429); assert.equal(probe.body?.reason, 'zklogin_prover_busy');
+    await startAndKill(tokenR); await startAndKill(tokenR);          // 2·3번째 — busy 를 셌다면 3번째가 여기서 거절됐다
+    const t0 = Date.now();
+    const fourth = await jsonOf(await direct(body({ jwt: tokenR })));
+    assert.equal(fourth.status, 429); assert.deepEqual(fourth.body, { ok: false, reason: 'zklogin_token_reuse_limit' });
+    assert.ok(Date.now() - t0 < 2000, `4번째가 ${Date.now() - t0}ms 걸렸다`);
+    assert.deepEqual(descendants(prover.pid), [], '4번째에 증명 자식이 떴다');
+    assert.equal((await health()).busy, false);
+    // 지갑을 거쳐도 같은 응답(상태·몸 그대로)과 허용 오리진의 ACAO
+    const w = await jsonOf(await viaWallet(W1, body({ jwt: tokenR })));
+    assert.equal(w.status, 429); assert.deepEqual(w.body, { ok: false, reason: 'zklogin_token_reuse_limit' }); assert.equal(w.headers.get('access-control-allow-origin'), ALLOWED);
+    // 다른 토큰은 제한과 무관하다 — 증명을 시작한다(시작하면 바로 죽인다)
+    await startAndKill(issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec(), extra: { reuse_case: 2 } })));
+    assert.equal(fs.readFileSync(proverLog, 'utf8').includes(tokenR.split('.')[2].slice(10, 40)), false, '토큰 조각이 로그에 있다');
   });
 
   // ─── 성공하는 증명 한 번(지갑을 거쳐) + 그동안 두 번째 요청 → 429 + 서버가 계속 답하는가 ───

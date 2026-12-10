@@ -12,12 +12,14 @@
 //   MODE3_ZKLOGIN_AUD_ALLOW(쉼표 목록 — 증명해 줄 토큰의 aud, 시작 스크립트가 두 서비스의 Google 클라이언트 ID 를 준다. 없으면 aud 를 제한하지 않는다: 테스트·단독 실행)
 // 다시 돌리기 막기(Task 4 검토 M-1): 지갑 서버의 Origin 검사는 브라우저의 남 오리진만 막는다 — 브라우저 밖에서는 Origin 을 마음대로 적는다. 그래서 서명을 확인한 뒤
 // 증명 앞에서 만료된 토큰(exp 가 없거나 수가 아니어도)과 허용 목록 밖의 aud 를 거절한다. 토큰 하나로 수 GB 증명을 다시 돌릴 수 있는 시간이 토큰 수명(약 1시간)으로 준다.
+// 같은 토큰의 재증명은 REUSE_LIMIT(3)번까지(최종 검토 m-3): 증명을 실제로 시작할 때(자식을 띄울 때) 센다 — busy 429·증명 앞의 거절은 세지 않는다. 4번째부터는 증명 앞에서
+// 429 zklogin_token_reuse_limit. 세는 열쇠는 토큰의 SHA-256(메모리에만, 토큰 자체는 두지 않는다)이고 토큰의 exp 가 지나면 지운다.
 // .env 를 읽지 않는다(필요한 값이 없다).
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fork } from 'node:child_process';
-import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -108,6 +110,11 @@ async function startServer() {
 
   const DEC = /^(0|[1-9][0-9]{0,77})$/;
   let busy = false, current = null;
+  // 토큰별 증명 시작 횟수: sha256(jwt) → { count, expMs }. 만료된 것은 요청마다 지운다(만료된 토큰은 어차피 증명 앞에서 거절된다)
+  const REUSE_LIMIT = 3;
+  const proved = new Map();
+  const tokenKey = (jwt) => createHash('sha256').update(jwt).digest('hex');
+  const dropExpired = () => { const now = Date.now(); for (const [k, v] of proved) if (v.expMs <= now) proved.delete(k); };
 
   const app = express();
   app.disable('x-powered-by');
@@ -119,6 +126,9 @@ async function startServer() {
     if (!ready()) return fail(503, 'zklogin_prover_unavailable');
     const b = req.body;
     if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jwt !== 'string' || !['salt', 'ephHi', 'ephLo', 'maxEpoch', 'randomness'].every((k) => typeof b[k] === 'string' && DEC.test(b[k]))) return fail(400, 'zklogin_bad_request');
+    dropExpired();
+    const tk = tokenKey(b.jwt);
+    if ((proved.get(tk)?.count ?? 0) >= REUSE_LIMIT) return fail(429, 'zklogin_token_reuse_limit', { ok: false });
     busy = true;
     let gone = false;
     res.on('close', () => { if (!res.writableFinished) { gone = true; current?.kill('SIGKILL'); } });
@@ -146,6 +156,8 @@ async function startServer() {
       try { claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { claims = null; }
       if (typeof claims?.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) return fail(400, 'zklogin_token_expired');
       if (AUD_ALLOW.length && !AUD_ALLOW.includes(built.meta.aud)) return fail(400, 'zklogin_token_wrong_aud');
+      // 여기서부터 증명을 시작한다 — 한 번으로 센다(자식이 실패하거나 브라우저가 떠나도)
+      proved.set(tk, { count: (proved.get(tk)?.count ?? 0) + 1, expMs: claims.exp * 1000 });
       const r = await proveInChild(built.input, (c) => { current = c; if (gone) c.kill('SIGKILL'); });
       if (gone) { log('브라우저가 떠나 증명을 그만뒀다'); return; }
       if (!r.msg?.ok) {
