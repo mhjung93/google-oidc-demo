@@ -303,7 +303,8 @@ t('화면 리뷰 3차: 속성 도구·auid 안내가 지금 동작과 맞고, �
 t('서버·화면 소스의 reason 리터럴이 전부 사전(reasons)에 있다; 없어진 "세션 재검증" 버튼을 가리키는 조치가 없다', () => {
   const root = new URL('../', import.meta.url);
   // 2026-11-17(passkey-web 미뤄 둔 Minor): 사용자 정적 서버·RPC 프록시도 본다 — 405 method_not_allowed·404 not_found 가 사전에 없던 것을 이 목록이 지나쳤다.
-  const files = ['cia.js', 'mode3_rp.js', 'mode3_wallet_agent.js', 'mode3_user_static.js', 'lib/mode3_rpc_proxy.js', ...fs.readdirSync(new URL('mode3/', root)).filter((f) => f.endsWith('.html')).map((f) => `mode3/${f}`)];
+  // 2026-12-10: zkLogin 비교 로그인의 서비스 확인·지갑 서버 중계·증명 서버·서비스 화면 번들(그 사유는 서비스 화면이 보인다)
+  const files = ['cia.js', 'mode3_rp.js', 'mode3_wallet_agent.js', 'mode3_user_static.js', 'lib/mode3_rpc_proxy.js', 'lib/mode3_rp_zklogin.js', 'lib/mode3_user_app_routes.js', 'mode3_zklogin_prover.js', 'mode3/common/zklogin_page.js', 'mode3/common/zklogin_worker.js', ...fs.readdirSync(new URL('mode3/', root)).filter((f) => f.endsWith('.html')).map((f) => `mode3/${f}`)];
   const missing = new Set();
   for (const f of files) for (const m of fs.readFileSync(new URL(f, root), 'utf8').matchAll(/reason: ([^,}\n]{1,200})/g)) for (const q of m[1].matchAll(/'([a-z0-9_]+)'/g)) if (!S.reasons[q[1]]) missing.add(`${q[1]}@${f}`);
   assert.deepEqual([...missing], [], '사전에 없는 사유');
@@ -467,6 +468,37 @@ t('zkWrapper 방식의 사용자 화면 문구(T4): wallet·rp·attr 에서 옛 
     assert.ok(Object.values(S.reasonText(S.reasons.passkey_wrong_origin, 'ko')).join(' ').includes('https://zkwrapper.zkd.test:5100'));
     S.wrapper = false; assert.ok(Object.values(S.reasonText(S.reasons.passkey_wrong_origin, 'ko')).join(' ').includes('https://wallet.zkd.test:5100'));
   } finally { S.wrapper = save.w; S.noSnap = save.n; S.page = save.p; }
+});
+
+
+// zkLogin 비교 로그인(2026-12-10 스펙 zklogin-comparison-login §5): 서비스 화면(래퍼 방식)의 문구. 카드 안에서는 zkLogin 의 용어 "임시 키" 를 쓴다 —
+// 래퍼 화면의 낱말 바꾸기(wrapperText: 임시 키 → 세션 키)가 그 문구를 바꾸지 않아야 한다(keepTerms). 사유는 서비스·지갑 서버·증명 서버·화면이 내는 것 전부.
+t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션 키" 없음, 버튼 글자 "로그인", 사유 ko·en 세 줄', () => {
+  const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    S.wrapper = true; S.noSnap = true; S.page = 'rp';
+    assert.match(S.text(ui.rp_zklogin_c_nosig, 'ko'), /^임시 키로 서명하지 않습니다/);
+    assert.match(S.text(ui.rp_zklogin_c_nosig, 'ko'), /임시 공개키/);
+    for (const [k, v] of Object.entries(ui).filter(([k]) => k.startsWith('rp_zklogin_') || k === 'rp_choice_zkidp_desc')) for (const l of ['ko', 'en']) {
+      assert.equal(/세션 키|세션 공개키|session key/i.test(S.text(v, l)), false, `${k}.${l}: ${S.text(v, l)}`);
+    }
+    assert.equal(S.text(ui.rp_login_btn, 'ko'), '로그인'); assert.equal(S.text(ui.rp_idp_btn, 'ko'), 'zkIdP 로 로그인'); assert.equal(S.text(ui.rp_zklogin_btn, 'ko'), 'zkLogin 으로 로그인');
+    assert.equal(S.text(ui.rp_choice_zkidp_desc, 'ko'), 'Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.');
+    assert.equal(S.text(ui.rp_zklogin_desc, 'ko'), '비교용 — Google 이 이 서비스를 봅니다. 증명이 오래 걸립니다.');
+    for (const k of ['rp_zklogin_c_reimpl', 'rp_zklogin_c_same', 'rp_zklogin_c_server']) assert.ok(S.text(ui[k], 'ko').length > 20, k);
+    assert.match(S.text(ui.rp_zklogin_c_server, 'ko'), /토큰과 salt 를 그 서버에 보냅니다/);
+    assert.equal(/Sui 주소|Sui address/.test(Object.keys(ui).filter((k) => k.startsWith('rp_zklogin_')).map((k) => S.text(ui[k], 'ko') + S.text(ui[k], 'en')).join(' ')), false, 'zk_addr 를 "Sui 주소" 라 부른다');
+    for (const k of ['zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_prover_unavailable', 'zklogin_prover_unreachable', 'zklogin_bad_signature', 'zklogin_keys_unavailable', 'zklogin_prove_failed', 'zklogin_prover_busy',
+      'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
+      'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof']) {
+      const r = S.reasons[k]; assert.ok(r, k);
+      for (const l of ['ko', 'en']) { const x = S.reasonText(r, l); for (const f of ['title', 'cause', 'action']) assert.ok(x[f], `${k}.${l}.${f}`); assert.equal(/세션 키/.test(Object.values(x).join(' ')), false, `${k}.${l}`); }
+    }
+    assert.match(S.reasons.zklogin_wrong_key.ko.action, /다시 눌러/);
+    assert.match(S.reasons.zklogin_assets_unavailable.ko.action, /증명 서버로 만들기/);
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  // 다른 문구는 그대로 바뀐다(keepTerms 는 그 항목에만)
+  try { S.wrapper = true; assert.equal(S.wrapperText('임시 키', 'ko'), '세션 키'); } finally { S.wrapper = save.w; }
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

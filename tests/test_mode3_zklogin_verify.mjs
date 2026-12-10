@@ -177,6 +177,18 @@ await t('모르는 키면 한 번 다시 읽는다(30초에 한 번까지): 목�
   jwks.keys = [issuer.jwk];
 });
 
+await t('JWKS 를 못 읽는 동안에도 다시 받으러 가는 것은 30초에 한 번 — 하한을 받으려 한 때부터 잰다(리뷰 m3)', async () => {
+  let wclock = Date.now(), calls = 0;
+  const W = createZkLoginVerifier({ vkey, info, google, now: () => wclock, fetchImpl: async () => { calls++; throw new Error('down'); } });
+  await expectFail(W, clone(good), 'zklogin_keys_unavailable', 502);
+  await expectFail(W, clone(good), 'zklogin_keys_unavailable', 502);
+  await assert.rejects(() => W.keys(), (e) => e.reason === 'zklogin_keys_unavailable' && e.status === 502);
+  assert.equal(calls, 1, '30초 안에 다시 받으러 갔다');
+  wclock += 31_000;
+  await expectFail(W, clone(good), 'zklogin_keys_unavailable', 502);
+  assert.equal(calls, 2, '30초가 지나면 한 번 다시 받는다');
+});
+
 await t('모양이 틀린 몸 → zklogin_bad_request(400): 빈 몸·공개 값 6개·10진이 아닌 값·필드 밖 값·앞자리 0·증명 모양', async () => {
   const R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
   const bodies = [
@@ -264,6 +276,14 @@ await t('경로: POST /api/rp/zklogin/verify·GET /api/rp/zklogin/keys — verif
     const r = await fetch(`${down.base}/api/rp/zklogin/keys`);
     assert.deepEqual([r.status, (await r.json()).reason], [502, 'zklogin_keys_unavailable']);
   } finally { await down.close(); }
+  // 예기치 않은 오류(리뷰 m1): 500 의 사유도 zklogin_ 이름이다
+  const boom = await serve({ enabled: true, verify: async () => { throw new Error('boom'); }, keys: async () => { throw new Error('boom'); } });
+  try {
+    let r = await post(boom.base, good);
+    assert.deepEqual([r.status, (await r.json()).reason], [500, 'zklogin_internal']);
+    r = await fetch(`${boom.base}/api/rp/zklogin/keys`);
+    assert.deepEqual([r.status, (await r.json()).reason], [500, 'zklogin_internal']);
+  } finally { await boom.close(); }
   const off = await serve(null);
   try {
     let r = await post(off.base, good);

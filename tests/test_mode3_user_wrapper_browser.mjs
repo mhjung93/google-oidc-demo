@@ -85,11 +85,16 @@ async function openRp(ctx, svc) {
   if (await rpPage.$eval('#loginBtn', (b) => b.hidden)) { await rpPage.click('#logoutBtn'); await rpPage.waitForSelector('#loginBtn:not([hidden])'); }
   return rpPage;
 }
-/** 서비스 페이지에서 "zk 로그인" 을 눌러 승인 창을 연다. */
+/** 서비스의 zkIdP 로그인 시작 — "로그인" → 선택 창의 "zkIdP 로 로그인"(2026-12-10 스펙 zklogin-comparison-login §5: 선택 창이 zkIdP·zkLogin 두 갈래가 됐다.
+ *  그전(2026-11-30~)에는 "로그인" 버튼이 곧바로 승인 창을 열었다). 이 파일의 로그인은 모두 이 함수로 누른다. */
+async function clickLogin(page) {
+  await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+  await page.click('#idpLoginBtn');
+}
+/** 서비스 페이지에서 "로그인" → "zkIdP 로 로그인" 을 눌러 승인 창을 연다. */
 async function startLogin(ctx, svc) {
   const rpPage = await openRp(ctx, svc);
-  // 2026-11-30(사용자 결정): 고를 것이 하나뿐이라 선택 창이 없다 — "zkIdP 로 로그인" 버튼이 바로 승인 창을 연다
-  const [popup] = await Promise.all([ctx.waitForEvent('page'), rpPage.click('#loginBtn')]);
+  const [popup] = await Promise.all([ctx.waitForEvent('page'), clickLogin(rpPage)]);
   return { rpPage, popup, visited: trackNav(popup) };
 }
 const seenSessions = new Map();   // r_s → 세션 레코드(로그인마다 모은다 — 뒤의 "서버가 무엇을 보는가" 사례가 쓴다)
@@ -488,7 +493,7 @@ try {
     // 대역 발급자가 토큰 대신 오류를 돌려주게: 인가 요청을 가로채 중계 화면으로 error 조각을 보낸다
     await A.ctx.route(`${google.authorizeUrl}**`, async (route) => { const u = new URL(route.request().url()); await route.fulfill({ status: 302, headers: { location: `${u.searchParams.get('redirect_uri')}#error=access_denied&state=${encodeURIComponent(u.searchParams.get('state'))}` } }); });
     try {
-      const [popup] = await Promise.all([A.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]);
+      const [popup] = await Promise.all([A.ctx.waitForEvent('page'), clickLogin(rpPage)]);
       await waitText(rpPage, '#verdict', 'Google', 60_000);
       await shot(rpPage, 'rp_login_failed');
       assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공')); assert.equal(A.hits.get, g0, '패스키를 묻지 않는다');
@@ -952,9 +957,11 @@ try {
       await shot(popup, 'popup_first_login'); await popup.close().catch(() => {}); await rpPage.close();
     } finally { await Z.ctx.close(); }
   });
-  await t('서비스의 로그인 버튼은 "zkIdP 로 로그인" 이다', async () => {
+  await t('서비스의 로그인 버튼은 "로그인" 이고, 누르면 선택 창의 두 갈래("zkIdP 로 로그인"·"zkLogin 으로 로그인") — 2026-12-10', async () => {
     const page = await openRp(A.ctx, rp); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
-    for (const id of ['#loginBtn', '#cardLoginBtn']) assert.equal((await text(page, id)).trim(), 'zkIdP 로 로그인', id);   // 선택 창이 없으니 버튼이 그 이름을 말한다(2026-11-30)
+    for (const id of ['#loginBtn', '#cardLoginBtn']) assert.equal((await text(page, id)).trim(), '로그인', id);
+    await page.click('#cardLoginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
+    assert.deepEqual(await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.trim())), ['zkIdP 로 로그인', 'zkLogin 으로 로그인']);
     await page.close();
   });
   await t('전체 플로우 한 장: 아랫줄에 Google 이 있고 π_IdP 가 없다 — 실제 값이 채워진다', async () => {
@@ -1562,10 +1569,12 @@ try {
     const page = await openRp(A.ctx, rp);
     const vis = (sel) => page.$eval(sel, (el) => el.checkVisibility());
     await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
-    // 2026-11-30(사용자 결정): 로그인 선택 창이 뜨지 않는다 — 버튼을 누르면 바로 승인 창이 열린다
-    const [zkPopup] = await Promise.all([A.ctx.waitForEvent('page'), page.click('#loginBtn')]);
-    assert.equal(await vis('#loginModal'), false, '로그인 선택 창이 떴다');
-    for (const sel of ['#googleLoginBtn', '#naverLoginBtn', '#zkoidcLoginBtn', '#loginGsiSlot']) assert.equal(await vis(sel), false, `${sel} 가 보인다`);
+    // 2026-12-10(스펙 zklogin-comparison-login §5): 선택 창에는 "zkIdP 로 로그인"·"zkLogin 으로 로그인" 두 갈래만 — Google·네이버·일반 OIDC·아이디/비밀번호는 없다. 고르면 창이 닫히고 승인 창이 열린다
+    await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
+    for (const sel of ['#googleLoginBtn', '#naverLoginBtn', '#zkoidcLoginBtn', '#loginGsiSlot', '#directLoginBtn']) assert.equal(await vis(sel), false, `${sel} 가 보인다`);
+    assert.equal(await vis('#idpLoginBtn'), true); assert.equal(await vis('#zkloginBtn'), true);
+    const [zkPopup] = await Promise.all([A.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
+    assert.equal(await vis('#loginModal'), false, '고른 뒤에도 선택 창이 남았다');
     await waitText(page, '#verdict', '로그인 성공', 120_000);
     await zkPopup.close().catch(() => {});
     assert.equal(await vis('#account'), false, '로그인 수단 연결 카드("내 계정")가 보인다');
@@ -1764,12 +1773,12 @@ try {
       assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공')); assert.equal(await rpPage.$eval('#loginBtn', (b) => b.hidden || b.disabled || b.dataset.tourBusy === '1'), false, '다시 누를 수 없다');
       await shot(rpPage, 'rp_google_signin_closed');
       // ④ Google 로그인 화면에서 그만두면(access_denied): "Google 로그인을 마치지 않았습니다" — 설정 문제(그 밖의 오류)와 나눠 말한다
-      { const [p2] = await Promise.all([S.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]);
+      { const [p2] = await Promise.all([S.ctx.waitForEvent('page'), clickLogin(rpPage)]);
         await p2.waitForSelector('#stubCancel', { timeout: 30_000 }); await p2.click('#stubCancel');
         await waitText(rpPage, '#verdict', 'Google 로그인을 마치지 않았습니다', 30_000); assert.ok(!(await text(rpPage, '#verdict')).includes('Google 콘솔'), '그만둔 사람에게 설정 안내를 보였다'); await shot(rpPage, 'rp_google_cancelled'); await p2.close().catch(() => {}); }
       assert.deepEqual([S.hits.create, S.hits.get], [1, 1], `닫기·취소에 패스키를 물었다: ${j(S.hits)}`);
       // ⑤ /user 의 세션 끝내기(2026-12-07 — Google 에 가지 않는다): Google 에 로그인돼 있지 않아도 Google 화면 없이 패스키 한 번으로 끝난다
-      { const [p3] = await Promise.all([S.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await p3.waitForSelector('#stubNext', { timeout: 30_000 }); await p3.click('#stubNext'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
+      { const [p3] = await Promise.all([S.ctx.waitForEvent('page'), clickLogin(rpPage)]); await p3.waitForSelector('#stubNext', { timeout: 30_000 }); await p3.click('#stubNext'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
       await rpPage.close();
       const page = await openUser(await S.ctx.newPage()), g0 = S.hits.get, l0 = google.loginPages.length;
       await endSessionOnHome(page, info1.arid);
@@ -1790,14 +1799,17 @@ try {
       const rpPage = await openRp(U.ctx, rp);
       // ① 팝업 차단
       await rpPage.evaluate(() => { window.__open = window.open; window.open = () => null; });
-      await rpPage.click('#loginBtn'); await waitText(rpPage, '#verdict', '팝업', 15_000);
+      await clickLogin(rpPage); await waitText(rpPage, '#verdict', '팝업', 15_000);
       assert.ok((await text(rpPage, '#verdict')).includes('허용'), await text(rpPage, '#verdict')); await shot(rpPage, 'odd_popup_blocked');
       await rpPage.evaluate(() => { window.open = window.__open; });
       // ② 로그인 버튼 연타: 승인 창은 하나만 열리고 로그인도 한 번
       const before = U.ctx.pages().length;
-      const [popup] = await Promise.all([U.ctx.waitForEvent('page'), rpPage.evaluate(() => { const b = document.getElementById('loginBtn'); b.click(); b.click(); b.click(); })]);
+      // 2026-12-10: 시작 버튼은 선택 창의 "zkIdP 로 로그인" — 그것을 연타하고, 진행 중에 누른 "로그인" 은 선택 창을 다시 열지 않는다(승인 창을 앞으로)
+      await rpPage.click('#loginBtn'); await rpPage.waitForSelector('#loginModal:not([hidden])');
+      const [popup] = await Promise.all([U.ctx.waitForEvent('page'), rpPage.evaluate(() => { const b = document.getElementById('idpLoginBtn'); b.click(); b.click(); b.click(); document.getElementById('loginBtn').click(); })]);
       await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 });
       assert.equal(U.ctx.pages().length - before, 1, `연타에 승인 창이 ${U.ctx.pages().length - before}개 열렸다`);
+      assert.equal(await rpPage.$eval('#loginModal', (m) => m.hidden), true, '진행 중에 누른 "로그인" 이 선택 창을 다시 열었다');
       await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
       assert.equal((await accounts()).length - n0, 1, '계정이 하나가 아니다'); assert.deepEqual([U.hits.create, U.hits.get], [1, 0], j(U.hits));
       // ③ 입금 없이 구매 / 이상한 금액
@@ -1848,7 +1860,7 @@ try {
       await shot(popup, 'odd_popup_reloaded');
       assert.equal(V.hits.create + V.hits.get, 0); assert.equal((await accounts()).length, n0, '새로 고침에 계정이 생겼다');
       if (await popup.$('#authWrapPasskeyBtn')) { await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
-      else { await popup.close(); await waitText(rpPage, '#verdict', '닫혔습니다', 15_000); const [p2] = await Promise.all([V.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await p2.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await p2.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
+      else { await popup.close(); await waitText(rpPage, '#verdict', '닫혔습니다', 15_000); const [p2] = await Promise.all([V.ctx.waitForEvent('page'), clickLogin(rpPage)]); await p2.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await p2.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
       assert.equal((await accounts()).length - n0, 1, '계정이 하나가 아니다');
       await rpPage.close();
       // ② 로그인 도중(승인 창이 Google 로그인 화면에 있다) /user 에서 다른 Google 왕복을 시작했다가 그만둔다 → 먼저 시작한 로그인은 "이어받을 수 없습니다"
@@ -1865,7 +1877,7 @@ try {
       assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공') && (await text(rpPage, '#verdict')).includes('이어받을 수 없습니다'), await text(rpPage, '#verdict'));
       await shot(rpPage, 'odd_key_replaced');
       google.setSignedIn(true);
-      { const [p3] = await Promise.all([V.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p3.close().catch(() => {}); }
+      { const [p3] = await Promise.all([V.ctx.waitForEvent('page'), clickLogin(rpPage)]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p3.close().catch(() => {}); }
       await rpPage.close();
       // /user 의 보내기: 칸의 모양이 틀리면 패스키를 묻기 전에 까닭을 말한다
       await page.bringToFront(); await page.waitForFunction(() => [...document.querySelectorAll('#txSession option')].some((o) => o.value), null, { timeout: 15_000 });
@@ -1940,7 +1952,7 @@ try {
       NOTE(`발급 서버 끊김 → ${(await flat(rpPage, '#verdict')).slice(0, 220)}`); await shot(rpPage, 'odd2_issue_down');
       assert.ok((await text(rpPage, '#verdict')).includes('zkIdP 서버에 닿지 못했습니다'), await flat(rpPage, '#verdict'));
       await W.ctx.unroute('**/cia/issue');
-      { const [p2] = await Promise.all([W.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p2.close().catch(() => {}); }
+      { const [p2] = await Promise.all([W.ctx.waitForEvent('page'), clickLogin(rpPage)]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p2.close().catch(() => {}); }
       await rpPage.close();
       // ⑤ 발급이 느림(6초): 그동안 승인 창이 무엇을 하는지 말한다
       await W.ctx.route('**/cia/issue', async (r) => { await new Promise((res) => setTimeout(res, 6000)); await r.continue(); });
@@ -2012,17 +2024,17 @@ try {
       // ① 서비스 서버가 챌린지를 주지 않음
       let rpPage = await openRp(R.ctx, rp);
       await R.ctx.route('**/api/mode3/challenge', (r) => r.abort('connectionrefused'));
-      await rpPage.click('#loginBtn'); await settle(rpPage, '#verdict', 30_000);
+      await clickLogin(rpPage); await settle(rpPage, '#verdict', 30_000);
       NOTE(`서비스 서버 끊김(챌린지) → ${(await flat(rpPage, '#verdict')).slice(0, 200)}`); await shot(rpPage, 'odd3_challenge_down');
       assert.ok((await text(rpPage, '#verdict')).includes('서비스 서버에 닿지 못했습니다') && !/Failed to fetch/.test(await text(rpPage, '#verdict')), await flat(rpPage, '#verdict'));
       await R.ctx.unroute('**/api/mode3/challenge');
       // ② 정상 첫 로그인 뒤, 마지막 제출(/api/mode3/login)에서 서비스가 500
-      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), clickLogin(rpPage)]); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
       await rpPage.close(); rpPage = await openRp(R.ctx, rp);
       let once = true; await R.ctx.route('**/api/mode3/login', (r) => (once ? (once = false, r.fulfill({ status: 500, contentType: 'application/json', body: '{"ok":false,"reason":"internal"}' })) : r.continue()));
-      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await settle(rpPage); await popup.close().catch(() => {}); }
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), clickLogin(rpPage)]); await settle(rpPage); await popup.close().catch(() => {}); }
       NOTE(`마지막 제출에서 서비스 500 → ${(await flat(rpPage, '#verdict')).slice(0, 200)}`); await shot(rpPage, 'odd3_submit_500');
-      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), rpPage.click('#loginBtn')]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await popup.close().catch(() => {}); }
+      { const [popup] = await Promise.all([R.ctx.waitForEvent('page'), clickLogin(rpPage)]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await popup.close().catch(() => {}); }
       await R.ctx.unroute('**/api/mode3/login'); await rpPage.close();
       // ③ 로그인 도중(승인 창이 Google 로그인 화면) 서비스 화면을 새로 고침
       google.setSignedIn(false);
@@ -2150,7 +2162,7 @@ try {
       await adm.waitForTimeout(2500); NOTE(`인증서 회수 뒤 관리자 화면 → ${(await flat(adm, '#adminVerdict')).slice(0, 160)}`);
       const p2 = await N.ctx.newPage(); await p2.goto(`${rp2.base}/`); await p2.waitForTimeout(9000);
       NOTE(`인증서가 회수된 서비스 화면 → ${(await visibleText(p2)).replace(/\s+/g, ' ').slice(0, 260)}`); await shot(p2, 'odd3_cert_revoked');
-      if (await p2.$eval('#loginBtn', (b) => !b.hidden && !b.disabled).catch(() => false)) { await p2.click('#loginBtn').catch(() => {}); await p2.waitForTimeout(6000); NOTE(`회수된 서비스에서 로그인을 누름 → ${(await flat(p2, '#verdict')).slice(0, 200)}`); await shot(p2, 'odd3_cert_revoked_login'); }
+      if (await p2.$eval('#loginBtn', (b) => !b.hidden && !b.disabled).catch(() => false)) { await clickLogin(p2).catch(() => {}); await p2.waitForTimeout(6000); NOTE(`회수된 서비스에서 로그인을 누름 → ${(await flat(p2, '#verdict')).slice(0, 200)}`); await shot(p2, 'odd3_cert_revoked_login'); }
       await p2.close(); await adm.close();
     } finally { await M.ctx.close(); await N.ctx.close(); for (const u of [uidM, uidN]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
