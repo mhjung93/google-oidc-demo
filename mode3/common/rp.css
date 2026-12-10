@@ -55,10 +55,17 @@ body { background: var(--bg); }
   /* 2026-11-19(화면 셀프 리뷰): 왼쪽 열에 "알려 준 것" 카드(.seen-panel)가 더해졌다 — 왼쪽 열의 카드는 문서 순서대로 줄을 잡고(숨은 카드는 줄을 차지하지 않는다),
      오른쪽 열은 세 줄에 걸친다. 남는 높이는 마지막 줄이 가져간다. */
   .exchange-main { grid-template-rows: auto auto 1fr; }
-  .card.market-panel, .card.seen-panel, .card.account-panel { grid-column: 1; }
+  .card.market-panel, .card.seen-panel, .card.account-panel, .card.zklogin-panel { grid-column: 1; }
   .card.assets-panel { grid-column: 2; grid-row: 1 / span 3; }
 }
-.card.market-panel, .card.assets-panel, .card.compliance-panel, .card.seen-panel { min-width: 0; }
+.card.market-panel, .card.assets-panel, .card.compliance-panel, .card.seen-panel, .card.zklogin-panel { min-width: 0; }
+/* zkLogin 비교 카드(2026-12-10 스펙 zklogin-comparison-login §5) — "알려 준 것" 카드와 같은 넓은 칸. zk_addr(66자)·조건 문장은 좁은 화면에서 카드 안에서 줄을 바꾼다. */
+.zklogin-panel h3 { margin: 16px 0 6px; font-size: 15px; color: var(--navy-ink); }
+.zklogin-panel p { margin: 6px 0 0; font-size: 14px; line-height: 1.6; }
+.zklogin-panel .zk-addr { margin-top: 12px; } .zklogin-panel .zk-addr code { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; word-break: break-all; }
+.zklogin-panel .zk-last { font-weight: 600; }
+.zklogin-panel details { margin-top: 12px; font-size: 13px; } .zklogin-panel details ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; } .zklogin-panel details li { margin: 2px 0; }
+.zklogin-panel .zk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .zklogin-panel .zk-actions[hidden] { display: none; }
 /* "알려 준 것" 카드(2026-11-19): sub·aud 줄은 크게, 설명·토큰 본문·그림은 그 아래 */
 .seen-panel .seen-body { font-size: 14px; line-height: 1.7; } .seen-panel .seen-body code { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }   /* 줄이지 않는 값(iss)이 좁은 화면에서 카드 안에 줄을 바꾼다(2026-11-20) */
 .seen-panel details { margin-top: 10px; font-size: 13px; } .seen-panel pre { max-height: 260px; overflow: auto; }
@@ -169,6 +176,10 @@ html[data-expert] .opt-row.expert { display: flex; }
 .badge-naver { background: #03c75a; }
 .social-btn-idp { background: var(--navy); border-color: var(--navy); color: #fff; }
 .social-btn-idp:hover { background: var(--navy-ink); }
+/* 2026-12-10: 래퍼 방식 로그인 창의 두 갈래 아래 한 줄 설명(zkLogin 이 꺼지면 같은 자리에 이유) */
+.social-desc { margin: -2px 0 6px; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.social-desc.zk-off { color: #8a5200; }
+.social-btn:disabled, .social-btn:disabled:hover { background: var(--surface); color: var(--muted); }
 
 /* ---- zkTWO 브랜드(2026-10-15 W2) ---- */
 /* rp.html 의 renderBrand() 가 info.name 에 맞춰 body[data-brand] 를 단다. 포인트 색만 남색 계열에서

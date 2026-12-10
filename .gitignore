@@ -11,6 +11,7 @@ cache/
 *.wtns
 mode3/user/dist/
 mode3/attr/dist/
+mode3/common/dist/
 
 # sensitive files
 .env
