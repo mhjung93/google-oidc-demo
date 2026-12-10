@@ -192,11 +192,11 @@ try {
     assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_nonce_mismatch');
   });
   // 토큰 하나로 수 GB 증명을 다시 돌리지 못하게(검토 M-1): 서명이 맞아도 만료된 토큰·exp 가 수가 아닌 토큰·허용 목록 밖의 aud 는 증명을 시작하지 않는다
-  await t('만료된 토큰·exp 가 수가 아닌 토큰 → 400 zklogin_token_expired, 허용 목록 밖의 aud → 400 zklogin_wrong_aud — 증명 자식을 띄우지 않는다', async () => {
+  await t('만료된 토큰·exp 가 수가 아닌 토큰 → 400 zklogin_token_expired, 허용 목록 밖의 aud → 400 zklogin_token_wrong_aud(서비스의 zklogin_wrong_aud 와 다른 사유) — 증명 자식을 띄우지 않는다', async () => {
     const cases = [
       ['zklogin_token_expired', googleLikePayload({ sub, aud, nonce, now: nowSec() - 3601 })],
       ['zklogin_token_expired', googleLikePayload({ sub, aud, nonce, now: nowSec(), extra: { exp: String(nowSec() + 3600) } })],
-      ['zklogin_wrong_aud', googleLikePayload({ sub, aud: strangerAud, nonce, now: nowSec() })],
+      ['zklogin_token_wrong_aud', googleLikePayload({ sub, aud: strangerAud, nonce, now: nowSec() })],
     ];
     for (const [reason, payload] of cases) {
       const t0 = Date.now();

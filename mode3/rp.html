@@ -692,6 +692,7 @@
     // 2026-11-25: 실패 사유는 startIdpLogin 이 로그인 카드의 #verdict 에 그리는데 닫힌 로그인에서는 그 카드가 숨어 있다 — 이 버튼이 시작한 로그인이
     // 새로 실패하면 같은 판정(같은 인자 — 언어 전환에도 다시 그려진다)을 배너 안에도 그린다. 성공하면 setSession 이 배너를 내리고 renderSessionBar 가 이 칸을 비운다.
     $('sessionBarBtn').addEventListener('click', async () => {
+      if (zkBusy) return;   // zkLogin 증명 중에는 로그인 버튼 둘처럼 잠근다(검토 m5 — renderZkChoice 가 disabled 도 건다)
       const bv = $('sessionBarVerdict'), before = $('verdict').__verdictArgs;
       pendingVerdict(bv, 'working');
       try { await startIdpLogin(); } catch (e) { console.debug('[rp] session restore', e); }
@@ -905,7 +906,7 @@
     function showModalNote(key, fallback) {
       const note = $('loginModalNote');
       note.textContent = tt(key) || fallback;
-      note.hidden = false;
+      note.hidden = false; delete note.dataset.zkBusy;   // 다른 안내로 바뀌면 zkLogin 증명이 끝날 때 내리지 않는다(renderZkChoice)
     }
     function onLoginModalKeydown(ev) { if (ev.key === 'Escape') closeLoginModal(); }
     /** Google 버튼이 실제 로그인을 여는가(스펙 2026-10-16 §3.2·§8) — zkIdP 가 Google 을 켰고(rp_info.oidc) 사용자가 브라우저 모드일 때만.
@@ -913,8 +914,7 @@
     function openLoginModal() {
       $('loginModal').hidden = false;
       $('loginModalNote').hidden = true;
-      renderZkChoice();   // 2026-12-10: zkLogin 갈래(꺼짐·증명 중이면 잠금)
-      if (zkBusy) showModalNote('rp_zklogin_busy', '');
+      renderZkChoice();   // 2026-12-10: zkLogin 갈래(꺼짐·증명 중이면 잠금과 그 안내)
       // data-oidc: Google 버튼의 활성 표시(테스트가 본다). 켜져 있으면 버튼 설명을 붙인다.
       // 2026-11-11(사용자 결정): "Google 계정으로 로그인" 은 zkIdP 래퍼다 — Google 버튼(GIS)은 스냅 팝업이 그린다(오전의 "창을 열면 바로 GIS" 는 되돌렸다).
       document.addEventListener('keydown', onLoginModalKeydown);
@@ -1029,10 +1029,13 @@
         document.head.appendChild(s);
       }).catch((e) => { zkBundleP = null; throw e; }));
     }
-    /** 선택 창의 zkLogin 갈래: 꺼진 서비스면 잠그고 rp_info.zklogin.reason 별 이유 한 줄. 증명 중이면 두 버튼 모두 잠근다. */
+    /** 선택 창의 zkLogin 갈래: 꺼진 서비스면 잠그고 rp_info.zklogin.reason 별 이유 한 줄. 증명 중이면 두 버튼과 "세션 복구" 를 잠그고 열린 선택 창에 그 안내를 — 풀리면 안내를 내린다. */
     function renderZkChoice() {
       const z = info?.zklogin, on = Boolean(z?.enabled);
-      $('zkloginBtn').disabled = !on || zkBusy; $('idpLoginBtn').disabled = zkBusy;
+      $('zkloginBtn').disabled = !on || zkBusy; $('idpLoginBtn').disabled = zkBusy; $('sessionBarBtn').disabled = zkBusy;
+      const note = $('loginModalNote');
+      if (zkBusy && !$('loginModal').hidden) { showModalNote('rp_zklogin_busy', ''); note.dataset.zkBusy = '1'; }
+      else if (note.dataset.zkBusy) { if (!zkBusy) note.hidden = true; delete note.dataset.zkBusy; }
       $('zkloginDesc').hidden = !on;
       const off = $('zkloginOff'); off.hidden = on;
       if (!on) off.textContent = tt(`rp_zklogin_off_${z?.reason}`) || tt('rp_zklogin_off');
@@ -1048,7 +1051,7 @@
     const zkStopTick = () => { if (zkTick) clearInterval(zkTick); zkTick = null; };
     /** 실패 카드의 인자 — 길이·모양은 그 값을 한 줄에 넣고, 돌아오지 못한 길(Google 오류·대기 만료)은 한 줄로 끝낸다. */
     function zkFailArgs(e) {
-      const reason = e?.reason ?? 'zklogin_internal';
+      const reason = e?.reason ?? 'zklogin_page_error';   // 꼬리표 없는 오류는 이 화면 안의 실패다(서비스 서버의 오류가 아니다 — 검토 m1)
       const summary = reason === 'zklogin_token_too_long' && e.msgBytes ? tt('rp_zklogin_too_long_summary', { n: e.msgBytes, max: e.maxBytes ?? info?.zklogin?.maxBytes ?? '?' })
         : reason === 'zklogin_token_shape' && e.detail ? tt('rp_zklogin_shape_summary', { what: e.detail }) : undefined;
       return { reason, summary, brief: reason === 'zklogin_google_error' || reason === 'zklogin_state_invalid', detail: e?.detail ?? e?.message };
@@ -1140,12 +1143,16 @@
       row('rp_zklogin_t_verify', tt('rp_zklogin_v_sec', { s: zsec(ctx.verify.roundTripMs) }));
       root.append(times);
       let last = 0; try { last = Number(localStorage.getItem(ZK_LAST_ZKIDP_KEY)); } catch { last = 0; }
-      root.append(el('p', { className: 'zk-last', textContent: last > 0 ? tt('rp_zklogin_zkidp_last', { s: zsec(last) }) : tt('rp_zklogin_zkidp_none') }));
+      root.append(el('p', { className: 'zk-last', textContent: last > 0 ? tt('rp_zklogin_zkidp_last', { service: SERVICE_NAME, s: zsec(last) }) : tt('rp_zklogin_zkidp_none') }));
       const fmt = (n) => Number(n).toLocaleString('ko-KR');
       if (Number.isInteger(z.constraints)) root.append(el('p', { className: 'muted', textContent: Number.isInteger(z.piCredConstraints) && z.piCredConstraints > 0
         ? tt('rp_zklogin_size2', { zl: fmt(z.constraints), zi: fmt(z.piCredConstraints), x: Math.round(z.constraints / z.piCredConstraints) }) : tt('rp_zklogin_size1', { zl: fmt(z.constraints) }) }));
       const ul = el('ul');
-      for (const s of [tt('rp_zklogin_c_reimpl'), b?.threads?.used ? tt('rp_zklogin_c_same', { n: b.threads.used, hc: b.threads.hardwareConcurrency || '?' }) : tt('rp_zklogin_c_same_plain'),
+      // 둘째 문장(조건): 증명 서버로 채운 카드면 "같은 브라우저" 가 아니다(검토 I1) · 기본 스레드 수가 4 이하면 줄인 것이 아니다(m7)
+      const used = Number(b?.threads?.used) || 0, hc = Number(b?.threads?.hardwareConcurrency) || 0;
+      const same = !b ? tt('rp_zklogin_c_same_server') : !used ? tt('rp_zklogin_c_same_plain')
+        : hc && used >= hc ? tt('rp_zklogin_c_same_default', { n: used }) : tt('rp_zklogin_c_same', { n: used, hc: hc || '?' });
+      for (const s of [tt('rp_zklogin_c_reimpl'), same, ...(last > 0 ? [tt('rp_zklogin_c_zkidp_time')] : []),
         tt('rp_zklogin_c_server'), tt('rp_zklogin_c_circuit', { blocks: z.maxBlocks ?? '?' }), tt('rp_zklogin_c_len', { n: ctx.meta?.msgBytes ?? '?', max: z.maxBytes ?? '?' }),
         tt('rp_zklogin_c_addr'), tt('rp_zklogin_c_nosig'), tt('rp_zklogin_c_where')]) ul.append(el('li', { textContent: s }));
       root.append(el('details', { id: 'zkDetails', className: 'zk-details' }, el('summary', { textContent: tt('rp_zklogin_details') }), ul));

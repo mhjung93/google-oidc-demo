@@ -10,6 +10,8 @@ export const SALT_KEY = 'rp.zkloginSalt';
 export const CIRCUIT = ZKLOGIN_CIRCUIT;
 const ASSETS = { wasm: '/zk/zklogin_like.wasm', zkey: '/zk/zklogin_like_final.zkey' };
 const WORKER_URL = '/common/dist/zklogin_worker.js';
+/** 브라우저 증명(받기 포함)의 상한 — 증명 서버(mode3_zklogin_prover.js 의 PROVE_TIMEOUT_MS 기본값)와 같은 5분. snarkjs 의 하위 워커가 메모리 실패로 조용히 멈추면 끝나지 않으므로(검토 m3) 넘으면 워커를 내린다. */
+export const BROWSER_PROVE_TIMEOUT_MS = 5 * 60_000;
 const fail = (reason, extra = {}) => Object.assign(new Error(reason), { reason, ...extra });
 const b64url = (str) => btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const randHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -56,7 +58,7 @@ export async function prepare({ jwt, pending, saltValue }) {
   const t0 = now();
   const kid = kidOf(jwt);
   let r;
-  try { r = await fetch('/api/rp/zklogin/keys'); } catch { throw fail('rp_unreachable'); }
+  try { r = await fetch('/api/rp/zklogin/keys'); } catch { throw fail('zklogin_rp_unreachable'); }
   const body = await r.json().catch(() => ({}));
   if (!r.ok || !Array.isArray(body?.keys)) throw fail(body?.reason ?? 'zklogin_keys_unavailable');
   const key = body.keys.find((k) => k.kid === kid);
@@ -69,13 +71,16 @@ export async function prepare({ jwt, pending, saltValue }) {
  * 브라우저 증명: 워커(mode3/common/dist/zklogin_worker.js)가 지갑 서버(assetsOrigin)에서 wasm·증명 키를 받아 witness·Groth16 증명을 만든다(스레드 4개까지 — 워커가 정한다).
  * onProgress({ phase: 'download', loaded, total } | { phase: 'witness' } | { phase: 'prove' }).
  * → { proof, publicSignals, timings: { downloadMs, witnessMs, proveMs }, bytes, threads: { hardwareConcurrency, limit, used } }. 워커는 끝나면 내린다(수 GB 를 바로 돌려준다).
+ * timeoutMs: 상한(기본 BROWSER_PROVE_TIMEOUT_MS) — 화면(rp.html)은 넘기지 않는다. 넘으면 워커를 내리고 zklogin_browser_prove_failed(detail 'timeout')로 끝낸다.
  */
-export function proveInBrowser({ input, assetsOrigin, onProgress = () => {} }) {
+export function proveInBrowser({ input, assetsOrigin, onProgress = () => {}, timeoutMs = BROWSER_PROVE_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
-    let w;
+    let w, timer = null, settled = false;
     try { w = new Worker(WORKER_URL, { type: 'module' }); } catch (e) { reject(fail('zklogin_browser_prove_failed', { detail: e?.message })); return; }
-    const done = (fn, v) => { try { w.terminate(); } catch { /* 이미 끝났다 */ } fn(v); };
+    const done = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); try { w.terminate(); } catch { /* 이미 끝났다 */ } fn(v); };
+    timer = setTimeout(() => done(reject, fail('zklogin_browser_prove_failed', { detail: 'timeout' })), timeoutMs);
     w.onmessage = ({ data }) => {
+      if (settled) return;
       if (data?.kind === 'progress') { onProgress(data); return; }
       if (data?.error) done(reject, fail(data.reason ?? 'zklogin_browser_prove_failed', { detail: data.error }));
       else done(resolve, data);
@@ -90,7 +95,7 @@ export function proveInBrowser({ input, assetsOrigin, onProgress = () => {} }) {
 export async function verifyAtService({ proof, publicSignals }) {
   const t0 = now();
   let r;
-  try { r = await fetch('/api/rp/zklogin/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof, publicSignals }) }); } catch { throw fail('rp_unreachable'); }
+  try { r = await fetch('/api/rp/zklogin/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof, publicSignals }) }); } catch { throw fail('zklogin_rp_unreachable'); }
   const body = await r.json().catch(() => ({}));
   if (!r.ok || body?.ok !== true) throw fail(body?.reason ?? 'zklogin_internal');
   return { zk_addr: body.zk_addr, verifyMs: body.verifyMs, roundTripMs: Math.round(now() - t0) };

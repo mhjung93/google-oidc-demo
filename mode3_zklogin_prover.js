@@ -145,7 +145,7 @@ async function startServer() {
       let claims = null;
       try { claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch { claims = null; }
       if (typeof claims?.exp !== 'number' || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) return fail(400, 'zklogin_token_expired');
-      if (AUD_ALLOW.length && !AUD_ALLOW.includes(built.meta.aud)) return fail(400, 'zklogin_wrong_aud');
+      if (AUD_ALLOW.length && !AUD_ALLOW.includes(built.meta.aud)) return fail(400, 'zklogin_token_wrong_aud');
       const r = await proveInChild(built.input, (c) => { current = c; if (gone) c.kill('SIGKILL'); });
       if (gone) { log('브라우저가 떠나 증명을 그만뒀다'); return; }
       if (!r.msg?.ok) {

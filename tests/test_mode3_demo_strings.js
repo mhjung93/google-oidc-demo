@@ -498,7 +498,42 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     // 증명 서버의 만료 거절(Task 4 검토 M-1) — 래퍼 화면에서도 "zkLogin 으로 로그인" 을 다시 누르라고 말한다
     for (const l of ['ko', 'en']) assert.match(S.reasonText(S.reasons.zklogin_token_expired, l).action, l === 'ko' ? /"zkLogin 으로 로그인" 을 다시 눌러/ : /"Sign in with zkLogin" again/);
     assert.match(S.reasons.zklogin_assets_unavailable.ko.action, /증명 서버로 만들기/);
+    // Task 5 검토 고침(2026-12-10)
+    // I1: 증명 서버로 채운 카드의 조건 문장 — "같은 브라우저" 라고 하지 않고, 증명 서버가 만들었고 같은 조건이 아니라고 말한다
+    const sameServer = S.text(ui.rp_zklogin_c_same_server, 'ko');
+    assert.match(sameServer, /증명 서버/); assert.match(sameServer, /같은 조건이 아닙니다/); assert.equal(/같은 브라우저로 잰/.test(sameServer), false, sameServer);
+    // m7: 기본 스레드 수가 4 이하인 기계 — "메모리를 줄이려고" 를 말하지 않는 문장
+    assert.equal(/메모리를 줄이려고/.test(S.text(ui.rp_zklogin_c_same_default, 'ko')), false); assert.match(S.text(ui.rp_zklogin_c_same_default, 'ko'), /\{n\}개/);
+    // m2: 마지막 zkIdP 증명은 서비스(오리진)마다 따로 — 서비스 이름을 넣고, 없을 때는 "이 서비스에서"
+    assert.match(S.text(ui.rp_zklogin_zkidp_last, 'ko'), /^이 브라우저에서 \{service\} 의 마지막 zkIdP 로그인 증명: \{s\}초$/);
+    assert.match(S.text(ui.rp_zklogin_zkidp_none, 'ko'), /^이 서비스에서 아직 zkIdP 로 로그인한 적이 없습니다 — 여기서 "zkIdP 로 로그인" 하면/);
+    assert.match(S.text(ui.rp_zklogin_c_zkidp_time, 'ko'), /승인 창이 증명 단계에서 잰 값/);
+    // m4: 브라우저 증명의 메모리는 잰 값(렌더러 약 5.1GB)대로, m3: 5분 상한
+    for (const l of ['ko', 'en']) { const c = S.reasonText(S.reasons.zklogin_browser_prove_failed, l).cause; assert.match(c, l === 'ko' ? /약 5GB/ : /about 5 GB/); assert.match(c, l === 'ko' ? /5분/ : /5 minutes/); }
+    // m1: 화면 쪽 실패는 서비스 서버의 오류라 하지 않는다 · 진행 중 서비스에 닿지 못함은 zkLogin 의 말로
+    for (const k of ['zklogin_page_error', 'zklogin_rp_unreachable', 'zklogin_token_wrong_aud']) for (const l of ['ko', 'en']) {
+      const x = S.reasonText(S.reasons[k] ?? {}, l); for (const f of ['title', 'cause', 'action']) assert.ok(x?.[f], `${k}.${l}.${f}`);
+      assert.equal(/세션 키|로그인을 시작하지 못했습니다/.test(Object.values(x).join(' ')), false, `${k}.${l}`);
+    }
+    assert.match(S.reasons.zklogin_page_error.ko.title, /이 브라우저에서 zkLogin 단계가 실패했습니다/);
+    assert.equal(/서비스 서버 안에서/.test(Object.values(S.reasons.zklogin_page_error.ko).join(' ')), false);
+    // 11: 증명 서버의 aud 거절은 서비스의 zklogin_wrong_aud("다른 서비스에서 만든 증명") 와 다른 문구 — 증명 서버는 이 데모의 서비스에 발급된 토큰만 받는다
+    assert.match(S.reasons.zklogin_token_wrong_aud.ko.cause, /이 데모의 서비스/); assert.equal(/다른 서비스에서 만든 증명/.test(S.reasons.zklogin_token_wrong_aud.ko.cause), false);
+    assert.match(S.reasons.zklogin_wrong_aud.ko.cause, /다른 서비스에서 만든 증명입니다/);
+    // m6: 영어 문구가 가리키는 zkIdP 버튼 이름 = 래퍼 화면의 영어 버튼 글자
+    assert.equal(S.text(ui.rp_idp_btn, 'en'), 'Sign in with zkIdP');
+    for (const k of ['rp_zklogin_seen_contrast', 'rp_zklogin_zkidp_none', 'home_user_1']) assert.match(S.text(ui[k], 'en'), /Sign in with zkIdP/, k);
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  // 화면·번들·증명 서버가 쓰는 zklogin_ 사유 리터럴(기본값·fail(…) 포함 — 위 reason: 훑기가 못 보는 꼴, 회로 파일 이름 zklogin_like* 는 빼고)이 전부 사전에 있다; 화면의 꼬리표 없는 오류 기본값은 zklogin_page_error
+  const root = new URL('../', import.meta.url), missing = [];
+  for (const f of ['mode3/rp.html', 'mode3/common/zklogin_page.js', 'mode3/common/zklogin_worker.js', 'mode3_zklogin_prover.js', 'lib/mode3_rp_zklogin.js', 'lib/mode3_user_app_routes.js']) {
+    for (const m of fs.readFileSync(new URL(f, root), 'utf8').matchAll(/'(zklogin_[a-z0-9_]+)'/g)) if (!m[1].startsWith('zklogin_like') && !S.reasons[m[1]]) missing.push(`${m[1]}@${f}`);
+  }
+  assert.deepEqual(missing, [], '사전에 없는 zklogin_ 사유');
+  const rpHtml = fs.readFileSync(new URL('mode3/rp.html', root), 'utf8');
+  assert.match(rpHtml, /const reason = e\?\.reason \?\? 'zklogin_page_error';/);
+  assert.equal(/fail\('rp_unreachable'\)/.test(fs.readFileSync(new URL('mode3/common/zklogin_page.js', root), 'utf8')), false, 'zkLogin 진행 중의 fetch 실패가 "로그인을 시작하지 못했습니다" 문구(rp_unreachable)로 간다');
+  assert.equal(/'zklogin_wrong_aud'/.test(fs.readFileSync(new URL('mode3_zklogin_prover.js', root), 'utf8')), false, '증명 서버가 서비스의 사유 zklogin_wrong_aud 를 낸다');
   // 다른 문구는 그대로 바뀐다(keepTerms 는 그 항목에만)
   try { S.wrapper = true; assert.equal(S.wrapperText('임시 키', 'ko'), '세션 키'); } finally { S.wrapper = save.w; }
 });
