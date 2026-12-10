@@ -16,6 +16,7 @@
 #                                        # build/mode3 zkey·wasm 필요(Mode3Wallet.test.mjs 가 실제 π 를 만든다)
 #   bash scripts/run_tests.sh browser    # chain 의 조건 + Chrome(또는 Chromium) 필요. Playwright 로 페이지를 띄운다
 #   bash scripts/run_tests.sh snap       # snap-mode3/node_modules 필요(cd snap-mode3 && npm install)
+#   bash scripts/run_tests.sh zklogin    # build/zklogin/ 산출물 필요(bash scripts/build_zklogin_circuit.sh compile — 약 100만 제약, 수 분·수 GB)
 #   bash scripts/run_tests.sh live       # 데모 스택(:3000/:4000/:5001) + 관리자 시크릿 필요
 #   bash scripts/run_tests.sh all
 #
@@ -204,6 +205,12 @@ SNAP=(
   snap-mode3/test/rpc.test.mjs
 )
 
+# zkLogin 비교 로그인의 회로(2026-12-10 스펙 zklogin-comparison-login) — build/zklogin/ 의 r1cs·sym·wasm 이 필요하다(없으면 BLOCKED).
+# 회로가 커서(약 100만 제약) 컴파일을 테스트가 하지 않고 circuit 그룹에도 넣지 않는다 — 먼저 bash scripts/build_zklogin_circuit.sh compile.
+ZKLOGIN=(
+  tests/test_zklogin_like_witness.mjs
+)
+
 # 살아있는 데모 스택과 IDP_ADMIN_SECRET이 필요하다.
 LIVE=(
   # RP 백엔드(:3000)의 노출면 — 민감 파일 비공개, 추적 권한 분리, 열린 릴레이 부재.
@@ -238,6 +245,7 @@ case "$GROUP" in
   chain)   FILES=("${CHAIN[@]}") ;;
   browser) FILES=("${BROWSER[@]}") ;;
   snap)    FILES=("${SNAP[@]}") ;;
+  zklogin) FILES=("${ZKLOGIN[@]}") ;;
   contract)
     # 컨트랙트 테스트는 hardhat이 자기 인프로세스 체인에서 돌린다(:8545가 필요 없다).
     # 파일 단위로 node를 부르는 아래 루프와 실행 방식이 달라 여기서 끝낸다.
@@ -274,7 +282,7 @@ case "$GROUP" in
     FILES=("${UNIT[@]}" "${CIRCUIT[@]}" "${CHAIN[@]}" "${BROWSER[@]}" "${SNAP[@]}" "${LIVE[@]}")
     ;;
   default) FILES=("${UNIT[@]}" "${CIRCUIT[@]}") ;;
-  *) echo "알 수 없는 그룹: $GROUP (unit|circuit|chain|browser|snap|contract|live|all)" >&2; exit 2 ;;
+  *) echo "알 수 없는 그룹: $GROUP (unit|circuit|chain|browser|snap|zklogin|contract|live|all)" >&2; exit 2 ;;
 esac
 
 echo "== 그룹 '$GROUP' — ${#FILES[@]}개 실행 =="

@@ -6,7 +6,11 @@ import {
   ZK_MAX, NONCE_LENGTH, ZKLOGIN_FLAG, ED25519_FLAG, ZK_PUB_INDEX,
   poseidonHash, hashAsciiStrToField, genAddressSeed, normalizeIssuer, zkAddressFromSeed, ephPublicKeyParts,
   generateRandomness, generateSalt, computeNonce, currentEpoch, modulusToLimbs, modulusField,
+  ZKLOGIN_CIRCUIT, buildZkLoginInput,
 } from '../lib/mode3_zklogin.js';
+import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { makeIssuer, googleLikePayload, fakeGoogleClientId } from './helpers/zklogin_token.mjs';
 
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
 const FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
@@ -129,6 +133,63 @@ await t('currentEpoch: UTC 날짜 번호', async () => {
   assert.equal(currentEpoch(86_400_000 * 20000 + 5), 20000);
   assert.equal(currentEpoch(86_400_000 * 20000 - 1), 19999);
   assert.equal(typeof currentEpoch(), 'number');
+});
+
+// ─── 회로 입력 만들기(Task 2) — 회로 산출물 없이 도는 부분 ───
+const issuer = makeIssuer();
+const eph = ephPublicKeyParts(new Uint8Array(randomBytes(32)));
+const ctx = { modulus: issuer.n, salt: generateSalt(), ephHi: eph.hi, ephLo: eph.lo, maxEpoch: currentEpoch() + 2, randomness: generateRandomness() };
+const nonce = await computeNonce(ctx);
+const aud = fakeGoogleClientId(), sub = '109876543210987654321';
+const shapeOf = async (jwt) => { try { await buildZkLoginInput({ jwt, ...ctx }); return 'ok'; } catch (e) { return `${e.reason}:${e.detail ?? ''}`; } };
+
+await t('ZKLOGIN_CIRCUIT: 회로 파일의 component main 과 같은 MAXB, maxBytes = MAXB·64 − 9', async () => {
+  const src = fs.readFileSync(new URL('../circuits/zklogin_like.circom', import.meta.url), 'utf8');
+  assert.equal(Number(/component main[^=]*=\s*ZkLoginLike\((\d+)\)/.exec(src)?.[1]), ZKLOGIN_CIRCUIT.maxBlocks);
+  assert.equal(ZKLOGIN_CIRCUIT.maxBytes, ZKLOGIN_CIRCUIT.maxBlocks * 64 - 9);
+  assert.ok([12, 13, 14].includes(ZKLOGIN_CIRCUIT.maxBlocks));
+});
+
+await t('buildZkLoginInput: 맞는 토큰 → 패딩·길이·자리·조각·meta', async () => {
+  const payload = googleLikePayload({ sub, aud, nonce });
+  const jwt = issuer.sign(undefined, payload);
+  const { input, meta } = await buildZkLoginInput({ jwt, ...ctx });
+  const signing = jwt.split('.').slice(0, 2).join('.');
+  assert.equal(meta.msgBytes, signing.length); assert.equal(meta.nBlocks, Math.ceil((signing.length + 9) / 64));
+  assert.deepEqual([meta.iss, meta.aud, meta.sub, meta.kid], ['https://accounts.google.com', aud, sub, issuer.kid]);
+  assert.equal(input.padded.length, ZKLOGIN_CIRCUIT.maxBlocks * 64);
+  assert.equal(String.fromCharCode(...input.padded.slice(0, input.msg_len)), signing);
+  assert.equal(input.padded[input.msg_len], 0x80);
+  const end = input.n_blocks * 64;
+  assert.equal(input.padded[end - 2] * 256 + input.padded[end - 1], signing.length * 8);
+  assert.ok(input.padded.slice(end).every((b) => b === 0));
+  assert.equal(signing[input.payload_start - 1], '.');
+  for (const k of ['sub', 'aud', 'iss', 'nonce']) assert.equal(payload.slice(input[`${k}_off`] + 1, input[`${k}_off`] + 5 + k.length), `"${k}":"`);
+  assert.equal(input.modulus_F, (await modulusField(modulusToLimbs(issuer.n))).toString());
+  assert.equal(input.signature.length, 32); assert.equal(input.modulus.length, 32);
+});
+
+await t('buildZkLoginInput: 모양 거절 — 빈칸 든 JSON, sub 없음, 116자 sub, 이스케이프 든 aud, nonce 26자, ES256', async () => {
+  const base = { sub, aud, nonce };
+  assert.equal(await shapeOf(issuer.sign(undefined, JSON.stringify(JSON.parse(googleLikePayload(base)), null, 1))), 'zklogin_token_shape:json_spacing');
+  const noSub = JSON.parse(googleLikePayload(base)); delete noSub.sub;
+  assert.equal(await shapeOf(issuer.sign(undefined, JSON.stringify(noSub))), 'zklogin_token_shape:sub_missing');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload({ ...base, sub: '1'.repeat(116) }))), 'zklogin_token_shape:sub_too_long');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload({ ...base, aud: 'a"b' }))), 'zklogin_token_shape:aud_escape');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload({ ...base, nonce: nonce.slice(1) }))), 'zklogin_token_shape:nonce_length');
+  assert.equal(await shapeOf(issuer.sign({ alg: 'ES256', kid: 'x', typ: 'JWT' }, googleLikePayload(base))), 'zklogin_token_shape:alg');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload({ ...base, aud: ['a', 'b'] }))), 'zklogin_token_shape:aud_not_string');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload({ ...base, iss: 'https://' + 'x'.repeat(60) }))), 'zklogin_token_shape:iss_too_long');
+  assert.equal(await shapeOf('abc.def'), 'zklogin_token_shape:jwt_parts');
+  assert.equal(await shapeOf(issuer.sign(undefined, googleLikePayload(base))), 'ok');
+});
+
+await t('buildZkLoginInput: 긴 토큰은 zklogin_token_too_long(msgBytes·maxBytes), nonce 가 다르면 zklogin_nonce_mismatch', async () => {
+  const jwt = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce, jti: 'j'.repeat(ZKLOGIN_CIRCUIT.maxBytes) }));
+  await assert.rejects(() => buildZkLoginInput({ jwt, ...ctx }), (e) => e.reason === 'zklogin_token_too_long' && e.maxBytes === ZKLOGIN_CIRCUIT.maxBytes && e.msgBytes > e.maxBytes);
+  const ok = issuer.sign(undefined, googleLikePayload({ sub, aud, nonce }));
+  await assert.rejects(() => buildZkLoginInput({ jwt: ok, ...ctx, randomness: ctx.randomness + 1n }), (e) => e.reason === 'zklogin_nonce_mismatch');
+  await assert.rejects(() => buildZkLoginInput({ jwt: ok, ...ctx, maxEpoch: ctx.maxEpoch + 1 }), (e) => e.reason === 'zklogin_nonce_mismatch');
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); }
