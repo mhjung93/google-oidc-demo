@@ -534,8 +534,8 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.match(S.text(ui.home_op_3, 'en'), /"Sign in with zkIdP" button/);
     // 최종 검토 m-4: 잰 값(이 회로의 RSA 536,212 제약)은 잰 값으로, zkLogin 수치에서 나온 배수는 조건을 달아(알려진 값으로 치면 약 3.4배)
     const circ = { ko: S.text(ui.rp_zklogin_c_circuit, 'ko'), en: S.text(ui.rp_zklogin_c_circuit, 'en') };
-    assert.match(circ.ko, /536,212 제약입니다\(이 회로에서 잰 값\)/); assert.match(circ.ko, /7분의 1 정도로 알려져 있어 — 그 값으로 치면 약 3\.4배/);
-    assert.match(circ.en, /536,212 constraints \(measured on this circuit\)/); assert.match(circ.en, /known to be about one seventh[\s\S]*about 3\.4×/);
+    assert.match(circ.ko, /536,212 제약입니다\(같은 RSA 부품만 따로 컴파일해 잰 값\)/); assert.match(circ.ko, /7분의 1 정도로 알려져 있어 — 그 값으로 치면 약 3\.4배/);
+    assert.match(circ.en, /536,212 constraints \(measured by compiling the same RSA component on its own\)/); assert.match(circ.en, /known to be about one seventh[\s\S]*about 3\.4×/);
     for (const l of ['ko', 'en']) assert.equal(/3\.5/.test(circ[l]), false, `${l}: 확인하지 않은 3.5배`);
     // 최종 검토 I-1·m-1: 떠나기 전 확인이 실패해도 같은 사유 — 원인 셋을 한 문장씩, 할 일(로컬 네트워크 허용·다시), 돌아온 뒤면 "증명 서버로 만들기"
     const au = S.reasonText(S.reasons.zklogin_assets_unavailable, 'ko'), aue = S.reasonText(S.reasons.zklogin_assets_unavailable, 'en');
@@ -551,8 +551,8 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     // 최종 검토 m-8: 키를 다시 만든 뒤 SYNC 없이 띄우면 서비스가 옛 검증 키를 쓴다 — 짧은 한 마디
     assert.match(S.reasons.zklogin_bad_proof.ko.cause, /옛 검증 키/); assert.match(S.reasons.zklogin_bad_proof.ko.action, /SYNC=1/);
     // 조정자 결정(최종 검토 "판단하지 않은 것" 1): 이 데모에서는 zkIdP 서버가 zkLogin 을 쓴 서비스를 본다 — "자세히" 의 한 문장
-    assert.equal(S.text(ui.rp_zklogin_c_where_seen, 'ko'), '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면이 zkLogin 증명 자료를 받았는지, 증명 서버를 썼는지 봅니다. "zkIdP 로 로그인" 에서는 서비스 화면이 승인 창을 여는 것 말고 zkIdP 서버에 요청을 보내지 않습니다.');
-    assert.match(S.text(ui.rp_zklogin_c_where_seen, 'en'), /zkIdP server sees which service’s page[\s\S]*"Sign in with zkIdP"/);
+    assert.equal(S.text(ui.rp_zklogin_c_where_seen, 'ko'), '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면에서 zkLogin 을 시도했는지 봅니다 — Google 로 떠나기 전의 확인, 증명 자료 받기, 증명 서버 요청이 그 서버로 갑니다(Google 에서 그만둔 시도도 보입니다). "zkIdP 로 로그인" 에서는 서비스 화면이 승인 창을 여는 것 말고 zkIdP 서버에 요청을 보내지 않습니다.');
+    assert.match(S.text(ui.rp_zklogin_c_where_seen, 'en'), /zkIdP server sees which service’s page attempted zkLogin[\s\S]*abandoned at Google[\s\S]*"Sign in with zkIdP"/);
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   // 화면·번들·증명 서버가 쓰는 zklogin_ 사유 리터럴(기본값·fail(…) 포함 — 위 reason: 훑기가 못 보는 꼴, 회로 파일 이름 zklogin_like* 는 빼고)이 전부 사전에 있다; 화면의 꼬리표 없는 오류 기본값은 zklogin_page_error
   const root = new URL('../', import.meta.url), missing = [];

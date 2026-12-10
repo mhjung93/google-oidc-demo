@@ -113,7 +113,8 @@ async function startServer() {
   // 토큰별 증명 시작 횟수: sha256(jwt) → { count, expMs }. 만료된 것은 요청마다 지운다(만료된 토큰은 어차피 증명 앞에서 거절된다)
   const REUSE_LIMIT = 3;
   const proved = new Map();
-  const tokenKey = (jwt) => createHash('sha256').update(jwt).digest('hex');
+  // 열쇠는 서명된 부분(header.payload)만으로 만든다 — 서명 끝 글자의 남는 비트만 바꾼 같은 토큰이 따로 세어지지 않게(재검토 R-1)
+  const tokenKey = (jwt) => createHash('sha256').update(String(jwt).split('.', 2).join('.')).digest('hex');
   const dropExpired = () => { const now = Date.now(); for (const [k, v] of proved) if (v.expMs <= now) proved.delete(k); };
 
   const app = express();

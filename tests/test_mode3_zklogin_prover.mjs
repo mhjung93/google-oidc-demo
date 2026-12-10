@@ -259,6 +259,13 @@ try {
     assert.equal(fourth.status, 429); assert.deepEqual(fourth.body, { ok: false, reason: 'zklogin_token_reuse_limit' });
     assert.ok(Date.now() - t0 < 2000, `4번째가 ${Date.now() - t0}ms 걸렸다`);
     assert.deepEqual(descendants(prover.pid), [], '4번째에 증명 자식이 떴다');
+    // 재검토 R-1: 서명 끝 글자의 남는 비트만 바꾼 같은 토큰(해독하면 같은 서명)도 같은 토큰으로 센다
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const lastIdx = B64.indexOf(tokenR.at(-1)), variant = tokenR.slice(0, -1) + B64[lastIdx ^ 1];
+    assert.notEqual(variant, tokenR); assert.deepEqual(Buffer.from(variant.split('.')[2], 'base64url'), Buffer.from(tokenR.split('.')[2], 'base64url'), '변형의 서명 바이트가 다르다 — 사례가 성립하지 않는다');
+    const fifth = await jsonOf(await direct(body({ jwt: variant })));
+    assert.equal(fifth.status, 429); assert.deepEqual(fifth.body, { ok: false, reason: 'zklogin_token_reuse_limit' });
+    assert.deepEqual(descendants(prover.pid), [], '변형 토큰에 증명 자식이 떴다');
     assert.equal((await health()).busy, false);
     // 지갑을 거쳐도 같은 응답(상태·몸 그대로)과 허용 오리진의 ACAO
     const w = await jsonOf(await viaWallet(W1, body({ jwt: tokenR })));

@@ -204,7 +204,7 @@ try {
     assert.ok(card.includes('1,011,709') && card.includes('20,529'), `제약 수 둘: ${card}`);
     for (const s of ['zkLogin 이 증명하는 내용을 같은 식으로 다시 만든 것입니다', '같은 증명기(snarkjs)·같은 브라우저로 잰 값입니다', '증명 서버(전용 증명기)에 맡겨 몇 초에 끝낸다고 알려져 있습니다', '토큰과 salt 를 그 서버에 보냅니다',
       `/${ZKLOGIN_CIRCUIT.maxBytes}바이트`, 'Sui TypeScript SDK 의 시험 벡터와 같은 값을 냅니다', '임시 키로 서명하지 않습니다',
-      '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면이 zkLogin 증명 자료를 받았는지, 증명 서버를 썼는지 봅니다.']) assert.ok(card.includes(s), `조건 문장 "${s}" 가 없다`);
+      '그래서 이 데모에서는 zkIdP 서버가 어느 서비스의 화면에서 zkLogin 을 시도했는지 봅니다 — Google 로 떠나기 전의 확인, 증명 자료 받기, 증명 서버 요청이 그 서버로 갑니다(Google 에서 그만둔 시도도 보입니다).']) assert.ok(card.includes(s), `조건 문장 "${s}" 가 없다`);
     // 조정자 결정: zkIdP 서버가 보는 것의 문장은 "증명 자료·증명 서버는 zkIdP 서버와 같은 기계" 문장 바로 뒤
     const lis = await page.$$eval('#zkDetails li', (ls) => ls.map((l) => l.textContent));
     const wi = lis.findIndex((x) => x.startsWith('증명 자료(wasm·증명 키)와 증명 서버는 이 데모에서 zkIdP 서버와 같은 기계에 있습니다'));
