@@ -43,6 +43,7 @@
 #        WALLET_MODE=zkwrapper ZKWRAPPER_GOOGLE_CLIENT_ID=… bash scripts/demo_split_start.sh  # (2026-11-20 스펙 zkwrapper) 별도 IdP 없이 zkWrapper: 이 PC 의 한 서버(:5100, https://zkwrapper.zkd.test — 2026-11-25 전에는 wallet.zkd.test)가
 #                                                          # 지갑 화면과 발급(Google 토큰 → 세션 토큰)을 함께 맡는다. IdP VM 에는 아무것도 띄우지 않는다. passkey-web 과 같은 데모 CA·hosts 가 필요하고,
 #                                                          # 래퍼 전용 Google 클라이언트 ID(서비스의 ID 와 달라야 한다 — 같으면 멈춘다)의 승인된 리디렉션 URI 에 https://127.0.0.1:5100/google-relay 가 있어야 한다.
+#        ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-10 zkLogin 비교 로그인) build/zklogin/zklogin_like_final.zkey 가 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(없으면 건너뜀). stop 이 내린다
 # 주소는 SPLIT_HOST_IP·SPLIT_IDP_IP·SPLIT_RP1_IP·SPLIT_RP2_IP·SPLIT_SSH_USER 로 바꿀 수 있다. 로그는 DEMO_LOG_DIR(기본 /tmp/mode3-split).
 # 새 체인은 Ethernal 플러그인을 싣지 않는 최소 hardhat 설정으로 띄운다 — 프로젝트 설정은 노드 기동 때 .env 의 Ethernal 워크스페이스를 초기화한다.
 # 사용자 페이지는 이 VM 의 .env 를 읽지 않는다(DOTENV_CONFIG_PATH) — 라이브 IdP 의 고정 공개키 같은 값이 섞이지 않게.
@@ -123,6 +124,10 @@ stop_local() {
   for pid in $(ss -ltnp 2>/dev/null | grep ":${AUDITOR_PORT:-5300} " | grep -oE "pid=[0-9]+" | cut -d= -f2 | sort -u); do
     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "mode3_auditors.js" && kill "$pid" && echo "stop :${AUDITOR_PORT:-5300} (pid $pid)"
   done
+  # zkLogin 증명 서버(2026-12-10, :5400) — 감사자와 같은 방식. 증명 중인 자식은 부모가 SIGTERM 에 함께 내린다(부모가 사라지면 자식도 스스로 끝난다)
+  for pid in $(ss -ltnp 2>/dev/null | grep ":${ZKLOGIN_PROVER_PORT:-5400} " | grep -oE "pid=[0-9]+" | cut -d= -f2 | sort -u); do
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "mode3_zklogin_prover.js" && kill "$pid" && echo "stop :${ZKLOGIN_PROVER_PORT:-5400} (pid $pid)"
+  done
   stop_verify_watch; stop_verify_watch_rcl
 }
 # VM 쪽 패턴의 [z] 는 pkill 이 자기를 부른 원격 셸을 잡지 않게 하는 것이다.
@@ -166,7 +171,8 @@ if [ "$WALLET_MODE" = passkey-web ]; then
       || { echo "BLOCKED: ${pair#*=} 가 ${pair%%=*} 가 아니다(현재 $have_ip) — bash scripts/zkd_tls_setup.sh 를 다시 돌린다. 그래도 같으면 setup 은 블록 밖의 옛 줄은 지우지 않고 경고만 하므로 /etc/hosts 에서 블록 밖의 옛 ${pair#*=} 줄을 직접 지우세요"; exit 1; }
   done
   ZKD_CA_DIR="$(cd "$ZKD_CA_DIR" && pwd)"; CACERT=(--cacert "$ZKD_CA_DIR/ca.crt")
-  { node scripts/build_user_app.mjs && node scripts/build_attr_tool.mjs; } > "$LOGS/build_bundles.log" 2>&1 || { echo "BLOCKED: 번들 빌드 실패 — $LOGS/build_bundles.log"; exit 1; }
+  # zkLogin 비교 로그인의 서비스 화면 번들(mode3/common/dist/zklogin.js, 2026-12-10) — zkwrapper 이고 빌드 스크립트가 있을 때만
+  { node scripts/build_user_app.mjs && node scripts/build_attr_tool.mjs && { [ "$ZW" != 1 ] || [ ! -f scripts/build_zklogin_app.mjs ] || node scripts/build_zklogin_app.mjs; }; } > "$LOGS/build_bundles.log" 2>&1 || { echo "BLOCKED: 번들 빌드 실패 — $LOGS/build_bundles.log"; exit 1; }
 fi
 # 컨트랙트 컴파일은 1단계 VM 동기화보다 먼저(2026-12-08 최종 검토 I-1). artifacts/ 는 git 이 무시해서, 전에는 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보내
 # 서비스가 옛 검증기·팩토리를 배포했다(첫 컴파일이 5단계 배포 때였다). 출력(dotenv 줄 포함)은 로그 파일로만 — 화면에는 실패 한 줄만.
@@ -182,6 +188,8 @@ if [ "$SPLIT_RP_TUNNEL" != 0 ]; then for p in $RP1_PORT $RP2_PORT; do ss -ltn | 
 # 1. (선택) 코드·의존성·Node 다시 보내기 — 서버가 읽는 것만. 비밀·상태 파일, .env, ptau, 문서는 보내지 않는다.
 if [ "${SYNC:-0}" = "1" ]; then
   FILES="package.json package-lock.json cia.js mode3_rp.js lib mode3 artifacts build/mode3/pi_cred_vkey.json build/mode3/pi_idp_vkey.json build/mode3/pi_cred_final.zkey build/mode3/pi_idp_final.zkey build/mode3/pi_cred_js/pi_cred.wasm build/mode3/pi_idp_js/pi_idp.wasm node_modules"
+  # zkLogin 비교 로그인(2026-12-10): 서비스는 검증 키와 회로 크기(제약 수)만 받는다 — 증명 키·wasm 은 이 PC 의 zkIdP 서버가 낸다(보내지 않는다)
+  for f in build/zklogin/zklogin_like_vkey.json build/zklogin/zklogin_like_info.json; do [ -f "$f" ] && FILES="$FILES $f"; done
   NODE_BIN="$(command -v node)"
   [ "$ZW" = 1 ] || SYNC_VMS=("$IDP" "$RP1" "$RP2"); [ "$ZW" = 1 ] && SYNC_VMS=("$RP1" "$RP2")
   for h in "${SYNC_VMS[@]}"; do
@@ -339,6 +347,16 @@ if [ "$ZW" = 1 ] && [ "${TRACE:-1}" != 0 ]; then
     else echo "WARN 추적 기록 등록부 배포 실패 — $LOGS/trace_setup.log (추적 기록 없이 계속한다)"; fi
   else echo "추적 기록: 산출물이 없어 건너뛴다(bash scripts/build_mode3_circuit.sh pi_trace && npx hardhat compile)"; fi
 fi
+# 5c. zkLogin 증명 서버(2026-12-10 스펙 zklogin-comparison-login §4·§7) — zkwrapper 방식에서만, 증명 키가 있을 때만. 127.0.0.1 에만 듣고 zkIdP 서버(:5100)의
+#     /zklogin/prove 가 그리로 넘긴다. 증명 한 번에 메모리 약 8.4GB — 한 번에 하나만 받는다. 없으면 서비스 화면의 "증명 서버로 만들기" 가 쓸 수 없다고 말한다.
+ZKLOGIN_PROVER_URL=""
+if [ "$ZW" = 1 ]; then
+  if [ -f build/zklogin/zklogin_like_final.zkey ]; then
+    MODE3_ZKLOGIN_PROVER_PORT="${ZKLOGIN_PROVER_PORT:-5400}" setsid nohup node mode3_zklogin_prover.js > "$LOGS/zklogin_prover.log" 2>&1 < /dev/null &
+    ZKLOGIN_PROVER_URL="http://127.0.0.1:${ZKLOGIN_PROVER_PORT:-5400}"
+    echo "zkLogin 증명 서버 up(:${ZKLOGIN_PROVER_PORT:-5400}) — $LOGS/zklogin_prover.log"
+  else echo "zkLogin 증명 자료 없음 — 건너뜀(bash scripts/build_zklogin_circuit.sh compile·setup)"; fi
+fi
 
 # 6. 역할별 설정 파일(각 VM 에 자기 것만, 권한 600)과 기동
 WALLET_KIND_OUT="$WALLET_MODE"; [ "$ZW" = 1 ] && WALLET_KIND_OUT=zkwrapper   # 서비스 화면이 보는 지갑 종류 — zkwrapper 면 지갑 서버를 부르지 않는다(스펙 §5)
@@ -371,6 +389,7 @@ RP_GOOGLE_LINE=""; [ -n "$OIDC_LINE" ] && RP_GOOGLE_LINE="MODE3_RP_GOOGLE_CLIENT
 # 2026-11-19(데모 시나리오 3·4 — 실제 Google OIDC): passkey-web 에서는 서비스가 Google 에 **리디렉션식**으로 다녀온다. Google 은 공개 도메인이나 localhost 만 돌아올 주소로 받으므로
 # (*.zkd.test 불가) 지갑 정적 서버의 https://127.0.0.1:<포트>/google-relay 를 쓴다 — Google 콘솔의 "승인된 리디렉션 URI" 에 이 주소가 있어야 한다. 서비스마다 클라이언트 ID 를
 # 따로 주면(RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID) 토큰의 aud(= rid)가 서비스마다 달라진다. 없으면 위의 공유 ID. 값은 출력하지 않는다.
+# zkwrapper 도 여기서는 passkey-web 이라(맨 앞에서 바꾼다) 서비스가 이 주소를 받는다 — 서비스 화면은 래퍼 방식에서 Google 버튼을 숨기고, zkLogin 비교 로그인(2026-12-10)이 이 주소로 다녀온다.
 GOOGLE_RELAY=""; [ "$WALLET_MODE" = passkey-web ] && GOOGLE_RELAY="https://127.0.0.1:$USER_PORT/google-relay"
 rp_google_lines() { local id="${1:-${RP_GOOGLE_LINE#MODE3_RP_GOOGLE_CLIENT_ID=}}"; [ -n "$id" ] || return 0; printf '%s\n' "MODE3_RP_GOOGLE_CLIENT_ID=$id"; [ -n "$GOOGLE_RELAY" ] && printf '%s\n' "MODE3_RP_GOOGLE_REDIRECT_URI=$GOOGLE_RELAY"; return 0; }
 NAVER_ID="$(env_or_dotenv MODE3_NAVER_CLIENT_ID)"; NAVER_SECRET="$(env_or_dotenv MODE3_NAVER_CLIENT_SECRET)"
@@ -392,9 +411,11 @@ if [ "$ZW" != 1 ] && [ -n "$IDP_SIGNUP_LINE" ]; then
 fi
 [ "$ZW" = 1 ] || echo "  zkIdP 패스키 가입(Google 이메일): $([ -n "$IDP_SIGNUP_LINE" ] && [ -z "$_sig_off" ] && echo on || echo "off$_sig_off")"
 unset _sig_off
+# zkLogin 비교 로그인(2026-12-10): 두 서비스가 같은 ID 를 쓰면 결과 카드가 "두 서비스가 ID 하나를 함께 씁니다" 를 덧붙인다 — 그 표시(MODE3_RP_ZKLOGIN_SHARED_ID)를 두 서비스에 준다(zkwrapper 만)
+ZKLOGIN_SHARED_LINE=""
 if [ -n "$GOOGLE_RELAY" ]; then
   _g1="${RP1_GOOGLE_CLIENT_ID:-${RP_GOOGLE_LINE#MODE3_RP_GOOGLE_CLIENT_ID=}}"; _g2="${RP2_GOOGLE_CLIENT_ID:-${RP_GOOGLE_LINE#MODE3_RP_GOOGLE_CLIENT_ID=}}"
-  if [ -n "$_g1" ] && [ "$_g1" = "$_g2" ]; then echo "  경고: zkONE·zkTWO 가 같은 Google 클라이언트 ID 를 쓴다 — 두 서비스의 ID 토큰 aud(= rid)가 같게 보인다. 서비스마다 다른 ID 를 주려면 RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID"; fi
+  if [ -n "$_g1" ] && [ "$_g1" = "$_g2" ]; then echo "  경고: zkONE·zkTWO 가 같은 Google 클라이언트 ID 를 쓴다 — 두 서비스의 ID 토큰 aud(= rid)가 같게 보인다. 서비스마다 다른 ID 를 주려면 RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID"; [ "$ZW" = 1 ] && ZKLOGIN_SHARED_LINE="MODE3_RP_ZKLOGIN_SHARED_ID=1"; fi
   unset _g1 _g2
 fi
 [ "$ZW" = 1 ] || printf '%s\n' "$COMMON" "CIA_PORT=$IDP_PORT" "CIA_RPC_URL=http://$HOST:$REV_PORT" "CIA_CHAIN_RPCS=$APP_CHAIN=http://$HOST:$APP_PORT" "CIA_ADMIN_SECRET=$ADMIN" "CIA_ADMIN_OPEN=${ADMIN_OPEN:-0}" "CIA_PUBLIC_URL=$SCHEME://$IDP:$IDP_PORT" "CIA_ISSUE_AUTH=${ISSUE_AUTH:-$([ "$AGENT_MODE" = 1 ] && echo code || echo key)}" ${OIDC_LINE:+"$OIDC_LINE"} ${IDP_SIGNUP_LINE:+"$IDP_SIGNUP_LINE"} ${IDP_DENY_LINE:+"$IDP_DENY_LINE"} ${TLS_IDP:+"$TLS_IDP"} | put_env "$IDP"   # zkwrapper 에는 IdP VM 이 없다
@@ -402,9 +423,9 @@ fi
 # (등록부가 바뀌면 그전 root 의 증명은 StaleRegistryRoot 로 막힌다 — 2026-12-07 폐기 목록 root 는 없다). 코드 기본값(20블록)으로 띄우려면 ROOT_WINDOW=20. 다른 방식은 기본값 그대로다.
 RW_LINE=""; [ "$ZW" = 1 ] && RW_LINE="MODE3_ROOT_WINDOW=${ROOT_WINDOW:-0}"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP1_PORT" "MODE3_RP_NAME=zkONE" "MODE3_RP_PUBLIC_ORIGIN=$RP1_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP2_PORT" "MODE3_RP_NAME=zkTWO" "MODE3_RP_PUBLIC_ORIGIN=$RP2_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
 unset NAVER_ID NAVER_SECRET
 start_remote() { # $1 호스트 $2 스크립트 $3 포트
   on "$1" "cd ~/zkd-demo && set -a && . ./role.env && set +a && { setsid nohup \$HOME/zkd-demo/bin/node $2 > logs/${2%.js}.log 2>&1 < /dev/null & }"
@@ -439,7 +460,7 @@ elif [ "$WALLET_MODE" = passkey-web ] && [ "$ZW" = 1 ]; then
     MODE3_CHAIN_RPC_BROWSER="http://127.0.0.1:$APP_PORT" MODE3_REV_RPC_BROWSER="http://127.0.0.1:$REV_PORT" MODE3_DEMO_GENERATION="$(date +%s)" MODE3_EXPLORER_URL="$BS_EXPLORER" \
     MODE3_TTL_BLOCKS="${TTL_BLOCKS:-5}" MODE3_HEIGHT_GRID="${HEIGHT_GRID:-5}" MODE3_ZKWRAPPER_PORT=$USER_PORT MODE3_BIND_HOST=0.0.0.0 \
     MODE3_TLS_CERT="$TLS_OUT/zkwrapper.crt" MODE3_TLS_KEY="$TLS_OUT/zkwrapper.key" NODE_EXTRA_CA_CERTS="$ZKD_CA_DIR/ca.crt" \
-    MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_URL="http://127.0.0.1:${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="${AUDITOR_TOKEN:-}" \
+    MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_URL="http://127.0.0.1:${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="${AUDITOR_TOKEN:-}" MODE3_ZKLOGIN_PROVER_URL="$ZKLOGIN_PROVER_URL" \
     setsid nohup node mode3_zkwrapper.js > "$LOGS/zkwrapper.log" 2>&1 < /dev/null &
 elif [ "$WALLET_MODE" = passkey-web ]; then
   # passkey-web(2026-11-17): web 분기와 같은 정적 서버를 https 로 — 인증서는 위에서 만든 지갑 것, IdP·RP 인증서를 검증할 데모 CA 를 NODE_EXTRA_CA_CERTS 로 준다.

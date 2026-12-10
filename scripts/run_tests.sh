@@ -209,9 +209,11 @@ SNAP=(
 # 회로가 커서(약 100만 제약) 컴파일을 테스트가 하지 않고 circuit 그룹에도 넣지 않는다 — 먼저 bash scripts/build_zklogin_circuit.sh compile.
 # 서비스의 확인(test_mode3_zklogin_verify.mjs)은 증명 키(zklogin_like_final.zkey — setup)도 필요하고, 증명 한 번에 30~45초·메모리 약 8.4GB 를 쓴다
 # (사용 가능 메모리 10GB 미만이면 BLOCKED). 이 루프는 파일을 하나씩 차례로 돌린다 — 두 무거운 테스트가 겹치지 않는다.
+# 증명 서버·지갑 서버의 증명 자료와 중계(test_mode3_zklogin_prover.mjs, 2026-12-10)도 증명을 한 번 만든다(같은 조건). 체인은 필요 없다.
 ZKLOGIN=(
   tests/test_zklogin_like_witness.mjs
   tests/test_mode3_zklogin_verify.mjs
+  tests/test_mode3_zklogin_prover.mjs
 )
 
 # 살아있는 데모 스택과 IDP_ADMIN_SECRET이 필요하다.

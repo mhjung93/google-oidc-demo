@@ -274,5 +274,88 @@ t('컨트랙트 컴파일은 VM 동기화(rsync)보다 먼저, 모든 방식에�
   assert.match(lines[c], />\s*"\$LOGS\/[^"]+\.log" 2>&1 \|\| \{ echo "BLOCKED: [^"]*\$LOGS\/[^"]+\.log"; exit 1; \}$/);
 });
 
+// 2026-12-10(스펙 zklogin-comparison-login §7·§8): zkLogin 비교 로그인 — 서비스가 돌아올 주소를 받는다·증명 서버(감사자와 같은 방식)·검증 키만 VM 으로·같은 ID 표시·번들
+t('zkLogin: zkwrapper 에서도 서비스의 role.env 에 돌아올 주소(https://127.0.0.1:$USER_PORT/google-relay)가 간다', () => {
+  const m = idx(/^ZW=0; \[ "\$WALLET_MODE" = zkwrapper \]/), g = idx(/^GOOGLE_RELAY=""; /), f = idx(/^rp_google_lines\(\) \{/);
+  assert.ok(m >= 0 && g > m && f > g, `순서: ${m} ${g} ${f}`);
+  const run = (mode) => sh(`WALLET_MODE=${mode}; ${lines[m]}; USER_PORT=5100; RP_GOOGLE_LINE=""; ${lines[g]}; ${lines[f]}; rp_google_lines svc-1`);
+  assert.equal(run('zkwrapper'), 'MODE3_RP_GOOGLE_CLIENT_ID=svc-1\nMODE3_RP_GOOGLE_REDIRECT_URI=https://127.0.0.1:5100/google-relay');
+  assert.equal(run('web'), 'MODE3_RP_GOOGLE_CLIENT_ID=svc-1', 'web 방식은 그대로(돌아올 주소 없음)');
+  for (const re of [/\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP1_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP1_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP1"/, /\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP2_PORT"[^\n]*\n[^\n]*rp_google_lines "\$\{RP2_GOOGLE_CLIENT_ID:-\}"[^\n]*put_env "\$RP2"/]) assert.match(src, re);
+});
+t('zkLogin 증명 서버: zkwrapper 이고 증명 키가 있으면 띄워 주소를 zkWrapper 에 넘긴다, 없으면 한 줄 건너뜀, 다른 방식은 아무것도 안 한다', () => {
+  const a = idx(/^ZKLOGIN_PROVER_URL=""$/); assert.ok(a >= 0, '블록 없음');
+  let b = a; while (b < lines.length && lines[b] !== 'fi') b++;
+  const zw = idx(/setsid nohup node mode3_zkwrapper\.js/), common0 = idx(/^COMMON="/), aud = idx(/setsid nohup node mode3_auditors\.js/);
+  assert.ok(a > aud && b < common0 && b < zw, `순서: 감사자 ${aud + 1} < 증명 서버 ${a + 1}..${b + 1} < COMMON ${common0 + 1}·zkWrapper ${zw + 1}`);
+  assert.match(lines[zw - 1], /MODE3_ZKLOGIN_PROVER_URL="\$ZKLOGIN_PROVER_URL"/);
+  const body = lines.slice(a, b + 1).join('\n');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkp-'));
+  try {
+    // setsid 를 셸 함수로 바꿔 실제로 띄우지 않고 무엇을 띄우려 했는지만 적는다
+    const run = (env) => spawnSync('bash', ['-c', `setsid() { echo "SPAWN port=$MODE3_ZKLOGIN_PROVER_PORT $*" >> spawn.txt; }\n${body}\necho "URL=$ZKLOGIN_PROVER_URL"; wait; cat spawn.txt 2>/dev/null; rm -f spawn.txt`], { cwd: d, encoding: 'utf8', env: { PATH: process.env.PATH, LOGS: d, ...env } }).stdout.trim();
+    let out = run({ ZW: '1' });
+    assert.match(out, /^zkLogin 증명 자료 없음 — 건너뜀/m); assert.match(out, /^URL=$/m); assert.doesNotMatch(out, /SPAWN/);
+    fs.mkdirSync(path.join(d, 'build/zklogin'), { recursive: true }); fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_final.zkey'), '');
+    out = run({ ZW: '1' });
+    assert.match(out, /^URL=http:\/\/127\.0\.0\.1:5400$/m); assert.match(out, /^SPAWN port=5400 nohup node mode3_zklogin_prover\.js$/m); assert.match(out, /zkLogin 증명 서버 up\(:5400\)/);
+    out = run({ ZW: '1', ZKLOGIN_PROVER_PORT: '5999' });
+    assert.match(out, /^URL=http:\/\/127\.0\.0\.1:5999$/m); assert.match(out, /^SPAWN port=5999 /m);
+    out = run({ ZW: '0' });
+    assert.equal(out, 'URL=', 'zkwrapper 가 아니면 조용하다');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+t('zkLogin 증명 서버: stop_local 이 포트의 주인이 mode3_zklogin_prover.js 일 때만 내린다(감사자와 같은 방식)', () => {
+  const fn = src.match(/\nstop_local\(\) \{[\s\S]*?\n\}/)?.[0]; assert.ok(fn, 'stop_local 없음');
+  assert.match(fn, /":\$\{ZKLOGIN_PROVER_PORT:-5400\} "[\s\S]*grep -qF -- "mode3_zklogin_prover\.js" && kill "\$pid"/);
+  // 가짜 ss 가 :5400 의 주인으로 두 프로세스를 댄다 — 명령줄이 증명 서버인 것만 죽는다
+  const out = spawnSync('bash', ['-c', `bash -c 'exec -a "node mode3_zklogin_prover.js" sleep 30' & A=$!; sleep 30 & X=$!; sleep 0.3
+ss() { echo "LISTEN 0 511 127.0.0.1:5400 0.0.0.0:* users:((\\"node\\",pid=$A,fd=20))"; echo "LISTEN 0 511 127.0.0.1:5400 0.0.0.0:* users:((\\"sleep\\",pid=$X,fd=3))"; }
+stop_verify_watch() { :; }; stop_verify_watch_rcl() { :; }
+APP_PORT=1 REV_PORT=2 SNAP_PORT=3 IDP_PORT=4 RP1_PORT=6 RP2_PORT=7 TUNNEL_SPEC=x RP1_TUNNEL=y RP2_TUNNEL=z WALLET_MODE=passkey-web
+${fn}
+stop_local; sleep 0.3; kill -0 $A 2>/dev/null && echo A-alive; kill -0 $X 2>/dev/null && echo X-alive; kill $A $X 2>/dev/null; true`], { encoding: 'utf8' }).stdout.trim().split('\n');
+  assert.deepEqual(out.filter((l) => !/^stop :5400 \(pid \d+\)$/.test(l)), ['X-alive'], out.join(' | '));
+  assert.equal(out.filter((l) => /^stop :5400 /.test(l)).length, 1);
+});
+t('zkLogin: 서비스 VM 에는 검증 키·크기 정보만(있을 때만) 보내고 증명 키·wasm 은 보내지 않는다', () => {
+  const f = idx(/^  FILES="package\.json /), g = idx(/^  for f in build\/zklogin\/zklogin_like_vkey\.json build\/zklogin\/zklogin_like_info\.json; do/);
+  assert.ok(f >= 0 && g === f + 2, `순서: ${f} ${g}`);
+  assert.ok(!/zklogin_like_final\.zkey|zklogin_like\.wasm|zklogin_like_js/.test(lines.slice(f, g + 1).join('\n')), '증명 키·wasm 을 보낸다');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkf-'));
+  try {
+    const run = () => spawnSync('bash', ['-c', `${lines[f]}\n${lines[g]}\necho "$FILES"`], { cwd: d, encoding: 'utf8' }).stdout.trim();
+    assert.ok(!/zklogin/.test(run()), '없으면 넣지 않는다');
+    fs.mkdirSync(path.join(d, 'build/zklogin'), { recursive: true }); fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_vkey.json'), '{}');
+    assert.match(run(), / node_modules build\/zklogin\/zklogin_like_vkey\.json$/);
+    fs.writeFileSync(path.join(d, 'build/zklogin/zklogin_like_info.json'), '{}');
+    assert.match(run(), / node_modules build\/zklogin\/zklogin_like_vkey\.json build\/zklogin\/zklogin_like_info\.json$/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+t('zkLogin: 두 서비스의 Google ID 가 같으면(zkwrapper) 두 서비스에 MODE3_RP_ZKLOGIN_SHARED_ID=1 — 값은 출력하지 않는다', () => {
+  const a = idx(/^ZKLOGIN_SHARED_LINE=""$/), b = idx(/^  unset _g1 _g2$/); assert.ok(a >= 0 && b > a, '블록 없음');
+  const body = lines.slice(a, b + 2).join('\n');
+  const run = (env) => spawnSync('bash', ['-c', `${body}\necho "@@$ZKLOGIN_SHARED_LINE"`], { encoding: 'utf8', env: { PATH: process.env.PATH, GOOGLE_RELAY: 'https://127.0.0.1:5100/google-relay', RP_GOOGLE_LINE: '', ...env } }).stdout;
+  let out = run({ ZW: '1', RP1_GOOGLE_CLIENT_ID: 'same-77', RP2_GOOGLE_CLIENT_ID: 'same-77' });
+  assert.match(out, /@@MODE3_RP_ZKLOGIN_SHARED_ID=1\s*$/); assert.ok(!out.includes('same-77'), '값을 출력한다');
+  assert.match(run({ ZW: '1', RP_GOOGLE_LINE: 'MODE3_RP_GOOGLE_CLIENT_ID=shared-9' }), /@@MODE3_RP_ZKLOGIN_SHARED_ID=1\s*$/, '공유 ID 하나면 같은 ID 다');
+  assert.match(run({ ZW: '1', RP1_GOOGLE_CLIENT_ID: 'a-1', RP2_GOOGLE_CLIENT_ID: 'b-2' }), /@@\s*$/);
+  assert.match(run({ ZW: '0', RP1_GOOGLE_CLIENT_ID: 'same-77', RP2_GOOGLE_CLIENT_ID: 'same-77' }), /@@\s*$/, 'zkwrapper 가 아니면 주지 않는다');
+  for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{ZKLOGIN_SHARED_LINE:\\+"\\$ZKLOGIN_SHARED_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
+});
+t('zkLogin: 서비스 화면 번들(scripts/build_zklogin_app.mjs)은 zkwrapper 이고 스크립트가 있을 때만 다른 번들 뒤에 만든다', () => {
+  const i = idx(/node scripts\/build_user_app\.mjs && node scripts\/build_attr_tool\.mjs/); assert.ok(i >= 0);
+  const part = lines[i].match(/\{ \[ "\$ZW" != 1 \] \|\| \[ ! -f scripts\/build_zklogin_app\.mjs \] \|\| node scripts\/build_zklogin_app\.mjs; \}/)?.[0]; assert.ok(part, lines[i]);
+  assert.ok(lines[i].indexOf('build_attr_tool.mjs') < lines[i].indexOf(part), '다른 번들 뒤');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkb-'));
+  try {
+    const run = (zw) => spawnSync('bash', ['-c', `node() { echo "NODE $*"; }; ZW=${zw}; ${part} && echo ok`], { cwd: d, encoding: 'utf8' }).stdout.trim();
+    assert.equal(run(1), 'ok', '스크립트가 없으면 건너뛴다');
+    fs.mkdirSync(path.join(d, 'scripts')); fs.writeFileSync(path.join(d, 'scripts/build_zklogin_app.mjs'), '');
+    assert.equal(run(1), 'NODE scripts/build_zklogin_app.mjs\nok'); assert.equal(run(0), 'ok');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+t('zkLogin: 머리말 사용법에 증명 서버 한 줄', () => { assert.ok(lines.slice(0, 60).some((l) => /^#\s+ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts\/demo_split_start\.sh/.test(l))); });
+
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);

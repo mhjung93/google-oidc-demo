@@ -32,6 +32,7 @@ export const PINNED_ENV = {
   // TLS 를 쓰는 테스트(test_mode3_tls_stack.mjs)는 MODE3_TLS_*·NODE_EXTRA_CA_CERTS 를 env 로 명시한다. 보관 시간은 '' 가 아니라 기본값 600 으로 고정한다 —
   // 에이전트(mode3_wallet_agent.js)는 '' 를 0(보관 끔)으로 읽는다. 정적 서버(passkey-web)는 2026-11-20 부터 이 값을 읽지 않는다(salt 를 보관하지 않는다).
   MODE3_TLS_CERT: '', MODE3_TLS_KEY: '', NODE_EXTRA_CA_CERTS: '', MODE3_WALLET_SECRETS: '', MODE3_PASSKEY_HOLD_SECONDS: '600',
+  MODE3_RP_GOOGLE_REDIRECT_URI: '', MODE3_RP_ZKLOGIN_SHARED_ID: '', MODE3_ZKLOGIN_PROVER_URL: '',   // 2026-12-10 zkLogin 비교 로그인 — 셸에 남은 데모 값이 새지 않게(쓰는 테스트는 env 로 준다)
 };
 
 /** node <script> 를 env 로 띄우고 readyUrl 이 200 을 줄 때까지 기다린다. */
@@ -124,7 +125,9 @@ export async function startIsolatedMode3Stack(opts = {}) {
     const wallet = client(walletOrigin, walletLog);   // zkwrapper 면 발급 서버와 같은 서버다(주소만 localhost)
 
     /** RP 하나의 spawn 설정. name·relayerIndex 는 extraRps 용(첫 RP 는 지금처럼 이름 기본값·인덱스 0 — PINNED_ENV). */
-    const rpSpawnFor = ({ port, origin, tag, env: e = {} }) => ({
+    // rpEnv·extraRps[].env 값 안의 "{walletOrigin}" 도 지갑 오리진으로 바꾼다(2026-12-10 — zkLogin 비교 로그인의 서비스는 MODE3_RP_GOOGLE_REDIRECT_URI 가
+    // 지갑(zkwrapper 면 zkIdP 서버)의 /google-relay 여야 하는데 그 포트는 여기서 정해진다). 예: rpEnv: { MODE3_RP_GOOGLE_REDIRECT_URI: '{walletOrigin}/google-relay' }
+    const rpSpawnFor = ({ port, origin, tag, env: e0 = {} }) => { const e = Object.fromEntries(Object.entries(e0).map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll('{walletOrigin}', walletOrigin) : v])); return {
       env: {
         MODE3_RP_PORT: String(port),
         MODE3_CIA_URL: cia.base,
@@ -140,7 +143,7 @@ export async function startIsolatedMode3Stack(opts = {}) {
         ...e,
       },
       readyUrl: `${origin}/api/mode3/rp_info`, logFile: path.join(dir, `${tag}.log`),
-    });
+    }; };
     // 등록 승인 대행(2026-09-16 §3): RP 는 pending 으로 떠 있다. 관리자 시크릿으로 승인하고 활성화를 기다린다.
     // status==='approved' 만 보면 안 된다 — 그 값은 registerOnce() 가 세팅하고 activate() 는 그 뒤에 돌아,
     // "approved 인데 verifier 는 아직 null" 창이 컨트랙트 2개 배포 시간만큼 열린다(2026-09-23 리뷰 I-2).

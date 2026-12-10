@@ -1,0 +1,163 @@
+// mode3_zklogin_prover.js — zkLogin 비교 로그인의 증명 서버(스펙 2026-12-10 zklogin-comparison-login §4·§7). 실제 zkLogin 이 증명을 맡기는 "증명 서버" 의 대역이다.
+// 서비스 화면의 "증명 서버로 만들기" 가 지갑 서버(:5100)의 /zklogin/prove 를 부르면 그 서버가 몸을 그대로 여기로 넘긴다. 127.0.0.1 에만 듣는다.
+//   GET  /health → { ok, ready(증명 자료 있음), busy }
+//   POST /prove  { jwt, salt, ephHi, ephLo, maxEpoch, randomness }(수는 10진 글자열) → { ok: true, proof, publicSignals, timings: { witnessMs, proveMs, totalMs } }
+//        JWKS(MODE3_ZKLOGIN_JWKS_URL, 기본 Google)에서 토큰 머리의 kid 로 modulus 를 찾고 → 그 키로 서명을 확인하고 → buildZkLoginInput → witness·Groth16 증명.
+//        totalMs 는 요청을 받은 때부터 증명이 나올 때까지(키 찾기·입력 만들기·자식 띄우기 포함).
+// 한 번에 하나만 증명한다(그동안의 요청은 429 zklogin_prover_busy). 증명은 요청마다 새 자식 프로세스(이 파일을 --prove-child 로)가 한다 — 약 100만 제약이라
+// 30~45초·메모리 약 8.4GB 를 쓰고, snarkjs 가 주 스레드에서 오래 계산하는 구간이 있어 같은 프로세스에서 돌리면 /health 와 429 가 그동안 답하지 못한다.
+// 자식이 메모리 부족 등으로 죽으면 500 zklogin_prove_failed 를 내고 busy 를 푼다(서버는 계속 뜬다). 브라우저가 떠나면 자식을 내린다.
+// 받은 값은 저장하지 않고 어떤 로그에도 토큰·salt·난수를 찍지 않는다(사유와 걸린 시간만). 자식의 오류 출력도 그대로 옮기지 않는다(입력 값이 섞일 수 있다).
+//   MODE3_ZKLOGIN_PROVER_PORT(기본 5400) · MODE3_ZKLOGIN_JWKS_URL · MODE3_ZKLOGIN_DIR(기본 build/zklogin) · MODE3_ZKLOGIN_PROVE_TIMEOUT_MS(기본 5분) · MODE3_ZKLOGIN_HEAP_MB(자식 힙, 기본 12288)
+// .env 를 읽지 않는다(필요한 값이 없다).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fork } from 'node:child_process';
+import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+
+if (process.argv[2] === '--prove-child') {
+  // ── 증명 자식: 입력 하나를 받아 witness·증명을 만들고 결과를 보낸 뒤 끝난다. 부모가 사라지면(IPC 끊김) 바로 끝난다. ──
+  process.on('disconnect', () => process.exit(1));
+  process.once('message', async ({ input, wasm, zkey }) => {
+    try {
+      const snarkjs = await import('snarkjs');
+      const t0 = performance.now();
+      const wtns = { type: 'mem' };
+      await snarkjs.wtns.calculate(input, wasm, wtns);
+      const t1 = performance.now();
+      const { proof, publicSignals } = await snarkjs.groth16.prove(zkey, wtns);
+      const t2 = performance.now();
+      process.send({ ok: true, proof, publicSignals, witnessMs: Math.round(t1 - t0), proveMs: Math.round(t2 - t1) }, () => process.exit(0));
+    } catch {
+      process.send({ ok: false }, () => process.exit(1));   // 오류 내용은 보내지 않는다
+    }
+  });
+} else {
+  await startServer();
+}
+
+async function startServer() {
+  const express = (await import('express')).default;
+  const { buildZkLoginInput } = await import('./lib/mode3_zklogin.js');
+  const { GOOGLE_DEFAULTS } = await import('./lib/mode3_oidc.js');
+
+  const PORT = Number(process.env.MODE3_ZKLOGIN_PROVER_PORT) || 5400;
+  const DIR = process.env.MODE3_ZKLOGIN_DIR || path.join(path.dirname(SELF), 'build', 'zklogin');
+  const WASM = path.join(DIR, 'zklogin_like_js', 'zklogin_like.wasm'), ZKEY = path.join(DIR, 'zklogin_like_final.zkey');
+  const JWKS_URL = process.env.MODE3_ZKLOGIN_JWKS_URL || GOOGLE_DEFAULTS.jwksUrl;
+  const PROVE_TIMEOUT_MS = Number(process.env.MODE3_ZKLOGIN_PROVE_TIMEOUT_MS) || 5 * 60_000;
+  const HEAP_MB = Number(process.env.MODE3_ZKLOGIN_HEAP_MB) || 12288;
+  const JWKS_TTL_MS = 10 * 60_000, JWKS_REFETCH_COOLDOWN_MS = 30_000, JWKS_TIMEOUT_MS = 5_000;
+  const ready = () => fs.existsSync(WASM) && fs.existsSync(ZKEY);
+  const log = (line) => console.log(`[zklogin-prover] ${line}`);
+  const tagged = (reason, status, extra = {}) => Object.assign(new Error(reason), { reason, status, extra });
+
+  // JWKS: kid → { jwk, n }. 모르는 kid 를 만나면 다시 읽되 30초에 한 번까지(아무 kid 나 실은 요청이 Google 을 계속 부르게 하지 못하게).
+  let keys = null, keysAt = 0, lastFetchAt = 0;
+  async function fetchKeys() {
+    lastFetchAt = Date.now();
+    let j;
+    try {
+      const r = await fetch(JWKS_URL, { signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      j = await r.json();
+    } catch { throw tagged('zklogin_keys_unavailable', 502); }
+    if (!j || !Array.isArray(j.keys)) throw tagged('zklogin_keys_unavailable', 502);
+    const m = new Map();
+    for (const k of j.keys) {
+      if (k?.kty !== 'RSA' || typeof k.kid !== 'string' || typeof k.n !== 'string' || !/^[A-Za-z0-9_-]+$/.test(k.n) || (k.alg !== undefined && k.alg !== 'RS256') || (k.use !== undefined && k.use !== 'sig')) continue;
+      m.set(k.kid, { jwk: k, n: BigInt('0x' + Buffer.from(k.n, 'base64url').toString('hex')) });
+    }
+    keys = m; keysAt = Date.now();
+  }
+  async function keyFor(kid) {
+    const fresh = keys && Date.now() - keysAt < JWKS_TTL_MS;
+    if (fresh && keys.has(kid)) return keys.get(kid);
+    if (!fresh || Date.now() - lastFetchAt >= JWKS_REFETCH_COOLDOWN_MS) {
+      try { await fetchKeys(); } catch (e) { if (!keys) throw e; }   // 못 읽어도 가진 목록이 있으면 그것으로 본다
+    }
+    return keys?.get(kid) ?? null;
+  }
+
+  /** 증명 자식 하나를 띄워 입력을 넘기고 끝날 때까지 기다린다. onSpawn(child) 로 자식을 알려 준다(브라우저가 떠나면 부른 쪽이 죽인다). */
+  function proveInChild(input, onSpawn) {
+    return new Promise((resolve) => {
+      const child = fork(SELF, ['--prove-child'], { execArgv: [`--max-old-space-size=${HEAP_MB}`], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+      onSpawn(child);
+      let msg = null, errTail = '', timedOut = false;
+      child.stderr.on('data', (d) => { errTail = (errTail + d).slice(-4096); });
+      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, PROVE_TIMEOUT_MS);
+      child.on('message', (m) => { msg = m; });
+      child.on('error', () => { /* 아래 close 에서 msg 없음으로 끝난다 */ });
+      child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        // 메모리 부족: V8 힙 상한이면 "heap out of memory" 를 찍고 끝나고(code 134), 커널 OOM killer 면 SIGKILL 이다 — 어느 쪽인지 짐작만 남긴다
+        resolve({ msg, code, signal, timedOut, oom: /heap out of memory|allocation failed/i.test(errTail) || (signal === 'SIGKILL' && !timedOut) });
+      });
+      child.send({ input, wasm: WASM, zkey: ZKEY });
+    });
+  }
+
+  const DEC = /^(0|[1-9][0-9]{0,77})$/;
+  let busy = false, current = null;
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.get('/health', (req, res) => res.json({ ok: true, ready: ready(), busy }));
+  app.post('/prove', express.json({ limit: '256kb' }), async (req, res) => {
+    const t0 = performance.now();
+    const fail = (status, reason, extra = {}) => { log(`거절 ${status} ${reason}`); return res.status(status).json({ reason, ...extra }); };
+    if (busy) return fail(429, 'zklogin_prover_busy');
+    if (!ready()) return fail(503, 'zklogin_prover_unavailable');
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jwt !== 'string' || !['salt', 'ephHi', 'ephLo', 'maxEpoch', 'randomness'].every((k) => typeof b[k] === 'string' && DEC.test(b[k]))) return fail(400, 'zklogin_bad_request');
+    busy = true;
+    let gone = false;
+    res.on('close', () => { if (!res.writableFinished) { gone = true; current?.kill('SIGKILL'); } });
+    try {
+      // 토큰 머리의 kid → 발급자 키(modulus). 모양이 틀리면 buildZkLoginInput 과 같은 사유
+      const parts = b.jwt.split('.');
+      let kid = null;
+      try { const h = JSON.parse(Buffer.from(parts[0] ?? '', 'base64url').toString('utf8')); kid = typeof h?.kid === 'string' ? h.kid : null; } catch { kid = null; }
+      if (parts.length !== 3 || kid === null) return fail(400, 'zklogin_token_shape');
+      let key;
+      try { key = await keyFor(kid); } catch (e) { return fail(e.status ?? 502, e.reason ?? 'zklogin_keys_unavailable'); }
+      if (!key) return fail(400, 'zklogin_wrong_key');
+      let built;
+      try { built = await buildZkLoginInput({ jwt: b.jwt, modulus: key.n, salt: b.salt, ephHi: b.ephHi, ephLo: b.ephLo, maxEpoch: b.maxEpoch, randomness: b.randomness }); }
+      catch (e) {
+        if (typeof e?.reason !== 'string') return fail(500, 'zklogin_prove_failed');
+        return fail(400, e.reason, e.reason === 'zklogin_token_too_long' ? { msgBytes: e.msgBytes, maxBytes: e.maxBytes } : {});
+      }
+      // 서명은 회로가 확인한다 — 틀린 서명이면 증명이 수십 초 뒤에 실패하므로 여기서 먼저 본다
+      let sigOk = false;
+      try { sigOk = cryptoVerify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), createPublicKey({ key: key.jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url')); } catch { sigOk = false; }
+      if (!sigOk) return fail(400, 'zklogin_bad_signature');
+      const r = await proveInChild(built.input, (c) => { current = c; if (gone) c.kill('SIGKILL'); });
+      if (gone) { log('브라우저가 떠나 증명을 그만뒀다'); return; }
+      if (!r.msg?.ok) {
+        log(`증명 실패 — 자식 종료(code ${r.code ?? '-'}, signal ${r.signal ?? '-'}${r.timedOut ? ', 시간 초과' : r.oom ? ', 메모리 부족으로 보임' : ''})`);
+        return res.status(500).json({ reason: 'zklogin_prove_failed' });
+      }
+      const totalMs = Math.round(performance.now() - t0);
+      log(`증명 완료 — witness ${r.msg.witnessMs}ms · 증명 ${r.msg.proveMs}ms · 전체 ${totalMs}ms`);
+      res.json({ ok: true, proof: r.msg.proof, publicSignals: r.msg.publicSignals, timings: { witnessMs: r.msg.witnessMs, proveMs: r.msg.proveMs, totalMs } });
+    } finally { busy = false; current = null; }
+  });
+  app.use((req, res) => res.status(404).json({ reason: 'zklogin_not_found' }));
+  // 오류 처리: 파서 오류의 메시지에는 몸의 조각이 들어 있을 수 있어 찍지 않는다(사유만)
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err?.type === 'entity.parse.failed') return res.status(400).json({ reason: 'zklogin_bad_request' });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ reason: 'zklogin_payload_too_large' });
+    log(`처리되지 않은 오류 ${req.method} ${req.path}: ${err?.name ?? 'Error'}`);
+    res.status(500).json({ reason: 'zklogin_prove_failed' });
+  });
+  process.on('unhandledRejection', (e) => log(`unhandledRejection: ${e?.name ?? 'Error'}`));
+  const stop = () => { try { current?.kill('SIGKILL'); } catch { /* */ } process.exit(0); };
+  process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  app.listen(PORT, '127.0.0.1', () => log(`Mode 3 zkLogin 증명 서버 at http://127.0.0.1:${PORT} (ready=${ready()}, 자식 힙 ${HEAP_MB}MB)`));
+}

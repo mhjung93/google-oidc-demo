@@ -94,6 +94,8 @@ function rpcProxy(target) {
 app.post('/rpc/app', express.json({ limit: '1mb' }), rpcProxy(RPC_URL));
 app.post('/rpc/rev', express.json({ limit: '1mb' }), rpcProxy(REV_RPC));
 app.all(['/rpc/app', '/rpc/rev'], (req, res) => res.status(405).set('Allow', 'POST').json({ reason: 'method_not_allowed' }));
+// zkLogin 증명 서버 중계(/zklogin/prove — mountUserApp 이 붙인다, 2026-12-10)의 몸은 256kb 까지 — 전역 16kb 파서보다 먼저 받는다(위 /rpc 와 같은 까닭)
+app.use('/zklogin/prove', express.json({ limit: '256kb' }));
 app.use(express.json({ limit: '16kb' }));
 const configCors = cors({ origin: (origin, cb) => cb(null, allowOrigin(origin, RP_ORIGINS)), methods: ['GET'] });
 // 사용자 앱의 경로(홈·번들·공통·속성 도구·Google 중계·회로 파일·공개 설정)는 zkWrapper 서버(cia.js)와 함께 쓰는 모듈이 붙인다(2026-11-20) — 내는 파일과 응답은 지금까지와 같다.
@@ -117,7 +119,7 @@ app.post('/wallet/presence', (req, res) => {
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ reason: 'malformed' });
-  if (err?.type === 'entity.too.large') return res.status(413).json({ reason: 'payload_too_large' });   // 본문 상한(/rpc/* 1mb, 그 밖 16kb) — 500 internal 이 아니다
+  if (err?.type === 'entity.too.large') return res.status(413).json({ reason: 'payload_too_large' });   // 본문 상한(/rpc/* 1mb, /zklogin/prove 256kb, 그 밖 16kb) — 500 internal 이 아니다
   console.error(`[user-static] 처리되지 않은 라우트 오류 ${req.method} ${req.path}: ${err?.stack ?? err}`);
   res.status(500).json({ reason: 'internal' });
 });
