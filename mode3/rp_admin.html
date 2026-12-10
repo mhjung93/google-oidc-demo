@@ -235,6 +235,8 @@
         row.insertCell().textContent = x.kind === 'session_end' ? (tt('rp_tx_content_session_end') || '세션 끝내기') : x.kind === 'claim' ? (tt('rp_tx_content_claim') || '조건 확인(AttrGate)') : x.kind === 'buy' ? (tt('rp_tx_content_buy', { to: shortAddr(x.target), value: ethOf(x.value) }) || `구매 — ${shortAddr(x.target)} 에 ${ethOf(x.value)} ETH 입금`) : (tt('rp_tx_content_transfer', { to: shortAddr(x.target), value: ethOf(x.value) }) || `${shortAddr(x.target)} 로 ${ethOf(x.value)} ETH`);
         const st = row.insertCell(); const b = document.createElement('span');
         b.className = `badge ${x.status === 'success' ? 'ok' : x.status === 'failed' ? 'bad' : 'muted'}`; tte(b, `rp_tx_status_${x.status}`); if (!b.textContent) b.textContent = x.status; st.appendChild(b);
+        // 2026-12-10(스펙 §15.3): 계정이 거절한 중계 거래(끝낸 세션 SessionBounded·지난 유효 블록 Expired)는 상태 칸에 그 사유를 — 사용자 페이지 "보낸 트랜잭션" 과 같은 말
+        if (x.rejected) tte(b, 'tx_status_rejected', { why: String(x.rejected) });
         const hx = row.insertCell(); const hc = document.createElement('code'); hc.textContent = Demo.short(x.txHash); hc.title = x.txHash; hx.appendChild(hc);
         const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
         cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);

@@ -28,6 +28,8 @@ const REASONS = ['stale_root', 'stale_registry_root', 'root_too_old', 'revalidat
   'bad_disclosure', 'disclosure_unsatisfiable', 'predicate_type', 'duplicate_session', 'already_registered', 'register_failed',
   // 2026-10-15 브라우저 전용 사용자 페이지(web 모드) — 금고·증명 워커·RP 릴레이·승인 창
   'locked', 'bad_password', 'zk_assets_unavailable', 'storage_unavailable', 'relay_inactive', 'relay_bad_target', 'relay_bad_calldata', 'relay_gas', 'relay_rate_limited', 'origin_mismatch',
+  // 2026-12-10(스펙 §15.3) — 끝낸·만료된 세션의 거래를 중계할 때의 새 사유
+  'relay_bad_sig', 'relay_send_failed',
   'chain_unavailable', 'rpc_method_blocked', 'no_factory', 'execute_reverted', 'schema_invalid', 'bad_attr',
   // 2026-10-16 Google(OIDC 래퍼) — IdP 의 토큰 검증 코드와 페이지의 GIS 코드
   'oidc_disabled', 'oidc_invalid', 'oidc_nonce_mismatch', 'oidc_unavailable', 'oidc_required', 'gsi_unavailable', 'gsi_origin',
@@ -123,11 +125,13 @@ t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐�
 // 그전부터 있던 영어 문구(스냅·passkey-web 화면 것 포함)에는 아직 아포스트로피가 남아 있어 파일 전체에는 걸지 않는다(규칙이 생기기 전의 문구다).
 t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없다', () => {
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
-  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account']) {
+  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account', 'relay_bad_sig', 'relay_send_failed']) {
     assert.ok(S.reasons[k], k);
     for (const [where, v] of en(S.reasons[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${where} 에 아포스트로피: ${v}`);
   }
-  for (const k of ['wallet_session_end_chain_unavailable', 'wallet_session_end_unconfirmed', 'wallet_session_end_unreachable', 'user_proof_old_format', 'rp_tx_content_session_end']) {
+  for (const k of ['wallet_session_end_chain_unavailable', 'wallet_session_end_unconfirmed', 'wallet_session_end_unreachable', 'user_proof_old_format', 'rp_tx_content_session_end',
+    'tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected',
+    'wallet_session_end_stays', 'wallet_session_ended_state', 'wallet_session_expiry', 'rp_session_bar_user_ended', 'rp_session_bar_ended', 'rp_session_ended']) {
     assert.ok(S.ui[k], k);
     for (const [where, v] of en(S.ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${where} 에 아포스트로피: ${v}`);
   }
@@ -151,6 +155,31 @@ t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Goog
   try { for (const k of ['wallet_mirror_line', 'admin_mirror_line', 'admin_mirror_line_same', 'confirm_publish', 'confirm_relay', 'rp_session_stale', 'admin_rcl_title', 'admin_rcl_desc', 'flow_rp_c4', 'user_flow_s_sync_m', 'admin_state_title', 'account_note']) for (const l of ['ko', 'en']) assert.equal(/폐기 목록|폐기 체인|revocation (list|chain|root)/i.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
   finally { S.wrapper = false; }
   assert.match(R.revoked_session.ko.title, /끝났습니다/); assert.equal(/폐기 목록/.test(JSON.stringify(R.revoked_session)), false);
+});
+// 2026-12-10(스펙 §15.5): 끝낸·만료된 세션은 화면이 먼저 알리지 않고 거래의 거절로 안다 — 거절 문장(사유 둘, nonce·블록을 모를 때의 문장), 띠의 문장, 세션 카드의 "끝냄",
+// 중계의 새 사유가 ko·en 에 있고, 사용자 페이지의 세션 카드에 "만료" 가 없으며, 쓰지 않게 된 키가 없다.
+t('거래 거절 문구(§15.5): 사유 문장·결과 제목·상태 칸·승인 창 줄·세션 카드 "끝냄"·띠가 ko·en 에 있고, 래퍼 세션 카드에 "만료" 가 없다', () => {
+  const ui = S.ui, R = S.reasons;
+  assert.equal(S.verdicts.tx_rejected?.ko, '거래가 거절됐습니다'); assert.ok(S.verdicts.tx_rejected?.en);
+  assert.equal(ui.tx_rejected_bounded.ko, '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce {n} 에서 끝났습니다.');
+  assert.equal(ui.tx_rejected_expired.ko, '계정이 거래를 받지 않았습니다 — 이 세션의 유효 블록({h})이 지났습니다.');
+  for (const k of ['tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected', 'wallet_session_end_stays', 'wallet_session_ended_state', 'rp_session_bar_user_ended']) for (const l of ['ko', 'en']) assert.ok(ui[k]?.[l], `${k}.${l}`);
+  for (const k of ['tx_rejected_bounded_plain', 'tx_rejected_expired_plain']) assert.equal(/\{[nh]\}/.test(ui[k].ko + ui[k].en), false, k);
+  assert.equal(ui.wallet_session_end_stays.ko, '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.');
+  assert.equal(ui.wallet_session_ended_state.ko, '끝냄 — 체인에 기록됨(nonce {n})');
+  assert.equal(S.text(ui.tx_status_rejected, 'ko').replace('{why}', 'SessionBounded'), '거절됨(SessionBounded)');
+  for (const k of ['relay_bad_sig', 'relay_send_failed']) { assert.equal(R[k]?.where, 'rp', k); assert.match(R[k].ko.cause, /그대로/, `${k}: 무엇이 그대로인지`); }
+  assert.equal('wallet_session_expired' in ui, false, '쓰지 않는 "만료됨" 문구가 남았다');
+  const save = { w: S.wrapper, p: S.page };
+  try {
+    S.wrapper = true; S.page = 'wallet';
+    for (const k of ['wallet_session_expiry', 'wallet_session_expires_left', 'wallet_session_expires_until', 'wallet_session_ended_state', 'wallet_session_end_stays']) for (const l of ['ko', 'en']) assert.equal(/만료|xpir/.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`);
+    S.page = 'rp';
+    // 띠: 사용자 페이지에서 끝낸 세션과 서비스에 그 세션이 없는 경우가 다른 문장이다 — 서비스에 그 세션이 없다는 문장은 "끝냈거나 만료됐습니다" 라고 하지 않는다(끝낸·만료된 세션은 서비스에 남는다)
+    assert.notEqual(S.text(ui.rp_session_bar_user_ended, 'ko'), S.text(ui.rp_session_bar_ended, 'ko'));
+    for (const k of ['rp_session_bar_ended', 'rp_session_ended']) assert.equal(/끝냈거나|만료/.test(S.text(ui[k], 'ko')), false, `${k}: ${S.text(ui[k], 'ko')}`);
+    assert.match(S.text(ui.rp_session_bar_user_ended, 'ko'), /사용자 페이지에서 끝낸/); assert.match(S.text(ui.rp_session_bar_expired, 'ko'), /유효 블록/);
+  } finally { S.wrapper = save.w; S.page = save.p; }
 });
 // 지갑 "공개할 속성 조건" 새 폼(국가 선택·예비 체크박스) + AttrGate claim 버튼(2026-10-14 U2~U4).
 t('ui 에 지갑 공개 조건 폼·claim 버튼 키가 있다', () => {

@@ -420,6 +420,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
       cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
+      if (x.rejected) b.textContent = tt('tx_status_rejected', { why: x.rejected }) || `거절됨(${x.rejected})`;   // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를
       res.appendChild(b);
       if (x.disclosed) { const d = document.createElement('span'); d.className = 'badge muted'; d.textContent = tt('wallet_tx_disclosed') || '조건 공개'; res.append(' ', d); }
     }
@@ -693,6 +694,20 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       kvRow(dl, tt('wallet_session_addr') || '세션 주소', shortCode(c.sessionAddress, 20), true);
       kvRow(dl, tt('wallet_session_factory') || '팩토리', shortCode(c.factoryAddress ?? '-', 20), true);
       kvRow(dl, tt('wallet_session_issued') || '발급 시각', String(c.issuedAt), true);
+      // 끝낸 세션(2026-12-10 스펙 §15.5): 목록에 남고 끝낸 사실(끝낸 nonce·그 거래)을 보인다 — 끝내기 버튼은 없다. 그 세션의 거래가 체인에서 거절되면(코어 recordTx) 목록에서 사라진다
+      if (c.ended) {
+        const p = document.createElement('p'); p.className = 'session-ended muted';
+        p.textContent = tt('wallet_session_ended_state', { n: String(c.ended.atNonce ?? '-') }) || `끝냄 — 체인에 기록됨(nonce ${c.ended.atNonce ?? '-'})`;
+        const hash = /^0x[0-9a-fA-F]{64}$/.test(c.ended.txHash ?? '') ? c.ended.txHash : null;
+        if (hash) {
+          const a = document.createElement(cfg.explorerUrl ? 'a' : 'code'); a.textContent = Demo.short(hash); a.title = hash;
+          if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; }
+          p.append(` · ${tt('wallet_session_end_tx') || '거래:'} `, a);
+        }
+        box.append(dl, p);
+        acts.appendChild(box);
+        continue;
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'danger';
@@ -704,13 +719,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       acts.appendChild(box);
     }
   }
-  /** 래퍼 세션 카드의 만료 줄 — 블록이 max_height 를 넘으면 만료다(PPIDWallet: block.number > max_height). 지금 블록을 모르면 "블록 N까지" 만. */
+  /** 래퍼 세션 카드의 유효 블록 줄 — "블록 N까지", 남은 블록이 있으면 " · M블록 남음". 2026-12-10(스펙 §15.5): 지난 세션도 "만료됨" 이라 쓰지 않는다 — 끝났다는 것은 거래의 거절로 안다. */
   function expiryText(maxHeight, head) {
     const h = String(maxHeight);
     let mh, cur;
     try { mh = BigInt(maxHeight); cur = head == null ? null : BigInt(head); } catch { return tt('wallet_session_expires_until', { h }) || h; }
-    if (cur == null) return tt('wallet_session_expires_until', { h }) || h;
-    if (cur > mh) return tt('wallet_session_expired', { h }) || h;
+    if (cur == null || mh - cur <= 0n) return tt('wallet_session_expires_until', { h }) || h;
     return tt('wallet_session_expires_left', { h, n: String(mh - cur) }) || h;
   }
   /** 마지막 트랜잭션의 증명 시간(전문가 줄). */
@@ -869,10 +883,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (status === 200) {
         progress.revoked = true;
         $('sessionLog').textContent = `세션 끝냄 (r_s=${r_s.slice(0, 12)}…): txHash=${b.txHash ?? '-'} atNonce=${b.atNonce} already=${b.already}`;
-        await refresh();   // 끝낸 세션의 상자를 먼저 걷는다 — 결과가 뜬 뒤에도 그 상자가 잠깐 남아 끝나지 않은 것처럼 보였다
+        await refresh();   // 끝낸 세션의 상자를 먼저 "끝냄" 으로 바꾼다 — 결과가 뜬 뒤에도 끝내기 버튼이 잠깐 남아 끝나지 않은 것처럼 보였다
         const hash = b.txHash;
         // 제목이 어느 서비스의 세션인지 말하고, 요약은 그 뒤에 일어난 일만 말한다(2026-11-30). 이미 끝나 있었으면(already — 앞 시도의 응답을 잃었다) 거래 해시가 없다
-        setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.',
+        // 2026-12-10(스펙 §15.5): 세션은 목록에 남는다 — 언제 사라지는지 한 문장 덧붙인다(서비스 화면은 이때 아무 말도 하지 않는다)
+        setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: [tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.', tt('wallet_session_end_stays')].filter(Boolean).join(' '),
           ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) }));
       } else if (b?.reason === 'rp_unreachable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unreachable') || '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다.' }));
       else if (b?.reason === 'session_end_failed' && b?.detail === 'unconfirmed') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unconfirmed') || '체인에서 아직 확인되지 않았습니다 — 세션은 그대로입니다.' }));
@@ -1165,6 +1180,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       detail,
     }));
   }
+  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다. */
+  function showTxRejected(rejected, rec, txHash) {
+    const known = rec?.rejected === rejected;
+    const n = known ? rec.atNonce ?? null : null, h = known ? rec.maxHeight ?? null : null;
+    setVerdict($('txVerdict'), false, 'tx_rejected', () => {
+      const why = rejected === 'SessionBounded' ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
+      return { summary: `${why} ${tt('tx_rejected_unchanged')}`, ...(txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {}), detail: safeDetail(rec ?? {}) };
+    });
+    refresh();
+  }
   /** 202 pending 이면 몇 번 다시 묻는다(영수증이 아직 없다). */
   async function recordTx(r_s, txHash, tries = 30) {
     for (let i = 0; i < tries; i++) {
@@ -1211,6 +1236,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
     const rec = await recordTx(f.r_s, relay.txHash);
+    // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것을 먼저, 못 가렸으면 서비스의 답 — 서비스가 처음 거절 거래를 다시 알려 줬고(repeat) 세션이 이미 지워졌으면 recordTx 가 404 다
+    { const rejected = (rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected : null) ?? relay.rejected ?? null;
+      if ((rejected === 'SessionBounded' || rejected === 'Expired') && (rec.status !== 200 || rec.body?.status === 0)) { txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`); showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash); return; } }
     if (rec.status !== 200) {
       txLog(errText(rec.status, rec.body));
       txFailed('wallet_tx_record_failed', rec.body.reason ?? `HTTP ${rec.status}`, safeDetail(rec.body));

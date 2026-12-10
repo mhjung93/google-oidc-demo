@@ -156,7 +156,8 @@
             <button type="button" id="raceToggleBtn" class="btn-ghost" data-i18n="rp_race_hide_btn">시연 숨기기</button></p>
           <pre id="txLog" class="expert"></pre>
         </div>
-        <!-- 2026-11-11(사용자 결정): "로그인 상태" 카드(재검증 "지금 확인"·skipSync)는 뺐다 — 로그인 유효성은 checkSessionAlive 가 2초마다 본다. 스냅 에이전트가 재기동되면 다시 로그인한다. -->
+        <!-- 2026-11-11(사용자 결정): "로그인 상태" 카드(재검증 "지금 확인"·skipSync)는 뺐다. 스냅 에이전트가 재기동되면 다시 로그인한다.
+             2026-12-10(스펙 §15.5): 세션이 끝났거나 유효 블록이 지났다는 것은 이 화면이 먼저 알리지 않는다 — 출금이 체인에서 거절될 때 안다(showTxRejected). -->
       </div>
     </aside>
 
@@ -599,24 +600,23 @@
       lastPPID = saved.PPID ?? null; lastAccount = saved.account ?? null; lastDisclosure = 'disclosure' in saved ? saved.disclosure : undefined;
       setSession(saved.r_s, saved.allowAgent ?? null);
     }
-    // 세션 생존 확인(2026-10-21): 사용자 페이지에서 이 세션을 끝내거나 로그아웃하면 RP 가 세션을 잊는다 — 탭이 보일 때 2초마다 서버 목록과 대조해
-    // 없어졌으면 로그아웃 상태로 바꾸고 사유를 보인다(restoreSession 과 같은 대조). 로그인 직후는 서버가 먼저 알므로 경쟁이 없다.
-    let aliveChecking = false;
+    // 데모 초기화 확인(2026-10-21 세션 생존 확인에서): 탭이 보일 때 2초마다 서버 목록과 대조한다(restoreSession 과 같은 대조).
+    // 2026-12-10(스펙 §15.5, 사용자 지시): 이 확인은 세션이 끝났다고 알리지 않는다 — 띠·"로그아웃됨" 을 띄우던 것을 없앴다. 끝낸·만료된 세션은 서비스에 남고(목록에 있다),
+    // 그 밖의 까닭(서비스 재시작·다른 탭의 로그아웃)으로 목록에서 사라져도 화면은 그대로 두고 사용자의 다음 동작이 그 사유를 보인다. 열어 둔 탭에서 데모가 초기화됐을 때만
+    // (서비스 번호 arid 가 바뀜) 말없이 로그아웃 상태로 바꾼다. 초기화가 아니었던 세션은 다시 묻지 않는다(quietGone — 2초마다 서비스 정보를 다시 읽지 않게).
+    let aliveChecking = false, quietGone = null;
     async function checkSessionAlive() {
-      if (!currentSession || aliveChecking || document.hidden) return;
+      if (!currentSession || currentSession === quietGone || aliveChecking || document.hidden) return;
       aliveChecking = true;
       try {
         const r = await fetch('/api/mode3/sessions'); if (!r.ok) return;
         const { sessions } = await r.json();
         if (!currentSession) return;
         if (!(sessions ?? []).some((x) => x.r_s === `${String(currentSession).slice(0, 8)}…`)) {
-          const gone = currentSession, reset = await wasDemoReset(info?.arid ?? null);   // 열어 둔 탭에서 데모가 초기화됐으면 배너 없이 로그아웃 상태로
+          const gone = currentSession, reset = await wasDemoReset(info?.arid ?? null);
           if (currentSession !== gone) return;   // 정보를 읽는 사이 새로 로그인했다
-          setSession(null);
-          if (reset) { sessionEndedReason = null; renderSessionBar(); refreshMe(); return; }
-          sessionEndedReason = 'ended'; renderSessionBar();   // 2026-11-17: 맨 위 상단 바 — "세션 복구" 로 새 로그인
-          refreshMe();   // 2026-11-10: zkIdP 로 만든 쿠키 세션은 r_s 와 함께 끝난다(서버) — 소셜 세션이면 그대로 남는다
-          setVerdict($('verdict'), false, 'rp_session_ended_title', () => ({ summary: tt('rp_session_ended') || '이 세션이 끝났습니다 — 사용자 페이지에서 끝냈거나 로그아웃했습니다. 다시 로그인하세요.' }));
+          if (!reset) { quietGone = gone; return; }
+          setSession(null); sessionEndedReason = null; renderSessionBar(); refreshMe();
         }
       } catch { /* RP 서버를 못 읽으면 그대로 둔다 */ } finally { aliveChecking = false; }
     }
@@ -657,15 +657,17 @@
       // 래퍼: 만료·폐기도 "무슨 일이 있었고 무엇을 누르면 되는가" 를 한 문장으로(제목 "세션이 끝났습니다" 뒤에 "세션이 만료됐습니다" 만 되풀이했다 — 2026-12-03)
       else if (info?.walletKind === 'zkwrapper' && ['session_expired', 'expired'].includes(sessionEndedReason)) d.textContent = tt('rp_session_bar_expired') || '유효 블록이 지나 만료됐습니다.';
       else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'revoked') d.textContent = tt('rp_session_bar_revoked') || '폐기됐습니다.';
-      // 2026-12-07(스펙 no-rcl): revoked_session = PPID 계정에 이 세션 키가 끝난 세션으로 적혀 있다(사용자 페이지의 "이 세션 끝내기") — 목록에서 사라진 세션과 같은 말로
-      else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'revoked_session') d.textContent = tt('rp_session_bar_ended') || '세션이 끝났습니다.';
+      // 2026-12-07(스펙 no-rcl): revoked_session = PPID 계정에 이 세션 키가 끝난 세션으로 적혀 있다(사용자 페이지의 "이 세션 끝내기").
+      // 2026-12-10(스펙 §15.5): 그 세션의 거래가 거절됐거나(SessionBounded) 장부 요청이 거절됐을 때 — 서비스에 그 세션이 없을 때(ended)와 다른 문장으로
+      else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'revoked_session') d.textContent = tt('rp_session_bar_user_ended') || '사용자 페이지에서 끝낸 세션입니다.';
       else if (info?.walletKind === 'zkwrapper' && sessionEndedReason === 'no_session') d.textContent = tt('rp_session_bar_gone') || '이 브라우저에서 그 세션이 사라졌습니다.';
       else if (sessionEndedReason === 'ended') d.textContent = tt('rp_session_bar_ended') || '세션이 이 서비스에서 끝났습니다(만료·로그아웃·폐기).';
       else d.textContent = Demo.reason(sessionEndedReason)?.title ?? sessionEndedReason;
     }
-    /** 세션 거절 사유를 보고 끝난 세션이면 바를 띄운다(출금·잔액 요청 실패 직후). */
+    /** 세션 거절 사유를 보고 끝난 세션이면 바를 띄운다(사용자가 누른 출금·장부 요청이 거절된 직후 — 화면이 스스로 부른 요청에는 부르지 않는다, 2026-12-10). */
     // no_session(2026-12-03): 지갑에서 그 세션이 사라졌다(사용자 페이지의 "모두 지우기" 등) — 서비스는 아직 로그인된 화면이라 다시 로그인할 버튼이 없었다. 띠의 "세션 복구" 를 보인다
-    const SESSION_ENDED_REASONS = new Set(['session_expired', 'revoked', 'revoked_session', 'expired', 'no_session']);
+    // ended(2026-12-10): 서비스에 그 세션이 없다 — 장부 요청의 no_session 은 서비스가 낸 것이라(지갑이 아니다) 이 말로 바꿔 넘긴다(sessionRequest)
+    const SESSION_ENDED_REASONS = new Set(['session_expired', 'revoked', 'revoked_session', 'expired', 'no_session', 'ended']);
     function noteSessionReason(reason) { if (SESSION_ENDED_REASONS.has(reason)) { sessionEndedReason = reason; renderSessionBar(); } }
     // "세션 복구" — 실제로는 새 zkIdP 로그인(새 세션). 바는 새 세션이 잡히면 setSession 이 지운다.
     // 2026-11-25: 실패 사유는 startIdpLogin 이 로그인 카드의 #verdict 에 그리는데 닫힌 로그인에서는 그 카드가 숨어 있다 — 이 버튼이 시작한 로그인이
@@ -1162,7 +1164,9 @@
         const rb = await r.json();
         log(`RP 요청 ${ms(t0)}: ${JSON.stringify(rb)}`);
         if (currentSession !== rsAtStart) return null;
-        if (!rb.ok) { if (!quiet) setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb }); checkZkidStale(); return null; }   // 거절 사유가 닫힌 로그인이면 안내가 함께 뜬다
+        // 거절 사유가 닫힌 로그인이면 안내가 함께 뜬다. 2026-12-10(스펙 §15.5): 끝낸·만료된 세션의 장부 동작(입금·구매)은 지금처럼 거절되고 그 사유와 띠를 보인다 —
+        // 사용자가 누른 요청일 때만(quiet 는 화면이 스스로 부른 잔액 읽기다 — 끝난 세션을 먼저 알리지 않는다)
+        if (!rb.ok) { if (!quiet) { setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb }); noteSessionReason(rb.reason === 'no_session' ? 'ended' : rb.reason); } checkZkidStale(); return null; }
         if (rb.balance) applyLedger(rb.balance);
         if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, detail: rb }));
         progress.used = true;
@@ -1275,6 +1279,8 @@
         }
         if (!result.ok) {
           log(`팝업 ${ms(t0)}: ${result.reason ?? ''} ${result.detail ?? ''}`);
+          // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록) — 체인에 실패한 거래로 남았다. 이때 처음으로 세션이 끝났다고 말한다
+          if (result.rejected === 'SessionBounded' || result.rejected === 'Expired') { await showTxRejected(result); return; }
           // 시연 Race (2)에서 세션 검사는 통과했는데 계정 안 송금만 실패한 경우(잔액 부족 등) — 통과한 사실을 함께 말한다(2026-11-15)
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
           noteSessionReason(result.reason);
@@ -1295,6 +1301,30 @@
       } finally { delete btn.dataset.tourBusy; }
     }
     function txBusy() { return $('txBtn').dataset.tourBusy === '1'; }
+    /** 거절된 거래의 판정 인자(2026-12-10 스펙 §15.5) — 사유 문장(끝낸 nonce·유효 블록을 알면 함께)과 그 거래의 탐색기 링크. 언어를 바꾸면 다시 그린다. */
+    function rejectedVerdict(result) {
+      return () => {
+        const bounded = result.rejected === 'SessionBounded', n = result.atNonce ?? null, h = result.maxHeight ?? null;
+        const why = bounded ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
+        const ex = /^https?:\/\/[^\s/]+/.test(info?.explorerUrl ?? '') ? info.explorerUrl : null, hash = /^0x[0-9a-fA-F]{64}$/.test(result.txHash ?? '') ? result.txHash : null;
+        return { summary: `${why} ${tt('tx_rejected_unchanged')}`, ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: ex ? `${ex}/tx/${hash}` : null } } : {}), detail: result };
+      };
+    }
+    /** 출금이 체인에서 거절됐다(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired). 화면이 세션이 끝났다고 처음 말하는 때다:
+     *  ① 결과 칸에 "거래가 거절됐습니다" + 사유 문장 + 거래 링크 → ② 서비스에도 그 세션을 잊으라고 알린다(최선 노력 — 지갑은 거절을 보고 이미 지웠다)
+     *  → ③ 세션이 끝난 화면(로그아웃 상태 + 사유에 맞는 띠). 세션이 끝나면 내 자산 칸이 숨으므로 같은 판정을 로그인 카드의 결과 칸에도 둔다 — 거절 문장은 띠가 떠도 남는다. */
+    async function showTxRejected(result) {
+      const args = rejectedVerdict(result), r_s = currentSession;
+      setVerdict($('txVerdict'), false, 'tx_rejected', args);
+      meGen++;   // 앞서 나간 /api/rp/me 응답(아직 세션이 있던 때)을 버린다
+      if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { /* 서비스가 받지 못해도 화면은 끝난 세션으로 */ } }
+      if (currentSession !== r_s) return;   // 그 사이 새로 로그인했다
+      setSession(null);   // 결과 칸을 비운다 — 아래에서 다시 그린다
+      sessionEndedReason = result.rejected === 'Expired' ? 'expired' : 'revoked_session';
+      for (const el of [$('txVerdict'), $('verdict')]) setVerdict(el, false, 'tx_rejected', args);
+      renderSessionBar();
+      await refreshMe();   // zkIdP 로 만든 쿠키 세션도 r_s 와 함께 끝났다(서버) — 내 자산 칸이 로그인 카드로 바뀐다
+    }
 
     // 로그아웃(2026-10-16): RP 서버의 세션을 지우고(POST /api/mode3/logout) 화면 상태를 비운다. 지갑은 다음 상태 새로고침(2초)에 이 RP 에 물어 그 세션을 목록에서 뺀다.
     // (U5 때는 화면만 지웠다 — 세션이 RP·지갑에 남아 혼란스러웠다.) zkIdP 폐기 트리는 건드리지 않는다.
