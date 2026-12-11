@@ -24,7 +24,9 @@ execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });   //
 // rootWindow 0(2026-12-11 스펙 attr-save-retires-credential — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 내려간 자격증명의 옛 증명이 체인에서 StaleRegistryRoot 로 거절된다
 // 둘째 서비스 W20(2026-12-12 최종 검토 M-8(d)): 팩토리 rootWindow 20 — 자격증명이 내려가도 옛 root 를 계정이 20블록 동안 받는 구성. 그 창 안에서는 지갑이 옛 증명 거래를 내지 않는다(가드 사례 하나만 쓴다)
 const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0' },
-  extraRps: [{ name: 'W20', env: { MODE3_ROOT_WINDOW: '20' } }] });
+  extraRps: [{ name: 'W20', env: { MODE3_ROOT_WINDOW: '20' } },
+    // 셋째 서비스 C2(2026-12-12 후속): 조건 서비스(zkTWO 와 같다 — 국가 집합·나이 술어를 로그인·재검증 모두에서 요구). 래퍼의 재검증이 로그인 때의 술어를 다시 싣는지 본다
+    { name: 'C2', env: { MODE3_ALLOWED_COUNTRIES: 'KR,JP', MODE3_REQUIRE_DISCLOSURE: '1', MODE3_ROOT_WINDOW: '0' } }] });
 const { wallet, rp, cia } = stack;
 const stub = stack.oidc;
 const provider = getProvider();
@@ -1001,8 +1003,9 @@ try {
     assert.equal(String(decodeExecuteCalldata(tx.body.calldata).pub[PUB_INDEX.REG_ROOT]), o.r.body.regRoot);
     await txs.send(tx.body);
   });
-  // 2026-12-08(남긴 지적 B3): 증명 캐시는 술어(discKey)별 칸 — 조건 서비스에서 재검증(술어 없음)이 술어 증명을 덮지 않는다
-  await t('증명 캐시는 술어별 칸: 술어 로그인 → 재검증(술어 없음) → 같은 술어의 거래 준비가 새 증명을 만들지 않는다; 옛 한 칸 레코드도 읽어 옮긴다; 등록부 root 가 바뀌면 둘 다 새로 만들고 옛 root 의 칸은 남지 않는다; 시연의 "마지막 증명" 은 가장 최근 것', async () => {
+  // 2026-12-08(남긴 지적 B3): 증명 캐시는 술어(discKey)별 칸 — 조건 서비스에서 술어 없는 증명이 술어 증명을 덮지 않는다
+  // 2026-12-12(후속, 조정자 결정): 래퍼의 재검증은 로그인 때의 술어를 다시 싣는다 — 같은 root 면 로그인의 술어 증명 그대로다. 술어 없는 칸은 술어 없는 거래 준비가 만든다(그전에는 재검증이 만들었다)
+  await t('증명 캐시는 술어별 칸: 술어 로그인 → 재검증은 로그인의 술어 증명 그대로(증명 0회) → 술어 없는 거래 준비가 제 칸을 만들고 같은 술어의 거래 준비는 새 증명을 만들지 않는다; 옛 한 칸 레코드도 읽어 옮긴다; 등록부 root 가 바뀌면 재검증이 술어 칸을 새로 만들고 옛 root 의 칸은 남지 않는다; 시연의 "마지막 증명" 은 가장 최근 것', async () => {
     const rec = await E.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(rec.status, 200, j(rec.body));
     const D = [{ lo: '1900', hi: '2000' }], to = ethers.Wallet.createRandom().address;
     const bg = await E.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
@@ -1011,25 +1014,31 @@ try {
     const r = await E.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken: await mint('g-end', bg.body.googleNonce), verifiedOrigin: info.origin, profile: rec.body.profile, recordAuid: rec.body.auid });
     assert.equal(r.status, 200, j(r.body)); assert.equal(E.proves - p, 1);
     assert.notEqual(String(r.body.publicSignals[PUB_INDEX.DISC_MASK]), '0', '시험 전제: 로그인 증명에 술어가 있다');
-    p = E.proves; const rv = await revalidate(E, ch); assert.equal(rv.status, 200, j(rv.body)); assert.equal(E.proves - p, 1, '술어 없는 재검증은 제 칸의 증명을 새로 만든다');
+    p = E.proves; const rvP = await revalidate(E, ch); assert.equal(rvP.status, 200, j(rvP.body)); assert.equal(E.proves - p, 0, '재검증이 로그인의 술어 증명을 쓰지 않았다');
+    assert.deepEqual(rvP.body.publicSignals.map(String), r.body.publicSignals.map(String), '재검증이 로그인의 술어를 싣지 않았다');
+    const plainPub = (x) => decodeExecuteCalldata(x.body.calldata).pub.map(String);
+    p = E.proves; const nd = await E.core.prepareTx({ r_s: rs, to, value: '0' }); assert.equal(nd.status, 200, j(nd.body)); assert.equal(E.proves - p, 1, '술어 없는 거래 준비는 제 칸의 증명을 새로 만든다');
+    const rv = { body: { publicSignals: plainPub(nd) } };
     p = E.proves; const tx = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D });
     assert.equal(tx.status, 200, j(tx.body)); assert.equal(E.proves - p, 0, '재검증이 술어 증명을 덮어 거래 준비가 다시 증명했다'); assert.equal(tx.body.cacheHit, true);
     assert.deepEqual(decodeExecuteCalldata(tx.body.calldata).pub.map(String), r.body.publicSignals.map(String), '거래가 로그인의 술어 증명을 싣지 않았다');
-    p = E.proves; const rv2 = await revalidate(E, ch); assert.equal(rv2.status, 200, j(rv2.body)); assert.equal(E.proves - p, 0); assert.deepEqual(rv2.body.publicSignals, rv.body.publicSignals);
+    p = E.proves; const nd2 = await E.core.prepareTx({ r_s: rs, to, value: '0' }); assert.equal(nd2.status, 200, j(nd2.body)); assert.equal(E.proves - p, 0); assert.deepEqual(plainPub(nd2), rv.body.publicSignals);
     let s = await sessionOf(E, ch); const dk = Object.keys(s.proofCaches).find((k) => k !== '0');
     assert.deepEqual(Object.keys(s.proofCaches).sort(), ['0', dk].sort()); assert.equal('proofCache' in s, false);
     // 옛 레코드(한 칸 proofCache — 술어 칸만 남은 모양): 읽어서 히트하고, 다음 저장이 새 모양으로 옮긴다
     { const all = await E.kv.get('sessions'); const { proofCaches, ...rest } = all[rs]; const { n, ...old } = proofCaches[dk]; all[rs] = { ...rest, proofCache: old }; await E.kv.set('sessions', all); }
-    p = E.proves; const rv3 = await revalidate(E, ch); assert.equal(rv3.status, 200, j(rv3.body)); assert.equal(E.proves - p, 1, '옛 레코드에는 술어 없는 칸이 없다');
+    p = E.proves; const nd3 = await E.core.prepareTx({ r_s: rs, to, value: '0' }); assert.equal(nd3.status, 200, j(nd3.body)); assert.equal(E.proves - p, 1, '옛 레코드에는 술어 없는 칸이 없다');
     s = await sessionOf(E, ch); assert.equal('proofCache' in s, false, '옛 칸이 남았다'); assert.deepEqual(Object.keys(s.proofCaches).sort(), ['0', dk].sort(), '옛 칸을 그 술어의 칸으로 옮기지 않았다');
     p = E.proves; const tx2 = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D }); assert.equal(tx2.status, 200, j(tx2.body)); assert.equal(E.proves - p, 0, '옛 칸의 술어 증명을 쓰지 않았다');
     // 등록부 root 가 바뀌면: 둘 다 새로, 남는 칸은 모두 새 root 의 것
     const O = browser(undefined, 'Y2lkLU9UMg'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
     const o = await wlogin(O, 'g-other2'); assert.equal(o.r.status, 200, j(o.r.body)); assert.notEqual(o.r.body.regRoot, r.body.regRoot, '시험 전제: 가입이 등록부 root 를 바꿨다');
     p = E.proves; const rv4 = await revalidate(E, ch); assert.equal(rv4.status, 200, j(rv4.body)); assert.equal(E.proves - p, 1); assert.equal(rv4.body.regRoot, o.r.body.regRoot);
-    // 새 root 로 만든 첫 칸이 옛 root 의 다른 칸(술어 칸)까지 모두 버렸다 — 제 칸만 덮어쓰는 것과 구별한다
-    s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches), ['0'], `옛 root 의 칸이 남았다: ${j(Object.keys(s.proofCaches))}`);
-    p = E.proves; const tx3 = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D }); assert.equal(tx3.status, 200, j(tx3.body)); assert.equal(E.proves - p, 1, '등록부 root 가 바뀌었는데 옛 술어 증명을 썼다'); assert.equal(tx3.body.regRoot, o.r.body.regRoot);
+    assert.notEqual(String(rv4.body.publicSignals[PUB_INDEX.DISC_MASK]), '0', '새 root 의 재검증이 로그인의 술어를 싣지 않았다');
+    // 새 root 로 만든 첫 칸(재검증의 술어 칸)이 옛 root 의 다른 칸(술어 없는 칸)까지 모두 버렸다 — 제 칸만 덮어쓰는 것과 구별한다
+    s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches), [dk], `옛 root 의 칸이 남았다: ${j(Object.keys(s.proofCaches))}`);
+    p = E.proves; const tx3 = await E.core.prepareTx({ r_s: rs, to, value: '0' }); assert.equal(tx3.status, 200, j(tx3.body)); assert.equal(E.proves - p, 1, '등록부 root 가 바뀌었는데 옛 술어 없는 증명을 썼다'); assert.equal(tx3.body.regRoot, o.r.body.regRoot);
+    p = E.proves; const tx3p = await E.core.prepareTx({ r_s: rs, to, value: '0', disclose: D }); assert.equal(tx3p.status, 200, j(tx3p.body)); assert.equal(E.proves - p, 0, '재검증이 새 root 로 만든 술어 증명을 쓰지 않았다');
     s = await sessionOf(E, ch); assert.deepEqual(Object.keys(s.proofCaches).sort(), ['0', dk].sort());
     for (const e of Object.values(s.proofCaches)) assert.equal(e.regRoot, o.r.body.regRoot, '옛 root 의 칸이 남았다');
     // 시연의 "마지막 증명 그대로 다시 내기": 가장 최근에 만든 칸(방금의 술어 증명)
@@ -1056,7 +1065,7 @@ try {
     assert.equal(keys.length, 4, j(keys));
     assert.equal(keys.includes('0'), false, '가장 먼저 만든 칸(술어 없음)이 남았다'); assert.equal(keys.includes(dk), false, '두 번째로 만든 칸이 남았다');
     assert.ok(keys.includes(made.at(-1)), '마지막으로 만든 칸이 없다'); assert.deepEqual(keys.slice().sort(), made.slice().sort());
-    const p = E.proves; const rv = await revalidate(E, ch); assert.equal(rv.status, 200, j(rv.body)); assert.equal(E.proves - p, 1, '빠진 칸(술어 없음)을 다시 청했는데 새로 증명하지 않았다');
+    const p = E.proves; const rv = await revalidate(E, ch); assert.equal(rv.status, 200, j(rv.body)); assert.equal(E.proves - p, 1, '빠진 칸(로그인의 술어 — 래퍼의 재검증이 싣는다, 2026-12-12)을 다시 청했는데 새로 증명하지 않았다');
     s = await sessionOf(E, ch); assert.equal(Object.keys(s.proofCaches).length, 4); assert.equal(Object.keys(s.proofCaches).includes(made[0]), false, '그다음으로 오래된 칸이 빠지지 않았다');
   });
   // 2026-12-10(스펙 §15.2, Review Focus 2): 거절된 거래인데 체인을 못 읽어 사유를 가리지 못하면 지우지 않는다 — 다시 읽히면 그때 지운다
@@ -1371,7 +1380,8 @@ try {
   await t('술어 칸과 술어 없는 칸이 둘 다 있는 세션(검토 I-1): 옛 증명 거래는 요청의 술어와 같은 칸을 싣는다 — 술어 거래는 술어 증명, 술어 없는 거래는 술어 없는 증명, 둘 다 서명이 맞고 계정이 StaleRegistryRoot 로 거절한다; 증명 캐시가 없는 세션은 지금처럼 403 revoked', async () => {
     const Q2 = browser(undefined, 'Y2lkLVBSRDI'); await Q2.core.passkeyConnect({ credentialId: Q2.cid, s_u: Q2.salt });
     const { r, ch } = await predLogin(Q2, 'g-pred2', PRED, { birthYear: '1990', country: 'KR' });
-    const rv2 = await revalidate(Q2, ch); assert.equal(rv2.status, 200, j(rv2.body));
+    // 술어 없는 칸은 술어 없는 거래 준비가 만든다(2026-12-12 — 래퍼의 재검증은 이제 로그인의 술어를 싣는다)
+    const nd2 = await newTx(Q2, ch); assert.equal(nd2.status, 200, j(nd2.body)); const rv2 = { body: { publicSignals: decodeExecuteCalldata(nd2.body.calldata).pub.map(String) } };
     const s2 = await sessionOf(Q2, ch); assert.equal(Object.keys(s2.proofCaches).length, 2, '시험 전제: 칸 둘(술어·술어 없음)');
     const predProof = Object.entries(s2.proofCaches).find(([k]) => k !== '0')[1];
     assert.deepEqual(predProof.publicSignals.map(String), r.body.publicSignals.map(String));
@@ -1412,6 +1422,77 @@ try {
     for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await Q3.core.recordTx({ r_s: rs, txHash: sent.body.txHash }); if (rec.status === 202) await sleep(300); }
     assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.rejected, 'StaleRegistryRoot', j(rec.body)); assert.equal(rec.body.sessionRemoved, true);
     assert.equal(await sessionOf(Q3, ch), undefined, '거절을 본 뒤에도 세션이 남았다');
+  });
+  // ---- 2026-12-12(후속 — 등록부가 바뀌어 거절된 입금·구매를 승인 창으로 다시 확인, 조정자 결정 A): 래퍼의 재검증은 지갑이 로그인 때 승인한 술어를 다시 싣는다.
+  //      서비스(화면)가 재검증 요청에 술어를 실어도 받지 않는다 — 재검증에는 동의 화면이 없어, 서비스가 더 좁은 술어를 청하면 사용자가 승인한 것보다 많이 알게 된다 ----
+  const rpC = stack.rps[2];
+  let ic = (await rpC.get('/api/mode3/rp_info')).body;
+  for (let i = 0; i < 50 && !ic.attrGateAddress; i++) { await sleep(200); ic = (await rpC.get('/api/mode3/rp_info')).body; }
+  /** 조건 서비스 C2 의 로그인 본문 — 서비스 화면(rp.html)이 requireDisclosure 일 때 싣는 것과 같은 술어(출생연도 범위·국가 집합). */
+  const condBody = (ch) => ({ arid: ic.arid, origin: ic.origin, cert_s: ic.cert_s, pk_trace: ic.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: ic.factoryAddress, attrGateAddress: ic.attrGateAddress,
+    disclose: [{ lo: String(ic.predicates.birthYearMin ?? '1900'), hi: String(new Date().getUTCFullYear() - Number(ic.predicates.minAge)) }, null, null, null], set: { slot: 1, members: ic.predicates.allowedCountries } });
+  /** C2 에 로그인(지갑 + 서비스). 처음이면 그 속성으로 등록한다. → { r, ch, rs } */
+  const condLogin = async (b, sub, profile) => {
+    let rec = null;
+    if (profile) { rec = await b.core.wrapperAttrRecord({ profile }); assert.equal(rec.status, 200, j(rec.body)); }
+    const bg = await b.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+    const ch = (await rpC.post('/api/mode3/challenge')).body;
+    const r = await b.core.wrapperLogin(condBody(ch), { idToken: await mint(sub, bg.body.googleNonce), verifiedOrigin: ic.origin, googleMs: 1, ...(rec ? { profile: rec.body.profile, recordAuid: rec.body.auid } : {}) });
+    assert.equal(r.status, 200, j(r.body));
+    const v = await rpC.post('/api/mode3/login', { proof: r.body.proof, publicSignals: r.body.publicSignals, sig: r.body.sig, r_s: ch.r_s }); assert.equal(v.status, 200, j(v.body)); assert.equal(v.body.ok, true, j(v.body));
+    return { r, ch, rs: BigInt(ch.r_s).toString() };
+  };
+  /** C2 의 서명 요청(장부) — 세션 키로 서명한 입금 본문. → 서비스의 답 */
+  const condSigned = async (b, rs, body = `deposit:${Date.now()}`) => { const q = await b.core.request({ r_s: rs, body, arid: ic.arid, origin: ic.origin }); assert.equal(q.status, 200, j(q.body)); return { r_s: rs, body, sig: q.body.sig }; };
+  const condRequest = (req) => rpC.post('/api/mode3/request', req);
+  const condRevalidate = (b, rs, extra = {}) => b.core.revalidate({ r_s: rs, arid: ic.arid, origin: ic.origin, ...extra });
+  let condCase = null;
+  await t('조건 서비스의 다시 확인(후속): 술어 로그인 → 다른 사용자의 가입으로 root 가 바뀌면 입금이 revalidate_required → 재검증은 로그인의 술어를 다시 실은 새 증명(요청에 실린 다른 술어는 받지 않는다) → 서비스가 받아 세션을 다시 묶고 입금이 된다', async () => {
+    const C = browser(undefined, 'Y2lkLUNPTkQ'); await C.core.passkeyConnect({ credentialId: C.cid, s_u: C.salt });
+    const { r, ch, rs } = await condLogin(C, 'g-cond', { birthYear: '1990', country: 'KR' });
+    assert.notEqual(String(r.body.publicSignals[PUB_INDEX.SET_SEL]), '0', '시험 전제: 로그인 증명에 국가 집합 술어가 있다');
+    assert.deepEqual((await sessionOf(C, ch)).loginPredicate, JSON.parse(JSON.stringify({ disclose: condBody(ch).disclose, set: condBody(ch).set })), '세션 레코드에 로그인의 술어가 없다');
+    const O = browser(undefined, 'Y2lkLUNPTkRP'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
+    const o = await wlogin(O, 'g-cond-other'); assert.equal(o.r.status, 200, j(o.r.body)); assert.notEqual(o.r.body.regRoot, r.body.regRoot, '시험 전제: 가입이 등록부 root 를 바꿨다');
+    const q0 = await condRequest(await condSigned(C, rs)); assert.equal(q0.status, 401, j(q0.body)); assert.equal(q0.body.reason, 'revalidate_required', j(q0.body));
+    // 서비스가 더 좁은 술어(출생연도 하나·국가 하나)를 실어 보내도 받지 않는다 — 로그인의 술어 그대로
+    const p0 = C.proves;
+    const rv = await condRevalidate(C, rs, { disclose: [{ lo: '1990', hi: '1990' }, null, null, null], set: { slot: 1, members: [ic.predicates.allowedCountries[0]] } });
+    assert.equal(rv.status, 200, j(rv.body)); assert.equal(C.proves - p0, 1, '새 root 로 다시 증명하지 않았다'); assert.equal(rv.body.regRoot, o.r.body.regRoot);
+    const pub = rv.body.publicSignals.map(String), pub0 = r.body.publicSignals.map(String);
+    for (const k of ['DISC_MASK', 'SET_SEL', 'SET_ROOT']) assert.equal(pub[PUB_INDEX[k]], pub0[PUB_INDEX[k]], `${k} 가 로그인의 술어와 다르다`);
+    assert.deepEqual(pub.slice(PUB_INDEX.DISC_LO, PUB_INDEX.SET_SEL), pub0.slice(PUB_INDEX.DISC_LO, PUB_INDEX.SET_SEL), '범위가 로그인의 술어와 다르다(요청의 술어를 받았다)');
+    const g = await rpC.post('/api/mode3/revalidate', { r_s: rs, proof: rv.body.proof, publicSignals: rv.body.publicSignals, sig: rv.body.sig });
+    assert.equal(g.status, 200, j(g.body)); assert.equal(g.body.ok, true, j(g.body)); assert.equal(g.body.regRoot, o.r.body.regRoot);
+    const q1 = await condRequest(await condSigned(C, rs)); assert.equal(q1.status, 200, j(q1.body)); assert.equal(q1.body.ok, true, j(q1.body)); assert.ok(q1.body.depositedKrw, j(q1.body));
+    condCase = { C, rs, ch };
+  });
+  await t('조건 서비스의 다시 확인(후속): 내 속성 저장이 먼저면 재검증은 403 revoked — 증명 0회, 지갑이 그 세션을 지우고 서비스의 세션은 다시 묶이지 않는다(그전에 서명해 둔 입금도 revalidate_required)', async () => {
+    assert.ok(condCase, '시험 전제: 앞 사례'); const { C, rs, ch } = condCase;
+    const pre = await condSigned(C, rs);
+    assert.equal((await C.core.wrapperAttrRecord({ profile: { birthYear: '1985', country: 'KR' } })).body.copy, 'retired');
+    const p0 = C.proves; const rv = await condRevalidate(C, rs);
+    assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked', j(rv.body)); assert.equal(C.proves - p0, 0, '내려간 자격증명으로 증명을 만들었다');
+    assert.equal(await sessionOf(C, ch), undefined, '지갑에 그 세션이 남았다');
+    const q = await condRequest(pre); assert.equal(q.status, 401, j(q.body)); assert.equal(q.body.reason, 'revalidate_required', '서비스의 세션이 다시 묶였다');
+  });
+  await t('조건 서비스의 다시 확인(후속): 기억한 술어를 지금 속성으로 만들 수 없으면 술어 없이 증명해 서비스가 predicate_unmet; 이 변경 전의 래퍼 세션(loginPredicate 칸 없음)은 술어 칸이 있으면 409 login_predicate_missing(증명 0회), 술어 없는 세션이면 그대로 200', async () => {
+    assert.ok(condCase, '시험 전제: 앞 사례'); const { C } = condCase;
+    const { ch, rs } = await condLogin(C, 'g-cond', null);   // 다시 로그인 — 저장한 속성(1985·KR)으로 새 자격증명
+    // ① 기억한 술어를 만들 수 없게(출생연도 범위를 내 속성 밖으로) 바꿔 둔다 → 술어 없는 증명 → 서비스가 predicate_unmet
+    { const all = await C.kv.get('sessions'); all[rs].loginPredicate = { disclose: [{ lo: '2001', hi: '2002' }, null, null, null], set: null }; await C.kv.set('sessions', all); }
+    const rv = await condRevalidate(C, rs); assert.equal(rv.status, 200, j(rv.body)); assert.equal(String(rv.body.publicSignals[PUB_INDEX.DISC_MASK]), '0'); assert.equal(String(rv.body.publicSignals[PUB_INDEX.SET_SEL]), '0');
+    const g = await rpC.post('/api/mode3/revalidate', { r_s: rs, proof: rv.body.proof, publicSignals: rv.body.publicSignals, sig: rv.body.sig }); assert.equal(g.body.ok, false, j(g.body)); assert.equal(g.body.reason, 'predicate_unmet');
+    // ② 옛 레코드: 칸이 없고 술어 칸의 증명이 있다
+    { const all = await C.kv.get('sessions'); delete all[rs].loginPredicate; await C.kv.set('sessions', all); }
+    assert.ok(Object.keys((await sessionOf(C, ch)).proofCaches).some((k) => k !== '0'), '시험 전제: 술어 칸이 있다');
+    const p0 = C.proves; const old = await condRevalidate(C, rs);
+    assert.equal(old.status, 409, j(old.body)); assert.equal(old.body.reason, 'login_predicate_missing', j(old.body)); assert.equal(C.proves - p0, 0);
+    // ③ 술어 없는 옛 래퍼 세션(조건 없는 서비스): 칸이 없어도 지금처럼 술어 없이 다시 증명한다
+    const pl = await wlogin(C, 'g-cond'); assert.equal(pl.r.status, 200, j(pl.r.body)); assert.equal(pl.v.status, 200, j(pl.v.body));
+    { const all = await C.kv.get('sessions'); const k = BigInt(pl.ch.r_s).toString(); assert.deepEqual(all[k].loginPredicate, { disclose: null, set: null }); delete all[k].loginPredicate; await C.kv.set('sessions', all); }
+    const plain = await revalidate(C, pl.ch); assert.equal(plain.status, 200, j(plain.body));
+    assert.equal((await rp.post('/api/mode3/revalidate', { r_s: pl.ch.r_s, proof: plain.body.proof, publicSignals: plain.body.publicSignals, sig: plain.body.sig })).body.ok, true);
   });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });

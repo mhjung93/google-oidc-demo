@@ -207,6 +207,45 @@ t('속성 저장·셋째 거절 사유 문구(§7)가 글자 그대로이고 래
   assert.equal('ko_wr' in ui.wallet_session_expiry, false, '래퍼 세션 상자에는 유효 블록 줄이 없다');
   assert.equal(R.stale_credential?.where, 'wallet');
 });
+// 2026-12-12(후속 — 등록부가 바뀌어 거절된 입금·구매를 승인 창으로 다시 확인): 서비스 화면의 진행·차단 안내, 승인 창의 제목·진행·결과 줄, 새 사유 둘(그사이 또 바뀜·옛 세션),
+// 래퍼 화면의 revoked 문장(셋째 거절 사유와 같은 문장)이 글자 그대로이고 래퍼 화면(rp·wallet)에서도 같다. 세션이 끝났다·끝난다·만료를 말하지 않는다(D11). 영어에 아포스트로피 없음.
+t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도 같다 — 세션·만료를 말하지 않는다', () => {
+  const ui = S.ui, R = S.reasons;
+  const want = {
+    rp_recheck_in_popup: ['등록부가 바뀌어 승인 창에서 다시 확인하는 중입니다 — 패스키로 확인하면 이어서 처리합니다', 'The registry changed — confirming again in the approval window; confirm with your passkey and the request continues'],
+    rp_recheck_blocked: ['등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.', 'The registry changed, so one passkey confirmation is needed, but the browser blocked the approval window. Press the button again and the approval window opens first.'],
+    user_revalidating: ['등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).', 'The registry changed — confirming again… Confirm with your passkey and the proof is made again (takes a few seconds).'],
+    user_revalidate_done: ['다시 확인했습니다 — 창을 닫습니다.', 'Confirmed again — closing this window.'],
+    user_revalidate_failed: ['다시 확인하지 못했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.', 'Could not confirm again — the service page shows why. Closing this window.'],
+  };
+  const reasons = {
+    registry_changed_again: { ko: ['등록부가 그사이 다시 바뀌었습니다', '다시 확인하는 사이에 등록부가 또 바뀌어 요청을 처리하지 못했습니다 — 잔액은 그대로입니다.', '다시 누르세요.'], en: ['The registry changed again in the meantime', 'The registry changed again while confirming, so the request was not processed — the balance is unchanged.', 'Press again.'] },
+    login_predicate_missing: { ko: ['다시 로그인해야 합니다', '이 세션은 로그인 때 증명한 조건을 기억하지 않는 예전 방식으로 만들어져, 같은 조건으로 다시 확인할 수 없습니다.', '다시 로그인하세요.'], en: ['Sign in again', 'This session was made the old way and does not keep the conditions proven at sign-in, so it cannot be confirmed again with the same conditions.', 'Sign in again.'] },
+  };
+  const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
+    en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, or the account was revoked.', 'Signing in again opens a new session with the current attributes.'] };
+  assert.equal(R.registry_changed_again?.where, 'rp'); assert.equal(R.login_predicate_missing?.where, 'wallet');
+  const save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    for (const [wr, page] of [[false, null], [true, 'rp'], [true, 'wallet']]) {
+      S.wrapper = wr; S.page = page; S.noSnap = wr;
+      for (const [k, [ko, en]] of Object.entries(want)) {
+        assert.equal(S.text(ui[k], 'ko'), ko, `${k}.ko (wrapper=${wr}, ${page})`); assert.equal(S.text(ui[k], 'en'), en, `${k}.en (wrapper=${wr}, ${page})`);
+        for (const l of ['ko', 'en']) assert.equal(/세션|만료|끝났|끝납|session|expir|ended/i.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`);
+      }
+      for (const [k, v] of Object.entries(reasons)) for (const l of ['ko', 'en']) { const r = S.reasonText(R[k], l); assert.deepEqual([r.title, r.cause, r.action], v[l], `${k}.${l} (wrapper=${wr}, ${page})`); }
+      for (const l of ['ko', 'en']) { const r = S.reasonText(R.registry_changed_again, l); assert.equal(/세션|만료|로그인|session|expir|sign in|log in/i.test(Object.values(r).join(' ')), false, `registry_changed_again.${l}: ${JSON.stringify(r)}`); }
+      if (wr) for (const l of ['ko', 'en']) { const r = S.reasonText(R.revoked, l); assert.deepEqual([r.title, r.cause, r.action], revokedWr[l], `revoked.${l} (래퍼 ${page})`); }
+    }
+    // 승인 창의 제목: 래퍼 화면은 "다시 확인"(세션 재검증이 아니다), 다른 방식은 그대로
+    S.wrapper = true; S.page = 'wallet'; S.noSnap = true;
+    assert.equal(S.text(ui.user_auth_revalidate_title, 'ko'), '{service} — 다시 확인'); assert.equal(S.text(ui.user_auth_revalidate_title, 'en'), '{service} — confirm again');
+    S.wrapper = false; S.page = null; S.noSnap = false;
+    assert.equal(S.text(ui.user_auth_revalidate_title, 'ko'), '{service} — 세션 재검증');
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const o of [...Object.keys(want).map((k) => ui[k]), ui.user_auth_revalidate_title, R.registry_changed_again, R.login_predicate_missing, { en_wr: R.revoked.en_wr }]) for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
+});
 // 2026-12-12(최종 검토 M-1·M-2): 거래 준비가 거울을 30초 기다려도 따라오지 않은 사유(mirror_lag)는 거래의 문장이다 — 무엇이 일어났는지(아무것도 보내지 않았다)와 할 일(잠시 뒤 다시)만,
 // 다시 로그인하라거나 세션을 말하지 않는다(D11). 되돌려 저장의 덧붙임은 등록부에 자격증명이 있든 없든 참인 문장이다. 래퍼 화면(rp·wallet)에서도 글자가 같다.
 t('거울 대기 초과의 거래 사유(mirror_lag)와 되돌려 저장의 덧붙임(M-1·M-2)이 글자 그대로이고 래퍼 화면에서도 같다 — 로그인·세션을 말하지 않는다', () => {
