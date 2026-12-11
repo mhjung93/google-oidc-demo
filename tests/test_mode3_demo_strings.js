@@ -215,7 +215,10 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
     rp_recheck_in_popup: ['등록부가 바뀌어 승인 창에서 다시 확인하는 중입니다 — 패스키로 확인하면 이어서 처리합니다', 'The registry changed — confirming again in the approval window; confirm with your passkey and the request continues'],
     rp_recheck_blocked: ['등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.', 'The registry changed, so one passkey confirmation is needed, but the browser blocked the approval window. Press the button again and the approval window opens first.'],
     user_revalidating: ['등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).', 'The registry changed — confirming again… Confirm with your passkey and the proof is made again (takes a few seconds).'],
-    user_revalidate_done: ['다시 확인했습니다 — 창을 닫습니다.', 'Confirmed again — closing this window.'],
+    user_revalidate_done: ['증명을 다시 만들었습니다 — 서비스에 넘기고 창을 닫습니다.', 'The proof was made again — handing it to the service and closing this window.'],
+    // fix round 1(M-4·M-3): 창부터 연 누름도 막혔을 때, 서비스가 다시 확인에 답하지 않을 때
+    rp_recheck_blocked_site: ['등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.', 'The registry changed, so one passkey confirmation is needed, but the browser is blocking pop-ups for this site. Allow pop-ups for this site, then press the button again.'],
+    rp_recheck_unreachable: ['서비스 서버에 닿지 못했습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 잠시 뒤 다시 누르세요.', 'Could not reach the service — the confirmation did not finish, so the request was not sent. The balance is unchanged. Press again in a moment.'],
     user_revalidate_failed: ['다시 확인하지 못했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.', 'Could not confirm again — the service page shows why. Closing this window.'],
   };
   const reasons = {
@@ -225,6 +228,7 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
   const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
     en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, or the account was revoked.', 'Signing in again opens a new session with the current attributes.'] };
   assert.equal(R.registry_changed_again?.where, 'rp'); assert.equal(R.login_predicate_missing?.where, 'wallet');
+  assert.equal(JSON.stringify(ui).includes('다시 확인했습니다 — 창을 닫습니다'), false, '서비스가 판정하기 전에 "다시 확인했습니다" 라고 말하던 줄이 남았다(fix round 1 M-7)');
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };
   try {
     for (const [wr, page] of [[false, null], [true, 'rp'], [true, 'wallet']]) {

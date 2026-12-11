@@ -1494,6 +1494,34 @@ try {
     const plain = await revalidate(C, pl.ch); assert.equal(plain.status, 200, j(plain.body));
     assert.equal((await rp.post('/api/mode3/revalidate', { r_s: pl.ch.r_s, proof: plain.body.proof, publicSignals: plain.body.publicSignals, sig: plain.body.sig })).body.ok, true);
   });
+  // 2026-12-12 fix round 1(M-5(a)·M-6): 다시 확인으로 다시 묶인 조건 서비스의 세션이 그 뒤 내 저장으로 내려가면 — 술어 없는 출금의 옛 증명 거래는 재검증이 새 root 로 만든 술어 칸을 싣고
+  // 서명이 맞아 계정이 StaleRegistryRoot 로 거절하고 recordTx 가 세션을 지운다. 이 사례의 로그인은 허용 국가를 BigInt 로 싣는다(승인 창의 postMessage 는 BigInt 를 그대로 옮긴다) —
+  // 그전에는 세션 레코드에 술어를 복사하다 TypeError 로 로그인이 실패했다(M-6). 레코드에는 요청과 같은 10진 문자열로 남는다
+  await t('조건 서비스(fix round 1 M-5(a)·M-6): BigInt 술어의 로그인 → 남의 가입 → 재검증(다시 묶임) → 내 속성 저장 → 술어 없는 출금 준비는 재검증의 술어 증명을 싣고 서명이 맞아 체인이 StaleRegistryRoot 로 거절 → recordTx 가 세션을 지운다', async () => {
+    const C3 = browser(undefined, 'Y2lkLUNPTkQz'); await C3.core.passkeyConnect({ credentialId: C3.cid, s_u: C3.salt });
+    const rec = await C3.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(rec.status, 200, j(rec.body));
+    const bg = await C3.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+    const ch = (await rpC.post('/api/mode3/challenge')).body, rs = BigInt(ch.r_s).toString();
+    const body = condBody(ch); body.set = { slot: 1, members: ic.predicates.allowedCountries.map((m) => BigInt(m)) };
+    const r = await C3.core.wrapperLogin(body, { idToken: await mint('g-cond3', bg.body.googleNonce), verifiedOrigin: ic.origin, googleMs: 1, profile: rec.body.profile, recordAuid: rec.body.auid });
+    assert.equal(r.status, 200, j(r.body));
+    assert.deepEqual((await sessionOf(C3, ch)).loginPredicate.set, { slot: 1, members: ic.predicates.allowedCountries.map(String) }, '술어를 요청과 같은 10진 문자열로 남기지 않았다');
+    assert.equal((await rpC.post('/api/mode3/login', { proof: r.body.proof, publicSignals: r.body.publicSignals, sig: r.body.sig, r_s: ch.r_s })).body.ok, true);
+    const O3 = browser(undefined, 'Y2lkLUNPTkQzTw'); await O3.core.passkeyConnect({ credentialId: O3.cid, s_u: O3.salt });
+    const o = await wlogin(O3, 'g-cond3-other'); assert.equal(o.r.status, 200, j(o.r.body)); assert.notEqual(o.r.body.regRoot, r.body.regRoot);
+    const rv = await condRevalidate(C3, rs); assert.equal(rv.status, 200, j(rv.body));
+    const g = await rpC.post('/api/mode3/revalidate', { r_s: rs, proof: rv.body.proof, publicSignals: rv.body.publicSignals, sig: rv.body.sig }); assert.equal(g.body.ok, true, j(g.body));
+    { const keys = Object.keys((await sessionOf(C3, ch)).proofCaches); assert.equal(keys.length, 1, j(keys)); assert.notEqual(keys[0], '0', '재검증이 술어 칸이 아니다'); }
+    assert.equal((await C3.core.wrapperAttrRecord({ profile: { birthYear: '1984', country: 'KR' } })).body.copy, 'retired');
+    const p0 = C3.proves; const tx = await newTx(C3, ch);
+    assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body)); assert.equal(C3.proves - p0, 0);
+    const dec = decodeExecuteCalldata(tx.body.calldata);
+    assert.deepEqual(dec.pub.map(String), rv.body.publicSignals.map(String), '옛 증명이 재검증의 술어 증명이 아니다');
+    assert.equal(executeSigOk({ chainId, wallet: tx.body.walletAddr, dec }), true, '세션 키 서명이 실은 증명의 술어와 맞지 않는다');
+    const rc = await sendRaw(tx.body); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    const rcd = await C3.core.recordTx({ r_s: rs, txHash: rc.hash });
+    assert.equal(rcd.body.rejected, 'StaleRegistryRoot', j(rcd.body)); assert.equal(rcd.body.sessionRemoved, true); assert.equal(await sessionOf(C3, ch), undefined);
+  });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
     const a = await wlogin(Z, 'g-vend'); assert.equal(a.r.status, 200, j(a.r.body));
