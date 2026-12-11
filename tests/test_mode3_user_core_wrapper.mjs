@@ -1343,6 +1343,32 @@ try {
     { const all = await Q2.kv.get('sessions'); all[BigInt(ch.r_s).toString()].proofCaches = {}; await Q2.kv.set('sessions', all); }
     const none = await newTx(Q2, ch); assert.equal(none.status, 403, j(none.body)); assert.equal(none.body.reason, 'revoked'); assert.equal(await sessionOf(Q2, ch), undefined);
   });
+  // 2026-12-11 Task 3(스펙 attr-save-retires-credential §6): 지갑 → 서비스의 중계 → 체인. 중계는 표시(expectReject)가 있을 때만 옛 증명 거래를 거절 거래로 보낸다.
+  await t('조건 서비스의 옛 증명 거래를 중계로(Task 3): 술어 로그인 → 속성 저장 → 술어 없는 출금 준비(expectReject) — 표시 없이 보내면 400 relay_gas(StaleRegistryRoot)·거래 없음, 표시를 실으면 200 rejected StaleRegistryRoot·실패한 거래가 블록에 실린다 → recordTx 가 세션을 지운다', async () => {
+    const Q3 = browser(undefined, 'Y2lkLVBSRDM'); await Q3.core.passkeyConnect({ credentialId: Q3.cid, s_u: Q3.salt });
+    const { r, ch } = await predLogin(Q3, 'g-pred3', PRED, { birthYear: '1990', country: 'KR' });
+    // 중계의 거절 거래 길은 이 서비스에 로그인한 적 있는 세션 키만 탄다 — 술어 증명으로 서비스에 로그인한다(predLogin 은 지갑까지만 간다)
+    const v = await rp.post('/api/mode3/login', { proof: r.body.proof, publicSignals: r.body.publicSignals, sig: r.body.sig, r_s: ch.r_s });
+    assert.equal(v.status, 200, j(v.body));
+    assert.equal((await Q3.core.wrapperAttrRecord({ profile: { birthYear: '1983', country: 'KR' } })).body.copy, 'retired');
+    const rs = BigInt(ch.r_s).toString();
+    const tx = await newTx(Q3, ch);
+    assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body));
+    assert.deepEqual(decodeExecuteCalldata(tx.body.calldata).pub.map(String), r.body.publicSignals.map(String), '시험 전제: 로그인의 술어 증명을 싣는다');
+    const relayer = await (await provider.getSigner(0)).getAddress(), n0 = await provider.getTransactionCount(relayer);
+    const plain = await rp.post('/api/mode3/relay', { to: tx.body.walletAddr, data: tx.body.calldata }, { Origin: wallet.origin });
+    assert.equal(plain.status, 400, j(plain.body)); assert.deepEqual(plain.body, { ok: false, reason: 'relay_gas', detail: 'StaleRegistryRoot' });
+    const n1 = await provider.getTransactionCount(relayer);
+    assert.ok(n1 - n0 <= 1, '표시 없는 옛 증명 거래를 보냈다(계정 배포 말고는 거래가 없어야 한다)');
+    const sent = await rp.post('/api/mode3/relay', { to: tx.body.walletAddr, data: tx.body.calldata, expectReject: tx.body.expectReject }, { Origin: wallet.origin });
+    assert.equal(sent.status, 200, j(sent.body)); assert.equal(sent.body.ok, true); assert.equal(sent.body.rejected, 'StaleRegistryRoot', j(sent.body));
+    assert.equal(await provider.getTransactionCount(relayer), n1 + 1);
+    const rc = await provider.waitForTransaction(sent.body.txHash); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    let rec = { status: 202 };
+    for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await Q3.core.recordTx({ r_s: rs, txHash: sent.body.txHash }); if (rec.status === 202) await sleep(300); }
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.rejected, 'StaleRegistryRoot', j(rec.body)); assert.equal(rec.body.sessionRemoved, true);
+    assert.equal(await sessionOf(Q3, ch), undefined, '거절을 본 뒤에도 세션이 남았다');
+  });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
     const a = await wlogin(Z, 'g-vend'); assert.equal(a.r.status, 200, j(a.r.body));

@@ -485,7 +485,8 @@ const REQUIRE_DISCLOSURE = process.env.MODE3_REQUIRE_DISCLOSURE === '1';
  * zkIdP 로 만든 쿠키 세션이 아직 유효한지(리뷰 I1) — 그 r_s 세션이 살아 있고, /api/mode3/request 와 같은 게이트(만료 블록·세션 끝남·regRoot 일치)를 지나야 한다.
  * 등록부 폐기로 regRoot 가 바뀌면 r_s 세션은 재검증 전까지 요청을 받지 않는데(revalidate_required), 쿠키 경로가 그 사이 거래소 보관 출금까지 하면 폐기를 우회한다.
  * 재검증(/api/mode3/revalidate)이 세션의 regRoot 를 새로 묶으면 다시 열린다. 계정에서 끝난 세션(sessionBound ≠ 0)은 잊는다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
- * read(2026-12-10 스펙 §15.4): 읽기 경로(/api/rp/me)만 — 만료·세션 끝남은 보지 않는다(서비스 화면이 먼저 알리지 않게). 그 세션이 서비스에 남아 있고 regRoot 가 같아야 하는 것은 그대로다.
+ * read(2026-12-10 스펙 §15.4): 읽기 경로(/api/rp/me·쿠키 장부의 balance)만 — 만료·세션 끝남은 보지 않는다(서비스 화면이 먼저 알리지 않게). 그 세션이 서비스에 남아 있고 체인을 읽을 수 있어야 한다.
+ *   2026-12-11(스펙 attr-save-retires-credential D5): 읽기는 regRoot 일치도 보지 않는다 — 누구의 첫 로그인·속성 저장이든 root 가 바뀔 때마다 모든 로그인 사용자의 읽기가 닫히지 않게.
  *   잃는 것: 끝났거나 만료된 세션의 쿠키로 잔액·기록을 계속 읽을 수 있다(움직이는 동작은 read 없이 불러 지금처럼 거절한다).
  */
 async function zkidCookieAlive(req, { read = false } = {}) {
@@ -495,7 +496,7 @@ async function zkidCookieAlive(req, { read = false } = {}) {
   if (!s || !verifier) return false;
   const view = await verifier.refreshChainView().catch(() => null);
   if (!view) return false;
-  if (read) return view.regRoot.toString() === s.regRoot;
+  if (read) return true;
   if (view.head > BigInt(s.max_height)) { forgetSession(rs); return false; }
   const ended = await sessionEnded(s.PPID, s.pk_i);
   if (ended !== false) { if (ended) forgetSession(rs); return false; }
@@ -837,7 +838,8 @@ function forgetSessionsOf(PPID, pk_i) { for (const [k, s] of sessions) if (s.PPI
 const isLedgerRead = (body) => body === 'balance';
 /**
  * r_s 세션이 지금 요청을 받을 수 있는지 — 세션키 서명 요청(/api/mode3/request)과 zkWrapper 의 쿠키 장부 요청(/api/mode3/ledger)이 같은 검사를 쓴다.
- * read(2026-12-10 스펙 §15.4): 장부 읽기(/api/mode3/ledger 의 balance)만 — 만료·세션 끝남은 보지 않고 잊지도 않는다(/api/rp/me 와 같다). regRoot 일치·root 나이는 그대로 본다.
+ * read(2026-12-10 스펙 §15.4): 장부 읽기(/api/mode3/ledger 의 balance)만 — 만료·세션 끝남은 보지 않고 잊지도 않는다(/api/rp/me 와 같다). root 나이는 그대로 본다.
+ *   2026-12-11(스펙 attr-save-retires-credential D5): 읽기는 regRoot 일치를 보지 않는다. 움직이는 동작은 root 가 다르면 지금처럼 revalidate_required.
  * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
  * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
  */
@@ -851,7 +853,7 @@ async function sessionGate(rsKey, s, { read = false } = {}) {
     if (ended === null) return { status: 503, reason: 'chain_unavailable' };
     if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
   }
-  if (view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
+  if (!read && view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).
   // IdP 게시가 멈추면 새 로그인뿐 아니라 이미 있는 세션의 요청도 함께 멈춘다. 세션 상태가 아니라 게시 생존의
   // 문제이므로 chain_unavailable 과 같은 503 이다.
@@ -961,6 +963,11 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
 //   (1) 이 서비스에 로그인한 적 있는 (PPID, pk_i) 만 — /api/mode3/session/end 와 같은 문턱. 아니면 바꾸기 전처럼 400 relay_gas(되돌림 이름).
 //   (2) 계정·세션 키마다 한 번만 보낸다(forwardedRejects) — 다시 오면 보내지 않고 처음 거래의 해시로 200 { repeat: true }.
 //   순서: 로그인한 키 → 서명(relay_bad_sig) → 이미 보냄(repeat) → 전송. 거절·repeat 답은 모두 속도 제한 자리를 돌려준다(그 계정의 한도를 쓰지 않는다).
+// 2026-12-11(스펙 attr-save-retires-credential §6·D6): StaleRegistryRoot(내려간 자격증명의 옛 증명)는 요청 몸에 지갑의 표시 expectReject: 'StaleRegistryRoot' 가 있을 때만
+//   같은 길(세 문턱·고정 가스)로 보낸다. 중계는 "자격증명이 내려감" 과 "정직한 경합(prepare 와 send 사이 남의 변경으로 root 만 바뀜 — rootWindow 0 이면 매번)" 을 가를 수 없다 —
+//   둘 다 같은 되돌림이다. 지갑은 등록부에 내 리프가 있는지로 안다. 표시가 없으면 지금처럼 400 relay_gas 라 지갑이 새 root 로 다시 증명하고 세션이 남는다.
+//   표시는 보안 근거가 아니다 — 악용해도 위의 세 문턱(로그인한 키·서명·(계정, 세션 키)마다 한 번)과 고정 가스에 묶인다. 한 번의 자리는 사유와 무관하게 (계정, 세션 키) 하나다.
+//   표시가 있어도 다른 이름으로 되돌려지거나 되돌려지지 않으면 표시를 무시한다(되돌려지지 않으면 그대로 실행 — 지갑이 거울까지 확인하므로 정상 길에서는 일어나지 않는다).
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
 // 거절될 거래의 가스 한도 — 주면 정수이고 21000 ≤ 값 ≤ 중계 상한이어야 한다. 아니면 기동하지 않는다(조용히 자르거나 고치지 않는다).
@@ -972,6 +979,7 @@ const RELAY_REJECT_GAS = (() => {
   return g;
 })();
 const REJECT_REVERTS = new Set(['SessionBounded', 'Expired']);
+const MARKED_REJECT = 'StaleRegistryRoot';   // 지갑의 표시(expectReject)가 있을 때만 보내는 되돌림
 // `${계정 소문자}|${pk_i}` → { hash: Promise<txHash>, rejected, at } — 거절될 거래를 이미 한 번 보낸(또는 보내는 중인) (계정, 세션 키). 메모리뿐이라 재기동하면 비고,
 // 그때마다 키당 한 번 더 보낼 수 있다(받아들인 한계). 보내기 **전에** 자리를 잡는다(동시에 온 같은 요청이 모두 보내지 않게) — 해시 없이 보내기가 실패하면 자리를 지운다.
 const forwardedRejects = new Map();
@@ -999,8 +1007,9 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
   try {
     if (!verifier || !reg.factoryAddress) return res.status(503).json({ ok: false, reason: 'relay_inactive', detail: verifier ? 'no_factory' : inactiveReason() });
     // 2026-11-26: 옛 증명 시연(demo: 'replay_old_proof')은 없앴다 — 같은 장면은 체인 콘솔(scripts/mode3_console.mjs)로 보인다. demo 칸이 있으면 거절한다.
-    const { to, data, value, demo } = req.body ?? {};
+    const { to, data, value, demo, expectReject } = req.body ?? {};
     if (demo !== undefined) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'demo' });
+    if (expectReject !== undefined && expectReject !== null && expectReject !== MARKED_REJECT) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'expectReject' });
     if (value !== undefined && String(value) !== '0') return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'value' });
     if (!isAddr(to) || typeof data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(data)) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'format' });
     const dec = decodeExecuteCalldata(data);
@@ -1021,7 +1030,7 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
     catch (e) {
       const name = revertName(e);
-      if (!REJECT_REVERTS.has(name)) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name });
+      if (!REJECT_REVERTS.has(name) && !(name === MARKED_REJECT && expectReject === MARKED_REJECT)) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name });
       // 계정이 거절할 거래(스펙 §15.3) — 로그인한 적 있는 세션 키이고 서명이 맞고 아직 보낸 적이 없을 때만 보낸다. 그 밖에는 거래도 한도 소모도 없다.
       const pk_i = dec.pub[PUB_INDEX.PK_I], ppidStr = ppid.toString();
       const known = loggedInKeys.has(loginKey(ppidStr, pk_i)) || [...sessions.values()].some((x) => x.PPID === ppidStr && x.pk_i === pk_i);
