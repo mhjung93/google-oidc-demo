@@ -397,8 +397,13 @@ try {
     assert.ok(!reqs.slice(n0).some((x) => x.url.includes('/zklogin/') || x.url.includes('/api/rp/google')), '만료된 귀환이 무언가를 보냈다');
     await pend('mine.state', 0);
     await back('state=other.state&error=access_denied');
-    await page.waitForTimeout(1500);
-    assert.equal(await cardState(), 'hidden', '다른 로그인의 귀환이 zkLogin 카드를 열었다');
+    // 확인 I-2: 래퍼 화면에는 Google 로그인 버튼이 없다 — state 가 다른 귀환도 zkLogin 카드의 한 줄로 끝나고(숨은 버튼을 가리키지 않는다), 내 대기 표시는 그대로다
+    await page.waitForFunction(() => document.getElementById('zkloginCard').dataset.state === 'failed', null, { timeout: 20_000 });
+    const v2 = await flat('#zkloginVerdict');
+    assert.ok(v2.includes('zkLogin 로그인을 이어받지 못했습니다'), v2); assert.equal(await page.$$eval('#zkloginVerdict p', (ps) => ps.length), 1, v2);
+    assert.deepEqual(await page.$$eval('#zkloginActions button', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.trim())), ['닫기']);
+    assert.equal((await page.$eval('#verdict', (e) => e.textContent)).includes('Google 계정으로 로그인'), false, '숨은 Google 버튼을 가리키는 문장이 떴다');
+    assert.ok(!reqs.slice(n0).some((x) => x.url.includes('/api/rp/google')), '다른 귀환이 Google 로그인 요청을 보냈다');
     assert.match(await page.evaluate(() => sessionStorage.getItem('rp.zkloginPending')) ?? '', /mine\.state/, '다른 귀환이 zkLogin 대기 표시를 지웠다');
     await page.evaluate(() => sessionStorage.removeItem('rp.zkloginPending'));
   });
@@ -735,6 +740,8 @@ try {
         const v = await flat('#zkloginVerdict');
         assert.ok(v.includes('서비스 서버에 닿지 못했습니다'), v);
         assert.deepEqual(await visibleActions(), ['서비스 확인 다시', '닫기'], '이미 만든 증명을 다시 확인하는 버튼 하나와 닫기');
+        // 확인 I-3: 그 버튼이 보이는 카드의 할 일은 그 버튼을 가리킨다 — "로그인 → zkLogin 다시"(617MB 받기와 증명을 되풀이)가 아니다
+        assert.ok(v.includes('"서비스 확인 다시" 를 누르세요 — 이미 만든 증명을 다시 보냅니다(새로 만들지 않습니다).'), v); assert.equal(v.includes('"zkLogin 으로 로그인" 을 다시 누르세요'), false, v);
         await shot('zk_verify_again'); await shot('zk_verify_again_narrow', { narrow: true });
       } finally { await page.unroute(VERIFY, cut); }
       await page.click('#zkloginVerifyAgainBtn');

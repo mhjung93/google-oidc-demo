@@ -997,9 +997,9 @@
       // zkLogin 비교 로그인의 귀환(2026-12-10)이면 그 흐름으로 — 토큰을 서비스 서버에 내지 않는다. false 를 돌려 저장해 둔 zkIdP 세션은 그대로 되살린다(zkLogin 은 세션을 만들지도 끝내지도 않는다)
       const zk = takeZkPending(frag);
       if (zk) { resumeZklogin(zk); return false; }
-      // 대기 표시가 둘 다 없는 귀환(2026-12-11 셋째 차례 H3 — 다른 탭에서 시작했거나 저장소를 지웠다): 래퍼 방식의 서비스 화면에는 Google 로그인 버튼이 없어 zkLogin 의 귀환이다 —
+      // Google 리디렉션 로그인의 대기 표시가 없는 귀환(2026-12-11 셋째 차례 H3 — 다른 탭에서 시작했거나 저장소를 지웠다; 확인 I-2: zkLogin 대기 표시가 남아 있어도 state 가 다르면 여기다 — 그 표시는 건드리지 않는다): 래퍼 방식의 서비스 화면에는 Google 로그인 버튼이 없어 zkLogin 의 귀환이다 —
       // zkLogin 카드의 한 줄로 끝내고 false 를 돌려 저장해 둔 zkIdP 세션은 그대로 되살린다. 다른 방식은 아래 Google 리디렉션 로그인 그대로
-      if (sessionStorage.getItem(GOOGLE_PENDING_KEY) === null && sessionStorage.getItem(ZK_PENDING_KEY) === null) {
+      if (sessionStorage.getItem(GOOGLE_PENDING_KEY) === null) {
         if (!info) { try { await loadInfo(); } catch { /* 래퍼 방식인지 모르면 아래 Google 갈래 */ } }
         if (info?.walletKind === 'zkwrapper') { resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
       }
@@ -1108,7 +1108,8 @@
       const nb = (v) => (Number.isFinite(Number(v)) ? Number(v).toLocaleString('ko-KR') : '?');   // 1,267바이트(셀프 피드백 L5)
       const summary = reason === 'zklogin_token_too_long' && e.msgBytes ? tt('rp_zklogin_too_long_summary', { n: nb(e.msgBytes), max: nb(e.maxBytes ?? info?.zklogin?.maxBytes) })
         : reason === 'zklogin_token_shape' && e.detail ? tt('rp_zklogin_shape_summary', { what: e.detail }) : undefined;
-      return { reason: alt ? alt[zkServerPicked() ? 0 : 1] : reason, summary, brief: reason === 'zklogin_google_error' || reason === 'zklogin_state_invalid', detail: e?.detail ?? e?.message };
+      const again = !alt && zkCtx?.browser && !zkCtx.zkAddr && zkFailKind(reason) === 'verify' && window.DemoStrings?.reasons?.[`${reason}_again`] ? `${reason}_again` : null;
+      return { reason: alt ? alt[zkServerPicked() ? 0 : 1] : (again ?? reason), summary, brief: reason === 'zklogin_google_error' || reason === 'zklogin_state_invalid', detail: e?.detail ?? e?.message };
     }
     function zkFail(e) {
       zkStopTick(); zkShow('failed'); zkTitle('rp_zklogin_title');

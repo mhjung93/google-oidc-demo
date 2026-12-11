@@ -679,7 +679,14 @@ t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그�
   const retry = ['zklogin_prover_unavailable', 'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once',
     'zklogin_prover_unreachable', 'zklogin_prove_failed', 'zklogin_browser_prove_failed', 'zklogin_assets_unavailable', 'zklogin_bundle_missing', 'zklogin_page_error', 'zklogin_state_invalid',
     'zklogin_google_error', 'zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_not_found'];
-  const all = [...kind.final, ...kind.verify, ...retry];
+  // 확인 I-3: verify 갈래의 표시 변형 — 브라우저 증명이 있어 "서비스 확인 다시" 가 보이는 카드에서 쓴다(제목·원인은 같고 할 일만 그 버튼을 가리킨다)
+  const again = kind.verify.map((k) => `${k}_again`);
+  for (const k of kind.verify) for (const l of ['ko', 'en']) { const b = S.reasonText(S.reasons[k], l), a = S.reasonText(S.reasons[`${k}_again`] ?? {}, l); assert.equal(a.title, b.title, `${k}_again.${l}.title`); assert.equal(a.cause, b.cause, `${k}_again.${l}.cause`); assert.match(a.action, l === 'ko' ? /^"서비스 확인 다시" 를 누르세요 — 이미 만든 증명을 다시 보냅니다\(새로 만들지 않습니다\)\./ : /^Press "Verify at the service again" — it re-sends the proof already made \(no new proof is made\)\./, `${k}_again.${l}.action`); }
+  assert.equal(S.text(S.ui.rp_zklogin_verify_again_btn, 'ko'), '서비스 확인 다시'); assert.equal(S.text(S.ui.rp_zklogin_verify_again_btn, 'en'), 'Verify at the service again');
+  assert.match(rpHtml, /const again = !alt && zkCtx\?\.browser && !zkCtx\.zkAddr && zkFailKind\(reason\) === 'verify'/, 'rp.html: _again 변형은 브라우저 증명이 있고 verify 갈래일 때만');
+  // 확인 I-4: 래퍼 화면의 영어 버튼이 "Sign in" 이므로 그것을 가리키는 글과 로그인 카드의 제목도 "Sign in"
+  try { S.wrapper = true; assert.equal(S.text(ui.rp_login_title, 'en'), 'Sign in'); assert.equal(S.text(ui.rp_login_title, 'ko'), '로그인'); assert.match(S.text(ui.home_user_1, 'en'), /press "Sign in" → "Sign in with zkIdP"/); assert.equal(/"Log in"/.test(S.text(ui.home_user_1, 'en')), false); } finally { S.wrapper = save.w; }
+  const all = [...kind.final, ...kind.verify, ...retry, ...again];
   assert.equal(new Set(all).size, all.length, '한 사유가 두 갈래에 있다');
   assert.deepEqual(Object.keys(S.reasons).filter((k) => k.startsWith('zklogin_')).sort(), [...all].sort(), '갈래가 정해지지 않은 zklogin_ 사유가 있다(또는 사전에 없는 사유를 갈랐다)');
   assert.match(rpHtml, /const zkFailKind = \(reason\) => Object\.keys\(ZK_FAIL_KIND\)\.find\(\(k\) => ZK_FAIL_KIND\[k\]\.includes\(reason\)\) \?\? 'retry';/);

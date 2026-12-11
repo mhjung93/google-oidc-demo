@@ -224,11 +224,11 @@ zk_addr 의 온체인 계정·출금, 임시 키로 서명하는 거래, salt �
 
 ### 11.6 셋째 차례(2026-12-11, 셀프 피드백 2 — 근거 `.superpowers/sdd/2026-12-10-mode3-zklogin-comparison-login/self-feedback2-audit.md`·`self-feedback2-rulings.md`)
 
-**라이브에서 끝까지 돌린 결과**(조정자, 2026-12-11 11:10경): Google 의 응답만 대역 토큰으로 바꾸고(브라우저 안에서 가로챔 — Google 로는 아무것도 보내지 않았다) 나머지는 실제 라이브(headless Chrome 158, zkONE)로 —
+**라이브에서 끝까지 돌린 결과**(조정자, 2026-12-11 11:10경): Google 의 응답과 서비스의 키 목록(`/api/rp/zklogin/keys`) 응답을 대역으로 바꾸고(둘 다 브라우저 안에서 가로챔 — Google 로는 아무것도 보내지 않았고, 대역 키를 줘야 브라우저가 증명까지 간다) 나머지는 실제 라이브(headless Chrome 158, zkONE)로 —
 라이브 서비스 화면 → 라이브 중계 화면(200) → 서비스 화면 → 떠나기 전 확인 200 → zkIdP 서버에서 wasm(10.7MB)·증명 키(606.5MB) 받기(워커 안, CORS 통과, 로컬 네트워크 권한 없이) → 브라우저 증명(스레드 4개) → 라이브 서비스의 `/api/rp/zklogin/verify`.
 전체 46초, 렌더러 최대 약 5.0GB, 서명 대상 593바이트. 서비스는 대역 발급자의 키라 `400 zklogin_wrong_key` 로 거절했다(맞는 동작). 보낸 몸은 `{ proof, publicSignals }` 뿐, 쿠키 없음, 그 뒤 `/api/rp/me` 는 401(세션 없음).
 같은 토큰으로 "증명 서버로 만들기" → 라이브 증명 서버가 증명 앞에서 `400 zklogin_wrong_key`(Google 의 키 목록에 없는 kid — 이 차례부터 그 사유는 `zklogin_token_wrong_key`).
-남은 확인은 **실제 Google 이 서명한 토큰**(길이·모양, 서비스의 최종 통과)과 **창이 있는 Chrome** 뿐이다.
+남은 확인은 **실제 Google 이 서명한 토큰**(길이·모양, 라이브 서비스의 키 목록에서 고른 실제 Google 키로 만든 증명, 서비스의 최종 통과)과 **창이 있는 Chrome** 이다. 라이브의 키 목록 경로 자체는 따로 불러 답(키 2개)을 확인했다.
 
 **외부 문서 확인**(2026-12-11, 원문 문장으로):
 - Sui zkLogin 문서(docs.sui.io/concepts/cryptography/zklogin, Privacy 절): "The JWT is not published onchain. The values revealed onchain are `iss`, `aud`, and `kid` (needed to compute the public input hash). Sensitive fields like `sub` are private inputs to the proof." —
