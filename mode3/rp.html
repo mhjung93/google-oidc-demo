@@ -1012,7 +1012,7 @@
     }
     // ---- zkLogin 비교 로그인(2026-12-10 스펙 zklogin-comparison-login §5 — 래퍼 방식만) ----
     // 이 서비스의 Google 클라이언트 ID 로 Google 에 다녀와(리디렉션식 — 위와 같은 /google-relay, 다른 점: nonce 는 브라우저가 만든 값·prompt 없음) 받은 토큰으로 zkLogin 식 증명을 만들고
-    // (워커 — mode3/common/dist/zklogin*.js, scripts/build_zklogin_app.mjs), 서비스는 증명과 공개 값만 확인한다. 토큰은 서비스 서버에 내지 않는다 — "증명 서버로 만들기" 를 누를 때만
+    // (워커 — mode3/common/dist/zklogin*.js, scripts/build_zklogin_app.mjs), 서비스는 증명과 공개 값만 확인한다. 토큰은 서비스 서버에 내지 않는다 — "증명 서버로 만들기" 를 누르거나 증명 서버를 골랐을 때만(선택 창의 고르기·"증명 서버로 다시 하기")
     // 증명 서버(zkIdP 서버를 거친다)로 간다. 서비스의 계정·세션·로그인 기록을 만들지 않는다 — 카드와 토큰은 이 페이지의 메모리에만 있고 새로 고치면 사라진다.
     // 문구에 기본값을 두지 않는다: 사전(/common/strings.js)이 없으면 같은 /common 의 번들도 없어 이 흐름이 돌지 않는다.
     const ZK_PENDING_KEY = 'rp.zkloginPending', ZK_PENDING_MS = 10 * 60_000, ZK_LAST_ZKIDP_KEY = 'rp.lastZkidpProveMs';
@@ -1020,6 +1020,7 @@
     // 새로 고친 화면이 한 줄로 알린다(zkShowInterrupted). 아무것도 다시 돌리지 않는다.
     const ZK_RUNNING_KEY = 'rp.zkloginRunning';
     // 증명 서버 고르기(2026-12-11 셀프 피드백 H4): 'server' 면 Google 에서 돌아온 뒤 브라우저 증명을 건너뛴다. 대기 표시에도 prover: 'server' 를 싣는다(돌아온 탭이 그 값을 따른다)
+    // 저장되는 것은 선택 창의 고르기를 사용자가 직접 켰을 때뿐이다 — "증명 서버로 다시 하기" 는 그 한 번의 대기 표시에만 싣는다(2026-12-11 둘째 차례 m-5)
     const ZK_PROVER_KEY = 'rp.zkloginProver';
     const zkServerPicked = () => { try { return localStorage.getItem(ZK_PROVER_KEY) === 'server'; } catch { return false; } };
     function zkSetServerPick(on) {
@@ -1066,24 +1067,31 @@
       $('zkloginActions').hidden = !$('zkloginCard').dataset.state || $('zkloginCard').dataset.state === 'working';
       $('zkloginServerBtn').hidden = !server; $('zkloginServerBtn').disabled = zkBusy; $('zkloginCloseBtn').disabled = zkBusy;
       const retry = $('zkloginRetryServerBtn'); retry.hidden = !$('zkloginCard').dataset.interrupted || !info?.zklogin?.enabled; retry.disabled = zkBusy;
+      // 끝나지 않은 지난 증명의 안내는 그 버튼이 보일 때만 그 버튼을 가리킨다(둘째 차례 m-6) — rp_info 를 받은 뒤 다시 그린다
+      if ($('zkloginCard').dataset.interrupted) { const v = $('zkloginVerdict'); if (v.__verdictArgs) Demo.verdict(v, v.__verdictArgs); }
     }
     function zkSetBusy(b) { zkBusy = b; renderZkChoice(); renderZkActions(); }
     const zkStopTick = () => { if (zkTick) clearInterval(zkTick); zkTick = null; };
-    /** 실패 카드의 인자 — 길이·모양은 그 값을 한 줄에 넣고, 돌아오지 못한 길(Google 오류·대기 만료)은 한 줄로 끝낸다. */
-    function zkFailArgs(e) {
+    // 증명 서버를 미리 고른 길(브라우저 증명을 건너뛰었다)에서 증명 서버가 답하지 않으면 그 길에 맞는 할 일(2026-12-11 둘째 차례 I-1) —
+    // [선택 창의 고르기가 켜져 있을 때, 꺼져 있을 때("증명 서버로 다시 하기" — 그 한 번만)]. 할 일이 이 길에도 맞는 사유(같은 토큰 제한·증명 실패)는 그대로
+    const ZK_SERVER_PATH_REASONS = { zklogin_prover_unavailable: ['zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once'], zklogin_prover_busy: ['zklogin_prover_busy_chosen', 'zklogin_prover_busy_once'] };
+    /** 실패 카드의 인자 — 길이·모양은 그 값을 한 줄에 넣고, 돌아오지 못한 길(Google 오류·대기 만료)은 한 줄로 끝낸다. serverChosen: 실패한 zkLogin 이 증명 서버를 미리 고른 길이었다. */
+    function zkFailArgs(e, serverChosen = false) {
       const reason = e?.reason ?? 'zklogin_page_error';   // 꼬리표 없는 오류는 이 화면 안의 실패다(서비스 서버의 오류가 아니다 — 검토 m1)
+      const alt = serverChosen ? ZK_SERVER_PATH_REASONS[reason] : null;
       const nb = (v) => (Number.isFinite(Number(v)) ? Number(v).toLocaleString('ko-KR') : '?');   // 1,267바이트(셀프 피드백 L5)
       const summary = reason === 'zklogin_token_too_long' && e.msgBytes ? tt('rp_zklogin_too_long_summary', { n: nb(e.msgBytes), max: nb(e.maxBytes ?? info?.zklogin?.maxBytes) })
         : reason === 'zklogin_token_shape' && e.detail ? tt('rp_zklogin_shape_summary', { what: e.detail }) : undefined;
-      return { reason, summary, brief: reason === 'zklogin_google_error' || reason === 'zklogin_state_invalid', detail: e?.detail ?? e?.message };
+      return { reason: alt ? alt[zkServerPicked() ? 0 : 1] : reason, summary, brief: reason === 'zklogin_google_error' || reason === 'zklogin_state_invalid', detail: e?.detail ?? e?.message };
     }
     function zkFail(e) {
       zkStopTick(); zkShow('failed'); zkTitle('rp_zklogin_title');
-      setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => zkFailArgs(e));
+      const chosen = Boolean(zkCtx?.serverChosen);
+      setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => zkFailArgs(e, chosen));
       renderZkActions();
     }
-    /** "zkLogin 으로 로그인": 임시 키·nonce 를 만들어 Google 로(번들의 begin — 대기 표시는 sessionStorage 에 10분). */
-    async function startZklogin() {
+    /** "zkLogin 으로 로그인": 임시 키·nonce 를 만들어 Google 로(번들의 begin — 대기 표시는 sessionStorage 에 10분). server: 이 한 번만 증명 서버로("증명 서버로 다시 하기" — 저장하지 않는다). */
+    async function startZklogin({ server = false } = {}) {
       if (zkBusy || !info?.zklogin?.enabled) return;
       closeLoginModal();
       zkCtx = null; $('zkloginResult').hidden = true; clearVerdict($('zkloginServerVerdict')); delete $('zkloginCard').dataset.interrupted;
@@ -1094,7 +1102,7 @@
       try {
         const Z = await loadZkBundle(); await Z.checkAssets(info.zklogin.assetsOrigin);
         const url = await Z.begin(info.zklogin);
-        if (zkServerPicked()) {   // 대기 표시(번들의 begin 이 방금 적었다)에 고른 것을 싣는다 — 돌아온 탭은 이 값을 따른다
+        if (server || zkServerPicked()) {   // 대기 표시(번들의 begin 이 방금 적었다)에 고른 것을 싣는다 — 돌아온 탭은 이 값을 따른다
           const p = JSON.parse(sessionStorage.getItem(ZK_PENDING_KEY) ?? 'null');
           if (p) sessionStorage.setItem(ZK_PENDING_KEY, JSON.stringify({ ...p, prover: 'server' }));
         }
@@ -1178,12 +1186,14 @@
       root.append(el('h3', { textContent: tt('rp_zklogin_time_title') }));
       const times = el('dl', { className: 'kv', id: 'zkTimes' });
       const row = (k, v) => times.append(el('dt', { textContent: tt(k) }), el('dd', { textContent: v }));
-      const sec = (ms) => (Number(ms) < 100 ? tt('rp_zklogin_v_lt') : tt('rp_zklogin_v_sec', { s: zsec(ms) }));   // "0.0초" 대신(L2)
+      // 값이 0 이거나 없으면 "—"(둘째 차례 m-11 — "0.0초(0MB)" 를 보이지 않는다), 0.1초 미만은 "0.1초 미만"(L2)
+      const has = (v) => Number(v) > 0, missing = tt('rp_zklogin_v_missing');
+      const sec = (ms) => (!has(ms) ? missing : Number(ms) < 100 ? tt('rp_zklogin_v_lt') : tt('rp_zklogin_v_sec', { s: zsec(ms) }));
       // 증명 서버를 고른 카드(H4)는 받지도 만들지도 않았다 · 브라우저 증명이 실패한 카드는 받았을 수도 있어 "만들지 못했습니다" 그대로(L3)
-      const none = tt('rp_zklogin_v_none');
-      row('rp_zklogin_t_assets', b ? tt('rp_zklogin_v_assets', { s: zsec(b.timings.downloadMs), mb: zmb(b.bytes.wasm + b.bytes.zkey) }) : ctx.serverChosen ? tt('rp_zklogin_v_not_downloaded') : none);
+      const none = tt('rp_zklogin_v_none'), bt = b?.timings ?? {}, mb = Number(b?.bytes?.wasm) + Number(b?.bytes?.zkey), pms = Number(bt.witnessMs) + Number(bt.proveMs);
+      row('rp_zklogin_t_assets', b ? (has(bt.downloadMs) && has(mb) ? tt('rp_zklogin_v_assets', { s: zsec(bt.downloadMs), mb: zmb(mb) }) : missing) : ctx.serverChosen ? tt('rp_zklogin_v_not_downloaded') : none);
       row('rp_zklogin_t_input', sec(ctx.inputMs));
-      row('rp_zklogin_t_prove', b ? tt('rp_zklogin_v_prove', { s: zsec(b.timings.witnessMs + b.timings.proveMs), w: zsec(b.timings.witnessMs), p: zsec(b.timings.proveMs) }) : ctx.serverChosen ? tt('rp_zklogin_v_server') : none);
+      row('rp_zklogin_t_prove', b ? (has(pms) ? tt('rp_zklogin_v_prove', { s: zsec(pms), w: zsec(bt.witnessMs), p: zsec(bt.proveMs) }) : missing) : ctx.serverChosen ? tt('rp_zklogin_v_server') : none);
       // M4: zkIdP 시간은 같은 표의 줄 — 이 서비스 오리진에 남은 마지막 값(승인 창이 잰 값), 없으면 빈 값의 안내
       let last = 0; try { last = Number(localStorage.getItem(ZK_LAST_ZKIDP_KEY)); } catch { last = 0; }
       row('rp_zklogin_t_zkidp', last > 0 ? tt('rp_zklogin_v_sec', { s: zsec(last) }) : tt('rp_zklogin_zkidp_none'));
@@ -1201,7 +1211,7 @@
       root.append(cmp);
       const ul = el('ul');
       for (const s of [tt('rp_zklogin_c_reimpl'), ...(last > 0 ? [tt('rp_zklogin_c_zkidp_time')] : []),
-        tt('rp_zklogin_c_circuit', { blocks: z.maxBlocks ?? '?', max: z.maxBytes ? fmt(z.maxBytes) : '?' }), tt('rp_zklogin_c_impl'),
+        tt('rp_zklogin_c_circuit', { padded: z.maxBlocks ? fmt(z.maxBlocks * 64) : '?', blocks: z.maxBlocks ?? '?', max: z.maxBytes ? fmt(z.maxBytes) : '?' }), tt('rp_zklogin_c_impl'),
         tt('rp_zklogin_c_len', { n: ctx.meta?.msgBytes ? fmt(ctx.meta.msgBytes) : '?', max: z.maxBytes ? fmt(z.maxBytes) : '?' }),
         tt('rp_zklogin_c_addr'), tt('rp_zklogin_c_nosig'), tt('rp_zklogin_c_where'), tt('rp_zklogin_c_where_seen'), tt('rp_zklogin_c_relay')]) ul.append(el('li', { textContent: s }));
       root.append(el('details', { id: 'zkDetails', className: 'zk-details' }, el('summary', { textContent: tt('rp_zklogin_details') }), ul));
@@ -1224,7 +1234,8 @@
         if (!before) { ctx.verify = ver; ctx.zkAddr = ver.zk_addr; zkBusy = false; renderZkResult(); }   // 브라우저 증명이 없던 길 — 이 증명으로 카드를 채운다(브라우저 시간 칸은 "—")
         const tm = s.timings ?? {};
         const vars = { s: zsec((tm.witnessMs ?? 0) + (tm.proveMs ?? 0)), w: zsec(tm.witnessMs ?? 0), p: zsec(tm.proveMs ?? 0), rt: zsec(s.roundTripMs), addr: ver.zk_addr };
-        setVerdict(v, true, 'rp_zklogin_server_title', () => ({ summary: tt(before && before === ver.zk_addr ? 'rp_zklogin_server_sent' : 'rp_zklogin_server_sent_addr', vars) }));
+        // 브라우저 증명이 없던 카드는 이 증명뿐이다 — "도" 없이, zk_addr 는 카드 맨 위에만(둘째 차례 m-4). 브라우저 증명과 주소가 다르면(일어나지 않아야 한다) 그 주소를 보인다
+        setVerdict(v, true, 'rp_zklogin_server_title', () => ({ summary: tt(!before ? 'rp_zklogin_server_sent_only' : before === ver.zk_addr ? 'rp_zklogin_server_sent' : 'rp_zklogin_server_sent_addr', vars) }));
         v.dataset.result = JSON.stringify({ timings: tm, roundTripMs: s.roundTripMs, verifyMs: ver.verifyMs });
       } finally { zkStopTick(); }
     }
@@ -1234,7 +1245,7 @@
       if (zkBusy || !ctx?.jwt || !ctx.serverAllowed) return;
       zkSetBusy(true);
       try { await zkServerProve(); }
-      catch (e) { setVerdict($('zkloginServerVerdict'), false, 'rp_zklogin_server_failed', () => zkFailArgs(e)); }
+      catch (e) { const chosen = Boolean(ctx.serverChosen); setVerdict($('zkloginServerVerdict'), false, 'rp_zklogin_server_failed', () => zkFailArgs(e, chosen)); }
       finally { zkSetBusy(false); }
     });
     $('zkloginCloseBtn').addEventListener('click', () => {
@@ -1244,8 +1255,8 @@
     });
     $('zkloginBtn').addEventListener('click', () => { startZklogin(); });
     $('zkloginServerPick').addEventListener('change', (ev) => { zkSetServerPick(ev.target.checked); });
-    // 끝나지 않은 지난 증명의 안내(H4): 증명 서버 고르기를 켠 채 zkLogin 을 다시 시작한다(새 토큰 — 지난 토큰은 죽은 탭의 메모리와 함께 사라졌다)
-    $('zkloginRetryServerBtn').addEventListener('click', () => { if (zkBusy) return; zkSetServerPick(true); startZklogin(); });
+    // 끝나지 않은 지난 증명의 안내(H4): zkLogin 을 다시 시작해 그 한 번만 증명 서버로(새 토큰 — 지난 토큰은 죽은 탭의 메모리와 함께 사라졌다). 고르기는 저장하지 않는다(둘째 차례 m-5)
+    $('zkloginRetryServerBtn').addEventListener('click', () => { if (zkBusy) return; startZklogin({ server: true }); });
     // Google 로 떠난 뒤 "뒤로" 로 돌아오면(bfcache) 떠나기 직전의 "Google 로 가는 중" 이 남는다 — 지우고 버튼을 푼다
     window.addEventListener('pageshow', (ev) => { if (ev.persisted && zkBusy && !zkCtx) { zkBusy = false; renderZkChoice(); const c = $('zkloginCard'); c.hidden = true; delete c.dataset.state; clearVerdict($('zkloginVerdict')); } });
     // 이 페이지가 증명하다 떠나면(새로 고침·다른 주소) 스스로 지운다 — 남는 것은 탭이 죽은 경우뿐이다. 남이 적은 표시(다른 페이지의 것)는 건드리지 않는다
@@ -1256,7 +1267,7 @@
       try { at = sessionStorage.getItem(ZK_RUNNING_KEY); sessionStorage.removeItem(ZK_RUNNING_KEY); } catch { at = null; }
       if (!at) return;
       zkTitle('rp_zklogin_title'); zkShow('failed'); $('zkloginCard').dataset.interrupted = '1';
-      setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => ({ summary: tt('rp_zklogin_interrupted') }));
+      setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => ({ summary: tt(info?.zklogin?.enabled ? 'rp_zklogin_interrupted' : 'rp_zklogin_interrupted_plain') }));   // 버튼(renderZkActions)과 같은 조건(둘째 차례 m-6)
       renderZkActions();
     }
     zkShowInterrupted();

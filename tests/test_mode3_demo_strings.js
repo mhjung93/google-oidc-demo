@@ -487,12 +487,17 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.equal(S.text(ui.rp_zklogin_desc, 'ko'), '비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.');   // 2026-12-11 셀프 피드백 H3
     for (const k of ['rp_zklogin_c_reimpl', 'rp_zklogin_c_same', 'rp_zklogin_c_server']) assert.ok(S.text(ui[k], 'ko').length > 20, k);
     // 2026-12-11 셀프 피드백 H3·M1·M2: 실제 zkLogin 은 증명 서버 — 논문 수치·문장은 출처(절)와 함께, "알려져 있다" 없이
-    assert.equal(S.text(ui.rp_zklogin_c_server, 'ko'), '실제 zkLogin 은 증명을 증명 서버에 맡깁니다 — zkLogin 논문(arXiv:2401.11735v2 §5.2)에 따르면 전용 증명기(rapidsnark)로 16 vCPU·64GB 기계에서 끝에서 끝 약 2.8초입니다. 이 재구현을 브라우저에서 만들면 수십 초가 걸리고, 논문(§1.1)도 약 100만 제약의 Groth16 증명은 브라우저에서 멈추거나 오래 걸릴 수 있다고 적습니다. 그래서 zkLogin 은 증명 서버를 쓰고, 그 서버는 토큰과 salt 를 봅니다 — 논문(§4.3.2)도 그 서버가 JWT 와 salt 를 알게 되어 연결 불가능성을 깰 수 있다고 적습니다. 논문(§5.2)은 일부 사용자 기기에서는 증명 서비스를 직접 돌리는 것이 이미 실용적일 수 있다고도 적습니다.');
-    assert.match(S.text(ui.rp_zklogin_c_server, 'en'), /arXiv:2401\.11735v2 §5\.2[\s\S]*about 2\.8 s end to end[\s\S]*§1\.1[\s\S]*§4\.3\.2[\s\S]*certain user devices/);
+    // 2026-12-11 둘째 차례 m-10: 논문의 전체 이름은 카드의 첫 인용(rp_zklogin_seen_paper) 한 번, 그 뒤는 "논문 §x" 한 꼴
+    assert.equal(S.text(ui.rp_zklogin_c_server, 'ko'), '실제 zkLogin 은 증명을 증명 서버에 맡깁니다 — 논문 §5.2 에 따르면 전용 증명기(rapidsnark)로 16 vCPU·64GB 기계에서 끝에서 끝 약 2.8초입니다. 이 재구현을 브라우저에서 만들면 수십 초가 걸리고, 논문 §1.1 도 약 100만 제약의 Groth16 증명은 브라우저에서 멈추거나 오래 걸릴 수 있다고 적습니다. 그래서 zkLogin 은 증명 서버를 쓰고, 그 서버는 토큰과 salt 를 봅니다 — 논문 §4.3.2 도 그 서버가 JWT 와 salt 를 알게 되어 연결 불가능성을 깰 수 있다고 적습니다. 논문 §5.2 는 일부 사용자 기기에서는 증명 서비스를 직접 돌리는 것이 이미 실용적일 수 있다고도 적습니다.');
+    assert.equal(S.text(ui.rp_zklogin_c_server, 'en'), 'Real zkLogin hands the proof to a proving server — according to the paper §5.2 a dedicated prover (rapidsnark) on a 16 vCPU, 64 GB machine takes about 2.8 s end to end. Making this re-implementation in a browser takes tens of seconds, and the paper §1.1 also notes that a Groth16 proof of around 1M constraints can lead to crashes or long delays on a browser. So zkLogin uses a proving server, and that server sees the token and the salt — the paper §4.3.2 also states that it can break unlinkability as it learns both the JWT and the salt. The paper §5.2 also says it may already be practical to run the proving service locally on certain user devices.');
+    const fullCite = Object.keys(ui).filter((k) => k.startsWith('rp_zklogin_') && /arXiv:2401\.11735v2/.test(S.text(ui[k], 'ko') + S.text(ui[k], 'en')));
+    assert.deepEqual(fullCite, ['rp_zklogin_seen_paper'], '논문의 전체 이름이 첫 인용 말고도 있다');
+    for (const [k, v] of Object.entries(ui).filter(([k]) => k.startsWith('rp_zklogin_'))) assert.equal(/논문\(§|zkLogin 논문 §|paper \(§|zkLogin paper §/.test(S.text(v, 'ko') + S.text(v, 'en')), false, `${k}: 인용 꼴이 "논문 §x" 가 아니다`);
     assert.equal(/Sui 주소|Sui address/.test(Object.keys(ui).filter((k) => k.startsWith('rp_zklogin_')).map((k) => S.text(ui[k], 'ko') + S.text(ui[k], 'en')).join(' ')), false, 'zk_addr 를 "Sui 주소" 라 부른다');
     for (const k of ['zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_prover_unavailable', 'zklogin_prover_unreachable', 'zklogin_bad_signature', 'zklogin_keys_unavailable', 'zklogin_prove_failed', 'zklogin_prover_busy',
       'zklogin_token_expired', 'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
-      'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof', 'zklogin_token_reuse_limit']) {
+      'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof', 'zklogin_token_reuse_limit',
+      'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once']) {
       const r = S.reasons[k]; assert.ok(r, k);
       for (const l of ['ko', 'en']) { const x = S.reasonText(r, l); for (const f of ['title', 'cause', 'action']) assert.ok(x[f], `${k}.${l}.${f}`); assert.equal(/세션 키/.test(Object.values(x).join(' ')), false, `${k}.${l}`); }
     }
@@ -540,8 +545,9 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     // 최종 검토 m-4: 잰 값(이 회로의 RSA 536,212 제약)은 잰 값으로, zkLogin 수치에서 나온 배수는 조건을 달아(알려진 값으로 치면 약 3.4배)
     // 2026-12-11 셀프 피드백 M1·L6: 논문 원문으로 확인한 값(self-feedback-rulings §0) — §5.1 의 110만·66%·14%(약 15.5만)·20%, 배수는 그 15.5만으로 약 3.5배(앞의 "7분의 1 로 치면 3.4배" 는 어림값). SDK 의 30블록은 SDK 소스
     const circ = { ko: S.text(ui.rp_zklogin_c_circuit, 'ko'), en: S.text(ui.rp_zklogin_c_circuit, 'en') };
-    assert.equal(circ.ko, '회로 구성이 다릅니다. zkLogin 논문(arXiv:2401.11735v2 §5.1)에 따르면 zkLogin 회로는 약 110만 제약(2^20 조금 넘음)이고 SHA-2 가 약 66%, RSA 가 약 14%(약 15.5만), JWT 해석이 약 20% 입니다. 이 재구현의 RSA 확인은 536,212 제약입니다(같은 RSA 부품만 따로 컴파일해 잰 값) — 논문의 약 15.5만의 약 3.5배입니다. 토큰 길이는 Sui SDK 가 서명 대상 1,920바이트(30블록)까지 받고(SDK 소스에서 확인), 이 재구현은 {blocks}블록({max}바이트)까지 받습니다.');
-    assert.match(circ.en, /536,212 constraints \(measured by compiling the same RSA component on its own\) — about 3\.5× the paper’s ~155k/); assert.match(circ.en, /arXiv:2401\.11735v2 §5\.1/);
+    // 둘째 차례 m-1: 두 길이는 같은 기준(패딩 포함)으로 — SDK 1,920바이트(30블록) 대 이 재구현 {padded}바이트({blocks}블록 — 서명 대상으로는 {max}바이트)
+    assert.equal(circ.ko, '회로 구성이 다릅니다. 논문 §5.1 에 따르면 zkLogin 회로는 약 110만 제약(2^20 조금 넘음)이고 SHA-2 가 약 66%, RSA 가 약 14%(약 15.5만), JWT 해석이 약 20% 입니다. 이 재구현의 RSA 확인은 536,212 제약입니다(같은 RSA 부품만 따로 컴파일해 잰 값) — 논문의 약 15.5만의 약 3.5배입니다. 토큰 길이는 Sui SDK 가 패딩을 포함해 1,920바이트(30블록)까지 받고(SDK 소스에서 확인), 이 재구현은 패딩을 포함해 {padded}바이트({blocks}블록 — 서명 대상으로는 {max}바이트)까지 받습니다.');
+    assert.equal(circ.en, 'The circuits are built differently. According to the paper §5.1 the zkLogin circuit has around 1.1 million constraints (slightly above 2^20): SHA-2 about 66%, RSA about 14% (about 155k), JWT parsing about 20%. The RSA check of this re-implementation is 536,212 constraints (measured by compiling the same RSA component on its own) — about 3.5× the paper’s ~155k. As for token length, the Sui SDK accepts up to 1,920 bytes including padding (30 blocks; read in the SDK source), and this re-implementation up to {padded} bytes including padding ({blocks} blocks — {max} bytes of signed part).');
     for (const l of ['ko', 'en']) assert.equal(/3\.4|7분의 1|one seventh/.test(circ[l]), false, `${l}: 어림값 3.4배가 남았다`);
     // 논문이 확인한 수치에는 "알려져 있다" 를 쓰지 않는다 — zkLogin 카드의 모든 문구
     for (const [k, v] of Object.entries(ui).filter(([k]) => k.startsWith('rp_zklogin_'))) { assert.equal(/알려져 있|알려진 값/.test(S.text(v, 'ko')), false, k); assert.equal(/is known to|known figure/.test(S.text(v, 'en')), false, k); }
@@ -556,6 +562,28 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     // 최종 검토 m-7: 끝나지 않은 지난 증명(탭이 죽었다) — 한 줄
     assert.equal(S.text(ui.rp_zklogin_interrupted, 'ko'), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요. 메모리가 모자란 기기라면 "증명 서버로 다시 하기" 를 누르세요 — 토큰과 salt 를 증명 서버에 보냅니다.');
     assert.match(S.text(ui.rp_zklogin_interrupted, 'en'), /about 5 GB[\s\S]*"Log in" → "Sign in with zkLogin"[\s\S]*"Retry on the proving server"/);
+    // 둘째 차례 m-6: 그 버튼이 보이지 않을 때의 꼴 — 버튼을 가리키는 문장이 없다
+    assert.equal(S.text(ui.rp_zklogin_interrupted_plain, 'ko'), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요.');
+    assert.equal(S.text(ui.rp_zklogin_interrupted_plain, 'en'), 'The last zkLogin proof did not finish — the tab may have been closed or run out of memory (it needs about 5 GB). To try again, press "Log in" → "Sign in with zkLogin".');
+    // 둘째 차례 m-8: 증명 서버를 고른 길의 진행 줄
+    assert.equal(S.text(ui.rp_zklogin_p_server, 'ko'), '증명 서버에 맡겼습니다'); assert.equal(S.text(ui.rp_zklogin_p_server, 'en'), 'Handed to the proving server');
+    // 둘째 차례 I-1: 증명 서버를 미리 고른 길에서 증명 서버가 없거나 바쁘면 — 브라우저 결과를 보라고 하지 않고, 고르기를 끄거나(켜져 있을 때) 다시 누르면(그 한 번만이었을 때) 이 브라우저에서 만든다고
+    const pu = (k, l) => S.reasonText(S.reasons[k], l);
+    assert.equal(pu('zklogin_prover_unavailable', 'ko').action, '브라우저에서 만든 결과가 있으면 그것을 보세요. 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
+    assert.equal(pu('zklogin_prover_unavailable_chosen', 'ko').action, '"로그인" 에서 "브라우저 대신 증명 서버로 만들기" 를 끄고 다시 하면 이 브라우저에서 만듭니다(메모리 약 5GB). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
+    assert.equal(pu('zklogin_prover_unavailable_chosen', 'en').action, 'In "Log in", untick "Make it on the proving server instead of the browser" and try again — the proof is then made in this browser (about 5 GB of memory). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
+    assert.equal(pu('zklogin_prover_unavailable_once', 'ko').action, '"로그인" → "zkLogin 으로 로그인" 을 다시 누르면 이 브라우저에서 만듭니다(메모리 약 5GB). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
+    assert.equal(pu('zklogin_prover_unavailable_once', 'en').action, 'Press "Log in" → "Sign in with zkLogin" again — the proof is then made in this browser (about 5 GB of memory). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
+    assert.equal(pu('zklogin_prover_busy_chosen', 'ko').action, '30~60초 뒤에 "증명 서버로 만들기" 를 누르세요. 기다리지 않으려면 "로그인" 에서 "브라우저 대신 증명 서버로 만들기" 를 끄고 다시 하세요 — 이 브라우저에서 만듭니다(메모리 약 5GB).');
+    assert.equal(pu('zklogin_prover_busy_once', 'ko').action, '30~60초 뒤에 "증명 서버로 만들기" 를 누르세요. 기다리지 않으려면 "로그인" → "zkLogin 으로 로그인" 을 다시 누르세요 — 이 브라우저에서 만듭니다(메모리 약 5GB).');
+    for (const k of ['zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once']) for (const l of ['ko', 'en']) {
+      const base = pu(k.replace(/_(chosen|once)$/, ''), l), x = pu(k, l);
+      assert.equal(x.title, base.title, `${k}.${l}.title`); assert.equal(x.cause, base.cause, `${k}.${l}.cause`);
+      assert.equal(/결과를 보세요|result made in the browser/.test(x.action), false, `${k}.${l}: 브라우저 결과를 보라고 한다`);
+    }
+    // 따옴표 속 이름 = 실제 글자(고르기 줄의 앞부분·버튼)
+    assert.ok(S.text(ui.rp_zklogin_server_pick, 'ko').startsWith('브라우저 대신 증명 서버로 만들기')); assert.ok(S.text(ui.rp_zklogin_server_pick, 'en').startsWith('Make it on the proving server instead of the browser'));
+    assert.equal(S.text(ui.rp_zklogin_server_btn, 'ko'), '증명 서버로 만들기'); assert.equal(S.text(ui.rp_zklogin_server_btn, 'en'), 'Make it on the proving server');
     // 2026-12-11 셀프 피드백 H4: 증명 서버 고르기·다시 하기 버튼 — 따옴표 속 버튼 이름 = 버튼 글자
     assert.equal(S.text(ui.rp_zklogin_retry_server_btn, 'ko'), '증명 서버로 다시 하기'); assert.equal(S.text(ui.rp_zklogin_retry_server_btn, 'en'), 'Retry on the proving server');
     assert.equal(S.text(ui.rp_zklogin_server_pick, 'ko'), '브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다');
@@ -575,16 +603,33 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     for (const [k, v] of Object.entries(ui).filter(([k]) => k.startsWith('rp_zklogin_'))) assert.equal(/가르지 못합니다|cannot tell the two services apart/.test(S.text(v, 'ko') + S.text(v, 'en')), false, k);
     assert.equal(S.text(ui.rp_zklogin_seen, 'ko'), 'Google 은 누가(sub) 이 로그인을 {service}(클라이언트 ID {cid})에서 하는지 압니다 — 토큰의 aud 가 그 ID 입니다.');
     assert.equal(S.text(ui.rp_zklogin_seen_contrast, 'ko'), 'zkIdP 로 로그인하면 Google 은 누가 zkIdP 에 로그인하는지 알 뿐, 어느 서비스인지는 모릅니다.');   // L10
-    assert.equal(S.text(ui.rp_zklogin_seen_paper, 'ko'), 'zkLogin 논문(arXiv:2401.11735v2 §4.4)도 OP(여기서는 Google)는 한 앱을 쓰는 사용자 전체를 안다고 적습니다.');
+    assert.equal(S.text(ui.rp_zklogin_seen_shared, 'en'), 'Google knows who (sub) signs in with client ID {cid} — in this demo the two services share that ID, so by aud alone the two look the same (in a real deployment each service has its own ID).');
+    // 둘째 차례 §4.4 의 맥락: 원문의 무게(OAuth 에서 오는 작은 누출) 그대로
+    assert.equal(S.text(ui.rp_zklogin_seen_paper, 'ko'), 'zkLogin 논문(arXiv:2401.11735v2)도 §4.4 에서 OP(여기서는 Google)는 한 앱을 쓰는 사용자 전체를 안다고 적고, 이것을 OAuth 에서 오는 작은 누출이라 부릅니다.');
+    assert.equal(S.text(ui.rp_zklogin_seen_paper, 'en'), 'The zkLogin paper (arXiv:2401.11735v2) also states in §4.4 that the OP (here Google) knows the set of all users of a given app, and calls this a small privacy leak stemming from the way OAuth works.');
+    assert.equal(S.text(ui.rp_zklogin_c_relay, 'en'), 'In this demo the request carries the service address in the state sent to Google (to find the way back), and the return address is this demo’s relay page (/google-relay, served by the zkIdP server) — so in this demo Google sees the service through state as well as aud. The token comes back after the # of the address and the relay page hands it on to this service page; it does not go to a server.');
     assert.equal(S.text(ui.rp_zklogin_c_relay, 'ko'), '이 데모의 요청은 Google 로 가는 state 에 서비스 주소를 싣고(돌아올 길을 찾으려고), 돌아올 주소는 이 데모의 중계 화면(zkIdP 서버가 내는 /google-relay)입니다 — 그래서 이 데모의 Google 은 aud 말고 state 로도 서비스를 봅니다. 토큰은 주소의 # 뒤에 실려 와 중계 화면이 이 서비스 화면으로 넘기며, 서버로는 가지 않습니다.');
     // H2: 왜 zkIdP 의 증명이 작은가(옛 비교 문서 2부의 낱말 — "중간 발급자")
-    assert.equal(S.text(ui.rp_zklogin_why_small, 'ko'), 'zkIdP 의 증명이 작은 까닭: zkIdP 는 Google 토큰의 검증을 증명 밖에서(zkIdP 서버가) 하고, 증명은 zkIdP 가 서명한 자격증명을 확인합니다. zkLogin 은 Google 토큰의 검증(RSA 서명과 SHA-2 해시)을 증명 안에서 합니다 — 그만큼 회로가 크고, 그 대신 중간 발급자를 믿지 않아도 됩니다.');
+    // 둘째 차례 m-9: 옛 비교 문서의 세 부분(SHA-2 해시·RSA 서명·본문 해석), "자격증명과 등록부"(전체 플로우 표의 "증명이 확인하는 것" 안에서)
+    assert.equal(S.text(ui.rp_zklogin_why_small, 'ko'), 'zkIdP 의 증명이 작은 까닭: zkIdP 는 Google 토큰의 검증을 증명 밖에서(zkIdP 서버가) 하고, 증명은 zkIdP 가 서명한 자격증명과 등록부를 확인합니다. zkLogin 은 Google 토큰의 검증(SHA-2 해시·RSA 서명·본문 해석)을 증명 안에서 합니다 — 그만큼 회로가 크고, 그 대신 중간 발급자를 믿지 않아도 됩니다.');
+    assert.equal(S.text(ui.rp_zklogin_why_small, 'en'), 'Why the zkIdP proof is small: zkIdP verifies the Google token outside the proof (on the zkIdP server), and the proof checks the credential zkIdP signed and the registry. zkLogin verifies the Google token (SHA-2 hash, RSA signature and payload parsing) inside the proof — so its circuit is larger, and in exchange no intermediate issuer has to be trusted.');
     // H3: 스레드 문장 — 같은 틀에서 잰 값(rulings §9)
-    assert.match(S.text(ui.rp_zklogin_c_same, 'ko'), /이 데모를 만든 PC\(논리 코어 16개\)에서 재 보니 기본 16개로는 메모리가 10GB 를 넘어 끝나지 않았고, 8개로도 시간은 거의 같았습니다\. zkIdP 증명도 그 PC 에서 스레드 4개로 재면 약 1\.2초입니다\(따로 잰 값 — 표의 zkIdP 시간은 승인 창이 기본 스레드로 잰 값입니다\)\.$/);
+    // 둘째 차례 m-3: 잰 그대로 — 쓸 수 있는 메모리, 측정을 멈춤, 8개 약 26초 대 4개 약 28~33초
+    assert.equal(S.text(ui.rp_zklogin_c_same, 'ko'), '두 증명 시간은 같은 증명기(snarkjs)·같은 브라우저로 잰 값입니다. 이 zkLogin 증명은 메모리를 줄이려고 스레드 {n}개로 만들었고(이 브라우저의 기본은 {hc}개), zkIdP 증명은 기본 수를 씁니다. 이 데모를 만든 PC(논리 코어 16개, 쓸 수 있는 메모리 약 12GB)에서 재 보니 기본 16개로는 10GB 를 넘겨 측정을 멈췄고, 8개로는 약 26초(4개로는 약 28~33초)였습니다. zkIdP 증명도 그 PC 에서 스레드 4개로 재면 약 1.2초입니다(따로 잰 값 — 표의 zkIdP 시간은 승인 창이 기본 스레드로 잰 값입니다).');
+    assert.equal(S.text(ui.rp_zklogin_c_same, 'en'), 'Both proof times were measured with the same prover (snarkjs) in the same browser. This zkLogin proof used {n} threads to save memory (this browser’s default is {hc}); the zkIdP proof uses the default. Measured on the PC this demo was built on (16 logical cores, about 12 GB of memory available): with the default 16 threads it went over 10 GB and the measurement was stopped; with 8 it took about 26 s (with 4, about 28–33 s). The zkIdP proof with 4 threads on that PC takes about 1.2 s (measured separately — the zkIdP time in the table is what the approval window measured with the default threads).');
+    assert.equal(/거의 같|about the same|끝나지 않았/.test(S.text(ui.rp_zklogin_c_same, 'ko') + S.text(ui.rp_zklogin_c_same, 'en')), false);
     // M7: 공개 값·식·해석 수준
-    assert.equal(S.text(ui.rp_zklogin_c_impl, 'ko'), '또 이 재구현은 공개 값을 해시 하나로 묶지 않고 7개를 그대로 내며, 발급자(iss)·공개키를 줄이는 식(iss_F·modulus_F)은 이 재구현이 스스로 정했습니다. 토큰 본문의 해석은 시연용 수준입니다 — Google 이 내는 모양만 읽고, zkLogin 의 회로처럼 다듬어 검증된 것이 아닙니다.');
+    // 둘째 차례 m-2: "해시 하나로 묶는다" 의 출처는 Sui 의 문서(식은 확인하지 못함) — 논문이 아니다
+    assert.equal(S.text(ui.rp_zklogin_c_impl, 'ko'), 'Sui 의 문서는 공개 입력을 해시 하나로 묶는다고 적습니다(식은 확인하지 못했습니다) — 이 재구현은 묶지 않고 7개를 그대로 냅니다. 발급자(iss)·공개키를 줄이는 식(iss_F·modulus_F)은 이 재구현이 스스로 정했습니다. 토큰 본문의 해석은 시연용 수준입니다 — Google 이 내는 모양만 읽고, zkLogin 의 회로처럼 다듬어 검증된 것이 아닙니다.');
+    assert.equal(S.text(ui.rp_zklogin_c_impl, 'en'), 'Sui’s documentation says the public inputs are bound into one hash (we could not confirm the formula) — this re-implementation does not bind them and outputs all 7. The formulas that reduce the issuer (iss) and the public key (iss_F, modulus_F) are its own choice. Its parsing of the token payload is demonstration-grade — it reads only the shape Google issues and is not refined and verified like the zkLogin circuit.');
     // M2: 증명 서버 결과 — 이 데모의 증명 서버와 논문의 증명 서버
-    for (const k of ['rp_zklogin_server_sent', 'rp_zklogin_server_sent_addr']) assert.match(S.text(ui[k], 'ko'), / 이 데모의 증명 서버는 같은 snarkjs\(Node\)입니다 — 논문의 증명 서버는 전용 증명기\(rapidsnark\)로 약 2\.8초입니다\(zkLogin 논문 §5\.2\)\.$/, k);
+    for (const k of ['rp_zklogin_server_sent', 'rp_zklogin_server_sent_addr', 'rp_zklogin_server_sent_only']) assert.match(S.text(ui[k], 'ko'), / 이 데모의 증명 서버는 같은 snarkjs\(Node\)입니다 — 논문의 증명 서버는 전용 증명기\(rapidsnark\)로 약 2\.8초입니다\(논문 §5\.2\)\.$/, k);
+    // 둘째 차례 m-4: 브라우저 증명이 없는 카드 — "도" 없이, zk_addr 는 다시 보이지 않는다
+    assert.equal(S.text(ui.rp_zklogin_server_sent_only, 'ko'), '토큰과 salt 를 증명 서버에 보냈습니다 — 서버가 잰 증명 {s}초(witness {w}초 + 증명 {p}초), 오간 시간 {rt}초. 서비스가 이 증명을 확인했습니다. 이 데모의 증명 서버는 같은 snarkjs(Node)입니다 — 논문의 증명 서버는 전용 증명기(rapidsnark)로 약 2.8초입니다(논문 §5.2).');
+    assert.equal(S.text(ui.rp_zklogin_server_sent_only, 'en'), 'Sent the token and the salt to the proving server — proof measured by the server {s} s (witness {w} s + proof {p} s), round trip {rt} s. The service verified this proof. This demo’s proving server is the same snarkjs (Node) — the paper’s proving server uses a dedicated prover (rapidsnark), about 2.8 s (paper §5.2).');
+    assert.equal(/\{addr\}/.test(S.text(ui.rp_zklogin_server_sent_only, 'ko') + S.text(ui.rp_zklogin_server_sent_only, 'en')), false);
+    // 둘째 차례 m-11: 값이 0 이거나 없는 칸
+    assert.equal(S.text(ui.rp_zklogin_v_missing, 'ko'), '—'); assert.equal(S.text(ui.rp_zklogin_v_missing, 'en'), '—');
     // L1·L2·L4·L5·L13: 단위는 붙여 쓰고(한글), 0.1초 미만, "시연용이라", 바이트는 분수 꼴이 아니다, 기능 이름 하나
     for (const k of ['rp_zklogin_p_assets', 'rp_zklogin_p_assets_of', 'rp_zklogin_p_assets_done', 'rp_zklogin_v_assets']) assert.equal(/\d\} MB|\d MB/.test(S.text(ui[k], 'ko')), false, k);
     assert.equal(S.text(ui.rp_zklogin_v_lt, 'ko'), '0.1초 미만');
