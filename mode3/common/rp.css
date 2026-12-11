@@ -63,7 +63,10 @@ body { background: var(--bg); }
 .zklogin-panel h3 { margin: 16px 0 6px; font-size: 15px; color: var(--navy-ink); }
 .zklogin-panel p { margin: 6px 0 0; font-size: 14px; line-height: 1.6; }
 .zklogin-panel .zk-addr { margin-top: 12px; } .zklogin-panel .zk-addr code { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; word-break: break-all; }
-.zklogin-panel .zk-last { font-weight: 600; }
+/* 2026-12-11(셀프 피드백 H2·H3): 접히지 않은 비교 문단 — 크기 줄 바로 아래, 왼쪽 띠로 묶는다 */
+.zklogin-panel .zk-compare { margin-top: 10px; padding-left: 10px; border-left: 3px solid var(--line, #d7dde8); }
+/* 좁은 화면: 표의 zkIdP 줄 이름이 길어 값 칸이 한두 글자로 좁아졌다 — 두 칸을 나눠 이름도 줄을 바꾼다 */
+@media (max-width: 560px) { .zklogin-panel #zkTimes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); } }
 .zklogin-panel details { margin-top: 12px; font-size: 13px; } .zklogin-panel details ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; } .zklogin-panel details li { margin: 2px 0; }
 .zklogin-panel .zk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .zklogin-panel .zk-actions[hidden] { display: none; }
 /* "알려 준 것" 카드(2026-11-19): sub·aud 줄은 크게, 설명·토큰 본문·그림은 그 아래 */
@@ -179,6 +182,9 @@ html[data-expert] .opt-row.expert { display: flex; }
 /* 2026-12-10: 래퍼 방식 로그인 창의 두 갈래 아래 한 줄 설명(zkLogin 이 꺼지면 같은 자리에 이유) */
 .social-desc { margin: -2px 0 6px; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
 .social-desc.zk-off { color: #8a5200; }
+/* 2026-12-11(셀프 피드백 H4): 선택 창의 "브라우저 대신 증명 서버로 만들기" 고르기 한 줄 */
+.social-desc.zk-server-pick { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; } .social-desc.zk-server-pick[hidden] { display: none; }
+.social-desc.zk-server-pick input { margin: 3px 0 0; flex: none; }
 .social-btn:disabled, .social-btn:disabled:hover { background: var(--surface); color: var(--muted); }
 
 /* ---- zkTWO 브랜드(2026-10-15 W2) ---- */

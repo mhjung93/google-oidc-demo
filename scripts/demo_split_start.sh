@@ -428,11 +428,11 @@ if [ "$ZW" != 1 ] && [ -n "$IDP_SIGNUP_LINE" ]; then
 fi
 [ "$ZW" = 1 ] || echo "  zkIdP 패스키 가입(Google 이메일): $([ -n "$IDP_SIGNUP_LINE" ] && [ -z "$_sig_off" ] && echo on || echo "off$_sig_off")"
 unset _sig_off
-# zkLogin 비교 로그인(2026-12-10): 두 서비스가 같은 ID 를 쓰면 결과 카드가 "두 서비스가 ID 하나를 함께 씁니다" 를 덧붙인다 — 그 표시(MODE3_RP_ZKLOGIN_SHARED_ID)를 두 서비스에 준다(zkwrapper 만)
+# zkLogin 비교 로그인(2026-12-10): 두 서비스가 같은 ID 를 쓰면 결과 카드의 "Google 이 본 것" 첫 문장이 공유 ID 문장으로 바뀐다(2026-12-11 셀프 피드백 H1) — 그 표시(MODE3_RP_ZKLOGIN_SHARED_ID)를 두 서비스에 주고 경고를 한 줄 더 낸다(zkwrapper 만, 값은 찍지 않는다)
 ZKLOGIN_SHARED_LINE=""
 if [ -n "$GOOGLE_RELAY" ]; then
   _g1="${RP1_GOOGLE_CLIENT_ID:-${RP_GOOGLE_LINE#MODE3_RP_GOOGLE_CLIENT_ID=}}"; _g2="${RP2_GOOGLE_CLIENT_ID:-${RP_GOOGLE_LINE#MODE3_RP_GOOGLE_CLIENT_ID=}}"
-  if [ -n "$_g1" ] && [ "$_g1" = "$_g2" ]; then echo "  경고: zkONE·zkTWO 가 같은 Google 클라이언트 ID 를 쓴다 — 두 서비스의 ID 토큰 aud(= rid)가 같게 보인다. 서비스마다 다른 ID 를 주려면 RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID"; [ "$ZW" = 1 ] && ZKLOGIN_SHARED_LINE="MODE3_RP_ZKLOGIN_SHARED_ID=1"; fi
+  if [ -n "$_g1" ] && [ "$_g1" = "$_g2" ]; then echo "  경고: zkONE·zkTWO 가 같은 Google 클라이언트 ID 를 쓴다 — 두 서비스의 ID 토큰 aud(= rid)가 같게 보인다. 서비스마다 다른 ID 를 주려면 RP1_GOOGLE_CLIENT_ID·RP2_GOOGLE_CLIENT_ID"; [ "$ZW" = 1 ] && { echo "  경고(zkLogin 비교): 결과 카드의 'Google 이 본 것' 이 두 서비스에서 같은 ID 로 나온다 — 발표 전에 서비스마다 ID 를 따로 만든다"; ZKLOGIN_SHARED_LINE="MODE3_RP_ZKLOGIN_SHARED_ID=1"; }; fi
   unset _g1 _g2
 fi
 [ "$ZW" = 1 ] || printf '%s\n' "$COMMON" "CIA_PORT=$IDP_PORT" "CIA_RPC_URL=http://$HOST:$REV_PORT" "CIA_CHAIN_RPCS=$APP_CHAIN=http://$HOST:$APP_PORT" "CIA_ADMIN_SECRET=$ADMIN" "CIA_ADMIN_OPEN=${ADMIN_OPEN:-0}" "CIA_PUBLIC_URL=$SCHEME://$IDP:$IDP_PORT" "CIA_ISSUE_AUTH=${ISSUE_AUTH:-$([ "$AGENT_MODE" = 1 ] && echo code || echo key)}" ${OIDC_LINE:+"$OIDC_LINE"} ${IDP_SIGNUP_LINE:+"$IDP_SIGNUP_LINE"} ${IDP_DENY_LINE:+"$IDP_DENY_LINE"} ${TLS_IDP:+"$TLS_IDP"} | put_env "$IDP"   # zkwrapper 에는 IdP VM 이 없다
