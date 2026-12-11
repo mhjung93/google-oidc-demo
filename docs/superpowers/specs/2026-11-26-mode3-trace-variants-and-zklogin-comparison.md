@@ -1,5 +1,7 @@
 # Mode 3 — 추적 방식 셋의 비교, 그리고 zkLogin 과의 비교 (정리, 2026-11-26)
 
+> 2026-12-11: 회로 크기는 RCL 제거(12-09) 뒤 20,529 — 지금 값은 서비스 화면의 카드와 `docs/MODE3_DEMO_SCRIPT.md`.
+
 - 배경(피드백 2026-11-26): "trace tag version, PPID smart account version, no tag version 과 다 비교하여 장단점 정리", "비교할 거면 zkLogin 처럼 web3 protocol 과 비교".
 - 대상 방식: zkWrapper(Google 계정 + 패스키, 발급에 π_IdP 없음)를 기준으로 쓴다. 옛 trace tag 방식은 zkIdP(π_IdP 있음) 때의 설계다 — 그 차이는 표에 적었다.
 - 수치의 출처를 칸마다 밝힌다. **"추정" 이라 적은 값은 재지 않은 것이다.**
