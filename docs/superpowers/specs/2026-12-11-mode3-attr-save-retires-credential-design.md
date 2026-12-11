@@ -65,6 +65,7 @@
 - **중계 `/api/mode3/relay`**: 요청 몸에 `expectReject: 'StaleRegistryRoot'` 가 **있을 때만**, 미리 돌려 본 결과가 `StaleRegistryRoot` 인 거래를 지금의 거절 거래 길로 보낸다 — 같은 세 문턱(그 서비스에 로그인한 적 있는 세션 키 · 세션 키 서명 확인 · (계정, 세션 키)마다 한 번, 다시 오면 처음 거래를 `repeat` 으로)과 같은 고정 가스. 답 `{ ok: true, txHash, rejected: 'StaleRegistryRoot' }`.
   - 표시가 없으면 지금처럼 `400 relay_gas`(detail `StaleRegistryRoot`) — 정직한 경합이 체인에 실패 거래를 남기지 않게. 표시는 보안 근거가 아니다(악용해도 (계정, 세션 키)마다 한 번·로그인한 키만).
   - 표시가 있는데 되돌림이 다른 이름이거나 되돌려지지 않으면: 표시를 무시하고 지금 규칙대로(실행되면 실행 — 지갑이 거울까지 확인했으므로 정상 길에서는 일어나지 않는다).
+  - (2026-12-11 구현 — Task 3) 표시의 값이 `'StaleRegistryRoot'` 가 아니면(`null` 은 없는 것과 같다) `400 relay_bad_calldata`(detail `expectReject`) — 속도 제한 전이라 한도를 쓰지 않는다. 표시를 실었는데 `400 relay_gas`·`StaleRegistryRoot` 가 오면 "그 세션 키가 이 서비스에 로그인한 적이 없다" 는 뜻이라 승인 창은 다시 하지 않는다(D10 의 자동 다시는 표시 없이 보낸 때만).
 - **읽기(D5)**: 쿠키 세션의 읽기(`/api/rp/me`, 장부의 잔액 읽기)에서 "등록부 root 가 로그인 때와 같다" 조건을 뺀다. 움직이는 동작의 검사(`sessionGate` — root 가 다르면 `revalidate_required`)는 그대로다.
 - 거절을 본 뒤의 서비스 세션 처리는 §15.5 그대로(화면이 서비스에 로그아웃을 알린다).
 
