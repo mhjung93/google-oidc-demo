@@ -1194,11 +1194,15 @@ try {
     assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body));
     const sent = vaultSent(SA).slice(s0), recv = vaultRecv(SA).slice(s0);
     const ri = sent.map((x, i) => (x.body.op === 'retire' ? i : -1)).filter((i) => i >= 0);
-    assert.equal(ri.length, 2, j(sent.map((x) => x.body.op)));
-    assert.equal(recv[ri[0]].status, 409); assert.equal(recv[ri[0]].body.reason, 'cred_changed'); assert.equal(recv[ri[1]].status, 200);
+    // 첫 은퇴 요청의 시각은 갈고리(다른 기기의 저장)보다 먼저 정해져 서버가 409 vault_stale 로 답한다 — vaultCall 이 서버 시각으로 한 번 다시 보내고, 그 요청이 cred_changed 를 받는다
+    const verdicts = ri.map((i) => (recv[i].status === 200 ? 'ok' : recv[i].body?.reason));
+    assert.deepEqual(verdicts.filter((x) => x !== 'vault_stale'), ['cred_changed', 'ok'], j([sent.map((x) => x.body.op), verdicts]));
+    const changed = ri.find((i) => recv[i].body?.reason === 'cred_changed'), last = ri.at(-1);
+    assert.ok(changed < last && ri.slice(ri.indexOf(changed) + 1).every((i) => i === last), '다시 읽기(get) 없이 같은 prev 로 다시 내렸다');
+    assert.ok(sent.slice(changed + 1, last).some((x) => x.body.op === 'get'), 'cred_changed 뒤 사본을 다시 읽지 않았다');
     const cfB = (await SB.kv.get('registration')).userCred.Cf_u;
-    assert.equal(sent[ri[0]].body.prev, rt.cfN, '처음 은퇴 요청의 prev 가 그때의 자격증명(다른 기기가 앞 사례에서 올린 것)이 아니다');
-    assert.equal(sent[ri[1]].body.prev, cfB, '다시 읽은 뒤의 prev 가 다른 기기의 새 자격증명이 아니다');
+    assert.equal(sent[changed].body.prev, rt.cfN, '처음 은퇴 요청의 prev 가 그때의 자격증명(다른 기기가 앞 사례에서 올린 것)이 아니다');
+    assert.equal(sent[last].body.prev, cfB, '다시 읽은 뒤의 prev 가 다른 기기의 새 자격증명이 아니다');
     assert.equal((await acctOf(uid)).registryLeaf, '0');
     const tx = await newTx(SB, hooked.login.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body));
   });
@@ -1234,19 +1238,28 @@ try {
     const tx = await newTx(L, a.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot');
   });
   let honest = null;
-  await t('정직한 경합(Review Focus 1): 다른 사용자의 속성 저장으로 root 만 바뀐 세션 — 거래 준비가 새 증명 1회·expectReject 없음, 체인이 실행하고 세션이 남는다', async () => {
-    const H = browser(undefined, 'Y2lkLUhPTg'); await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
-    const h = await wlogin(H, 'g-honest'); assert.equal(h.r.status, 200, j(h.r.body)); assert.equal(h.v.status, 200, j(h.v.body));
+  // 다른 사용자(U)는 H 보다 먼저 가입한다 — U 가 H 뒤에 처음 가입한 새 슬롯을 저장으로 비우면 등록부가 H 의 로그인 때와 **같은 트리**로 돌아가 root 가 그대로다(아래 둘째 장면)
+  await t('정직한 경합(Review Focus 1): 다른 사용자의 속성 저장으로 root 만 바뀐 세션 — 거래 준비가 새 증명 1회·expectReject 없음, 체인이 실행하고 세션이 남는다; 남의 가입 뒤 저장으로 root 가 예전 값으로 돌아오면 그 root 의 캐시 증명을 그대로 쓴다(표시 없음·실행)', async () => {
     const U = browser(undefined, 'Y2lkLVVTUg'); await U.core.passkeyConnect({ credentialId: U.cid, s_u: U.salt });
     assert.equal((await wlogin(U, 'g-saver')).r.status, 200);
-    const r0 = await rootsNow();
+    const H = browser(undefined, 'Y2lkLUhPTg'); await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
+    const h = await wlogin(H, 'g-honest'); assert.equal(h.r.status, 200, j(h.r.body)); assert.equal(h.v.status, 200, j(h.v.body));
+    const rs = BigInt(h.ch.r_s).toString();
     const sv = await U.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'KR' } }); assert.equal(sv.body.copy, 'retired', j(sv.body));
-    const r1 = await rootsNow(); assert.notEqual(r1.mirror, r0.mirror, '시험 전제: 다른 사용자의 저장이 root 를 바꿨다');
-    const p0 = H.proves; const tx = await newTx(H, h.ch);
+    const r1 = await rootsNow(); assert.notEqual(r1.mirror, h.r.body.regRoot, '시험 전제: 다른 사용자의 저장이 H 의 로그인 root 를 바꿨다');
+    let p0 = H.proves; const tx = await newTx(H, h.ch);
     assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body)); assert.equal(H.proves - p0, 1, '새 root 로 다시 증명하지 않았다'); assert.equal(tx.body.regRoot, r1.mirror);
     const rc = await sendRaw(tx.body); assert.equal(rc.status, 1);
-    const rec = await H.core.recordTx({ r_s: BigInt(h.ch.r_s).toString(), txHash: rc.hash }); assert.equal(rec.body.ok, true, j(rec.body)); assert.equal(rec.body.rejected, null);
+    const rec = await H.core.recordTx({ r_s: rs, txHash: rc.hash }); assert.equal(rec.body.ok, true, j(rec.body)); assert.equal(rec.body.rejected, null);
     assert.ok(await sessionOf(H, h.ch));
+    // 둘째 장면: 새 사용자 W 가 가입(root r2)한 뒤 저장으로 제 슬롯을 비우면 트리가 r1 로 돌아온다 — H 의 캐시(r1)가 지금 root 의 증명이라 새로 만들지 않고, 체인이 실행한다
+    const W = browser(undefined, 'Y2lkLVdTVg'); await W.core.passkeyConnect({ credentialId: W.cid, s_u: W.salt });
+    assert.equal((await wlogin(W, 'g-saver2')).r.status, 200); assert.notEqual((await rootsNow()).mirror, r1.mirror, '시험 전제: 가입이 root 를 바꿨다');
+    assert.equal((await W.core.wrapperAttrRecord({ profile: { birthYear: '1976', country: 'KR' } })).body.copy, 'retired');
+    assert.equal((await rootsNow()).mirror, r1.mirror, '시험 전제: 새 슬롯을 비운 저장이 root 를 가입 전 값으로 되돌렸다');
+    p0 = H.proves; const tx2 = await newTx(H, h.ch);
+    assert.equal(tx2.status, 200, j(tx2.body)); assert.equal('expectReject' in tx2.body, false, j(tx2.body)); assert.equal(H.proves - p0, 0); assert.equal(tx2.body.cacheHit, true); assert.equal(tx2.body.regRoot, r1.mirror);
+    assert.equal((await sendRaw(tx2.body)).status, 1, '지금 root 의 캐시 증명인데 체인이 거절했다');
     honest = { H, h };
   });
   await t('정직한 경합의 실패 영수증(Review Focus 1): 준비해 둔 거래를 다른 사용자의 가입 뒤에 보내면 StaleRegistryRoot 로 되돌려지지만 recordTx 는 rejected null·sessionRemoved false — 세션이 남고 다시 준비하면 실행된다', async () => {
