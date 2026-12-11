@@ -260,7 +260,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
       // V10: 이 값이 서버에도 있는가 — 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
-      writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
+      // 2026-12-11(스펙 attr-save-retires-credential — 화면 작업 전의 임시 연결): 'retired'(임시 사본을 올리고 옛 자격증명을 내렸다)는 이 화면의 기록에는 'stored' 와 같다(다음 로그인이 반영)
+      writeAttrRecord(localStorage, r.body, r.body.at, copy === 'retired' ? 'stored' : copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
       // 2026-12-04(사용자 지시): 저장 뒤에는 "저장되었습니다" 만 — "다음 로그인부터 반영됩니다" 를 붙이지 않는다. 덧붙이는 것은 둘뿐이다: 바뀐 것이 없을 때와, 서버에 올리지 못했을 때(되찾지 못할 수 있다)
       setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [copy === 'applied' || (r.body.registered && r.body.same) ? tt('user_attr_saved_same') : '', copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
