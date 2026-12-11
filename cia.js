@@ -1805,7 +1805,8 @@ async function vaultWrapper(req, res) {
     persist();
     res.set('Cache-Control', 'no-store').json({ ok: true, at: acct.draft?.at ?? null });
   };
-  // 은퇴는 계정(auid)마다 하나씩 — 두 번째는 앞의 은퇴가 게시(또는 되돌리기)를 마친 뒤 그 결과 위에서 위 검사부터 다시 한다. 서명이 틀린 요청은 줄을 세우지 않는다
+  // 은퇴는 계정(auid)마다 하나씩 — 두 번째는 앞의 은퇴가 게시(또는 되돌리기)를 마친 뒤 그 결과 위에서 위 검사부터 다시 한다. 서명 형식이 틀린 요청은 줄을 세우지 않는다
+  // (형식이 맞는 아무 열쇠의 서명은 그 auid 의 줄에 선다 — 앞 은퇴를 기다린 뒤 vault_refused 로 끝난다, 리뷰 M-5)
   return op === 'retire' && signer !== null ? oneRetireAtATime(want, go) : go();
 }
 const retireRuns = new Map();
@@ -1819,12 +1820,14 @@ function oneRetireAtATime(key, fn) {
 /** 속성 저장의 은퇴(op 'retire', 스펙 2026-12-11 attr-save-retires-credential §4) — 서명·폐기·ts·사본 검사를 지난 요청만 온다. 데모 IdP 의 retireForAttrChange 와 같은 일
  *  (은퇴 → 슬롯 0 → persist → 즉시 게시)을 발급의 교체와 같은 길(retireActiveCred·setSlot·publishSafely — 게시 잠금 하나)로 한다. 새 자격증명은 올리지 않는다(다음 로그인).
  *  · 살아 있는 자격증명이 prev 가 아니면 409 cred_changed(아무것도 바꾸지 않는다). 없으면(발급 전·이미 내려감) 임시 사본만 두고 retired:false.
- *  · 게시가 블록에 실린 뒤 { ok, at, retired: true, epoch, regRoot }(이 은퇴를 실은 게시의 값, 10진 글자열). 거울 중계는 게시 뒤의 중계(scheduleRelayAfterPublish)가 건다.
- *  · 게시가 실패하면 이 요청이 바꾼 것(자격증명의 revoked·슬롯·백로그·임시 사본·draftTs)만 되돌리고 503 publish_failed — "저장했는데 반영 안 됨" 을 만들지 않는다.
+ *  · 은퇴가 체인에 실린 뒤 { ok, at, retired: true, epoch, regRoot }(10진 글자열 — 은퇴가 반영된, 답하는 순간의 마지막 게시의 값: 은퇴를 실은 게시와 같거나 그 뒤). 거울 중계는 게시 뒤의 중계(scheduleRelayAfterPublish)가 건다.
+ *  · 게시가 실패했고 체인에도 실리지 않았으면 이 요청이 바꾼 것(자격증명의 revoked·슬롯·백로그·임시 사본·draftTs)만 되돌리고 503 publish_failed — "저장했는데 반영 안 됨" 을 만들지 않는다.
+ *    게시가 오류를 냈어도 체인에 이미 실렸으면(tx 는 실렸는데 답·기다림만 실패, 또는 앞의 그런 실패 뒤 다시 보낸 요청) 성공이다 — 판정은 체인을 따른다(리뷰 I-1).
  *  · 게시 await 사이에 이 계정이 바뀌었으면(다른 기기의 로그인이 새 자격증명을 올림·관리자의 은퇴·계정 폐기) 그 변경이 이긴다 — 등록부를 되돌리지 않고 409 cred_changed(폐기면 vault_refused).
  *  죽는 자리마다 남는 것: persist 전 = 아무것도 바뀌지 않음. persist 뒤(게시 전·게시 실패 뒤 되돌리기 전) = 은퇴·빈 슬롯·백로그·임시 사본이 파일에 있어
  *  기동 게시가 마저 싣는다 — 저장이 끝난 것과 같은 상태다(다음 저장은 retired:false, 다음 로그인이 임시 사본의 속성으로 새 자격증명을 올린다).
- *  게시 tx 는 실렸는데 기다림만 실패해 되돌린 경우 = 체인이 앞서 있어 다음 게시의 대조(reconcileWithChain — epoch 어긋남)가 전 칸을 다시 실어 되돌린 값으로 맞춘다. */
+ *  남는 틈: 게시가 오류를 낸 뒤 체인도 읽지 못해 되돌렸는데 그 tx 가 실려 있었으면 체인이 앞서 있다 — 다음 게시의 대조(reconcileWithChain — epoch 어긋남)가
+ *  전 칸을 다시 실어 되돌린 값으로 맞추고, 그 전에 같은 요청을 다시 보내면 대조가 "체인 = 로컬" 을 보고 성공으로 답한다. */
 async function retireDraft(res, uid, acct, { ct, ts, prev }) {
   const cur = activeCred(uid);
   if (cur && cur.Cf_u !== prev) return res.status(409).json({ error: 'the active user credential is not prev', reason: 'cred_changed' });
@@ -1838,13 +1841,26 @@ async function retireDraft(res, uid, acct, { ct, ts, prev }) {
   setSlot(uid, 0n);
   const mine = state.registry.pendingSlots.at(-1);
   persist();
-  await publishSafely();
+  const pub = await publishSafely();
+  // 은퇴가 체인에 실렸는가 — 이 서버의 기록이 아니라 체인으로 판단한다(리뷰 I-1). 실린 것을 되돌려 503 을 내면 체인에서는 세션이 거절되는데
+  // 사용자는 "아무것도 안 바뀜" 을 듣고, 다시 저장해도 대조가 "체인 = 로컬" 로 게시할 것이 없어 503 이 되풀이된다.
+  //  · state.epoch > s0: s0 뒤에 서명된 게시가 블록에 실렸다 — 그 게시는 위 백로그를 실었다(내 게시든, 잠금을 먼저 잡은 다른 요청의 게시든).
+  //  · 오류 없이 끝남: 실렸거나, 게시 직전 대조가 체인 root = 로컬 root(내 슬롯 0 포함)를 보고 백로그를 걷었다 — 이미 체인에 있다.
+  //  · 오류(tx 는 실렸는데 답·기다림만 실패 등): 체인을 읽어 s0 보다 큰 epoch 가 있으면 실린 것이다. 못 읽으면 실리지 않은 것으로 보고 되돌린다.
+  let chain = null, onChain = state.epoch > s0 || !pub.error;
+  if (!onChain) { try { chain = await readChain(); onChain = chain.onchainEpoch > s0; } catch { /* 되돌린다 */ } }
   const idx = state.registry.pendingSlots.indexOf(mine);
   const overtaken = acct.disabled || acct.slot !== slot || acct.creds.length !== nCreds || (idx >= 0 && state.registry.pendingSlots.slice(idx + 1).some((e) => e.index === slot));
-  if (state.epoch > s0 && !overtaken) {
+  if (onChain && !overtaken) {
+    // 이 요청이 게시하지 않았으면(다른 게시가 실었음·대조로 걷음·답을 잃음) 게시 뒤 중계가 걸리지 않았다 — 거울이 이 은퇴를 따라오게 건다(뒤처진 거울만)
+    if (!pub.published) scheduleRelayAfterPublish();
+    // 답의 epoch·regRoot = 은퇴가 반영된, 답하는 순간의 마지막 게시(리뷰 M-3) — 은퇴를 실은 게시와 같거나 그 뒤다. 지갑은 "거울 epoch ≥ 이 값이고 내 슬롯의 리프가 없음" 을 기다린다.
+    // 이 서버의 기록이 체인보다 뒤처졌으면(답을 잃은 게시는 다음 게시의 대조가 따라잡는다) 체인 값을 낸다. 체인을 못 읽어도 은퇴는 끝났으므로 로컬 값으로 답한다(리뷰 M-4).
     const lp = state.lastPublication;
-    const pub = lp && Number(lp.epoch) === state.epoch ? { epoch: state.epoch, regRoot: BigInt(lp.regRoot) } : await readChain().then((c) => ({ epoch: c.onchainEpoch, regRoot: c.onchainRegRoot }));
-    return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: true, epoch: String(pub.epoch), regRoot: pub.regRoot.toString() });
+    const v = chain ? { epoch: chain.onchainEpoch, regRoot: chain.onchainRegRoot }
+      : lp && Number(lp.epoch) === state.epoch ? { epoch: state.epoch, regRoot: BigInt(lp.regRoot) }
+        : await readChain().then((c) => ({ epoch: c.onchainEpoch, regRoot: c.onchainRegRoot }), () => ({ epoch: state.epoch, regRoot: registry.root() }));
+    return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: true, epoch: String(v.epoch), regRoot: v.regRoot.toString() });
   }
   if (!overtaken) {
     cur.revoked = false;

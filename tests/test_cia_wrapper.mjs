@@ -24,13 +24,35 @@ const ck = async (s_u) => copyKeyFromMat(Array.from(new Uint8Array(await crypto.
 import { randomBytes } from 'node:crypto';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
 import { ethers } from 'ethers';
-import { MODE3_LOG_ABI } from '../lib/mode3_log.js';
+import { MODE3_LOG_ABI, signPublicationV3 } from '../lib/mode3_log.js';
+import { syncRegistryTree } from '../lib/mode3_registry_sync.js';
+import { canonOf } from './helpers/mode3_chain.mjs';
+import http from 'node:http';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
 const vkey = JSON.parse(fs.readFileSync(VKEY_PATH, 'utf8'));
 const provider = getProvider();
-const cia = await startIsolatedCia({ wrapper: true });
+// 이 IdP 와 체인 사이의 RPC 중계(2026-12-11 retire 리뷰 I-1) — 평소에는 그대로 넘기고, dropNextSend 를 켜 두면 다음 eth_sendRawTransaction 을
+// 체인에 넘긴 뒤(자동 채굴로 블록에 실린다) 그 답만 오류로 바꾼다: "게시 tx 는 실렸는데 서버는 실패로 안다" 를 서버의 스위치 없이 만든다.
+const UPSTREAM_RPC = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
+const rpcRelay = { dropNextSend: false, dropped: 0 };
+const relaySrv = http.createServer(async (req, res) => {
+  let body = ''; for await (const c of req) body += c;
+  try {
+    const up = await fetch(UPSTREAM_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    let out = await up.text();
+    const asked = [JSON.parse(body)].flat(), hit = rpcRelay.dropNextSend && asked.find((q) => q.method === 'eth_sendRawTransaction');
+    if (hit) {
+      rpcRelay.dropNextSend = false; rpcRelay.dropped++;
+      const fix = (a) => (a.id === hit.id ? { jsonrpc: '2.0', id: a.id, error: { code: -32000, message: 'test relay: answer dropped' } } : a);
+      const ans = JSON.parse(out); out = JSON.stringify(Array.isArray(ans) ? ans.map(fix) : fix(ans));
+    }
+    res.writeHead(up.status, { 'Content-Type': 'application/json' }).end(out);
+  } catch (e) { res.writeHead(502).end(String(e.message)); }
+});
+await new Promise((r) => relaySrv.listen(0, '127.0.0.1', r));
+const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: `http://127.0.0.1:${relaySrv.address().port}` } });
 const stub = cia.oidc, AUD = cia.base;
 const accounts = async () => { const a = (await cia.adminGet('/cia/accounts')).body; return a.accounts ?? a; };
 const acctOf = async (uid) => (await accounts()).find((a) => String(a.uid) === String(uid)) ?? null;
@@ -667,6 +689,8 @@ try {
   };
   const logC = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
   const chainNow = async () => ({ root: BigInt(await logC.regRoot()).toString(), epoch: Number(await logC.epoch()) });
+  /** 그 슬롯을 0 으로 실은 가장 마지막 epoch(체인의 SlotUpdated) — 답의 epoch 는 이것 이상이다(리뷰 M-3: 답하는 순간의 마지막 게시, 은퇴를 실은 게시보다 늦을 수 있다) */
+  const zeroedAt = async (slot) => Math.max(-1, ...(await logC.queryFilter(logC.filters.SlotUpdated(), 0, 'latest')).filter((e) => Number(e.args.index) === slot && BigInt(e.args.leaf) === 0n).map((e) => Number(e.args.epoch)));
   const regNow = async () => { const s = (await cia.get('/cia/state')).body; return { epoch: s.epoch, regRoot: s.regRoot, pendingSlots: s.pendingSlots }; };
   const tick = () => new Promise((r) => setTimeout(r, 5));
   /** 사본을 실어 로그인한 사람 — { who, cf(지금 자격증명의 Cf_u), vct } */
@@ -739,12 +763,14 @@ try {
     assert.deepEqual(await regNow(), s1);
   });
   await t('속성 저장의 은퇴 — 동시에: 같은 계정의 은퇴 둘은 차례로(내리는 것은 하나, 게시 하나) · 은퇴와 새 자격증명의 로그인이 겹치면 로그인이 이기고(은퇴는 200 이거나 409 cred_changed) 끝에는 살아 있는 자격증명이 하나·등록부가 체인과 같다', async () => {
-    const { who: wes, cf } = await vaultUser('g-retire-wes');
+    const { who: wes, cf, slot: wslot } = await vaultUser('g-retire-wes');
     const s0 = await regNow(), t0 = Date.now();
     const [a, b] = await Promise.all([vretire(wes, { prev: cf, ts: String(t0) }), vretire(wes, { prev: cf, ts: String(t0 + 1) })].map(async (p) => cia.post(VAULT, (await p).body)));
     const got = [a, b].map((x) => (x.status === 200 ? `200:${x.body.retired}` : `${x.status}:${x.body.reason}`)).sort();
     assert.ok(j(got) === j(['200:false', '200:true']) || j(got) === j(['200:true', '409:vault_stale']), j(got));
     assert.deepEqual(await regNow(), { epoch: s0.epoch + 1, regRoot: (await chainNow()).root, pendingSlots: 0 });
+    // 답의 epoch·regRoot = 은퇴가 반영된, 답하는 순간의 마지막 게시(리뷰 M-3) — 은퇴를 실은 게시 이상, 체인 이하
+    { const ok = [a, b].find((x) => x.body?.retired === true).body; assert.ok(Number(ok.epoch) >= await zeroedAt(wslot) && Number(ok.epoch) <= (await chainNow()).epoch, j(ok)); }
     const { who: xia, cf: cx } = await vaultUser('g-retire-xia');
     const [rr, li] = await Promise.all([(async () => cia.post(VAULT, (await vretire(xia, { prev: cx })).body))(), wrapIssue(xia, S1, { blind_u: randomScalar() })]);
     assert.equal(li.r.status, 200, j(li.r.body));
@@ -772,6 +798,60 @@ try {
     assert.ok(Number(r2.body.epoch) > s0.epoch, j(r2.body)); assert.deepEqual(await chainNow(), { root: r2.body.regRoot, epoch: Number(r2.body.epoch) });
     assert.equal((await acctOf(vera.uid)).activeCf_u, null); assert.equal((await vget(vera)).body.draft.ct, req.ct);
   });
+  // 리뷰 I-1: 성공 판정은 서버의 기록(state.epoch)이 아니라 체인이다 — 체인에 이미 실린 은퇴를 503 으로 되돌리지 않는다
+  const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(BigInt(n)), 32);
+  await t('속성 저장의 은퇴 — 게시 tx 는 실렸는데 서버가 그 답을 잃으면(RPC 끊김): 체인을 읽어 은퇴가 실린 것을 보고 200 retired:true(체인의 epoch·regRoot) — 되돌리지 않는다; 다음 게시가 로컬 기록을 체인에 맞춘다', async () => {
+    const { who: zed, cf, slot } = await vaultUser('g-retire-zed');
+    const s0 = await regNow(), c0 = await chainNow();
+    assert.equal(c0.root, s0.regRoot); assert.equal(s0.pendingSlots, 0);
+    const req = await vretire(zed, { prev: cf });
+    rpcRelay.dropNextSend = true;
+    const r = await cia.post(VAULT, req.body);
+    assert.equal(rpcRelay.dropped, 1, '전제: 게시 tx 의 답을 잃게 했다'); assert.equal(rpcRelay.dropNextSend, false);
+    const c1 = await chainNow();
+    assert.equal(c1.epoch, c0.epoch + 1, '전제: 게시 tx 는 체인에 실렸다');
+    assert.deepEqual((await logC.queryFilter(logC.filters.SlotUpdated(BigInt(c1.epoch)), 0, 'latest')).map((e) => [Number(e.args.index), BigInt(e.args.leaf)]), [[slot, 0n]]);
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, true);
+    assert.deepEqual(Object.keys(r.body).sort(), ['at', 'epoch', 'ok', 'regRoot', 'retired']);
+    assert.deepEqual({ root: r.body.regRoot, epoch: Number(r.body.epoch) }, c1, '답 = 체인');
+    assert.ok(Number(r.body.epoch) >= await zeroedAt(slot));
+    { const a = await acctOf(zed.uid); assert.equal(a.activeCf_u, null, '체인에 실린 은퇴를 되돌렸다'); assert.equal(a.registryLeaf, '0'); }
+    assert.equal((await vget(zed)).body.draft.ct, req.ct);
+    // 다음 게시(여기서는 관리자 게시)의 대조가 epoch 를 따라잡고 백로그를 걷는다 — 새로 실을 것은 없다
+    const p = await cia.adminPost('/cia/publish'); assert.equal(p.status, 200, j(p.body)); assert.equal(p.body.published, false);
+    assert.deepEqual(await regNow(), { epoch: c1.epoch, regRoot: c1.root, pendingSlots: 0 }); assert.deepEqual(await chainNow(), c1);
+    assert.equal((await vrefuse(req.body, 409, 'vault_stale')).min_ts, req.body.ts);
+  });
+  await t('속성 저장의 은퇴 — 앞의 503 뒤 체인에는 이미 슬롯 0 이 실려 있으면(게시는 됐는데 기다림만 실패한 상태) 다시 보낸 같은 요청은 200 retired:true — 503 을 되풀이하지 않는다', async () => {
+    const { who: yuri, cf, slot } = await vaultUser('g-retire-yuri');
+    const s0 = await regNow(), c0 = await chainNow();
+    const req = await vretire(yuri, { prev: cf });
+    // 1) 가스가 없어 게시가 실패한다 — 서버는 epoch c0+1 에 서명했고(다시 쓰지 않는다) 은퇴를 되돌린다
+    const bal = await provider.getBalance(cia.ethAddress);
+    let r0;
+    await provider.send('hardhat_setBalance', [cia.ethAddress, '0x0']);
+    try { r0 = await cia.post(VAULT, req.body); } finally { await provider.send('hardhat_setBalance', [cia.ethAddress, `0x${bal.toString(16)}`]); }
+    assert.equal(r0.status, 503, j(r0.body)); assert.equal(r0.body.reason, 'publish_failed');
+    assert.deepEqual(await regNow(), s0); assert.deepEqual(await chainNow(), c0);
+    // 2) 그 서명의 tx 가 실제로는 실린 것처럼: 같은 내용(그 슬롯 = 0)을 이 IdP 의 키로 epoch c0+1 에 체인에 싣는다
+    const { tree } = await syncRegistryTree(provider, cia.logAddress);
+    tree.set(slot, 0n);
+    const pubArgs = { regRoot: b32(tree.root()), epoch: c0.epoch + 1, slotIdx: [slot], slotLeaves: [b32(0)] };
+    const sig = await signPublicationV3(cia.ciaEthWallet, { ...(await canonOf(logC, provider)), ...pubArgs });
+    await (await logC.connect(cia.ciaEthWallet).publish(pubArgs.regRoot, pubArgs.epoch, pubArgs.slotIdx, pubArgs.slotLeaves, sig)).wait();
+    const c1 = await chainNow();
+    assert.deepEqual(c1, { root: tree.root().toString(), epoch: c0.epoch + 1 });
+    assert.equal((await acctOf(yuri.uid)).activeCf_u, cf, '전제: 서버는 아직 은퇴를 모른다');
+    // 3) 사용자가 다시 저장한다(같은 요청 — 되돌린 draftTs 라 받아진다): 체인이 이미 은퇴를 담고 있으므로 성공이다
+    const r = await cia.post(VAULT, req.body);
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, true);
+    assert.deepEqual({ root: r.body.regRoot, epoch: Number(r.body.epoch) }, c1, '답 = 체인');
+    assert.ok(Number(r.body.epoch) >= await zeroedAt(slot));
+    assert.deepEqual(await chainNow(), c1, '새로 실을 것이 없는데 게시했다');
+    assert.deepEqual(await regNow(), { epoch: c1.epoch, regRoot: c1.root, pendingSlots: 0 });
+    { const a = await acctOf(yuri.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); }
+    assert.equal((await vget(yuri)).body.draft.ct, req.ct);
+  });
   await t('래퍼 방식에서 막힌 경로: 가입·비밀번호 로그인·등록·슬롯·증명 로그인·일반 OIDC 는 403 wrapper_mode', async () => {
     for (const [m, p, body] of [['post', '/cia/signup', { id: 'abc', pwd: 'password123' }], ['post', '/cia/user/login', { id: 'abc', pwd: 'x' }], ['post', '/cia/register', { uid: '1', pwd: 'x', auid: '1' }], ['post', '/cia/slot', { uid: '1', nonce: '1' }], ['post', '/cia/signup/reserve', {}], ['post', '/cia/user/login_challenge', {}], ['get', '/oidc/authorize?client_id=x', undefined]]) {
       const r = await cia[m](p, body); assert.equal(r.status, 403, `${p}: ${j(r.body)}`); assert.equal(r.body.reason, 'wrapper_mode', p);
@@ -783,7 +863,7 @@ try {
       const r = await cia[m](p, body); assert.equal(r.status, 403, `${p}: ${r.status} ${j(r.body).slice(0, 120)}`); assert.equal(r.body.reason, 'wrapper_mode', p);
     }
   });
-} finally { await cia.stop(); }
+} finally { await cia.stop(); relaySrv.closeAllConnections(); relaySrv.close(); }
 await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope 가 없다(404)', async () => {
   const plain = await startIsolatedCia();
   try { const r = await plain.post('/cia/wrapper/envelope', { op: 'add' }); assert.equal(r.status, 404, `${r.status}`); assert.equal((await plain.post('/cia/wrapper/link', { op: 'begin' })).status, 404, '연결 경로'); } finally { await plain.stop(); }
