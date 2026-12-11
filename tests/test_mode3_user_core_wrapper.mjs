@@ -17,10 +17,12 @@ import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
 import { linkWalletFromMat, linkProofMessage, signLinkProof } from '../lib/mode3_link_key.js';
 import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
 import { PUB_INDEX, factoryAt, walletAt, walletInterface, signSessionEnd, decodeExecuteCalldata } from '../lib/mode3_onchain.js';
+import { MODE3_ROOTS_ABI } from '../lib/mode3_log.js';
 import * as snarkjs from 'snarkjs';
 
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });   // 정적 서버는 dist 가 없으면 기동을 거부한다
-const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true });
+// rootWindow 0(2026-12-11 스펙 attr-save-retires-credential — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 내려간 자격증명의 옛 증명이 체인에서 StaleRegistryRoot 로 거절된다
+const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0' } });
 const { wallet, rp, cia } = stack;
 const stub = stack.oidc;
 const provider = getProvider();
@@ -47,13 +49,13 @@ try {
    *  'fake' 면 서비스로 보내지 않고 체인에 아무것도 내지 않은 채 200 성공을 꾸며 답한다(거짓말하는 서비스). 'unknown' 이면 서비스로 보내지 않고 409 session_end_unknown 으로
    *  답한다(그 세션을 모르는 서비스 — b.wrongHash 가 있으면 답에 txHash 로 싣는다). 'wronghash' 면 서비스로 보내 끝내게 하고, 답의 txHash 만 b.wrongHash(다른 거래의 해시)로 바꿔친다.
    *  chainProxy: 체인 RPC 를 가로챈다 — chainFail(method, args) 가 'hang' 이면 그 호출이 끝나지 않고, 참이면 거절된다(chainDown 과 따로, 둘 다 없으면 그대로 간다).
-   *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. */
+   *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. beforeSend(url, body): 발급 서버로 가는 요청마다 보내기 직전에 기다린다(그 사이 다른 기기의 동작을 끼운다). */
   // 같은 패스키(같은 credential·같은 salt)는 어느 브라우저에서나 같은 PRF 를 낸다(2026-12-03: 사본 열쇠가 PRF 에서 오므로 대역도 그래야 "같은 패스키의 새 브라우저" 가 된다)
   const PRFS = new Map();
   const prfFor = (cid, salt) => { const k = `${cid}|${salt}`; if (!PRFS.has(k)) PRFS.set(k, rnd32()); return PRFS.get(k); };
   const browser = (salt = randomScalar().toString(), cid = 'Y2lkLWE', now = Date.now, { prf = prfFor(cid, salt), extra = [], createQueue = [], chainDownAfterIssue = false, throwAfterIssue = false, chainProxy = false, cfg = {} } = {}) => {
     const kv = createMemKv(), b = { kv, salt, cid, calls: 0, sent: [], recv: [], deriveIds: [], creates: [], cancelNext: false, rewrite: null, chainDown: false, armChain: chainDownAfterIssue,
-      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)), ends: [], endMode: null, wrongHash: null, proves: 0, chainFail: null };
+      armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)), ends: [], endMode: null, wrongHash: null, proves: 0, chainFail: null, beforeSend: null };
     // 메서드는 원래 객체에 묶어 돌려준다(ethers 의 private 필드) — chainDown 이면 모든 호출이 거절된다
     const fails = (p, v, tgt) => (...args) => {
       const m = b.chainFail ? b.chainFail(p, args) : false;
@@ -94,6 +96,7 @@ try {
         if (mode === 'wronghash') { const res = await globalThis.fetch(url, init); const body = await res.json(); return new Response(JSON.stringify({ ...body, txHash: b.wrongHash }), { status: res.status, headers: { 'Content-Type': 'application/json' } }); }
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
+      if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
       const res = await globalThis.fetch(url, init);
       if (!mine) return res;
@@ -196,13 +199,15 @@ try {
     const ok = await wlogin(A, 'g-anna'); assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.v.status, 200, j(ok.v.body)); assert.equal(ok.PPID, first.PPID);
   });
   // 2026-11-25(스펙 user-attr-card): /user 의 "내 속성" 저장 재료 — 도구와 같은 식, 패스키 한 번, salt 는 응답에 없다. showSalt 는 래퍼에서 거절
-  await t('wrapperAttrRecord: 형식은 패스키 전에, 저장은 패스키 한 번 — auid·commit 이 도구와 같고 salt 는 없다, 등록·세션을 바꾸지 않는다; showSalt 는 409', async () => {
+  // 2026-12-11(스펙 attr-save-retires-credential §5): 저장은 이 브라우저의 등록·세션을 바꾸지 않고, 서버에 살아 있는 자격증명이 있으면 그것을 등록부에서 내린다(copy retired)
+  await t('wrapperAttrRecord: 형식은 패스키 전에, 저장은 패스키 한 번 — auid·commit 이 도구와 같고 salt 는 없다, 이 브라우저의 등록·세션을 바꾸지 않고 등록부의 자격증명은 내린다; showSalt 는 409', async () => {
     const c0 = A.calls, before = await A.dump();
     for (const p of [null, [], { birthYear: '12', country: 'KR' }, { birthYear: '', country: 'KR' }, { birthYear: '1990' }]) { const x = await A.core.wrapperAttrRecord({ profile: p }); assert.equal(x.status, 400, j([p, x.body])); assert.equal(x.body.reason, 'bad_attr'); }
     assert.equal(A.calls, c0, '형식 오류에 패스키를 물었다');
     const c1 = A.calls; const ok = await A.core.wrapperAttrRecord({ profile: { birthYear: ' 1990 ', country: 'KR' } }); assert.equal(ok.status, 200, j(ok.body)); assert.equal(A.calls - c1, 1, '패스키는 한 번');
     assert.equal(ok.body.auid, (await auidOf({ s_u: BigInt(A.salt) })).toString()); assert.equal(ok.body.commit, await attrCommit({ s_u: A.salt, attrs: ok.body.attrs })); assert.deepEqual(ok.body.profile, { birthYear: '1990', country: 'KR' }); assert.equal(ok.body.registered, true); assert.equal(ok.body.same, false);
     assert.ok(!j(ok.body).includes(A.salt), 'salt 가 응답에 있다'); assert.equal(await A.dump(), before, '저장소가 바뀌었다');
+    assert.equal(ok.body.copy, 'retired', j(ok.body)); assert.equal((await accounts()).find((a) => a.uid === UID_A).registryLeaf, '0', '등록부의 내 슬롯이 비지 않았다');
     const sh = await A.core.showSalt(); assert.equal(sh.status, 409); assert.equal(sh.body.reason, 'salt_hidden'); assert.ok(!j(sh.body).includes(A.salt));
     const fresh = browser(A.salt, A.cid); const no = await fresh.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(no.status, 409); assert.equal(no.body.reason, 'passkey_setup_required');
     await fresh.core.passkeyConnect({ credentialId: fresh.cid, s_u: fresh.salt }); const un = await fresh.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(un.status, 200, j(un.body)); assert.equal(un.body.registered, false); assert.equal(un.body.auid, ok.body.auid);
@@ -510,8 +515,8 @@ try {
     const CODE_H = newRecoveryCode();
     const own = await owner('g-rec-h', { cid: 'Y2lkLUhB', backups: [{ kind: 'code', code: CODE_H }] });
     // 2026-11-29: 복구 로그인은 서버의 사본으로 자격증명을 맞추므로 그대로면 게시를 기다리지 않는다(발급 뒤 체인을 읽지 않아 끊겨도 끝난다). 발급 뒤 실패를 만들려고
-    // 주인이 속성을 저장만 해 둔다(임시 사본) — 복구 로그인이 그 속성으로 가 새 C_u 를 받고, 그 게시를 기다리다 체인이 끊긴다
-    { const sv = await own.b.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'stored', j(sv.body)); }
+    // 주인이 속성을 저장한다(임시 사본 — 2026-12-11 부터 지금 자격증명도 등록부에서 내린다) — 복구 로그인이 그 속성으로 가 새 C_u 를 받고, 그 게시를 기다리다 체인이 끊긴다
+    { const sv = await own.b.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body)); }   // 2026-12-11: 로그인한 계정의 저장은 자격증명도 내린다
     const H = browser(undefined, 'Y2lkLUg', Date.now, { chainDownAfterIssue: true });
     await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
     const h1 = await wlogin(H, 'g-rec-h'); assert.equal(h1.r.status, 409, j(h1.r.body)); assert.equal(H.chainDown, false);
@@ -1096,6 +1101,188 @@ try {
     assert.equal(rec.body.rejected, 'Expired'); assert.equal(rec.body.maxHeight, mh.toString()); assert.equal(rec.body.sessionRemoved, true); assert.equal('atNonce' in rec.body, false);
     assert.equal(await sessionOf(X, a.ch), undefined); assert.equal(await X.kv.get(`sk:${rs}`), undefined);
     assert.equal((await txOf(X, relay.body.txHash)).rejected, 'Expired');
+  });
+  // ---- 2026-12-11 스펙 attr-save-retires-credential §5·§10 — "내 속성" 저장이 지금 자격증명을 등록부에서 내린다(rootWindow 0 스택). 그 자격증명의 세션 거래는 옛 증명
+  //      그대로 나가 계정이 StaleRegistryRoot 로 거절하고, recordTx 가 그 거절을 체인에서 확인한 뒤 세션을 지운다. 정직한 경합(남의 변경으로 root 만 바뀜)은 지금처럼 다시 증명한다 ----
+  const canonLog = new ethers.Contract(cia.logAddress, MODE3_ROOTS_ABI, cia.revProvider);
+  const rootsNow = async () => ({ canonical: BigInt(await canonLog.regRoot()).toString(), mirror: BigInt(await cia.mirrorContract.regRoot()).toString() });
+  const vaultSent = (b) => b.sent.filter((x) => x.url.endsWith('/cia/wrapper/vault'));
+  const vaultRecv = (b) => b.recv.filter((x) => x.url.endsWith('/cia/wrapper/vault'));
+  const acctOf = async (uid) => (await accounts()).find((a) => a.uid === uid);
+  const newTx = (b, ch) => b.core.prepareTx({ r_s: BigInt(ch.r_s).toString(), to: ethers.Wallet.createRandom().address, value: '0' });
+  /** 준비한 거래를 테스트가 직접 체인에 보낸다(중계를 거치지 않는다 — 되돌려질 거래도 가스 추정 없이) → 영수증. hardhat 은 되돌려진 거래의 eth_sendTransaction 을 오류로 답하되 해시를 싣는다. */
+  const sendRaw = async (body) => {
+    if (body.deployNeeded && (await provider.getCode(body.walletAddr)) === '0x') await (await outsider.sendTransaction({ to: body.factoryAddress, data: body.deployCalldata })).wait();
+    let hash;
+    try { hash = (await outsider.sendTransaction({ to: body.walletAddr, data: body.calldata, gasLimit: 3_000_000 })).hash; }
+    catch (e) { hash = e?.error?.data?.txHash ?? e?.info?.error?.data?.txHash ?? null; if (!hash) throw e; }
+    return provider.waitForTransaction(hash);
+  };
+  /** 테스트가 따로 읽는 되돌림 이름 — 같은 호출을 그 영수증의 블록 상태에 다시 건다(그 블록 번호로 돈다). 되돌려지지 않으면 null. */
+  const revertOf = async (rc) => {
+    const tx = await provider.getTransaction(rc.hash);
+    try { await provider.call({ from: tx.from, to: tx.to, data: tx.data, blockTag: rc.blockNumber }); return null; }
+    catch (e) { try { return walletInterface.parseError(e.data)?.name ?? null; } catch { return null; } }
+  };
+  /** fn 동안 거울 중계를 멈춘다 — 스택의 자동 중계(autoRelay)가 부르는 관리자 중계 요청만 아무것도 하지 않고 답하게 바꾼다(거울이 뒤처진 창을 만든다). */
+  const holdRelay = async (fn) => {
+    const orig = cia.adminPost;
+    cia.adminPost = (p, ...rest) => (p === '/cia/admin/relay' ? Promise.resolve({ status: 200, body: { held: true } }) : orig.call(cia, p, ...rest));
+    try { return await fn(); } finally { cia.adminPost = orig; }
+  };
+  const mirrorCaughtUp = async () => { for (let i = 0; i < 50; i++) { const r = await rootsNow(); if (r.canonical === r.mirror) return r; await sleep(200); } throw new Error('거울이 따라오지 않았다'); };
+  let rt = null;
+  await t('속성 저장이 지금 자격증명을 등록부에서 내린다: copy retired, 은퇴 요청의 prev 는 지금 자격증명 — 이 브라우저와 같은 패스키의 다른 기기의 저장소(등록·userCred·세션·세션 키·증명 캐시)는 그대로, 캐노니컬·거울 root 가 바뀌고(거울까지 기다림) 내 슬롯이 비었다', async () => {
+    const SA = browser(undefined, 'Y2lkLVJUQQ'); await SA.core.passkeyConnect({ credentialId: SA.cid, s_u: SA.salt });
+    const a = await wlogin(SA, 'g-retire'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
+    const SB = browser(SA.salt, SA.cid); await SB.core.passkeyConnect({ credentialId: SB.cid, s_u: SB.salt });
+    const b = await wlogin(SB, 'g-retire'); assert.equal(b.r.status, 200, j(b.r.body)); assert.equal(b.v.status, 200, j(b.v.body));
+    const cf = (await SA.kv.get('registration')).userCred.Cf_u, uid = uidOf(stub.provider, 'g-retire');
+    assert.equal((await SB.kv.get('registration')).userCred.Cf_u, cf, '시험 전제: 다른 기기가 같은 자격증명으로 로그인했다(교체 없음)');
+    assert.notEqual((await acctOf(uid)).registryLeaf, '0');
+    const r0 = await rootsNow();
+    const beforeA = await SA.dump(), beforeB = await SB.dump();
+    const sv = await SA.core.wrapperAttrRecord({ profile: { birthYear: '1985', country: 'KR' } });
+    assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body)); assert.equal('mirrorLag' in sv.body, false, j(sv.body)); assert.equal('notRetired' in sv.body, false, j(sv.body));
+    assert.equal(await SA.dump(), beforeA, '저장이 이 브라우저의 저장소를 바꿨다'); assert.equal(await SB.dump(), beforeB, '저장이 다른 기기의 저장소를 바꿨다');
+    const rq = vaultSent(SA).filter((x) => x.body.op === 'retire'); assert.equal(rq.length, 1); assert.equal(rq[0].body.prev, cf); assert.match(rq[0].body.sig, /^0x[0-9a-f]{130}$/);
+    const acct = await acctOf(uid); assert.equal(acct.registryLeaf, '0', '내 슬롯이 비지 않았다'); assert.equal(acct.activeCf_u, null);
+    const r1 = await rootsNow(); assert.notEqual(r1.canonical, r0.canonical, '캐노니컬 root 가 그대로다'); assert.equal(r1.mirror, r1.canonical, '저장이 거울 반영을 기다리지 않았다');
+    rt = { SA, SB, a, b, cf, uid };
+  });
+  await t('저장 뒤 그 세션의 거래 준비: 200 + expectReject StaleRegistryRoot — 증명 호출 0회, 호출 데이터의 REG_ROOT 는 로그인 때의 옛 root, 세션은 남는다; 같은 패스키의 다른 기기의 세션도 같다', async () => {
+    assert.ok(rt, '시험 전제: 앞 사례');
+    for (const [B, x] of [[rt.SA, rt.a], [rt.SB, rt.b]]) {
+      const p0 = B.proves; const tx = await newTx(B, x.ch);
+      assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body)); assert.equal(B.proves - p0, 0, '내려간 자격증명으로 증명을 새로 만들었다');
+      assert.equal(String(decodeExecuteCalldata(tx.body.calldata).pub[PUB_INDEX.REG_ROOT]), x.r.body.regRoot); assert.equal(tx.body.regRoot, x.r.body.regRoot);
+      assert.ok(await sessionOf(B, x.ch), '거래 준비가 세션을 지웠다');
+      x.tx = tx.body;
+    }
+  });
+  await t('그 거래를 체인에 보내면 StaleRegistryRoot 로 되돌려진다 → recordTx 가 rejected StaleRegistryRoot·sessionRemoved true 로 세션·세션 키를 지우고 보낸 거래 기록에 남긴다', async () => {
+    const { SA, a } = rt, rs = BigInt(a.ch.r_s).toString();
+    const rc = await sendRaw(a.tx); assert.equal(rc.status, 0, '내려간 자격증명의 거래가 실행됐다'); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    const rec = await SA.core.recordTx({ r_s: rs, txHash: rc.hash });
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.status, 0); assert.equal(rec.body.ok, false);
+    assert.equal(rec.body.rejected, 'StaleRegistryRoot'); assert.equal(rec.body.sessionRemoved, true);
+    assert.equal(await sessionOf(SA, a.ch), undefined, '거절을 본 뒤에도 세션이 남았다'); assert.equal(await SA.kv.get(`sk:${rs}`), undefined, '세션 키 암호문이 남았다');
+    assert.equal((await txOf(SA, rc.hash)).rejected, 'StaleRegistryRoot');
+  });
+  await t('저장 뒤 로그인(다른 기기): 임시 사본의 새 속성으로 새 자격증명을 올리고 옛 세션을 지운다 — 새 세션의 거래는 표시 없이 체인이 실행한다', async () => {
+    const { SB, b, cf, uid } = rt;
+    const n = await wlogin(SB, 'g-retire'); assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.v.status, 200, j(n.v.body));
+    const reg = await SB.kv.get('registration'); assert.equal(reg.profile.birthYear, '1985', '임시 사본의 속성을 쓰지 않았다'); assert.notEqual(reg.userCred.Cf_u, cf);
+    assert.equal(await sessionOf(SB, b.ch), undefined, '로그인이 옛 세션을 지우지 않았다');
+    assert.equal((await acctOf(uid)).activeCf_u, reg.userCred.Cf_u);
+    const tx = await newTx(SB, n.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body));
+    assert.equal((await sendRaw(tx.body)).status, 1);
+    rt.cfN = reg.userCred.Cf_u;
+  });
+  await t('cred_changed(Review Focus 3): 은퇴 요청이 가기 직전 다른 기기가 저장·로그인으로 자격증명을 바꾸면 409 cred_changed — 저장은 다시 읽어 새 자격증명(prev)으로 내린다; 그 다른 기기의 새 세션도 옛 증명 길을 탄다', async () => {
+    const { SA, SB, uid } = rt;
+    let hooked = null;
+    SA.beforeSend = async (u, body) => {
+      if (hooked || !u.endsWith('/cia/wrapper/vault') || body.op !== 'retire') return;
+      hooked = { prev: body.prev };
+      const s2 = await SB.core.wrapperAttrRecord({ profile: { birthYear: '1999', country: 'KR' } }); assert.equal(s2.body.copy, 'retired', j(s2.body));
+      hooked.login = await wlogin(SB, 'g-retire'); assert.equal(hooked.login.r.status, 200, j(hooked.login.r.body));
+    };
+    const s0 = vaultSent(SA).length;
+    let sv; try { sv = await SA.core.wrapperAttrRecord({ profile: { birthYear: '1970', country: 'KR' } }); } finally { SA.beforeSend = null; }
+    assert.ok(hooked?.login, '시험 전제: 은퇴 요청 앞에서 다른 기기가 로그인했다');
+    assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body));
+    const sent = vaultSent(SA).slice(s0), recv = vaultRecv(SA).slice(s0);
+    const ri = sent.map((x, i) => (x.body.op === 'retire' ? i : -1)).filter((i) => i >= 0);
+    assert.equal(ri.length, 2, j(sent.map((x) => x.body.op)));
+    assert.equal(recv[ri[0]].status, 409); assert.equal(recv[ri[0]].body.reason, 'cred_changed'); assert.equal(recv[ri[1]].status, 200);
+    const cfB = (await SB.kv.get('registration')).userCred.Cf_u;
+    assert.equal(sent[ri[0]].body.prev, rt.cfN, '처음 은퇴 요청의 prev 가 그때의 자격증명(다른 기기가 앞 사례에서 올린 것)이 아니다');
+    assert.equal(sent[ri[1]].body.prev, cfB, '다시 읽은 뒤의 prev 가 다른 기기의 새 자격증명이 아니다');
+    assert.equal((await acctOf(uid)).registryLeaf, '0');
+    const tx = await newTx(SB, hooked.login.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body));
+  });
+  await t('내릴 것이 없는 저장: 한 번도 로그인하지 않은 계정은 지금처럼 unknown(은퇴 요청 없음) · 이미 내려간 계정의 다른 값은 stored(임시 사본만, 은퇴 없음) · 같은 값의 다시 저장은 올리는 요청도 없다', async () => {
+    const N = browser(undefined, 'Y2lkLU5FVw'); await N.core.passkeyConnect({ credentialId: N.cid, s_u: N.salt });
+    const x = await N.core.wrapperAttrRecord({ profile: { birthYear: '1991', country: 'KR' } });
+    assert.equal(x.status, 200, j(x.body)); assert.equal(x.body.copy, 'unknown', j(x.body)); assert.equal(x.body.registered, false);
+    assert.equal(vaultSent(N).some((q) => q.body.op === 'retire'), false, '계정이 없는데 은퇴 요청을 보냈다');
+    const { SA, uid } = rt; assert.equal((await acctOf(uid)).registryLeaf, '0', '시험 전제: 이 계정에 살아 있는 자격증명이 없다');
+    const root0 = await rootsNow(), s0 = vaultSent(SA).length;
+    const y = await SA.core.wrapperAttrRecord({ profile: { birthYear: '1971', country: 'KR' } });
+    assert.equal(y.status, 200, j(y.body)); assert.equal(y.body.copy, 'stored', j(y.body));
+    assert.deepEqual(vaultSent(SA).slice(s0).map((q) => q.body.op), ['get', 'put']);
+    const s1 = vaultSent(SA).length;
+    const z = await SA.core.wrapperAttrRecord({ profile: { birthYear: '1971', country: 'KR' } });
+    assert.equal(z.status, 200, j(z.body)); assert.equal(z.body.copy, 'stored', j(z.body));
+    assert.deepEqual(vaultSent(SA).slice(s1).map((q) => q.body.op), ['get'], '같은 값인데 올렸다');
+    assert.deepEqual(await rootsNow(), root0, '내릴 것이 없는 저장이 등록부를 바꿨다');
+  });
+  await t('거울이 뒤처진 동안(Review Focus 2): 저장은 거울을 기다리다 시간을 넘기면 copy retired + mirrorLag — 그 세션의 거래 준비는 503 registry_unpublished(세션 남음·증명 0회), 거울이 따라오면 200 + expectReject', async () => {
+    const L = browser(undefined, 'Y2lkLUxBRw', Date.now, { cfg: { mirrorWaitMs: 1500 } }); await L.core.passkeyConnect({ credentialId: L.cid, s_u: L.salt });
+    const a = await wlogin(L, 'g-lag'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
+    const sv = await holdRelay(async () => {
+      const x = await L.core.wrapperAttrRecord({ profile: { birthYear: '1984', country: 'KR' } });
+      const r = await rootsNow(); assert.notEqual(r.canonical, r.mirror, '시험 전제: 거울이 뒤처졌다');
+      const p0 = L.proves; const tx = await newTx(L, a.ch);
+      assert.equal(tx.status, 503, j(tx.body)); assert.equal(tx.body.reason, 'registry_unpublished'); assert.equal(L.proves - p0, 0);
+      assert.ok(await sessionOf(L, a.ch), '거울을 기다리는 동안 세션을 지웠다');
+      return x;
+    });
+    assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body)); assert.equal(sv.body.mirrorLag, true, j(sv.body));
+    await stack.relayIfBehind(); await mirrorCaughtUp();
+    const tx = await newTx(L, a.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot');
+  });
+  let honest = null;
+  await t('정직한 경합(Review Focus 1): 다른 사용자의 속성 저장으로 root 만 바뀐 세션 — 거래 준비가 새 증명 1회·expectReject 없음, 체인이 실행하고 세션이 남는다', async () => {
+    const H = browser(undefined, 'Y2lkLUhPTg'); await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
+    const h = await wlogin(H, 'g-honest'); assert.equal(h.r.status, 200, j(h.r.body)); assert.equal(h.v.status, 200, j(h.v.body));
+    const U = browser(undefined, 'Y2lkLVVTUg'); await U.core.passkeyConnect({ credentialId: U.cid, s_u: U.salt });
+    assert.equal((await wlogin(U, 'g-saver')).r.status, 200);
+    const r0 = await rootsNow();
+    const sv = await U.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'KR' } }); assert.equal(sv.body.copy, 'retired', j(sv.body));
+    const r1 = await rootsNow(); assert.notEqual(r1.mirror, r0.mirror, '시험 전제: 다른 사용자의 저장이 root 를 바꿨다');
+    const p0 = H.proves; const tx = await newTx(H, h.ch);
+    assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body)); assert.equal(H.proves - p0, 1, '새 root 로 다시 증명하지 않았다'); assert.equal(tx.body.regRoot, r1.mirror);
+    const rc = await sendRaw(tx.body); assert.equal(rc.status, 1);
+    const rec = await H.core.recordTx({ r_s: BigInt(h.ch.r_s).toString(), txHash: rc.hash }); assert.equal(rec.body.ok, true, j(rec.body)); assert.equal(rec.body.rejected, null);
+    assert.ok(await sessionOf(H, h.ch));
+    honest = { H, h };
+  });
+  await t('정직한 경합의 실패 영수증(Review Focus 1): 준비해 둔 거래를 다른 사용자의 가입 뒤에 보내면 StaleRegistryRoot 로 되돌려지지만 recordTx 는 rejected null·sessionRemoved false — 세션이 남고 다시 준비하면 실행된다', async () => {
+    assert.ok(honest, '시험 전제: 앞 사례'); const { H, h } = honest, rs = BigInt(h.ch.r_s).toString();
+    const tx = await newTx(H, h.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false);
+    const O = browser(undefined, 'Y2lkLUhPTjI'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
+    assert.equal((await wlogin(O, 'g-honest-o')).r.status, 200);
+    await mirrorCaughtUp();
+    const rc = await sendRaw(tx.body); assert.equal(rc.status, 0, '시험 전제: 옛 root 의 거래가 되돌려졌다'); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    const rec = await H.core.recordTx({ r_s: rs, txHash: rc.hash });
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.ok, false); assert.equal(rec.body.rejected, null, '정직한 경합의 실패를 거절로 가렸다'); assert.equal(rec.body.sessionRemoved, false);
+    assert.ok(await sessionOf(H, h.ch), '정직한 경합의 실패로 세션을 지웠다'); assert.notEqual(await H.kv.get(`sk:${rs}`), undefined);
+    const tx2 = await newTx(H, h.ch); assert.equal(tx2.status, 200, j(tx2.body)); assert.equal('expectReject' in tx2.body, false);
+    assert.equal((await sendRaw(tx2.body)).status, 1);
+  });
+  await t('관리자의 계정 폐기 뒤 그 세션(D7): 거래 준비가 옛 증명 + expectReject → 체인이 StaleRegistryRoot 로 거절 → recordTx 가 세션을 지운다', async () => {
+    const V = browser(undefined, 'Y2lkLVJWSw'); await V.core.passkeyConnect({ credentialId: V.cid, s_u: V.salt });
+    const v = await wlogin(V, 'g-revoked'); assert.equal(v.r.status, 200, j(v.r.body)); assert.equal(v.v.status, 200, j(v.v.body));
+    const rv = await cia.adminPost('/cia/revoke', { scope: 'account', uid: uidOf(stub.provider, 'g-revoked') }); assert.equal(rv.status, 200, j(rv.body));
+    await mirrorCaughtUp();
+    const tx = await newTx(V, v.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body));
+    const rc = await sendRaw(tx.body); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    const rec = await V.core.recordTx({ r_s: BigInt(v.ch.r_s).toString(), txHash: rc.hash });
+    assert.equal(rec.body.rejected, 'StaleRegistryRoot', j(rec.body)); assert.equal(rec.body.sessionRemoved, true); assert.equal(await sessionOf(V, v.ch), undefined);
+  });
+  await t('게시가 실패하면(Review Focus 4): copy failed·notRetired publish_failed — 등록부는 그대로이고 그 세션의 거래는 표시 없이 준비된다', async () => {
+    const P = browser(undefined, 'Y2lkLVBGQQ'); await P.core.passkeyConnect({ credentialId: P.cid, s_u: P.salt });
+    const p = await wlogin(P, 'g-pubfail'); assert.equal(p.r.status, 200, j(p.r.body));
+    const uid = uidOf(stub.provider, 'g-pubfail'), leaf0 = (await acctOf(uid)).registryLeaf, root0 = await rootsNow();
+    const bal = await provider.getBalance(cia.ethAddress);
+    let sv;
+    try { await provider.send('hardhat_setBalance', [cia.ethAddress, '0x0']); sv = await P.core.wrapperAttrRecord({ profile: { birthYear: '1983', country: 'KR' } }); }
+    finally { await provider.send('hardhat_setBalance', [cia.ethAddress, ethers.toQuantity(bal)]); }
+    assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'failed', j(sv.body)); assert.equal(sv.body.notRetired, 'publish_failed', j(sv.body));
+    assert.equal((await acctOf(uid)).registryLeaf, leaf0, '게시가 실패했는데 슬롯이 비었다'); assert.deepEqual(await rootsNow(), root0);
+    const tx = await newTx(P, p.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body));
   });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });

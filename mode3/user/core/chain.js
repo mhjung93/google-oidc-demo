@@ -4,13 +4,13 @@
 import { ethers } from 'ethers';
 import { syncRegistryTree } from '../../../lib/mode3_wallet.js';
 import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
-import { factoryAt, walletAt } from '../../../lib/mode3_onchain.js';
+import { factoryAt, walletAt, walletInterface } from '../../../lib/mode3_onchain.js';
 import { bounded } from '../../../lib/mode3_health.js';
 const SESSION_BOUND_MS = 3000;
 const tagged = (reason, msg) => Object.assign(new Error(msg ?? reason), { reason });
 export function createChain({ provider, canonProvider = provider, logAddress, mirrorAddress }) {
   const mirror = mirrorAddress ? new ethers.Contract(mirrorAddress, MODE3_ROOTS_ABI, provider) : null;
-  let chainIdCache = null; const acct = new Map();
+  let chainIdCache = null; const acct = new Map(), windows = new Map();
   const missing = () => (!logAddress ? 'CIA_LOG_ADDRESS not configured' : !mirrorAddress ? 'MODE3_MIRROR_ADDRESS not configured' : null);
   const c = {
     missing,
@@ -45,6 +45,31 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
     async replayAt(epoch, regRoot) {
       const reg = await syncRegistryTree(canonProvider, logAddress, { untilEpoch: epoch, expectRoot: regRoot });
       return { registry: reg.tree };
+    },
+    /** 캐노니컬 최신 등록부 트리(창세기부터 재생) — 거울은 읽지 않는다. 속성 저장이 지금 자격증명(내 슬롯의 리프)을 확인하고 recordTx 가 내 리프의 유무를 볼 때 쓴다.
+     *  RPC 실패는 chain_unavailable 로 태그한다. */
+    async canonicalRegistry() {
+      const m = missing(); if (m) throw tagged('chain_unavailable', m);
+      try { return (await syncRegistryTree(canonProvider, logAddress)).tree; }
+      catch (e) { if (e.reason) throw e; throw tagged('chain_unavailable', e.shortMessage ?? e.message); }
+    },
+    /** 거울에서 그 등록부 root(10진)가 대체된 블록(regSupersededAt — 최신 root·이력 밖의 root 는 0n). 못 읽으면 던진다. */
+    async regSupersededAt(root) { return BigInt(await mirror.regSupersededAt(ethers.toBeHex(BigInt(root), 32))); },
+    /** 팩토리의 rootWindow(계정이 같은 값을 받는다 — 불변이라 팩토리마다 캐시). 못 읽으면 던진다. */
+    async rootWindow(factoryAddress) {
+      if (!windows.has(factoryAddress)) windows.set(factoryAddress, BigInt(await factoryAt(factoryAddress, provider).rootWindow()));
+      return windows.get(factoryAddress);
+    },
+    /** 거래 tx 와 같은 호출을 blockTag 의 상태에 다시 걸어 되돌림 이름을 읽는다(계정 ABI 의 오류 이름) — 되돌려지지 않으면 null, 이름을 모르는 되돌림은 'unknown'.
+     *  RPC 가 답하지 않거나 그 블록의 상태를 내주지 못하면 던진다(호출자가 가리지 않는다). */
+    async revertNameAt(tx, blockTag) {
+      try {
+        await bounded(provider.call({ from: tx.from, to: tx.to, data: tx.data, value: tx.value ?? 0n, gasLimit: tx.gasLimit, blockTag }), SESSION_BOUND_MS);
+        return null;
+      } catch (e) {
+        if (e?.code !== 'CALL_EXCEPTION' || typeof e.data !== 'string' || e.data.length < 10) throw tagged('chain_unavailable', e?.shortMessage ?? e?.message);
+        try { return walletInterface.parseError(e.data)?.name ?? 'unknown'; } catch { return 'unknown'; }
+      }
     },
     /** PPID 계정 주소(팩토리 computeAddress) — (factory, PPID) 별 캐시. RPC 실패면 null(표기만 비운다). */
     async accountAddressOf(factoryAddress, PPID) {

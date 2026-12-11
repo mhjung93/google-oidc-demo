@@ -359,15 +359,22 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   //       R2 "저장" 은 이 브라우저의 기록과 서버의 임시 사본에 함께 쓴다. R3 /user 를 패스키로 열면 서버에 더 새 저장값이 있을 때 그 값이 보인다.
   //       R4 로그인은 가장 최근에 저장한 속성을 반영한다(어느 기기에서 저장했든) — 그 값이 지금의 자격증명과 같으면 자격증명(C_u)은 그대로다.
   const VAULT_TIMEOUT_MS = 4000;
-  /** 서버의 사본 경로를 한 번 부른다(op 'get' | 'put' | 'clear') → 응답, 닿지 못했거나 4초 안에 답이 없으면 null. 던지지 않는다.
-   *  seal(ts) 는 put 의 암호문을 만든다(평문 안에 그 시각이 든다). 서버가 "그 시각은 낡았다"(이 기기의 시계가 어긋났거나, 시계가 빠른 다른 기기가 기준을 올려 뒀다)며
+  // 속성 저장의 은퇴(op 'retire', 2026-12-11 스펙 attr-save-retires-credential §4)는 서버가 게시 거래가 블록에 실릴 때까지 기다린 뒤 답한다 — 읽기·쓰기보다 넉넉히
+  const RETIRE_TIMEOUT_MS = 30_000;
+  /** 서버의 사본 경로를 한 번 부른다(op 'get' | 'put' | 'clear' | 'retire') → 응답, 닿지 못했거나 시간 안에 답이 없으면 null(4초, retire 는 30초). 던지지 않는다.
+   *  seal(ts) 는 put·retire 의 암호문을 만든다(평문 안에 그 시각이 든다). retire 는 내릴 자격증명의 Cf_u(prev, 10진)를 서명에 함께 묶는다.
+   *  서버가 "그 시각은 낡았다"(이 기기의 시계가 어긋났거나, 시계가 빠른 다른 기기가 기준을 올려 뒀다)며
    *  서버 시각 now 와 기준 min_ts 를 주면 그에 맞춘 시각으로 한 번 다시 보낸다 — 읽기도 그렇다(시계 때문에 사본을 못 읽으면 로그인이 사본 없이 가게 된다). */
-  async function vaultCall({ link, auid, op, seal = null }) {
+  async function vaultCall({ link, auid, op, seal = null, prev = null }) {
     const work = (async () => {
       const keys = await idp.publicKeys();
       const aud = keys.status === 200 && keys.body?.wrapper === true && typeof keys.body.wrapperAud === 'string' ? keys.body.wrapperAud : null;
       if (!aud) return null;
       const send = async (ts) => {
+        if (op === 'retire') {
+          const ct = await seal(Number(ts));
+          return idp.post('/cia/wrapper/vault', { op, auid, ct, prev, ts, sig: await signLinkProof(link, { op: 'vault-retire', auid, hash: await draftHash(ct), prev, ts }, aud) });
+        }
         if (op !== 'put') return idp.post('/cia/wrapper/vault', { op, auid, ts, link_sig: await signLinkProof(link, { op: `vault-${op}`, auid, ts }, aud) });
         const ct = await seal(Number(ts));
         return idp.post('/cia/wrapper/vault', { op, auid, ct, ts, link_sig: await signLinkProof(link, { op: 'vault-put', auid, hash: await draftHash(ct), ts }, aud) });
@@ -378,7 +385,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return send(String(Math.max(Number(r.body.now), min + 1)).padStart(13, '0'));
     })().catch(() => null);
     let timer;
-    try { return await Promise.race([work, new Promise((res) => { timer = setTimeout(() => res(null), VAULT_TIMEOUT_MS); })]); }
+    try { return await Promise.race([work, new Promise((res) => { timer = setTimeout(() => res(null), op === 'retire' ? RETIRE_TIMEOUT_MS : VAULT_TIMEOUT_MS); })]); }
     finally { clearTimeout(timer); }
   }
   /** 저장한 속성을 서버의 임시 사본으로 올린다(스펙 profile-vault R2) — clear: 등록된 값과 같다(반영할 것이 없다) → 올리지 않고 남은 임시 사본을 지운다.
@@ -424,6 +431,42 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       }
     } catch { draft = null; }
     return { ok: true, d, schema, normalized, attrs, auid, slot: Number.isInteger(r.body.slot) && r.body.slot >= 0 ? r.body.slot : null, at, draft };
+  }
+  // 속성 저장의 거울 대기 상한(스펙 attr-save-retires-credential D8) — 설정 mirrorWaitMs 로 바꿀 수 있다(시험)
+  const MIRROR_WAIT_MS = Number.isFinite(Number(config.mirrorWaitMs)) && Number(config.mirrorWaitMs) >= 0 ? Number(config.mirrorWaitMs) : 30_000;
+  /** 이 계정의 살아 있는 자격증명(속성 저장의 prev — 스펙 attr-save-retires-credential §5): 캐노니컬 등록부에서 내 슬롯(서버가 사본과 함께 준 슬롯, 없으면 이 브라우저의 것)의 리프를
+   *  ① 사본에서 계산한 C_u(같은 패스키의 다른 기기가 마지막으로 로그인했어도 맞다) ② 이 브라우저의 C_u 와 견준다.
+   *  → { prev(10진), slot, leaf, attrs(그 자격증명의 속성) } | null(리프 0 — 살아 있는 자격증명이 없다) | { unknown: 'chain_unavailable' | 'cred_unknown' }(체인을 못 읽음 · 슬롯을 모름 ·
+   *  어느 쪽도 리프와 맞지 않음 — 짐작해 내리지 않는다). 던지지 않는다. */
+  async function liveCredential(v, { s_u, reg }) {
+    const slot = v.slot ?? (Number.isInteger(reg?.slot) ? reg.slot : null);
+    if (slot === null || !isDec(String(v.auid ?? ''))) return { unknown: 'cred_unknown' };
+    let tree;
+    try { tree = await chain.canonicalRegistry(); } catch { return { unknown: 'chain_unavailable' }; }
+    const leaf = tree.leafAt(slot), auid = BigInt(v.auid);
+    if (leaf === 0n) return null;
+    try {
+      const cu = await userCommit({ uid: BigInt(v.d.uid), s_u: BigInt(s_u), blind_u: BigInt(v.d.blind_u), attrs: v.attrs.map(BigInt) });
+      if ((await registryLeaf(auid, cu.Cf)) === leaf) return { prev: cu.Cf.toString(), slot, leaf, attrs: v.attrs };
+    } catch { /* 사본이 온전하지 않다 — 이 브라우저의 값으로 본다 */ }
+    const mine = reg?.userCred?.Cf_u;
+    if (isDec(String(mine ?? '')) && String(reg.auid) === auid.toString() && (await registryLeaf(auid, BigInt(mine))) === leaf) return { prev: BigInt(mine).toString(), slot, leaf, attrs: reg.attrs ?? [] };
+    return { unknown: 'cred_unknown' };
+  }
+  /** 은퇴 뒤 응용 체인의 거울이 따라올 때까지 기다린다(스펙 D8 — 거울이 뒤처진 동안은 옛 증명이 응용 체인에서 통과한다): 거울 epoch ≥ 답의 epoch(모르면 보지 않는다)이고
+   *  거울 뷰의 내 슬롯이 내린 리프가 아닐 때까지. 0.25초부터 두 배씩(최대 2초), 최대 MIRROR_WAIT_MS. 따라왔으면 true, 시간을 넘기면 false. 체인을 못 읽는 동안도 기다린다. */
+  async function waitMirrorRetired({ slot, leaf, epoch }) {
+    const deadline = now() + MIRROR_WAIT_MS;
+    let wait = 250, slept = 0;
+    for (;;) {
+      try {
+        const sy = await chain.syncAll();
+        lastSync = syncSnapshot(sy);
+        if ((epoch === null || sy.epoch >= epoch) && sy.registry.leafAt(slot) !== leaf) return true;
+      } catch { /* 체인을 못 읽었다 — 시간 안에서 다시 */ }
+      if (now() >= deadline || slept >= MIRROR_WAIT_MS) return false;
+      const ms = Math.min(wait, MIRROR_WAIT_MS - slept); await sleep(ms); slept += ms; wait = Math.min(wait * 2, 2000);
+    }
   }
   /** 속성 기록의 본문(내 속성 카드·속성 도구가 읽는 모양) — 속성이 하나도 없으면 null. */
   async function attrRecordBody({ schema, auid, normalized, attrs, s_u }) {
@@ -750,6 +793,53 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (replaced.length) await delSessionKeys(replaced);
     return { r, demo: ov ? 'override:issue' : undefined };
   }
+  // ---- 내려간 자격증명의 세션(2026-12-11 스펙 attr-save-retires-credential §5 — 원칙은 no-rcl §15: 세션이 끝난 것은 체인에서 거절된 거래로 안다) ----
+  /** 이 세션을 만든 자격증명(s.credential.Cf_u)의 리프가 그 등록부 트리(캐노니컬 또는 거울 뷰)의 내 슬롯에 없는가:
+   *  true = 없다(속성 저장·계정 폐기로 내려갔거나 다른 자격증명으로 바뀌었다), false = 그대로다(정직한 경합 — 남의 변경으로 root 만 바뀌었다), null = 슬롯·자격증명을 몰라 가리지 못한다.
+   *  이 브라우저의 지금 userCred 가 아니라 **세션의 것**으로 본다 — 저장한 이 브라우저(userCred 를 바꾸지 않는다)와 같은 패스키의 다른 기기, 저장과 겹친 로그인의 세션이 모두 같은 식이다.
+   *  거래 준비(staleSessionProof — 캐노니컬과 거울 둘 다)와 영수증(staleRejection — 캐노니컬)이 이 함수 하나를 쓴다. */
+  async function sessionLeafGone(registry, reg, s) {
+    const cf = s?.credential?.Cf_u;
+    if (!reg || !Number.isInteger(reg.slot) || !isDec(String(reg.auid ?? '')) || !isDec(String(cf ?? ''))) return null;
+    return registry.leafAt(reg.slot) !== await registryLeaf(BigInt(reg.auid), BigInt(cf));
+  }
+  /** 그 등록부 root(10진)를 계정이 다음 블록부터 받지 않는가 — Mode3RootHistory.isAcceptableRegRoot(root, rootWindow) 의 반대를 블록 head + 1 에서 계산한다:
+   *  거울의 지금 root 가 아니고, 이력 밖(대체 블록 0)이거나 대체된 지 rootWindow 블록이 지났다. 창은 팩토리의 rootWindow(계정과 같은 값). 못 읽으면 chain_unavailable. */
+  async function rootRejectedNext(factoryAddress, root, synced) {
+    if (BigInt(root) === synced.regRoot) return false;
+    let at, win;
+    try { [at, win] = await Promise.all([chain.regSupersededAt(root), chain.rootWindow(factoryAddress)]); } catch { throw tag('chain_unavailable'); }
+    return at === 0n || synced.head + 1n > at + win;
+  }
+  /** 거래(purpose 'tx')에서 이 세션의 자격증명이 등록부에 맞지 않을 때 — 지우지 않고 **가장 최근에 캐시한 옛 증명을 그대로** 낸다(새로 만들 수 없다: 그 리프가 트리에 없다).
+   *  계정이 StaleRegistryRoot 로 거절하고, recordTx 가 그 거절을 체인에서 확인한 뒤 세션을 지운다. 돌려주는 것:
+   *  · 캐노니컬에 이 세션의 리프가 그대로다(이 브라우저의 userCred 만 다르다 등) → null — 호출자가 지금처럼 revoked
+   *  · 증명 캐시가 하나도 없다 → null(revoked) — 보낼 것이 없다
+   *  · 캐노니컬에는 없는데 거울에는 아직 있다(거울이 뒤처짐) → throw registry_unpublished(세션 남음) — 지금 옛 증명을 보내면 계정이 **실행한다**
+   *  · 옛 증명의 root 를 계정이 다음 블록에도 받는다(팩토리의 rootWindow 안) → null(revoked) — 거절되지 않고 실행될 거래를 내지 않는다(rootWindow 0 이면 일어나지 않는다)
+   *  · 그 밖 → proveSession 과 같은 모양 + stale: 'StaleRegistryRoot'(prepareTx 가 expectReject 로 싣는다). 시연 덮어쓰기는 쓰지 않는다. */
+  async function staleSessionProof(rsKey, s, sessionWallet, reg, synced) {
+    if ((await sessionLeafGone(synced.canonical.registry, reg, s)) !== true) return null;
+    const pc = latestProofCache(s);
+    if (!pc) return null;
+    if ((await sessionLeafGone(synced.registry, reg, s)) !== true) throw tag('registry_unpublished');
+    if (!s.factoryAddress || !(await rootRejectedNext(s.factoryAddress, pc.regRoot, synced))) return null;
+    const sig = await signChallenge(sessionWallet, rsKey);
+    return { proof: pc.proof, publicSignals: pc.publicSignals, sig, pk_i: s.pk_i, r_s: rsKey, regRoot: BigInt(pc.regRoot).toString(), cacheHit: true, allowAgent: s.allowAgent, max_height: s.credential.max_height, stale: 'StaleRegistryRoot' };
+  }
+  /** 되돌려진 이 세션의 거래가 "자격증명이 내려간 세션의 거래" 로 거절된 것인가(recordTx — 스펙 attr-save-retires-credential §5): 체인 상태로만 본다.
+   *  ① 같은 호출을 영수증 블록의 상태에 다시 걸어(eth_call) 되돌림 이름이 StaleRegistryRoot 이고 ② 캐노니컬 등록부의 내 슬롯이 이 세션의 리프가 아니면(sessionLeafGone) 참.
+   *  ②가 아니면(내 리프가 그대로 — 정직한 경합의 실패가 새어 든 것) 거짓 — 세션을 지우지 않는다. 체인을 못 읽거나 그 블록의 상태를 내주지 못하면 거짓(가리지 않는다 — 다시 부르면 그때 가린다).
+   *  블록 바로 앞(N−1)이 아니라 그 블록(N)의 상태에 건다: eth_call 은 그 블록 번호로 돌아서(hardhat 확인) rootWindow 0 에서 N−1 에 대체된 root 를 N−1 에서는 받는다 — 막 내려간 직후의
+   *  거래를 가리지 못하게 된다. 되돌려진 거래는 계정·거울 상태를 바꾸지 않으므로 N 의 상태는 그 거래 직전의 상태와 같다(같은 블록에서 그 뒤에 온 거래만 다르다 — 그때 이름이 달라지면 가리지 않는다). */
+  async function staleRejection(tx, receipt, s) {
+    let name;
+    try { name = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { return false; }
+    if (name !== 'StaleRegistryRoot') return false;
+    let tree;
+    try { tree = await chain.canonicalRegistry(); } catch { return false; }
+    return (await sessionLeafGone(tree, await getReg(), s)) === true;
+  }
   /** 에이전트 proveSession 의 등가. 세션의 성명으로 거울의 지금 regRoot 에 대한 π 를 만든다(캐시 — 술어(disclosure)별 칸, proofCachesOf).
    *  V9: 사용자 자격증명의 활성 여부는 등록부로 본다 — 내 슬롯이 내 자격증명이 아니면 throw('revoked'). 2026-12-07(스펙 no-rcl §8): 세션이 끝났는지는
    *  계정의 sessionBound(pk_i)로 본다 — 0 이 아니면 throw('revoked_session'), 읽지 못하면 throw('chain_unavailable'). 세션이 없으면 throw('no_session').
@@ -769,10 +859,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     // 세션이 체인에서 끝나도 키가 그대로라 히트가 나고, 미스일 때만 보면 이미 아는 사실을 놓친 채 옛 π 를 계속 낸다.
     // 세션이 물린 사용자 자격증명 위에 발급된 경우(동시 로그인 경합으로 그 사이 새 C_u 를 받았다) — 지금 C_u 의 blind_u 로는 증명이
     // 안 만들어진다. 그 세션은 다음 게시에 어차피 죽으므로 revoked 로 정리한다.
-    if (s.credential.Cf_u !== uc?.Cf_u) throw tag('revoked');
-    const chk = await registryCheck(canonicalView(synced), reg, uc);   // V10: 캐노니컬 최신으로 — π 는 아래에서 거울 뷰 트리로 만든다
-    if (!chk) throw tag('registry_slot_unknown');
-    if (!chk.match) throw tag('revoked', { registry: chk });
+    // 2026-12-11(스펙 attr-save-retires-credential §5): 거래만은 여기서 끝내지 않는다 — 이 세션의 자격증명이 등록부(캐노니컬·거울 둘 다)에서 내려갔으면 옛 증명을 그대로 낸다(staleSessionProof).
+    // 로그인·재검증은 지금 그대로 revoked(세션을 지운다). 내 리프가 그대로인 정직한 경합은 여기를 지나 아래에서 새 root 로 다시 증명한다.
+    const credMoved = s.credential.Cf_u !== uc?.Cf_u;
+    const chk = credMoved ? null : await registryCheck(canonicalView(synced), reg, uc);   // V10: 캐노니컬 최신으로 — π 는 아래에서 거울 뷰 트리로 만든다
+    if (!credMoved && !chk) throw tag('registry_slot_unknown');
+    if (credMoved || !chk.match) {
+      const old = purpose === 'tx' ? await staleSessionProof(rsKey, s, sessionWallet, reg, synced) : null;
+      if (old) return old;
+      throw credMoved ? tag('revoked') : tag('revoked', { registry: chk });
+    }
     // 2026-12-07(스펙 no-rcl §3.1·§8): 계정이 세션 키마다 둔 counter — 이 세션 키가 (어디서든) 끝났으면 서비스·계정이 어차피 거절한다. 계정이 없는 세션(팩토리 없음)은 끝낼 곳도 없다.
     // 거래는 건너뛴다(2026-12-10 스펙 §15.2 — 판정은 계정이 한다).
     const account = purpose === 'tx' ? null : s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
@@ -1600,13 +1696,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         calldata: walletInterface.encodeFunctionData('execute', [payload, sig, a, b, c, pub]),
         nonce: nonce.toString(), disclosure: hasPredicate(disclosure) ? discStrings(disclosure) : null,
         cacheHit: proved.cacheHit, regRoot: proved.regRoot, timings, ...(demo ? { demo } : {}), ...(proved.race ? { race: proved.race } : {}),
+        // 내려간 자격증명의 세션(2026-12-11): 옛 증명을 실은 거래 — 계정이 이 이름으로 거절한다. 서비스 중계는 이 표시가 있을 때만 그 거절 거래를 체인으로 보낸다(스펙 §6)
+        ...(proved.stale ? { expectReject: proved.stale } : {}),
       });
     },
     /** 에이전트 POST /wallet/tx/record 의 등가 — 릴레이가 보낸 execute 의 영수증을 provider 로 읽어 파싱한다. 아직 없으면 202 { pending:true }
      *  (기다리지 않는다 — 화면이 다시 부른다). 요청값 disclosure 는 calldata 의 pub 에서 되돌린다. 처음 보는 txHash 면 txs 에 한 번 남긴다
      *  (health 의 txs·disclosedTxs 가 다시 읽기를 넘긴다).
      *  2026-12-10(스펙 §15.2): 되돌려진 거래(status 0)면 체인을 직접 읽어 사유를 가린다 — 그 세션 키의 sessionBound 가 0 이 아니면 'SessionBounded'(+ atNonce),
-     *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 둘 다 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null. 그 둘이면 세션·세션 키·π 캐시를 지운다(sessionRemoved: true) —
+     *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 아니면 그 거래가 StaleRegistryRoot 로 되돌려졌고 이 세션의 자격증명이 캐노니컬 등록부에 없으면
+     *  'StaleRegistryRoot'(2026-12-11 — staleRejection; 정직한 경합의 실패는 내 리프가 그대로라 null), 모두 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null. 그 둘이면 세션·세션 키·π 캐시를 지운다(sessionRemoved: true) —
      *  세션이 끝났다는 것을 지갑이 아는 길은 이 거절뿐이다. sessionBound 를 못 읽으면 사유를 가리지 않고(null) 지우지 않는다 — 다시 부르면 그때 가린다.
      *  응답에는 늘 rejected(그 밖의 거래는 null)·sessionRemoved 가 있고, 되돌려진 거래는 ok: false 다. 보낸 거래 기록(txs)의 항목에도 rejected 를 남긴다. */
     async recordTx({ r_s, txHash } = {}) {
@@ -1634,6 +1733,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (bound === null) rejection = { rejected: null };
         else if (bound !== 0n) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };
         else if (receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height)) rejection = { rejected: 'Expired', maxHeight: String(s.credential.max_height) };
+        else if (tx && receipt.blockNumber != null && (await staleRejection(tx, receipt, s))) rejection = { rejected: 'StaleRegistryRoot' };
       }
       const txs = await getTxs();
       const known = txs.find((x) => x.txHash === txHash);
@@ -1657,7 +1757,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const hit = same.some((x) => hashesOf(x).includes(txHash)) ? null : same.at(-1);
         if (hit) { hit.txHashes = [...hashesOf(hit), txHash]; delete hit.txHash; await kv.set('proofs', ps); }
       }
-      // 체인이 이 세션을 거절했다(끝낸 세션 키 또는 지난 유효 블록) — 이 세션으로는 더 거래할 수 없으므로 세션·세션 키·π 캐시를 지운다
+      // 체인이 이 세션을 거절했다(끝낸 세션 키·지난 유효 블록·내려간 자격증명) — 이 세션으로는 더 거래할 수 없으므로 세션·세션 키·π 캐시를 지운다
       const sessionRemoved = rejection.rejected !== null;
       if (sessionRemoved) await deleteSession(rsKey);
       return R(200, { ...result, ...rejection, sessionRemoved });
@@ -2065,7 +2165,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return R(200, { s_u: await saltNow() });
     },
     /** /user 의 "내 속성" 저장(스펙 2026-11-25 user-attr-card, 래퍼만): 속성 기록의 재료를 만든다 — 속성 도구와 같은 식(auidOf·attrCommit)이고 salt 는 돌려주지 않는다.
-     *  형식은 패스키를 묻기 전에 본다. 등록·세션은 건드리지 않는다(반영은 다음 로그인의 syncProfileFromRecord·wrapperLocalRegister) — 즉시 세션을 지우는 saveProfile 과 다르다. */
+     *  형식은 패스키를 묻기 전에 본다. 이 브라우저의 등록·userCred·세션·세션 키·증명 캐시는 건드리지 않는다(반영은 다음 로그인의 syncProfileFromRecord·wrapperLocalRegister) — 즉시 세션을 지우는 saveProfile 과 다르다.
+     *  2026-12-11(스펙 attr-save-retires-credential §5): 저장한 값이 서버의 반영된 값과 다르고 계정에 살아 있는 자격증명이 있으면 임시 사본과 함께 그 자격증명을 등록부에서 내린다(op 'retire',
+     *  prev = liveCredential) — 그 자격증명의 세션(이 브라우저·다른 기기)의 거래는 체인에서 거절된다. 내린 뒤 거울이 따라올 때까지 기다린다(D8). 409 cred_changed 는 "아무 일 없음" 이 아니다 —
+     *  다시 읽고 다시 판단한다(최대 세 차례). 결과 copy: retired(+ 거울 대기가 시간을 넘기면 mirrorLag: true) | applied | stored | failed | unknown(뜻은 그대로).
+     *  내리려 했는데 내리지 못했으면 notRetired 에 까닭(chain_unavailable·cred_unknown·publish_failed·cred_changed·cia_unavailable·서버 사유) — 그때 copy 는 지금 길의 값이다
+     *  (publish_failed 는 서버가 임시 사본까지 되돌렸으므로 다시 올리지 않고 failed — "이 브라우저에만"). */
     async wrapperAttrRecord({ profile } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return R(400, { reason: 'bad_attr', detail: 'profile_required' });
@@ -2082,15 +2187,44 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         //  · 서버의 임시 사본과 같다 → 이미 올라가 있다 — 'stored'
         //  · 다르거나 서버의 값을 모른다 → 올린다 — 'stored' | 'failed' | 'unknown'(이 브라우저에 등록이 없고 서버가 받지 않았다 — 한 번도 로그인하지 않았을 수 있다)
         const eq = (a) => JSON.stringify((a ?? []).map(String)) === JSON.stringify(attrs.map(String));
-        const v = await fetchVault({ s_u: s, copyKey, link });
+        let v = await fetchVault({ s_u: s, copyKey, link });
         const same = v.ok ? eq(v.attrs) : Boolean(reg) && eq(reg.attrs);
-        let up;
-        if (v.ok && eq(v.attrs)) up = v.draft ? await saveDraft({ link, copyKey, auid, profile: normalized, attrs, clear: true }) : { result: 'cleared', at: null };
-        else if (v.ok && v.draft && eq(v.draft.attrs)) up = { result: 'stored', at: v.draft.at };
-        else up = await saveDraft({ link, copyKey, auid, profile: normalized, attrs });
-        const copy = up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
+        //  · (2026-12-11) 서버의 반영된 값과 다르고 살아 있는 자격증명이 있다 → 임시 사본을 올리며 그 자격증명을 내린다 — 'retired'
+        let up = null, notRetired = null, sentPrev = null;
+        const atOf = (r) => { const ms = typeof r?.body?.at === 'string' ? Date.parse(r.body.at) : NaN; return Number.isFinite(ms) ? ms : null; };
+        for (let round = 0; round < 3 && !up; round++) {
+          if (round > 0) v = await fetchVault({ s_u: s, copyKey, link });
+          if (!v.ok || eq(v.attrs)) break;
+          const live = await liveCredential(v, { s_u: s, reg });
+          if (live?.unknown) { notRetired = live.unknown; break; }
+          if (live === null) {
+            // 살아 있는 자격증명이 없다. 앞 차례의 은퇴가 답을 잃었거나 넘어갔는데 그 리프가 내려갔고 서버의 임시 사본이 이 값이면 — 그 은퇴가 된 것이다
+            if (sentPrev && v.draft && eq(v.draft.attrs)) up = { result: 'retired', at: v.draft.at, wait: { slot: sentPrev.slot, leaf: sentPrev.leaf, epoch: null } };
+            break;
+          }
+          if (eq(live.attrs)) break;
+          sentPrev = live;
+          const r = await vaultCall({ link, auid, op: 'retire', prev: live.prev, seal: (t) => sealDraft({ key: copyKey, auid, data: { v: 1, profile: normalized, attrs: attrs.map(String), t } }) });
+          if (r?.status === 200 && r.body?.retired === true) up = { result: 'retired', at: atOf(r), wait: { slot: live.slot, leaf: live.leaf, epoch: isDec(String(r.body.epoch ?? '')) ? BigInt(r.body.epoch) : null } };
+          else if (r?.status === 200) up = { result: 'stored', at: atOf(r) };   // 서버가 그 사이 살아 있는 자격증명이 없다고 봤다 — 임시 사본만 받았다
+          else if (r?.status === 503 && r.body?.reason === 'publish_failed') { up = { result: 'failed', at: null }; notRetired = 'publish_failed'; }
+          else {
+            notRetired = r && typeof r.body?.reason === 'string' ? r.body.reason : 'cia_unavailable';
+            // 409 cred_changed(다른 기기가 먼저 바꿨다 — 옛 자격증명이 이미 내려갔을 수도 있다)·답을 잃음은 다시 읽고 판단한다. 그 밖의 거절은 지금 길로
+            if (!(r === null || (r.status === 409 && r.body?.reason === 'cred_changed'))) break;
+          }
+        }
+        if (!up) {
+          if (v.ok && eq(v.attrs)) up = v.draft ? await saveDraft({ link, copyKey, auid, profile: normalized, attrs, clear: true }) : { result: 'cleared', at: null };
+          else if (v.ok && v.draft && eq(v.draft.attrs)) up = { result: 'stored', at: v.draft.at };
+          else up = await saveDraft({ link, copyKey, auid, profile: normalized, attrs });
+        }
+        let mirrorLag = false;
+        if (up.result === 'retired') { notRetired = null; mirrorLag = !(await waitMirrorRetired(up.wait)); }
+        const copy = up.result === 'retired' ? 'retired' : up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
         // at: 그 값을 서버가 받은 시각(올렸을 때) — 화면이 기록의 시각으로 쓴다
-        return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy, at: up.at });
+        return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy, at: up.at,
+          ...(mirrorLag ? { mirrorLag: true } : {}), ...(notRetired ? { notRetired } : {}) });
       });
     },
     /** zkIdP 페이지의 증명 로그인(스펙 2026-11-19 passkey-proof-login L8): IdP 가 그 브라우저 세션에 내준 nonce 로 "이 계정 auid 의 s_u 를 안다" 는 π_IdP 를 만든다
