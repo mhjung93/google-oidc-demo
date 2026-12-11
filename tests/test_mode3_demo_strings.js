@@ -497,7 +497,7 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     for (const k of ['zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_prover_unavailable', 'zklogin_prover_unreachable', 'zklogin_bad_signature', 'zklogin_keys_unavailable', 'zklogin_prove_failed', 'zklogin_prover_busy',
       'zklogin_token_expired', 'zklogin_payload_too_large', 'zklogin_not_found', 'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch', 'zklogin_bad_request', 'zklogin_wrong_key', 'zklogin_internal', 'zklogin_assets_unavailable',
       'zklogin_browser_prove_failed', 'zklogin_bundle_missing', 'zklogin_state_invalid', 'zklogin_google_error', 'zklogin_disabled', 'zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_bad_proof', 'zklogin_token_reuse_limit',
-      'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once']) {
+      'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once', 'zklogin_token_wrong_key']) {
       const r = S.reasons[k]; assert.ok(r, k);
       for (const l of ['ko', 'en']) { const x = S.reasonText(r, l); for (const f of ['title', 'cause', 'action']) assert.ok(x[f], `${k}.${l}.${f}`); assert.equal(/세션 키/.test(Object.values(x).join(' ')), false, `${k}.${l}`); }
     }
@@ -561,7 +561,7 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.match(S.reasons.zklogin_token_reuse_limit.ko.cause, /3번까지만/); assert.match(S.reasons.zklogin_token_reuse_limit.ko.action, /"zkLogin 으로 로그인" 을 다시 누르세요/);
     // 최종 검토 m-7: 끝나지 않은 지난 증명(탭이 죽었다) — 한 줄
     assert.equal(S.text(ui.rp_zklogin_interrupted, 'ko'), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요. 메모리가 모자란 기기라면 "증명 서버로 다시 하기" 를 누르세요 — 토큰과 salt 를 증명 서버에 보냅니다.');
-    assert.match(S.text(ui.rp_zklogin_interrupted, 'en'), /about 5 GB[\s\S]*"Log in" → "Sign in with zkLogin"[\s\S]*"Retry on the proving server"/);
+    assert.match(S.text(ui.rp_zklogin_interrupted, 'en'), /about 5 GB[\s\S]*"Sign in" → "Sign in with zkLogin"[\s\S]*"Retry on the proving server"/);
     // 둘째 차례 m-6: 그 버튼이 보이지 않을 때의 꼴 — 버튼을 가리키는 문장이 없다
     assert.equal(S.text(ui.rp_zklogin_interrupted_plain, 'ko'), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요).');
     assert.equal(S.text(ui.rp_zklogin_interrupted_plain, 'en'), 'The last zkLogin proof did not finish — the tab may have been closed or run out of memory (it needs about 5 GB).');
@@ -571,9 +571,9 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     const pu = (k, l) => S.reasonText(S.reasons[k], l);
     assert.equal(pu('zklogin_prover_unavailable', 'ko').action, '브라우저에서 만든 결과가 있으면 그것을 보세요. 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
     assert.equal(pu('zklogin_prover_unavailable_chosen', 'ko').action, '"로그인" 에서 "브라우저 대신 증명 서버로 만들기" 를 끄고 다시 하면 이 브라우저에서 만듭니다(메모리 약 5GB). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
-    assert.equal(pu('zklogin_prover_unavailable_chosen', 'en').action, 'In "Log in", untick "Make it on the proving server instead of the browser" and try again — the proof is then made in this browser (about 5 GB of memory). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
-    assert.equal(pu('zklogin_prover_unavailable_once', 'ko').action, '"로그인" → "zkLogin 으로 로그인" 을 다시 누르면 이 브라우저에서 만듭니다(메모리 약 5GB). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
-    assert.equal(pu('zklogin_prover_unavailable_once', 'en').action, 'Press "Log in" → "Sign in with zkLogin" again — the proof is then made in this browser (about 5 GB of memory). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
+    assert.equal(pu('zklogin_prover_unavailable_chosen', 'en').action, 'In "Sign in", untick "Make the proof on the proving server instead of the browser" and try again — the proof is then made in this browser (about 5 GB of memory). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
+    assert.equal(pu('zklogin_prover_unavailable_once', 'ko').action, '"로그인" → "zkLogin 으로 로그인" 을 다시 누르면 이 브라우저에서 만듭니다(메모리 약 5GB — 모자란 기기라면 증명 서버가 돌아온 뒤에 하세요). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.');
+    assert.equal(pu('zklogin_prover_unavailable_once', 'en').action, 'Press "Sign in" → "Sign in with zkLogin" again — the proof is then made in this browser (about 5 GB of memory; on a device short of memory, wait until the proving server is back). If you need the proving server, put the proving key in build/zklogin and restart the demo.');
     assert.equal(pu('zklogin_prover_busy_chosen', 'ko').action, '30~60초 뒤에 "증명 서버로 만들기" 를 누르세요. 기다리지 않으려면 "로그인" 에서 "브라우저 대신 증명 서버로 만들기" 를 끄고 다시 하세요 — 이 브라우저에서 만듭니다(메모리 약 5GB).');
     assert.equal(pu('zklogin_prover_busy_once', 'ko').action, '30~60초 뒤에 "증명 서버로 만들기" 를 누르세요. 기다리지 않으려면 "로그인" → "zkLogin 으로 로그인" 을 다시 누르세요 — 이 브라우저에서 만듭니다(메모리 약 5GB).');
     for (const k of ['zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once']) for (const l of ['ko', 'en']) {
@@ -582,8 +582,8 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
       assert.equal(/결과를 보세요|result made in the browser/.test(x.action), false, `${k}.${l}: 브라우저 결과를 보라고 한다`);
     }
     // 따옴표 속 이름 = 실제 글자(고르기 줄의 앞부분·버튼)
-    assert.ok(S.text(ui.rp_zklogin_server_pick, 'ko').startsWith('브라우저 대신 증명 서버로 만들기')); assert.ok(S.text(ui.rp_zklogin_server_pick, 'en').startsWith('Make it on the proving server instead of the browser'));
-    assert.equal(S.text(ui.rp_zklogin_server_btn, 'ko'), '증명 서버로 만들기'); assert.equal(S.text(ui.rp_zklogin_server_btn, 'en'), 'Make it on the proving server');
+    assert.ok(S.text(ui.rp_zklogin_server_pick, 'ko').startsWith('브라우저 대신 증명 서버로 만들기')); assert.ok(S.text(ui.rp_zklogin_server_pick, 'en').startsWith('Make the proof on the proving server instead of the browser'));
+    assert.equal(S.text(ui.rp_zklogin_server_btn, 'ko'), '증명 서버로 만들기'); assert.equal(S.text(ui.rp_zklogin_server_btn, 'en'), 'Make the proof on the proving server');
     // 2026-12-11 셀프 피드백 H4: 증명 서버 고르기·다시 하기 버튼 — 따옴표 속 버튼 이름 = 버튼 글자
     assert.equal(S.text(ui.rp_zklogin_retry_server_btn, 'ko'), '증명 서버로 다시 하기'); assert.equal(S.text(ui.rp_zklogin_retry_server_btn, 'en'), 'Retry on the proving server');
     assert.equal(S.text(ui.rp_zklogin_server_pick, 'ko'), '브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다');
@@ -620,8 +620,9 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
     assert.equal(/거의 같|about the same|끝나지 않았/.test(S.text(ui.rp_zklogin_c_same, 'ko') + S.text(ui.rp_zklogin_c_same, 'en')), false);
     // M7: 공개 값·식·해석 수준
     // 둘째 차례 m-2: "해시 하나로 묶는다" 의 출처는 Sui 의 문서(식은 확인하지 못함) — 논문이 아니다
-    assert.equal(S.text(ui.rp_zklogin_c_impl, 'ko'), 'Sui 의 문서는 공개 입력을 해시 하나로 묶는다고 적습니다(식은 확인하지 못했습니다) — 이 재구현은 묶지 않고 7개를 그대로 냅니다. 발급자(iss)·공개키를 줄이는 식(iss_F·modulus_F)은 이 재구현이 스스로 정했습니다. 토큰 본문의 해석은 시연용 수준입니다 — Google 이 내는 모양만 읽고, zkLogin 의 회로처럼 다듬어 검증된 것이 아닙니다.');
-    assert.equal(S.text(ui.rp_zklogin_c_impl, 'en'), 'Sui’s documentation says the public inputs are bound into one hash (we could not confirm the formula) — this re-implementation does not bind them and outputs all 7. The formulas that reduce the issuer (iss) and the public key (iss_F, modulus_F) are its own choice. Its parsing of the token payload is demonstration-grade — it reads only the shape Google issues and is not refined and verified like the zkLogin circuit.');
+    // 셋째 차례 §2(2026-12-11 원문 확인): 문서는 "public input hash" 를 말할 뿐 무엇을 어떻게 묶는지는 적지 않는다
+    assert.equal(S.text(ui.rp_zklogin_c_impl, 'ko'), 'Sui 의 문서는 \'공개 입력 해시(public input hash)\' 를 말합니다(무엇을 어떻게 묶는지는 적지 않습니다) — 이 재구현은 묶지 않고 7개를 그대로 냅니다. 발급자(iss)·공개키를 줄이는 식(iss_F·modulus_F)은 이 재구현이 스스로 정했습니다. 토큰 본문의 해석은 시연용 수준입니다 — Google 이 내는 모양만 읽고, zkLogin 의 회로처럼 다듬어 검증된 것이 아닙니다.');
+    assert.equal(S.text(ui.rp_zklogin_c_impl, 'en'), 'Sui’s documentation speaks of a ‘public input hash’ (it does not say what is bound or how) — this re-implementation does not hash its public inputs and outputs all 7. The formulas that reduce the issuer (iss) and the public key (iss_F, modulus_F) are its own choice. Its parsing of the token payload is demonstration-grade — it reads only the shape Google issues and is not refined and verified like the zkLogin circuit.');
     // M2: 증명 서버 결과 — 이 데모의 증명 서버와 논문의 증명 서버
     for (const k of ['rp_zklogin_server_sent', 'rp_zklogin_server_sent_addr', 'rp_zklogin_server_sent_only']) assert.match(S.text(ui[k], 'ko'), / 이 데모의 증명 서버는 같은 snarkjs\(Node\)입니다 — 논문의 증명 서버는 전용 증명기\(rapidsnark\)로 약 2\.8초입니다\(논문 §5\.2\)\.$/, k);
     // 둘째 차례 m-4: 브라우저 증명이 없는 카드 — "도" 없이, zk_addr 는 다시 보이지 않는다
@@ -658,6 +659,80 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
   assert.equal(flowHtml.includes('측정 조건이 달라 싣지 않았습니다'), false);
   // 다른 문구는 그대로 바뀐다(keepTerms 는 그 항목에만)
   try { S.wrapper = true; assert.equal(S.wrapperText('임시 키', 'ko'), '세션 키'); } finally { S.wrapper = save.w; }
+});
+
+// 2026-12-11 셋째 차례(셀프 피드백 2 — self-feedback2-rulings.md): 실패의 갈래 한 곳(rp.html ZK_FAIL_KIND)과 그 길에서 참인 문구
+t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그대로·모든 사유가 한 번만 갈리고, 숨긴 버튼을 할 일이 가리키지 않는다 · H2 새 사유 · M2·M6·M7·M8 · 영어(L11)·버튼 부르는 꼴(L10)', () => {
+  const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  const rpHtml = fs.readFileSync(new URL('../mode3/rp.html', import.meta.url), 'utf8');
+  const m = /const ZK_FAIL_KIND = (\{[\s\S]*?\n    \});/.exec(rpHtml);
+  assert.ok(m, 'rp.html 에 ZK_FAIL_KIND 표가 없다');
+  const kind = vm.runInNewContext(`(${m[1]})`);
+  assert.deepEqual(Object.keys(kind), ['final', 'verify']);
+  // H1: "다시 해도 같은 사유로 끝나는" 사유 — 판정 §3 의 목록 그대로(서비스 · 증명 서버 · 화면/lib)
+  assert.deepEqual([...kind.final].sort(), ['zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_wrong_key', 'zklogin_bad_proof', 'zklogin_bad_request', 'zklogin_disabled',
+    'zklogin_token_expired', 'zklogin_token_wrong_aud', 'zklogin_bad_signature', 'zklogin_token_wrong_key', 'zklogin_token_reuse_limit', 'zklogin_payload_too_large',
+    'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch'].sort());
+  // M1: 서비스 확인에 닿지 못함·서비스 오류 — 이미 만든 브라우저 증명을 "서비스 확인 다시"
+  assert.deepEqual([...kind.verify].sort(), ['zklogin_internal', 'zklogin_keys_unavailable', 'zklogin_rp_unreachable']);
+  // 나머지(다시 해 볼 만하거나 토큰이 없어 증명 서버 버튼과 무관한 것) — 새 zklogin_ 사유는 이 셋 중 하나로 갈라야 이 검사를 지난다
+  const retry = ['zklogin_prover_unavailable', 'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once', 'zklogin_prover_busy', 'zklogin_prover_busy_chosen', 'zklogin_prover_busy_once',
+    'zklogin_prover_unreachable', 'zklogin_prove_failed', 'zklogin_browser_prove_failed', 'zklogin_assets_unavailable', 'zklogin_bundle_missing', 'zklogin_page_error', 'zklogin_state_invalid',
+    'zklogin_google_error', 'zklogin_origin_not_allowed', 'zklogin_json_only', 'zklogin_not_found'];
+  const all = [...kind.final, ...kind.verify, ...retry];
+  assert.equal(new Set(all).size, all.length, '한 사유가 두 갈래에 있다');
+  assert.deepEqual(Object.keys(S.reasons).filter((k) => k.startsWith('zklogin_')).sort(), [...all].sort(), '갈래가 정해지지 않은 zklogin_ 사유가 있다(또는 사전에 없는 사유를 갈랐다)');
+  assert.match(rpHtml, /const zkFailKind = \(reason\) => Object\.keys\(ZK_FAIL_KIND\)\.find\(\(k\) => ZK_FAIL_KIND\[k\]\.includes\(reason\)\) \?\? 'retry';/);
+  try {
+    S.wrapper = true; S.noSnap = true; S.page = 'rp';
+    // 버튼을 숨기는 갈래의 할 일은 그 버튼을 가리키지 않는다 — final: "증명 서버로 만들기"·"서비스 확인 다시" 둘 다 없음
+    for (const k of kind.final) for (const l of ['ko', 'en']) {
+      const a = S.reasonText(S.reasons[k], l).action;
+      assert.equal(/증명 서버로 만들기|서비스 확인 다시|Make the proof on the proving server|Verify at the service again/.test(a), false, `${k}.${l}: ${a}`);
+    }
+    // L10: zkLogin 버튼은 늘 '"로그인" → "zkLogin 으로 로그인"'(선택 창 안의 버튼이라 한 걸음이 앞에 있다), 영어는 '"Sign in" → "Sign in with zkLogin"'
+    for (const [k, r] of Object.entries(S.reasons).filter(([k]) => k.startsWith('zklogin_'))) {
+      const ko = S.reasonText(r, 'ko').action, en = S.reasonText(r, 'en').action;
+      if (/zkLogin 으로 로그인/.test(ko)) assert.match(ko, /"로그인" → "zkLogin 으로 로그인"/, `${k}.ko: ${ko}`);
+      if (/Sign in with zkLogin/.test(en)) assert.match(en, /"Sign in" → "Sign in with zkLogin"/, `${k}.en: ${en}`);
+    }
+    // L11: 래퍼 화면의 선택 창 — 한 창 안에서 "Log in" 과 "Sign in" 을 섞지 않는다, "Make it" 의 목적어
+    assert.equal(S.text(ui.rp_login_btn, 'en'), 'Sign in'); assert.equal(S.text(ui.rp_login_modal_title, 'en'), 'Sign in'); assert.equal(S.text(ui.rp_zklogin_btn, 'en'), 'Sign in with zkLogin');
+    const zkEn = [...Object.entries(ui).filter(([k]) => k.startsWith('rp_zklogin_')).map(([, v]) => S.text(v, 'en')), ...Object.entries(S.reasons).filter(([k]) => k.startsWith('zklogin_')).map(([, r]) => Object.values(S.reasonText(r, 'en')).join(' '))].join('\n');
+    assert.equal(/"Log in"|Make it\b|make it on/.test(zkEn), false, 'zkLogin 영어 문구에 "Log in" 또는 목적어 없는 "Make it" 이 남았다');
+    assert.equal(S.text(ui.rp_zklogin_server_failed, 'en'), 'Could not make the proof on the proving server');
+    assert.equal(S.text(ui.rp_zklogin_v_none, 'en'), '— (could not be made in the browser)');
+    assert.equal(S.reasonText(S.reasons.zklogin_wrong_aud, 'en').title, 'The token was not issued to this service’s client ID');
+    assert.equal(S.reasonText(S.reasons.zklogin_prover_unreachable, 'ko').action, 'zkIdP 서버가 떠 있는지, 이 서비스가 승인됐는지 확인한 뒤 "증명 서버로 만들기" 를 다시 누르세요.');
+    assert.equal(S.reasonText(S.reasons.zklogin_prover_unreachable, 'en').action, 'Check that the zkIdP server is up and that this service is approved, then press "Make the proof on the proving server" again.');
+    // 다른 방식의 화면은 그대로 "Log in"
+    S.wrapper = false; assert.equal(S.text(ui.rp_login_btn, 'en'), 'Log in'); assert.equal(S.text(ui.rp_login_modal_title, 'en'), 'Log in'); S.wrapper = true;
+    // H2: 증명 전의 키 없음 — 증명을 말하지 않는다. 서비스 확인의 zklogin_wrong_key 는 증명이 가리키는 키 + M2 판이 다름
+    const tk = { ko: S.reasonText(S.reasons.zklogin_token_wrong_key, 'ko'), en: S.reasonText(S.reasons.zklogin_token_wrong_key, 'en') };
+    assert.deepEqual(tk.ko, { title: 'Google 의 지금 공개키 목록에 이 토큰의 키가 없습니다', cause: '토큰의 서명 키(kid)가 Google 이 지금 공개한 키 목록(JWKS — 서비스나 증명 서버가 받은 것)에 없습니다 — Google 이 방금 키를 바꿨거나 다른 발급자의 토큰일 수 있습니다. 증명을 만들지 않았습니다.', action: '잠시 뒤 "로그인" → "zkLogin 으로 로그인" 을 다시 누르세요.' });
+    assert.deepEqual(tk.en, { title: 'The key of this token is not in Google’s current key list', cause: 'The signing key (kid) of the token is not in the key list (JWKS) Google publishes now, as fetched by the service or the proving server — Google may have just rotated its keys, or the token is from another issuer. No proof was made.', action: 'Press "Sign in" → "Sign in with zkLogin" again shortly.' });
+    for (const l of ['ko', 'en']) assert.equal(/증명이 가리키|the proof points/.test(tk[l].cause), false, l);
+    assert.equal(S.reasonText(S.reasons.zklogin_wrong_key, 'ko').cause, '증명이 가리키는 서명 키(modulus)가 Google 이 지금 공개한 키 목록(JWKS)에 없습니다 — Google 이 키를 바꿨거나, 다른 발급자의 키로 만든 증명입니다. 서비스 화면의 코드와 서비스 서버의 코드가 서로 다른 판일 수도 있습니다(SYNC=1 로 다시 반영).');
+    assert.match(S.reasonText(S.reasons.zklogin_wrong_key, 'en').cause, /different versions \(re-sync with SYNC=1\)\.$/);
+    // M7: 키 목록을 받는 쪽이 어디든 참
+    assert.equal(S.reasonText(S.reasons.zklogin_keys_unavailable, 'ko').action, '잠시 뒤 다시 하세요. 계속되면 키 목록을 받는 쪽 — 서비스 서버 또는 증명 서버 — 의 네트워크를 확인하세요.');
+    assert.equal(S.reasonText(S.reasons.zklogin_keys_unavailable, 'en').action, 'Try again shortly. If it persists, check the network of the side that fetches the key list — the service server or the proving server.');
+    // M6: 진행·실패 카드의 제목과 실패 머리말 — 선택 창의 버튼 이름은 그대로
+    assert.equal(S.text(ui.rp_zklogin_title, 'ko'), 'zkLogin 비교 시연'); assert.equal(S.text(ui.rp_zklogin_title, 'en'), 'zkLogin comparison demo');
+    assert.equal(S.text(ui.rp_zklogin_failed, 'ko'), 'zkLogin 비교를 끝내지 못했습니다'); assert.equal(S.text(ui.rp_zklogin_failed, 'en'), 'The zkLogin comparison did not complete');
+    assert.equal(S.text(ui.rp_zklogin_done_title, 'ko'), 'zkLogin 증명 확인됨(비교 시연)'); assert.equal(S.text(ui.rp_zklogin_btn, 'ko'), 'zkLogin 으로 로그인');
+    // M8: 서비스 정보를 받지 못한 선택 창
+    assert.equal(S.text(ui.rp_zklogin_no_info, 'ko'), '서비스 정보를 받지 못했습니다 — 새로 고친 뒤 다시 누르세요.');
+    assert.equal(S.text(ui.rp_zklogin_no_info, 'en'), 'Could not get the service information — reload the page and try again.');
+    // M1: 버튼 이름
+    assert.equal(S.text(ui.rp_zklogin_verify_again_btn, 'ko'), '서비스 확인 다시'); assert.equal(S.text(ui.rp_zklogin_verify_again_btn, 'en'), 'Verify at the service again');
+    // M5: 화면 읽기 프로그램에 알리는 단계 문구에는 매초·매 MB 바뀌는 숫자 자리가 없다
+    for (const k of ['rp_zklogin_p_assets_now', 'rp_zklogin_p_prove_now', 'rp_zklogin_server_running_now']) for (const l of ['ko', 'en']) { const x = S.text(ui[k], l); assert.ok(x && !/\{[a-z]+\}/.test(x), `${k}.${l}: ${x}`); }
+    // L22: 증명 서버를 쓸 수 없을 때의 원인 — 떠나기 전 확인이 증명 키를 방금 찾은 길에도 맞게(셋 모두 같은 원인)
+    for (const k of ['zklogin_prover_unavailable', 'zklogin_prover_unavailable_chosen', 'zklogin_prover_unavailable_once']) {
+      assert.equal(S.reasonText(S.reasons[k], 'ko').cause, '이 데모에 증명 서버가 떠 있지 않거나 응답하지 않습니다 — 증명 서버가 죽었거나, 시작할 때 증명 자료(증명 키·wasm·검증 키) 중 하나가 없어 시작 스크립트가 띄우지 않았습니다.', k);
+    }
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

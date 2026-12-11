@@ -17,6 +17,7 @@
 #   bash scripts/run_tests.sh browser    # chain 의 조건 + Chrome(또는 Chromium) 필요. Playwright 로 페이지를 띄운다
 #   bash scripts/run_tests.sh snap       # snap-mode3/node_modules 필요(cd snap-mode3 && npm install)
 #   bash scripts/run_tests.sh zklogin    # build/zklogin/ 산출물 필요(bash scripts/build_zklogin_circuit.sh compile·setup — 약 100만 제약, 수 분·수 GB; 증명 테스트는 사용 가능 메모리 10GB)
+#                                        # wrapper_routes·browser 는 hardhat :8545, browser 는 build/mode3 와 Chrome 도 필요(all 에 넣지 않는다)
 #   bash scripts/run_tests.sh live       # 데모 스택(:3000/:4000/:5001) + 관리자 시크릿 필요
 #   bash scripts/run_tests.sh all
 #

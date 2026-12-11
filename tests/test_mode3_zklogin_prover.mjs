@@ -179,9 +179,21 @@ try {
     const w = await jsonOf(await viaWallet(W1, body({ jwt: long })));
     assert.equal(w.status, 400); assert.deepEqual(w.body, d.body); assert.equal(w.headers.get('access-control-allow-origin'), ALLOWED);
   });
-  await t('모르는 kid → 400 zklogin_wrong_key', async () => {
+  // 2026-12-11 셋째 차례 H2: 증명 앞에서 kid 가 목록에 없으면 zklogin_token_wrong_key — 서비스 확인의 zklogin_wrong_key(증명이 가리키는 키)는 증명 서버가 내지 않는다
+  await t('모르는 kid → 400 zklogin_token_wrong_key(증명 앞 — 서비스의 zklogin_wrong_key 가 아니다)', async () => {
     const r = await jsonOf(await direct(body({ jwt: stranger.sign(undefined, googleLikePayload({ sub, aud, nonce, now: nowSec() })) })));
-    assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_wrong_key');
+    assert.equal(r.status, 400); assert.equal(r.body?.reason, 'zklogin_token_wrong_key');
+  });
+  // H2·L3: 토큰 머리에 kid 가 없으면 모양 문제(detail 'kid'), buildZkLoginInput 의 모양 사유도 어긋난 곳(detail)을 싣는다 — 화면의 요약 줄이 그 값을 쓴다
+  await t('머리에 kid 가 없다 → 400 zklogin_token_shape(detail kid) · 빈칸 있는 본문 → 400 zklogin_token_shape(detail json_spacing) · 조각이 셋이 아니다 → detail jwt_parts', async () => {
+    const noKid = issuer.sign({ alg: 'RS256', typ: 'JWT' }, googleLikePayload({ sub, aud, nonce, now: nowSec() }));
+    const a = await jsonOf(await direct(body({ jwt: noKid })));
+    assert.equal(a.status, 400); assert.deepEqual(a.body, { reason: 'zklogin_token_shape', detail: 'kid' });
+    const spaced = issuer.sign(undefined, JSON.stringify(JSON.parse(googleLikePayload({ sub, aud, nonce, now: nowSec() })), null, 1));
+    const b = await jsonOf(await direct(body({ jwt: spaced })));
+    assert.equal(b.status, 400); assert.deepEqual(b.body, { reason: 'zklogin_token_shape', detail: 'json_spacing' });
+    const c = await jsonOf(await direct(body({ jwt: 'abc.def' })));
+    assert.equal(c.status, 400); assert.deepEqual(c.body, { reason: 'zklogin_token_shape', detail: 'jwt_parts' });
   });
   await t('아는 kid 인데 그 키의 서명이 아니다 → 400 zklogin_bad_signature(증명을 시작하지 않는다)', async () => {
     const forged = stranger.sign({ alg: 'RS256', kid: issuer.kid, typ: 'JWT' }, googleLikePayload({ sub, aud, nonce, now: nowSec() }));
