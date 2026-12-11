@@ -16,7 +16,7 @@ import { keysFromPrf2, openVault, sealVault } from '../lib/mode3_profile_vault.j
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
 import { linkWalletFromMat, linkProofMessage, signLinkProof } from '../lib/mode3_link_key.js';
 import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
-import { PUB_INDEX, factoryAt, walletAt, walletInterface, signSessionEnd, decodeExecuteCalldata } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, factoryAt, walletAt, walletInterface, signSessionEnd, decodeExecuteCalldata, executeSigOk } from '../lib/mode3_onchain.js';
 import { MODE3_ROOTS_ABI } from '../lib/mode3_log.js';
 import * as snarkjs from 'snarkjs';
 
@@ -1296,6 +1296,52 @@ try {
     assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'failed', j(sv.body)); assert.equal(sv.body.notRetired, 'publish_failed', j(sv.body));
     assert.equal((await acctOf(uid)).registryLeaf, leaf0, '게시가 실패했는데 슬롯이 비었다'); assert.deepEqual(await rootsNow(), root0);
     const tx = await newTx(P, p.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body));
+  });
+  // 2026-12-11 Task 2 검토 I-1: 조건 서비스(술어 로그인)의 세션 — 옛 증명 거래는 실은 증명의 술어로 서명해야 계정이 BadSignature 가 아니라 StaleRegistryRoot 로 거절한다
+  /** 술어(D)를 건 로그인 — 처음이면 그 속성으로 등록한다(속성 기록을 먼저 만든다). → { r, ch } */
+  const predLogin = async (b, sub, D, profile) => {
+    const rec = await b.core.wrapperAttrRecord({ profile }); assert.equal(rec.status, 200, j(rec.body));
+    const bg = await b.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+    const ch = await challenge();
+    const r = await b.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken: await mint(sub, bg.body.googleNonce), verifiedOrigin: info.origin, profile: rec.body.profile, recordAuid: rec.body.auid });
+    assert.equal(r.status, 200, j(r.body)); assert.notEqual(String(r.body.publicSignals[PUB_INDEX.DISC_MASK]), '0', '시험 전제: 로그인 증명에 술어가 있다');
+    return { r, ch };
+  };
+  /** 준비한 거래를 지금 상태에 걸어 본 되돌림 이름(보내지 않는다 — 계정이 배포돼 있어야 한다). */
+  const callRevert = async (body) => { try { await provider.call({ to: body.walletAddr, data: body.calldata }); return null; } catch (e) { try { return walletInterface.parseError(e.data)?.name ?? null; } catch { return null; } } };
+  const PRED = [{ lo: '1900', hi: '2000' }];
+  await t('조건 서비스의 세션(검토 I-1): 술어 로그인 → 속성 저장 → 술어 없는 출금 준비 → 200 + expectReject, 실은 것은 로그인의 술어 증명이고 서명도 그 술어로 — 체인이 StaleRegistryRoot(BadSignature 아님)로 거절하고 recordTx 가 세션을 지운다', async () => {
+    const Q = browser(undefined, 'Y2lkLVBSRA'); await Q.core.passkeyConnect({ credentialId: Q.cid, s_u: Q.salt });
+    const { r, ch } = await predLogin(Q, 'g-pred', PRED, { birthYear: '1990', country: 'KR' });
+    assert.deepEqual(Object.keys((await sessionOf(Q, ch)).proofCaches).filter((k) => k === '0'), [], '시험 전제: 세션에 술어 없는 칸이 없다');
+    assert.equal((await Q.core.wrapperAttrRecord({ profile: { birthYear: '1985', country: 'KR' } })).body.copy, 'retired');
+    const p0 = Q.proves; const tx = await newTx(Q, ch);
+    assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body)); assert.equal(Q.proves - p0, 0);
+    const dec = decodeExecuteCalldata(tx.body.calldata);
+    assert.deepEqual(dec.pub.map(String), r.body.publicSignals.map(String), '옛 증명이 로그인의 술어 증명이 아니다');
+    assert.equal(executeSigOk({ chainId, wallet: tx.body.walletAddr, dec }), true, '세션 키 서명이 실은 증명의 술어와 맞지 않는다');
+    const rc = await sendRaw(tx.body); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    const rec = await Q.core.recordTx({ r_s: BigInt(ch.r_s).toString(), txHash: rc.hash });
+    assert.equal(rec.body.rejected, 'StaleRegistryRoot', j(rec.body)); assert.equal(rec.body.sessionRemoved, true); assert.equal(await sessionOf(Q, ch), undefined);
+  });
+  await t('술어 칸과 술어 없는 칸이 둘 다 있는 세션(검토 I-1): 옛 증명 거래는 요청의 술어와 같은 칸을 싣는다 — 술어 거래는 술어 증명, 술어 없는 거래는 술어 없는 증명, 둘 다 서명이 맞고 계정이 StaleRegistryRoot 로 거절한다; 증명 캐시가 없는 세션은 지금처럼 403 revoked', async () => {
+    const Q2 = browser(undefined, 'Y2lkLVBSRDI'); await Q2.core.passkeyConnect({ credentialId: Q2.cid, s_u: Q2.salt });
+    const { r, ch } = await predLogin(Q2, 'g-pred2', PRED, { birthYear: '1990', country: 'KR' });
+    const rv2 = await revalidate(Q2, ch); assert.equal(rv2.status, 200, j(rv2.body));
+    const s2 = await sessionOf(Q2, ch); assert.equal(Object.keys(s2.proofCaches).length, 2, '시험 전제: 칸 둘(술어·술어 없음)');
+    const predProof = Object.entries(s2.proofCaches).find(([k]) => k !== '0')[1];
+    assert.deepEqual(predProof.publicSignals.map(String), r.body.publicSignals.map(String));
+    assert.equal((await Q2.core.wrapperAttrRecord({ profile: { birthYear: '1984', country: 'KR' } })).body.copy, 'retired');
+    const txP = await Q2.core.prepareTx({ r_s: BigInt(ch.r_s).toString(), to: ethers.Wallet.createRandom().address, value: '0', disclose: PRED });
+    const txN = await newTx(Q2, ch);
+    for (const x of [txP, txN]) { assert.equal(x.status, 200, j(x.body)); assert.equal(x.body.expectReject, 'StaleRegistryRoot', j(x.body)); assert.equal(executeSigOk({ chainId, wallet: x.body.walletAddr, dec: decodeExecuteCalldata(x.body.calldata) }), true); }
+    assert.deepEqual(decodeExecuteCalldata(txP.body.calldata).pub.map(String), predProof.publicSignals.map(String), '술어 거래가 술어 칸을 싣지 않았다');
+    assert.deepEqual(decodeExecuteCalldata(txN.body.calldata).pub.map(String), rv2.body.publicSignals.map(String), '술어 없는 거래가 술어 없는 칸을 싣지 않았다');
+    const rc = await sendRaw(txN.body); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
+    assert.equal(await callRevert(txP.body), 'StaleRegistryRoot', '술어 거래가 StaleRegistryRoot 가 아닌 이름으로 되돌려진다');
+    // 캐시 없는 세션: 칸을 비우면 옛 증명 길이 아니라 지금처럼 revoked(세션 삭제)
+    { const all = await Q2.kv.get('sessions'); all[BigInt(ch.r_s).toString()].proofCaches = {}; await Q2.kv.set('sessions', all); }
+    const none = await newTx(Q2, ch); assert.equal(none.status, 403, j(none.body)); assert.equal(none.body.reason, 'revoked'); assert.equal(await sessionOf(Q2, ch), undefined);
   });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });

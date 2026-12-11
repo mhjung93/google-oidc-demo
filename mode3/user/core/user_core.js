@@ -817,10 +817,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  · 증명 캐시가 하나도 없다 → null(revoked) — 보낼 것이 없다
    *  · 캐노니컬에는 없는데 거울에는 아직 있다(거울이 뒤처짐) → throw registry_unpublished(세션 남음) — 지금 옛 증명을 보내면 계정이 **실행한다**
    *  · 옛 증명의 root 를 계정이 다음 블록에도 받는다(팩토리의 rootWindow 안) → null(revoked) — 거절되지 않고 실행될 거래를 내지 않는다(rootWindow 0 이면 일어나지 않는다)
-   *  · 그 밖 → proveSession 과 같은 모양 + stale: 'StaleRegistryRoot'(prepareTx 가 expectReject 로 싣는다). 시연 덮어쓰기는 쓰지 않는다. */
-  async function staleSessionProof(rsKey, s, sessionWallet, reg, synced) {
+   *  · 그 밖 → proveSession 과 같은 모양 + stale: 'StaleRegistryRoot'(prepareTx 가 expectReject 로 싣는다). 시연 덮어쓰기는 쓰지 않는다.
+   *  칸: 이번 요청의 술어(discKey) 칸이 있으면 그것, 없으면 가장 최근 칸(조건 서비스의 로그인 증명 등 — 술어가 요청과 다를 수 있다). 어느 쪽이든 prepareTx 는
+   *  **실은 증명의 공개 입력으로** 세션 키 서명을 만든다(계정이 서명을 root 검사보다 먼저 본다 — 술어가 어긋나면 StaleRegistryRoot 가 아니라 BadSignature 가 된다, Task 2 검토 I-1). */
+  async function staleSessionProof(rsKey, s, sessionWallet, reg, synced, discKey) {
     if ((await sessionLeafGone(synced.canonical.registry, reg, s)) !== true) return null;
-    const pc = latestProofCache(s);
+    const pc = proofCachesOf(s)[discKey] ?? latestProofCache(s);
     if (!pc) return null;
     if ((await sessionLeafGone(synced.registry, reg, s)) !== true) throw tag('registry_unpublished');
     if (!s.factoryAddress || !(await rootRejectedNext(s.factoryAddress, pc.regRoot, synced))) return null;
@@ -865,7 +867,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const chk = credMoved ? null : await registryCheck(canonicalView(synced), reg, uc);   // V10: 캐노니컬 최신으로 — π 는 아래에서 거울 뷰 트리로 만든다
     if (!credMoved && !chk) throw tag('registry_slot_unknown');
     if (credMoved || !chk.match) {
-      const old = purpose === 'tx' ? await staleSessionProof(rsKey, s, sessionWallet, reg, synced) : null;
+      const old = WRAP && purpose === 'tx' ? await staleSessionProof(rsKey, s, sessionWallet, reg, synced, discKey) : null;   // 래퍼 방식만(다른 방식은 지금 그대로 revoked — 검토 M-1)
       if (old) return old;
       throw credMoved ? tag('revoked') : tag('revoked', { registry: chk });
     }
@@ -1686,7 +1688,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!fakeSig && !priv) return R(404, { reason: 'no_session', timings });
       const signer = fakeSig ? ethers.Wallet.createRandom() : new ethers.Wallet(priv);
       // 다이제스트의 성명 쪽 다섯 필드(max_height·allowAgent·태그)는 이번에 붙일 π 의 공개 입력에서 그대로 가져온다(2026-09-25 리뷰 A-2).
-      const sig = signPayload(signer, { chainId: await chain.chainId(), wallet: walletAddr, ...payload, discMask: disclosure.mask, discLo: disclosure.lo, discHi: disclosure.hi, setSel: disclosure.sel, setRoot: disclosure.root, ...statementDigestFields(proved.publicSignals) });
+      // 옛 증명 거래(proved.stale)는 그 증명의 술어 칸으로 서명한다 — 실은 증명의 술어가 이번 요청과 다를 수 있다(가장 최근 칸). 계정은 붙인 증명의 pub 로 다이제스트를 만들어
+      // 서명을 root 검사보다 먼저 보므로, 요청의 술어로 서명하면 StaleRegistryRoot 가 아니라 BadSignature 로 되돌려진다(검토 I-1). 그 거래는 계정이 root 에서 거절해 실행되지 않는다.
+      const sd = proved.stale ? (() => { const p = proved.publicSignals.map(BigInt), I = PUB_INDEX; return { discMask: p[I.DISC_MASK], discLo: p.slice(I.DISC_LO, I.DISC_HI), discHi: p.slice(I.DISC_HI, I.SET_SEL), setSel: p[I.SET_SEL], setRoot: p[I.SET_ROOT] }; })()
+        : { discMask: disclosure.mask, discLo: disclosure.lo, discHi: disclosure.hi, setSel: disclosure.sel, setRoot: disclosure.root };
+      const sig = signPayload(signer, { chainId: await chain.chainId(), wallet: walletAddr, ...payload, ...sd, ...statementDigestFields(proved.publicSignals) });
       const { a, b, c, pub } = await proofToCalldata(proved.proof, proved.publicSignals);
       // demo: fake_proof 는 proveSession 이 이미 proved.demo 로 알려줬고, fake_sig 는 여기서 막 소비했다 — 둘은 같은 요청에서 동시에 일어날 수 없다.
       const demo = proved.demo ?? (fakeSig ? 'override:fake_sig' : undefined);
@@ -1733,7 +1739,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (bound === null) rejection = { rejected: null };
         else if (bound !== 0n) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };
         else if (receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height)) rejection = { rejected: 'Expired', maxHeight: String(s.credential.max_height) };
-        else if (tx && receipt.blockNumber != null && (await staleRejection(tx, receipt, s))) rejection = { rejected: 'StaleRegistryRoot' };
+        else if (WRAP && tx && receipt.blockNumber != null && (await staleRejection(tx, receipt, s))) rejection = { rejected: 'StaleRegistryRoot' };   // 래퍼 방식만(검토 M-1)
       }
       const txs = await getTxs();
       const known = txs.find((x) => x.txHash === txHash);
@@ -2206,7 +2212,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           sentPrev = live;
           const r = await vaultCall({ link, auid, op: 'retire', prev: live.prev, seal: (t) => sealDraft({ key: copyKey, auid, data: { v: 1, profile: normalized, attrs: attrs.map(String), t } }) });
           if (r?.status === 200 && r.body?.retired === true) up = { result: 'retired', at: atOf(r), wait: { slot: live.slot, leaf: live.leaf, epoch: isDec(String(r.body.epoch ?? '')) ? BigInt(r.body.epoch) : null } };
-          else if (r?.status === 200) up = { result: 'stored', at: atOf(r) };   // 서버가 그 사이 살아 있는 자격증명이 없다고 봤다 — 임시 사본만 받았다
+          // 서버는 살아 있는 자격증명이 없다고 봤다 — 임시 사본만 받았다. 지갑은 캐노니컬에서 살아 있는 리프를 봤으므로 내려갔다고 말하지 않는다(검토 M-4: 서버 로컬과 체인이 어긋난 경우 옛 세션이 거래할 수 있다)
+          else if (r?.status === 200) { up = { result: 'stored', at: atOf(r) }; notRetired = 'server_no_cred'; }
           else if (r?.status === 503 && r.body?.reason === 'publish_failed') { up = { result: 'failed', at: null }; notRetired = 'publish_failed'; }
           else {
             notRetired = r && typeof r.body?.reason === 'string' ? r.body.reason : 'cia_unavailable';
@@ -2221,7 +2228,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         }
         let mirrorLag = false;
         if (up.result === 'retired') { notRetired = null; mirrorLag = !(await waitMirrorRetired(up.wait)); }
-        const copy = up.result === 'retired' ? 'retired' : up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg ? 'failed' : 'unknown';
+        // publish_failed: 서버가 임시 사본까지 되돌렸다 — 이 브라우저에 등록이 없어도 "서버에 올리지 못했다"(failed)다(검토 M-3 — unknown 이면 화면이 경고 없이 넘어간다)
+        const copy = up.result === 'retired' ? 'retired' : up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg || notRetired === 'publish_failed' ? 'failed' : 'unknown';
         // at: 그 값을 서버가 받은 시각(올렸을 때) — 화면이 기록의 시각으로 쓴다
         return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy, at: up.at,
           ...(mirrorLag ? { mirrorLag: true } : {}), ...(notRetired ? { notRetired } : {}) });
