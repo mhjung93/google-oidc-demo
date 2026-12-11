@@ -828,12 +828,27 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
 
       if (req.type === 'mode3-revalidate') {
         // 동의 화면 없음(스펙): 캐시 히트면 바로 끝나고, 재증명이면 진행 문구만 보인다. 세션·오리진 대조는 코어가 한다.
+        // 래퍼(2026-12-12 후속 — 등록부가 바뀌어 서비스가 거절한 입금·구매를 다시 확인): 지금 하는 일을 보이는 줄로 말한다(세션이 끝났다·끝난다는 말은 없다 — D11). 패스키 확인이 곧 승인이다.
+        // 술어는 요청에서 받지 않는다 — 지갑이 로그인 때 승인한 술어를 다시 싣는다(core.revalidate). 거울이 아직 따라오지 않았으면(503 registry_unpublished) 거래처럼 2초 간격으로
+        // 최대 15번 다시 한다(한 withSalt 범위 — 패스키는 다시 묻지 않는다). 끝내 따라오지 않으면 사유 mirror_lag(아무것도 보내지 않았다 — 서비스 화면은 로그인 그대로).
+        if (WRAP) say('user_revalidating', '등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).');
         step('세션 재검증 중… (증명을 다시 만들어야 하면 수 초 걸린다)');
-        const r = await withUnlock(() => core.revalidate({ r_s: req.r_s, skipSync: req.skipSync === true, arid: req.arid ?? null, origin: evOrigin }));
+        const revalidateOnce = () => withUnlock(() => core.revalidate({ r_s: req.r_s, skipSync: req.skipSync === true, arid: req.arid ?? null, origin: evOrigin }));
+        let r = await revalidateOnce();
+        for (let i = 0; WRAP && i < 15 && r.status === 503 && r.body?.reason === 'registry_unpublished'; i++) {
+          step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); say('user_tx_registry_wait', '등록부 반영을 기다리는 중…');
+          await new Promise((res) => setTimeout(res, 2000));
+          r = await revalidateOnce();
+        }
+        if (WRAP && r.status === 503 && r.body?.reason === 'registry_unpublished') r = { ...r, body: { ...r.body, reason: 'mirror_lag' } };
         if (r.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
-        if (r.status !== 200) { step('재검증 실패'); log(errText(r.status, r.body)); return reply(fail(r, 'revalidate_failed')); }
+        if (r.status !== 200) {
+          step('재검증 실패'); log(errText(r.status, r.body));
+          if (WRAP) { if (r.body?.reason === 'passkey_cancelled') say('user_tx_passkey_cancelled', '패스키 확인이 취소됐습니다 — 아직 아무것도 보내지 않았습니다.'); else say('user_revalidate_failed', '다시 확인하지 못했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.'); }
+          return reply(fail(r, 'revalidate_failed'));
+        }
         await postPresence(core);
-        step('재검증 완료 — 창을 닫는다.');
+        step('재검증 완료 — 창을 닫는다.'); if (WRAP) say('user_revalidate_done', '다시 확인했습니다 — 창을 닫습니다.');
         return reply({ ok: true, ...r.body });
       }
 

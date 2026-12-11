@@ -637,6 +637,11 @@
      *  revalidate_required: 로그인 뒤 등록부가 바뀌어 움직이는 요청을 받지 않는다(재검증 화면은 없다 — 다시 로그인). no_session·no_rp_session: 서비스나 지갑에 그 세션이 없다.
      *  revoked: 지갑이 자격증명을 더 쓸 수 없어 그 세션을 지웠다. revoked_session·expired·session_expired: 끝낸·유효 블록이 지난 세션. */
     const SESSION_OVER_REASONS = new Set(['revalidate_required', 'no_session', 'no_rp_session', 'revoked', 'revoked_session', 'expired', 'session_expired']);
+    /** 2026-12-12(후속 — 등록부가 바뀌어 거절된 입금·구매를 승인 창으로 다시 확인): zkIdP 방식에서 revalidate_required 는 세션 끝이 아니다 — 승인 창으로 다시 확인한다(zkidLedger).
+     *  다른 방식은 지금 그대로(다시 로그인). */
+    const sessionOver = (reason) => SESSION_OVER_REASONS.has(reason) && !(reason === 'revalidate_required' && info?.walletKind === 'zkwrapper');
+    // 다시 확인의 상태(zkIdP 방식만): recheckRunning — 승인 창이 다시 확인하는 동안 참(입금·구매·출금을 잠근다). recheckFirst — 승인 창이 막혔던 세션의 r_s(다음 누름은 요청보다 창을 먼저 연다)
+    let recheckRunning = false, recheckFirst = null;
     /** 거절된 동작의 답으로 세션이 끝났다는 것을 알았다(스펙 D11 — 화면이 그것을 아는 유일한 때): 서비스에 그 세션(r_s)과 쿠키 세션을 잊으라고 알리고(움직이는 요청이
      *  revalidate_required 로 거절돼도 서비스는 세션을 잊지 않는다 — 알리지 않으면 새로 고침이 로그인된 화면을 되살린다) 로그아웃된 화면으로 간다.
      *  결과 칸은 남긴다: 로그아웃하면 내 자산 칸이 숨으므로 같은 판정(draw)을 로그인 카드의 결과 칸(#verdict)에도 그린다. 다시 하려면 맨 위의 "로그인" 을 누른다. */
@@ -670,6 +675,7 @@
     }
     function setSession(r_s, allowAgent = null) {
       const changed = r_s !== currentSession;
+      if (changed) recheckFirst = null;   // 2026-12-12: "다음 누름은 승인 창부터" 의 기억은 새 로그인·로그아웃이 지운다
       currentSession = r_s;
       if (!r_s) { lastAccount = null; lastDisclosure = undefined; }
       currentSessionAllowAgent = r_s ? allowAgent : null;
@@ -1409,6 +1415,7 @@
       if (bal?.priceKrw) $('buyPrice').textContent = tt('rp_buy_price', { price: Number(bal.priceKrw).toLocaleString('ko-KR') }) || `시세 ${Number(bal.priceKrw).toLocaleString('ko-KR')}원/ETH`;
     }
     async function sessionRequest(body, { busyBtn, okTitle, okSummary, quiet = false, verdictEl = null } = {}) {
+      if (info?.walletKind === 'zkwrapper') return zkidLedger(body, { busyBtn, okTitle, okSummary, quiet, verdictEl });   // 2026-12-12: zkIdP 방식은 쿠키 세션의 장부 요청 + 다시 확인(아래)
       const vEl = verdictEl ?? $('ledgerVerdict');   // 입금·구매·잔액은 그 절 안의 #ledgerVerdict 에(2026-11-05 — 누른 버튼 옆에 결과가 보이게)
       if (busyBtn && busyBtn.dataset.tourBusy === '1') return null;   // 처리 중 재클릭만 무시(2026-10-16)
       if (!currentSession) { setVerdict(vEl, false, 'request_failed', { reason: 'no_session' }); return null; }
@@ -1419,11 +1426,7 @@
       try {
         let t0 = Date.now();
         let w, wb;
-        if (info?.walletKind === 'zkwrapper') {
-          // 2026-11-26(피드백): zkWrapper 는 장부 요청에 승인 창(세션키 서명)을 열지 않는다 — zk 로그인 때 만든 쿠키 세션으로 /api/mode3/ledger 에 낸다.
-          // 서비스 서버가 그 세션에 서명 요청과 같은 검사(만료·root 일치·root 나이)를 하고, 구매는 PPID 계정으로 보낸다.
-          w = { status: 200 }; wb = { sig: null };
-        } else if (WEB()) {
+        if (WEB()) {
           // web 모드: 사용자 창이 요청 본문을 보여 주고 승인을 받은 뒤 세션키로 서명한다.
           const r = await popupCall('mode3-request', authorizeRequest({ r_s: currentSession, body }));
           w = { status: r.ok ? 200 : (r.status ?? 500) }; wb = r;
@@ -1438,7 +1441,7 @@
         }
         log(`스냅 σ ${ms(t0)}`);
         t0 = Date.now();
-        const r = info?.walletKind === 'zkwrapper' ? await post('/api/mode3/ledger', { body }) : await post('/api/mode3/request', { r_s: currentSession, body, sig: wb.sig });
+        const r = await post('/api/mode3/request', { r_s: currentSession, body, sig: wb.sig });
         const rb = await r.json();
         log(`RP 요청 ${ms(t0)}: ${JSON.stringify(rb)}`);
         if (currentSession !== rsAtStart) return null;
@@ -1449,7 +1452,101 @@
           if (quiet) return null;
           const reason = rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', draw = (el) => setVerdict(el, false, 'request_failed', { reason, detail: rb });
           draw(vEl);
-          if (SESSION_OVER_REASONS.has(reason)) await endedByRefusal(vEl, draw);
+          if (sessionOver(reason)) await endedByRefusal(vEl, draw);
+          return null;
+        }
+        if (rb.balance) applyLedger(rb.balance);
+        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, detail: rb }));
+        progress.used = true;
+        renderGuide();
+        return rb;
+      } catch (e) {
+        log(`오류: ${e.message}`);
+        if (!quiet) setVerdict(vEl, false, 'request_failed', { summary: e.message, detail: e.message });
+        return null;
+      } finally { if (busyBtn) delete busyBtn.dataset.tourBusy; }
+    }
+    // ---- zkIdP 방식의 장부 요청과 다시 확인(2026-12-12 후속 — 사용자 결정 "거절되면 승인 창으로 다시 확인") ----
+    // 서비스는 로그인 때의 등록부 root 를 세션에 묶어 두고, 누구든 처음 로그인하거나 속성을 저장해 root 가 바뀌면 움직이는 요청(입금·구매)을 revalidate_required 로 거절한다.
+    // 그때 화면은 로그아웃하지 않고 승인 창(mode3-revalidate)을 열어 패스키 한 번으로 다시 확인한다 — 지갑이 새 root 로 다시 증명하고(로그인 때 승인한 술어 그대로 — 화면은 술어를 보내지
+    // 않는다), 서비스가 /api/mode3/revalidate 로 세션을 다시 묶은 뒤 원래 요청을 새 본문(새 시각)으로 한 번 다시 보낸다. 거절된 본문은 서비스의 "쓴 본문" 에 남지 않았다(검사가 먼저 거절)
+    // — 새 본문이라 재전송 방지에 걸리지 않고, 처음 본문은 처리되지 않았으므로 두 번 처리될 일도 없다. 결과는 그 동작의 결과 칸에만(D11 — 띠·미리 알림 없음).
+    /** 다시 확인이 이 사유로 끝나면 그 세션은 끝났다(지갑이 자격증명·세션을 더 쓸 수 없다, 서비스가 그 세션을 받지 않는다) — 결과 칸의 사유 + 로그아웃된 화면. 그 밖의 실패는 로그인 그대로. */
+    const RECHECK_ENDED = new Set(['revoked', 'no_session', 'no_rp_session', 'revoked_session', 'session_mismatch', 'expired', 'session_expired', 'predicate_unmet', 'predicate_unavailable', 'login_predicate_missing']);
+    /** 패스키 취소·창 닫음·시간 초과 — 로그인 그대로, 다시 누르면 다시 확인한다. user_denied(잠금 해제 취소)는 래퍼 화면에서 패스키 취소와 같다. */
+    const recheckReason = (reason) => (reason === 'user_denied' ? 'passkey_cancelled' : reason);
+    /** 승인 창으로 다시 확인 → 서비스에 다시 묶기. { ok: true } | { blocked: true } | { reason, detail }. 창은 이 함수의 첫 줄(await 앞)에서 연다 — 누름의 제스처 안에서 부르면 막히지 않는다. */
+    async function recheckSession(r_s) {
+      recheckRunning = true;
+      try {
+        let w;
+        try { w = await popupCall('mode3-revalidate', authorizeRequest({ r_s })); }
+        catch (e) {
+          if (e.reason === 'popup_blocked') { recheckFirst = r_s; return { blocked: true }; }
+          if (recheckFirst === r_s) recheckFirst = null;   // 창은 열렸다(닫힘·시간 초과) — 다음 누름은 보통 길
+          return { reason: e.reason ?? 'internal', detail: e.message };
+        }
+        if (recheckFirst === r_s) recheckFirst = null;
+        if (!w?.ok) return { reason: recheckReason(w?.reason ?? 'internal'), detail: w };
+        const rv = await (await post('/api/mode3/revalidate', { r_s, proof: w.proof, publicSignals: w.publicSignals, sig: w.sig })).json().catch(() => ({ ok: false, reason: 'internal' }));
+        // 서비스의 no_session 은 "서비스에 그 세션이 없다"(no_rp_session), 낡은 root 는 "그사이 다시 바뀌었다"
+        if (!rv?.ok) return { reason: rv?.reason === 'no_session' ? 'no_rp_session' : rv?.reason === 'stale_registry_root' ? 'registry_changed_again' : rv?.reason ?? 'internal', detail: rv };
+        return { ok: true };
+      } finally { recheckRunning = false; }
+    }
+    /** 다시 확인은 한 번에 하나 — 입금의 답을 기다리는 사이 구매를 눌러 둘 다 revalidate_required 를 받아도 승인 창은 하나이고 둘 다 그 결과로 이어 간다. */
+    let recheckP = null;
+    const recheckOnce = (r_s) => recheckP ?? (recheckP = recheckSession(r_s).finally(() => { recheckP = null; }));
+    /** 입금·구매 본문의 끝 시각을 지금으로 — 다시 보내는 본문(서비스의 ±5분·"쓴 본문" 검사에 걸리지 않게). */
+    const freshBody = (body) => { const ts = Date.now(), m = /:([0-9]{10,16})$/.exec(body); return m ? body.slice(0, m.index + 1) + String(ts > Number(m[1]) ? ts : Number(m[1]) + 1) : body; };
+    /** zkIdP 방식의 장부 요청(2026-11-26 부터 쿠키 세션 — 승인 창으로 서명하지 않는다): /api/mode3/ledger. 움직이는 요청이 revalidate_required 로 거절되면 다시 확인하고 한 번 다시 보낸다. */
+    async function zkidLedger(body, { busyBtn, okTitle, okSummary, quiet = false, verdictEl = null } = {}) {
+      const vEl = verdictEl ?? $('ledgerVerdict'), moving = body !== 'balance';
+      if (moving && recheckRunning) { focusPopup(); return null; }   // 다시 확인하는 동안: 창을 하나 더 열거나 요청을 보내지 않고 열린 창을 앞으로
+      if (busyBtn && busyBtn.dataset.tourBusy === '1') return null;
+      if (!currentSession) { if (!quiet) setVerdict(vEl, false, 'request_failed', { reason: 'no_session' }); return null; }
+      const rs = currentSession;
+      // 승인 창이 막혔던 세션: 이번 누름은 요청보다 창을 먼저 연다(누름의 제스처 안 — 아래 첫 await 보다 앞에서 window.open)
+      const first = !quiet && moving && recheckFirst === rs ? recheckOnce(rs) : null;
+      if (busyBtn) busyBtn.dataset.tourBusy = '1';
+      const log = (s) => console.debug('[rp]', s);
+      const send = async (b) => (await post('/api/mode3/ledger', { body: b })).json();
+      /** 다시 확인이 실패했다 — 그 동작의 결과 칸에 사유. 세션이 끝난 사유면 로그아웃된 화면(endedByRefusal), 아니면 로그인 그대로. */
+      const recheckFailed = async (c) => {
+        if (c.blocked) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.' })); return null; }
+        log(`다시 확인 실패: ${c.reason} ${JSON.stringify(c.detail ?? null)}`);
+        const draw = (el) => setVerdict(el, false, 'request_failed', { reason: c.reason, detail: c.detail });
+        draw(vEl);
+        if (RECHECK_ENDED.has(c.reason)) await endedByRefusal(vEl, draw);
+        return null;
+      };
+      try {
+        let rb, rechecked = false;
+        if (first) {
+          pendingVerdict(vEl, 'rp_recheck_in_popup');
+          const c = await first; if (currentSession !== rs) return null;
+          if (!c.ok) return await recheckFailed(c);
+          rechecked = true; rb = await send(freshBody(body));
+        } else {
+          if (!quiet) pendingVerdict(vEl, 'working');
+          rb = await send(body);
+          if (currentSession !== rs) return null;
+          if (!rb.ok && rb.reason === 'revalidate_required' && moving && !quiet) {
+            pendingVerdict(vEl, 'rp_recheck_in_popup');
+            const c = await recheckOnce(rs); if (currentSession !== rs) return null;
+            if (!c.ok) return await recheckFailed(c);
+            rechecked = true; rb = await send(freshBody(body));
+          }
+        }
+        if (currentSession !== rs) return null;
+        log(`장부 요청: ${JSON.stringify(rb)}`);
+        // 다시 확인한 뒤에도 또 revalidate_required — 그사이 등록부가 또 바뀌었다. 되풀이하지 않는다(로그인 그대로, 다시 누르면 다시 확인한다)
+        if (!rb.ok && rechecked && rb.reason === 'revalidate_required') rb = { ...rb, reason: 'registry_changed_again' };
+        if (!rb.ok) {
+          if (quiet) return null;
+          const reason = rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', draw = (el) => setVerdict(el, false, 'request_failed', { reason, detail: rb });
+          draw(vEl);
+          if (sessionOver(reason)) await endedByRefusal(vEl, draw);
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
@@ -1481,7 +1578,7 @@
           if (opts.quiet) return null;
           const draw = (el) => setVerdict(el, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });
           draw(vEl);
-          if (SESSION_OVER_REASONS.has(rb.reason)) await endedByRefusal(vEl, draw);   // 2026-12-11(D11, Task 3 검토 M-3): 서비스는 그 쿠키 세션을 잊지 않는다 — 화면이 로그아웃을 알린다
+          if (sessionOver(rb.reason)) await endedByRefusal(vEl, draw);   // 2026-12-11(D11, Task 3 검토 M-3): 서비스는 그 쿠키 세션을 잊지 않는다 — 화면이 로그아웃을 알린다
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
@@ -1522,7 +1619,7 @@
     // 2026-11-18(사용자 요청): passkey-web 에는 Race (2) 시연이 없다(블록을 진행시키는 에이전트 전용) — 체크박스 줄을 CSS 로 숨기고(아래 <style>), 체크가 남아 있어도 "멈춤" 을 보내지 않는다.
     const raceHoldOn = () => !raceHidden && $('raceHold').checked && document.documentElement.dataset.walletKind !== 'passkey-web';
     $('txBtn').addEventListener('click', async () => {
-      if (txBusy()) { focusPopup(); return; }   // 처리 중 재클릭: 다시 보내지 않고 열려 있는 승인 창을 앞으로(버튼은 늘 활성)
+      if (txBusy() || recheckRunning) { focusPopup(); return; }   // 처리 중 재클릭(2026-12-12: 입금·구매의 다시 확인 중에도): 다시 보내지 않고 열려 있는 승인 창을 앞으로(버튼은 늘 활성)
       // 보관 계정 출금(2026-11-10, R5 — 2026-11-25 부터 체인 주소): 서비스가 보관한 이 계정의 키로 서명해 보낸다(from = 내 주소) — 쿠키 세션으로(zkIdP 로그인도 쿠키 세션을 만든다).
       if (!currentSession) {   // 2026-11-23: 출처는 세션 종류로 — zk 로그인 세션이 없으면(소셜 로그인) 거래소 보관
         const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');
@@ -1535,7 +1632,7 @@
           if (!rb.ok) {
             const draw = (el) => setVerdict(el, false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb });
             draw($('txVerdict')); if (rb.balance) applyLedger(rb.balance);
-            if (SESSION_OVER_REASONS.has(rb.reason)) await endedByRefusal($('txVerdict'), draw);
+            if (sessionOver(rb.reason)) await endedByRefusal($('txVerdict'), draw);
             return;
           }
           setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: $('txValue').value.trim() }) || `거래소 보관에서 ${$('txValue').value.trim()} ETH 를 보냈습니다.`, detail: rb }));
@@ -1586,7 +1683,7 @@
           draw($('txVerdict'));
           renderRaceRoots(result.race ?? null);
           // 체인에 가기 전에 지갑이 그 세션을 더 쓸 수 없다고 답했다(지갑에서 사라진 세션 no_session, 자격증명을 쓸 수 없어 지운 세션 revoked) — 결과 칸을 남기고 로그아웃된 화면으로(D11)
-          if (SESSION_OVER_REASONS.has(result.reason)) { await endedByRefusal($('txVerdict'), draw); return; }
+          if (sessionOver(result.reason)) { await endedByRefusal($('txVerdict'), draw); return; }
           refreshLedger(); return;
         }
         log(`2. 전송 ${ms(t0)}: txHash=${result.txHash}${result.deployTxHash ? `  배포 txHash=${result.deployTxHash}` : ''}  PPID 계정=${result.wallet ?? ''}`);

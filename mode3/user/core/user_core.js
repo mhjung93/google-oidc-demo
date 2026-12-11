@@ -727,7 +727,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   /** 에이전트 issueSession 의 등가. 세션 발급(V11 §5.2): C_u(blind_u)·C_s·π_IdP 를 한 요청으로. 200 이면 세션을 저장하고, 새 C_u 였으면
    *  사용자 자격증명도 바꿔 앉힌다(옛 세션은 함께 버린다). π_IdP 는 주입된 fullProve.idp 로 만든다(브라우저는 워커 프록시, 계획 R7).
    *  세션 개인키는 금고(secrets.sessionKeys[r_s])에만, 공개 레코드에는 origin·account(PPID 계정 주소)·sessionAddress 를 함께 둔다. */
-  async function issueSession({ arid, r_s, r_rp, pk_trace, allowAgent, factoryAddress, attrGateAddress, head, src, blind_u, n, origin, serviceName = null, policy = null, oidc = null, auth_code = null, wrapper = null }) {
+  async function issueSession({ arid, r_s, r_rp, pk_trace, allowAgent, factoryAddress, attrGateAddress, head, src, blind_u, n, origin, serviceName = null, policy = null, oidc = null, auth_code = null, wrapper = null, loginPredicate = null }) {
     const reg = src.registration();
     const tk = tick();
     const session = createSessionKey();
@@ -788,6 +788,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         serviceName: typeof serviceName === 'string' && serviceName ? serviceName.slice(0, 48) : null,
         // RP 가 알린 AttrGate 정책(2026-10-16) — 선택 공개 폼의 기본값용(허용 국가·최소 나이). 검증은 체인의 AttrGate 가 한다.
         policy: sanitizePolicy(policy),
+        // 래퍼(2026-12-12 후속 — 등록부가 바뀌어 거절된 입금·구매를 다시 확인): 이 로그인이 증명한 술어(요청 그대로의 disclose·set — 승인 창이 보인 조건). 재검증은 이것을 다시 싣는다(revalidate).
+        // 서비스 화면이 재검증 때 술어를 다시 주지 않는다 — 재검증에는 동의 화면이 없어, 서비스가 더 좁은 술어를 청하면 사용자가 승인한 것보다 많이 알게 된다(조정자 결정)
+        ...(loginPredicate ? { loginPredicate } : {}),
       };
     });
     if (replaced.length) await delSessionKeys(replaced);
@@ -1287,7 +1290,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 새 브라우저가 보관 사본으로 맞춘 C_u 가 등록부의 것이 아니다(사본이 낡았다) — 속성만 쓰고 새 C_u 를 받는다(스펙 2026-11-26 profile-vault)
       if (wrapper?.restored === 'fresh' && pick.status === 403 && pick.reason === 'registry_mismatch') { await replaceUserCred(src, null); pick = await chooseUserCred(synced, src); }
       if (pick.status === 403) return R(403, { reason: pick.reason, ...(pick.registry ? { registry: pick.registry } : {}), timings });
-      const issueArgs = { arid, r_s: rs, r_rp: rrp, pk_trace: { x: BigInt(pk_trace.x), y: BigInt(pk_trace.y) }, allowAgent, factoryAddress: factoryAddress ? ethers.getAddress(factoryAddress) : null, attrGateAddress: attrGateAddress ? ethers.getAddress(attrGateAddress) : null, head: synced.head, src, origin, n: issueN };
+      const issueArgs = { arid, r_s: rs, r_rp: rrp, pk_trace: { x: BigInt(pk_trace.x), y: BigInt(pk_trace.y) }, allowAgent, factoryAddress: factoryAddress ? ethers.getAddress(factoryAddress) : null, attrGateAddress: attrGateAddress ? ethers.getAddress(attrGateAddress) : null, head: synced.head, src, origin, n: issueN,
+        loginPredicate: WRAP ? JSON.parse(JSON.stringify({ disclose: disclose ?? null, set: set ?? null })) : null };   // 래퍼만 — 재검증이 같은 술어를 다시 싣는다(2026-12-12)
       t = now();
       const oidcArg = oidcReq ? { ...oidcReq, registration: pubReg.pendingIdp ? await regMaterials(src) : null } : null;
       const issued = await issueSession({ ...issueArgs, blind_u: pick.blind_u, serviceName, policy, oidc: oidcArg, auth_code: authCode, wrapper });
@@ -1591,6 +1595,19 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const sig = await signChallenge(new ethers.Wallet(priv), rsKey);
         return R(200, { proof: pc.proof, publicSignals: pc.publicSignals, sig, pk_i: s.pk_i, r_s: rsKey, regRoot: pc.regRoot, cacheHit: true, timings });
       }
+      // 래퍼(2026-12-12 후속, 조정자 결정 — 에이전트의 리뷰 C-I1 과 같은 설계): 로그인 때 증명한 술어를 지금 속성으로 다시 맞춰 싣는다 — 속성이 그대로면 조건 서비스의 술어 검사를
+      // 통과하고, 더는 만들 수 없으면(속성이 바뀜) 술어 없이 내 서비스가 predicate_unmet 으로 답하게 둔다(그때는 그 문장이 참이다). 술어는 이 세션 레코드에서만 온다 —
+      // 요청(서비스 화면)이 주는 술어는 받지 않는다. 이 변경 전에 만든 래퍼 세션(loginPredicate 칸이 없다)인데 술어 칸의 증명이 있으면 같은 술어를 다시 만들 수 없다 —
+      // "조건을 만족하지 않는다" 는 거짓이 되므로 login_predicate_missing(다시 로그인)으로 답한다. 다른 방식은 지금 그대로 술어 없이 증명한다.
+      let disclosure = null;
+      if (WRAP) {
+        const lp = s.loginPredicate;
+        if (lp === undefined && Object.keys(proofCachesOf(s)).some((k) => k !== '0')) return R(409, { reason: 'login_predicate_missing' });
+        if (lp && (lp.disclose || lp.set)) {
+          try { const attrs = ((await getReg())?.attrs ?? []).map(BigInt); disclosure = { ...normalizeDisclosure(lp.disclose ?? null, attrs), ...(await normalizeSet(lp.set ?? null, attrs)) }; }
+          catch { disclosure = null; }
+        }
+      }
       const t = now();
       let synced;
       try { synced = await chain.syncAll(); }
@@ -1599,7 +1616,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       lastSync = syncSnapshot(synced);
       // 유효 블록이 지났는지는 보지 않는다(2026-12-10 스펙 §15.2) — 서비스의 재검증이 expired 로 거절한다. 끝낸 세션은 아래 proveSession 이 계정의 sessionBound 로 닫는다.
       try {
-        let out = await proveSession(rsKey, synced, timings, null, src);
+        let out = await proveSession(rsKey, synced, timings, disclosure, src);
         // 시연(가짜 서명): login 과 같다 — 다음 1회만 임의 키로 서명한다.
         const fakeSig = await takeOverride('fake_sig');
         if (fakeSig) out = { ...out, sig: await signChallenge(ethers.Wallet.createRandom(), rsKey), demo: 'override:fake_sig' };
