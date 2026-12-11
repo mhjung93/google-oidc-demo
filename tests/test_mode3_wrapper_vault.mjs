@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { sealVault, openVault, sealDraft, openDraft, copyKeyFromMat, newCopyMat, isCopyMat, keysFromPrf2, isVaultCt } from '../lib/mode3_profile_vault.js';
 import { envKeyFromPrf, sealSalt, openSalt, splitSalt, isEnvelope } from '../lib/mode3_salt_envelope.js';
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
-import { linkWalletFromMat, signLinkProof, linkProofOk, linkProofSigner } from '../lib/mode3_link_key.js';
+import { linkWalletFromMat, signLinkProof, linkProofOk, linkProofSigner, vaultRetireMessage } from '../lib/mode3_link_key.js';
 import { ethers } from 'ethers';
 import { createMemKv } from '../mode3/user/core/kv_mem.js';
 import { encryptJson } from '../lib/browser/secret_box.js';
@@ -155,6 +155,18 @@ await t('연결 열쇠의 서명: 고정한 주소로 확인되고, 다른 재�
   assert.equal(linkProofOk(w.address, req, AUD, await v1.signMessage(`zkwrapper|link-proof|${AUD}|vault-get|${AUID}|1700000000000`)), false, 'salt 에서 만든 옛 열쇠의 서명이 통했다');
   await assert.rejects(signLinkProof(SALT, req, AUD), (e) => e.reason === 'malformed', 'salt 를 그대로 받았다');
   await assert.rejects(signLinkProof(null, req, AUD), (e) => e.reason === 'malformed');
+});
+await t('속성 저장의 은퇴 서명(2026-12-11): 글은 zkwrapper|vault-retire|aud|auid|해시|prev|ts — 같은 도우미로 서명·확인되고, prev·해시·ts 가 다르거나 put 의 서명이면 맞지 않는다; 형식이 틀리면 던진다', async () => {
+  const AUD = 'https://idp.example', H = 'ab'.repeat(32), PREV = '12345678901234567890', TS = '1700000000000';
+  assert.equal(vaultRetireMessage({ aud: AUD, auid: AUID, ctHash: H, prev: PREV, ts: TS }), `zkwrapper|vault-retire|${AUD}|${AUID}|${H}|${PREV}|${TS}`);
+  const req = { op: 'vault-retire', auid: AUID, hash: H, prev: PREV, ts: TS };
+  const w = await linkWalletFromMat(newCopyMat()), sig = await signLinkProof(w, req, AUD);
+  assert.equal(await w.signMessage(vaultRetireMessage({ aud: AUD, auid: AUID, ctHash: H, prev: PREV, ts: TS })), sig);
+  assert.equal(linkProofOk(w.address, req, AUD, sig), true); assert.equal(linkProofSigner(req, AUD, sig), w.address.toLowerCase());
+  for (const other of [{ ...req, prev: '12345678901234567891' }, { ...req, hash: 'cd'.repeat(32) }, { ...req, ts: '1700000000001' }]) assert.equal(linkProofOk(w.address, other, AUD, sig), false, JSON.stringify(other));
+  assert.equal(linkProofOk(w.address, req, AUD, await signLinkProof(w, { op: 'vault-put', auid: AUID, hash: H, ts: TS }, AUD)), false, 'put 의 서명이 은퇴에 통했다');
+  for (const bad of [{ prev: '' }, { prev: '0x1' }, { ctHash: 'AB'.repeat(32) }, { ts: '170000000000' }, { auid: 'x' }, { aud: 'a|b' }]) assert.throws(() => vaultRetireMessage({ aud: AUD, auid: AUID, ctHash: H, prev: PREV, ts: TS, ...bad }), (e) => e.reason === 'malformed', JSON.stringify(bad));
+  assert.equal(linkProofSigner({ ...req, prev: undefined }, AUD, sig), null);
 });
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

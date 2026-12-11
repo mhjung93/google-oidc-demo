@@ -1769,33 +1769,97 @@ async function linkWrapper(req, res) {
   persist();
   return res.json({ logins: loginsPublic(au.uid) });
 }
-/** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear', auid, ts, link_sig, ct(put 만) }.
+/** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear' | 'retire', auid, ts, link_sig, ct(put·retire), prev(retire) }.
  *  **읽기·쓰기 모두 연결 열쇠(패스키의 재료에서 유도 — 등록 때 고정한 주소. 2026-12-04 부터 salt 에서 만들지 않는다: 스펙 zkwrapper-session-key-vault §11)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
  *  · get   사본(발급 때 올라온 것 — 속성·blind_u)과 임시 사본(저장만 한 속성)을 준다: { ct | null, slot, at, draft: { ct, at } | null }. 상태를 바꾸지 않는다.
  *  · put   임시 사본을 둔다(서명이 암호문의 해시까지 덮는다). 사본이 없는 계정에는 두지 않는다(브라우저가 쓰지 못한다).
  *  · clear 임시 사본을 지운다(저장한 값이 이미 반영된 값과 같다).
+ *  · retire(2026-12-11 스펙 attr-save-retires-credential §4) 임시 사본을 두고 지금 자격증명(Cf_u = prev)을 등록부에서 내려 바로 게시한다(retireDraft). 서명 칸은 sig(link_sig 로 와도 받는다).
  *  계정은 **서명자로** 찾는다(auid 와 고정한 연결 열쇠가 모두 맞는 계정) — 없음·폐기·다른 열쇠는 모두 409 vault_refused 다(서명 없이는 계정이 있는지 알려 주지 않는다).
- *  ts(ms)는 서버 시각의 ±10분 안이어야 하고, put·clear 는 그 계정이 받은 마지막 ts 보다 커야 한다(주운 요청으로 옛 값을 되살리지 못한다 — 기준 draftTs 는 지워도 남는다. 낡았으면 min_ts 와 서버 시각 now 를 알려 준다).
- *  암호문은 salt 의 키로만 열린다 — 서버는 열지 못한다. 발급이 받아들여지면 임시 사본은 지운다(finishIssueInner — 로그인은 가장 최근에 저장한 속성을 반영한다). 계정·세션·등록부는 건드리지 않는다. */
+ *  ts(ms)는 서버 시각의 ±10분 안이어야 하고, put·clear·retire 는 그 계정이 받은 마지막 ts 보다 커야 한다(주운 요청으로 옛 값을 되살리지 못한다 — 기준 draftTs 는 지워도 남는다. 낡았으면 min_ts 와 서버 시각 now 를 알려 준다).
+ *  암호문은 salt 의 키로만 열린다 — 서버는 열지 못한다. 발급이 받아들여지면 임시 사본은 지운다(finishIssueInner — 로그인은 가장 최근에 저장한 속성을 반영한다). get·put·clear 는 계정·세션·등록부를 건드리지 않는다. */
 const VAULT_SKEW_MS = 10 * 60_000;
 async function vaultWrapper(req, res) {
-  const { op, auid, ct, ts, link_sig } = req.body ?? {};
-  if (!['get', 'put', 'clear'].includes(op) || !isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof link_sig !== 'string' || (op === 'put' ? !isVaultCt(ct) : ct !== undefined)) {
+  const { op, auid, ct, ts, link_sig, prev } = req.body ?? {};
+  const sig = op === 'retire' ? (req.body.sig ?? link_sig) : link_sig;
+  if (op === 'retire') {
+    if (!isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof sig !== 'string' || !isVaultCt(ct) || !isDec(prev)) return res.status(400).json({ error: 'auid, ct, prev, ts, sig required', reason: 'vault_bad' });
+  } else if (!['get', 'put', 'clear'].includes(op) || !isDec(auid) || typeof ts !== 'string' || !/^[0-9]{13}$/.test(ts) || typeof link_sig !== 'string' || (op === 'put' ? !isVaultCt(ct) : ct !== undefined)) {
     return res.status(400).json({ error: 'op, auid, ts, link_sig (and ct for put) required', reason: 'vault_bad' });
   }
-  const want = BigInt(auid).toString();
-  const signer = linkProofSigner(op === 'put' ? { op: 'vault-put', auid: want, hash: await draftHash(ct), ts } : { op: `vault-${op}`, auid: want, ts }, PUBLIC_URL, link_sig);
-  const acct = signer === null ? null : Object.values(state.accounts).find((a) => a.auid === want && isLinkKey(a.linkKey) && a.linkKey.toLowerCase() === signer) ?? null;
-  if (!acct || acct.disabled) return res.status(409).json({ error: 'vault request refused', reason: 'vault_refused' });
-  // now: 서버 시각 — 시계가 어긋난 기기가 그 시각으로 한 번 다시 보낸다(읽기도 시계 때문에 막히면 로그인이 사본 없이 가게 된다 — 검토 2026-11-28 I-1). 서명이 맞는 요청에만 준다
-  const stale = (min) => res.status(409).json({ error: 'stale vault request', reason: 'vault_stale', min_ts: String(min), now: String(Date.now()) });
-  if (Math.abs(Date.now() - Number(ts)) > VAULT_SKEW_MS) return stale(acct.draftTs ?? 0);
-  if (op === 'get') return res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null, draft: acct.draft ? { ct: acct.draft.ct, at: acct.draft.at } : null });
-  if (Number(ts) <= (acct.draftTs ?? 0)) return stale(acct.draftTs);
-  if (op === 'put' && !acct.vault?.ct) return res.status(409).json({ error: 'no vault for this account yet', reason: 'vault_empty' });
-  acct.draft = op === 'put' ? { ct, at: new Date().toISOString() } : null; acct.draftTs = Number(ts);
+  const want = BigInt(auid).toString(), prevCf = op === 'retire' ? BigInt(prev).toString() : null;
+  const proofReq = op === 'put' ? { op: 'vault-put', auid: want, hash: await draftHash(ct), ts }
+    : op === 'retire' ? { op: 'vault-retire', auid: want, hash: await draftHash(ct), prev: prevCf, ts } : { op: `vault-${op}`, auid: want, ts };
+  const signer = linkProofSigner(proofReq, PUBLIC_URL, sig);
+  const go = async () => {
+    const [uid, acct] = (signer === null ? null : Object.entries(state.accounts).find(([, a]) => a.auid === want && isLinkKey(a.linkKey) && a.linkKey.toLowerCase() === signer)) ?? [null, null];
+    if (!acct || acct.disabled) return res.status(409).json({ error: 'vault request refused', reason: 'vault_refused' });
+    // now: 서버 시각 — 시계가 어긋난 기기가 그 시각으로 한 번 다시 보낸다(읽기도 시계 때문에 막히면 로그인이 사본 없이 가게 된다 — 검토 2026-11-28 I-1). 서명이 맞는 요청에만 준다
+    const stale = (min) => res.status(409).json({ error: 'stale vault request', reason: 'vault_stale', min_ts: String(min), now: String(Date.now()) });
+    if (Math.abs(Date.now() - Number(ts)) > VAULT_SKEW_MS) return stale(acct.draftTs ?? 0);
+    if (op === 'get') return res.set('Cache-Control', 'no-store').json({ ct: acct.vault?.ct ?? null, slot: acct.slot ?? null, at: acct.vault?.at ?? null, draft: acct.draft ? { ct: acct.draft.ct, at: acct.draft.at } : null });
+    if (Number(ts) <= (acct.draftTs ?? 0)) return stale(acct.draftTs);
+    if ((op === 'put' || op === 'retire') && !acct.vault?.ct) return res.status(409).json({ error: 'no vault for this account yet', reason: 'vault_empty' });
+    if (op === 'retire') return retireDraft(res, uid, acct, { ct, ts: Number(ts), prev: prevCf });
+    acct.draft = op === 'put' ? { ct, at: new Date().toISOString() } : null; acct.draftTs = Number(ts);
+    persist();
+    res.set('Cache-Control', 'no-store').json({ ok: true, at: acct.draft?.at ?? null });
+  };
+  // 은퇴는 계정(auid)마다 하나씩 — 두 번째는 앞의 은퇴가 게시(또는 되돌리기)를 마친 뒤 그 결과 위에서 위 검사부터 다시 한다. 서명이 틀린 요청은 줄을 세우지 않는다
+  return op === 'retire' && signer !== null ? oneRetireAtATime(want, go) : go();
+}
+const retireRuns = new Map();
+function oneRetireAtATime(key, fn) {
+  const run = (retireRuns.get(key) ?? Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  retireRuns.set(key, tail);
+  tail.then(() => { if (retireRuns.get(key) === tail) retireRuns.delete(key); });
+  return run;
+}
+/** 속성 저장의 은퇴(op 'retire', 스펙 2026-12-11 attr-save-retires-credential §4) — 서명·폐기·ts·사본 검사를 지난 요청만 온다. 데모 IdP 의 retireForAttrChange 와 같은 일
+ *  (은퇴 → 슬롯 0 → persist → 즉시 게시)을 발급의 교체와 같은 길(retireActiveCred·setSlot·publishSafely — 게시 잠금 하나)로 한다. 새 자격증명은 올리지 않는다(다음 로그인).
+ *  · 살아 있는 자격증명이 prev 가 아니면 409 cred_changed(아무것도 바꾸지 않는다). 없으면(발급 전·이미 내려감) 임시 사본만 두고 retired:false.
+ *  · 게시가 블록에 실린 뒤 { ok, at, retired: true, epoch, regRoot }(이 은퇴를 실은 게시의 값, 10진 글자열). 거울 중계는 게시 뒤의 중계(scheduleRelayAfterPublish)가 건다.
+ *  · 게시가 실패하면 이 요청이 바꾼 것(자격증명의 revoked·슬롯·백로그·임시 사본·draftTs)만 되돌리고 503 publish_failed — "저장했는데 반영 안 됨" 을 만들지 않는다.
+ *  · 게시 await 사이에 이 계정이 바뀌었으면(다른 기기의 로그인이 새 자격증명을 올림·관리자의 은퇴·계정 폐기) 그 변경이 이긴다 — 등록부를 되돌리지 않고 409 cred_changed(폐기면 vault_refused).
+ *  죽는 자리마다 남는 것: persist 전 = 아무것도 바뀌지 않음. persist 뒤(게시 전·게시 실패 뒤 되돌리기 전) = 은퇴·빈 슬롯·백로그·임시 사본이 파일에 있어
+ *  기동 게시가 마저 싣는다 — 저장이 끝난 것과 같은 상태다(다음 저장은 retired:false, 다음 로그인이 임시 사본의 속성으로 새 자격증명을 올린다).
+ *  게시 tx 는 실렸는데 기다림만 실패해 되돌린 경우 = 체인이 앞서 있어 다음 게시의 대조(reconcileWithChain — epoch 어긋남)가 전 칸을 다시 실어 되돌린 값으로 맞춘다. */
+async function retireDraft(res, uid, acct, { ct, ts, prev }) {
+  const cur = activeCred(uid);
+  if (cur && cur.Cf_u !== prev) return res.status(409).json({ error: 'the active user credential is not prev', reason: 'cred_changed' });
+  const draft = { ct, at: new Date().toISOString() }, before = { draft: acct.draft ?? null, draftTs: acct.draftTs };
+  acct.draft = draft; acct.draftTs = ts;
+  if (!cur) { persist(); return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: false }); }
+  const slot = acct.slot, oldLeaf = registry.leafAt(slot), nCreds = acct.creds.length;
+  // 이 뒤에 서명되는 게시(epoch > s0)는 아래 setSlot 의 백로그를 싣는다 — publishNow 는 epoch 를 고르는 동기 구간에서 백로그를 자른다
+  const s0 = Math.max(state.epoch, state.signedEpochMax ?? 0);
+  retireActiveCred(uid);
+  setSlot(uid, 0n);
+  const mine = state.registry.pendingSlots.at(-1);
   persist();
-  res.set('Cache-Control', 'no-store').json({ ok: true, at: acct.draft?.at ?? null });
+  await publishSafely();
+  const idx = state.registry.pendingSlots.indexOf(mine);
+  const overtaken = acct.disabled || acct.slot !== slot || acct.creds.length !== nCreds || (idx >= 0 && state.registry.pendingSlots.slice(idx + 1).some((e) => e.index === slot));
+  if (state.epoch > s0 && !overtaken) {
+    const lp = state.lastPublication;
+    const pub = lp && Number(lp.epoch) === state.epoch ? { epoch: state.epoch, regRoot: BigInt(lp.regRoot) } : await readChain().then((c) => ({ epoch: c.onchainEpoch, regRoot: c.onchainRegRoot }));
+    return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: true, epoch: String(pub.epoch), regRoot: pub.regRoot.toString() });
+  }
+  if (!overtaken) {
+    cur.revoked = false;
+    registry.set(slot, oldLeaf);
+    if (oldLeaf === 0n) delete state.registry.leaves[slot]; else state.registry.leaves[slot] = oldLeaf.toString();
+    // 백로그의 내 항목을 뺀다. 대조가 백로그를 새로 썼으면(전 칸 다시 싣기) 내 항목이 없다 — 되돌린 값을 한 칸 더 실어 맞춘다(같은 칸의 중복은 무해하다)
+    if (idx >= 0) state.registry.pendingSlots.splice(idx, 1); else state.registry.pendingSlots.push({ index: slot, leaf: oldLeaf.toString() });
+  }
+  if (acct.draft === draft) acct.draft = before.draft;
+  if (acct.draftTs === ts) acct.draftTs = before.draftTs;
+  persist();
+  if (acct.disabled) return res.status(409).json({ error: 'vault request refused', reason: 'vault_refused' });
+  if (overtaken) return res.status(409).json({ error: 'the user credential changed while publishing', reason: 'cred_changed' });
+  console.warn(`[cia] 속성 저장의 은퇴: 게시하지 못해 되돌렸다(slot ${slot})`);
+  return res.status(503).json({ error: 'could not publish the registry; nothing was changed', reason: 'publish_failed' });
 }
 // ---- 추적 기록의 개봉(스펙 2026-11-26 ppid-account-trace §5) — 래퍼 방식, MODE3_TRACE_REGISTRY 가 있을 때만 ----
 // 개봉 요청은 체인의 거래다(서비스가 TraceRegistry.requestOpen). 감사자들이 그 요청을 본 뒤 낸 부분 복호를 여기서(조합자) 확인해 합쳐 auid 를 얻고, 계정 표에서 그 신원을 찾는다.

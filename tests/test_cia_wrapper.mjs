@@ -23,6 +23,8 @@ import { sealVault, openVault, sealDraft, openDraft, draftHash, copyKeyFromMat }
 const ck = async (s_u) => copyKeyFromMat(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`ck|${s_u}`))), (b) => b.toString(16).padStart(2, '0')).join(''));
 import { randomBytes } from 'node:crypto';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
+import { ethers } from 'ethers';
+import { MODE3_LOG_ABI } from '../lib/mode3_log.js';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
@@ -653,6 +655,122 @@ try {
     assert.equal((await cia.adminPost('/cia/revoke', { uid: dana.uid.toString(), scope: 'account' })).status, 200);
     await new Promise((r) => setTimeout(r, 5));
     await vrefuse((await vreq(dana, 'put', { profile: { birthYear: '1992', country: 'KR' } })).body, 409, 'vault_refused'); await vrefuse((await vreq(dana, 'clear')).body, 409, 'vault_refused');
+  });
+  // ---- 속성 저장의 은퇴(스펙 2026-12-11 attr-save-retires-credential §4): 사본 경로의 op 'retire' — 임시 사본 + 지금 자격증명을 내려 슬롯을 비우고 바로 게시 ----
+  /** 그 사람의 패스키로 서명한 은퇴 요청. prev = 내릴 자격증명의 Cf_u(10진). 서명은 { op: 'vault-retire', auid, hash, prev, ts } — 몸의 서명 칸은 sig. */
+  const vretire = async (who, { prev, ts = String(Date.now()), s_u = who.s_u, profile = { birthYear: '1991', country: 'JP' }, mut = null } = {}) => {
+    const auid = who.auid.toString(), p = String(prev);
+    const ct = await sealDraft({ key: await ck(who.s_u), auid, data: { v: 1, profile, attrs: who.attrs.map(String), t: Number(ts) } });
+    const body = { op: 'retire', auid, ct, prev: p, ts, sig: await signLinkProof(lk(s_u), { op: 'vault-retire', auid, hash: await draftHash(ct), prev: p, ts }, AUD) };
+    if (mut) mut(body);
+    return { body, ct };
+  };
+  const logC = new ethers.Contract(cia.logAddress, MODE3_LOG_ABI, provider);
+  const chainNow = async () => ({ root: BigInt(await logC.regRoot()).toString(), epoch: Number(await logC.epoch()) });
+  const regNow = async () => { const s = (await cia.get('/cia/state')).body; return { epoch: s.epoch, regRoot: s.regRoot, pendingSlots: s.pendingSlots }; };
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+  /** 사본을 실어 로그인한 사람 — { who, cf(지금 자격증명의 Cf_u), vct } */
+  const vaultUser = async (sub) => {
+    const who = await person(sub), auid = who.auid.toString();
+    const vct = await sealVault({ key: await ck(who.s_u), auid, data: { v: 1, uid: who.uid.toString(), profile: { birthYear: '1990', country: 'KR' }, attrs: who.attrs.map(String), blind_u: who.blind_u.toString(), t: Date.now() } });
+    const iss = await wrapIssue(who, S1, { vault: vct }); assert.equal(iss.r.status, 200, j(iss.r.body));
+    return { who, cf: iss.cred.Cf_u, vct, slot: iss.cred.slot };
+  };
+  await t('속성 저장의 은퇴(retire): prev 가 지금 자격증명이 아니면 409 cred_changed(아무것도 안 바뀜) — 맞으면 임시 사본을 두고 자격증명을 내려 슬롯을 비우고 게시가 블록에 실린 뒤 답한다(epoch +1·root 바뀜·체인과 같음); 같은 요청 다시는 낡았다; 내려간 계정은 retired:false(게시 없음); 그 뒤 로그인이 새 자격증명을 올리고 임시 사본을 지운다', async () => {
+    const { who: rita, cf, vct, slot } = await vaultUser('g-retire-rita');
+    const s0 = await regNow(), c0 = await chainNow();
+    assert.equal(c0.root, s0.regRoot, '전제: 체인과 로컬 등록부가 같다'); assert.equal(s0.pendingSlots, 0);
+    // prev 가 다르다(다른 기기가 먼저 바꿨다): 임시 사본·draftTs·등록부 모두 그대로
+    const wrong = await vretire(rita, { prev: BigInt(cf) + 1n });
+    await vrefuse(wrong.body, 409, 'cred_changed');
+    assert.deepEqual(await regNow(), s0); assert.deepEqual(await chainNow(), c0);
+    { const a = await acctOf(rita.uid); assert.equal(a.activeCf_u, cf); assert.notEqual(a.registryLeaf, '0'); }
+    assert.equal((await vget(rita)).body.draft, null, '거절된 은퇴가 임시 사본을 남겼다');
+    // 맞는 은퇴 — 거절된 요청보다 이른 ts 로도 받아진다(거절이 draftTs 를 올리지 않았다)
+    const good = await vretire(rita, { prev: cf, ts: String(Number(wrong.body.ts) - 1) });
+    const r = await cia.post(VAULT, good.body);
+    assert.equal(r.status, 200, j(r.body));
+    assert.deepEqual(Object.keys(r.body).sort(), ['at', 'epoch', 'ok', 'regRoot', 'retired']);
+    assert.equal(r.body.ok, true); assert.equal(r.body.retired, true); assert.ok(!Number.isNaN(Date.parse(r.body.at)));
+    assert.equal(r.body.epoch, String(s0.epoch + 1)); assert.match(r.body.regRoot, /^[0-9]+$/); assert.notEqual(r.body.regRoot, s0.regRoot);
+    // 답한 값 = 게시된 값(체인) = 로컬 등록부, 백로그 없음
+    assert.deepEqual(await chainNow(), { root: r.body.regRoot, epoch: s0.epoch + 1 });
+    assert.deepEqual(await regNow(), { epoch: s0.epoch + 1, regRoot: r.body.regRoot, pendingSlots: 0 });
+    assert.deepEqual((await logC.queryFilter(logC.filters.SlotUpdated(BigInt(s0.epoch + 1)), 0, 'latest')).map((e) => [Number(e.args.index), BigInt(e.args.leaf)]), [[slot, 0n]], '이번 게시 = 그 슬롯을 0 으로');
+    { const a = await acctOf(rita.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); assert.equal(a.slot, slot); assert.equal(a.disabled, false); }
+    { const g = (await vget(rita)).body; assert.equal(g.ct, vct, '사본이 바뀌었다'); assert.equal(g.draft.ct, good.ct); }
+    // 같은 요청 다시: put 과 같은 재생 거절, 게시 없음
+    assert.equal((await vrefuse(good.body, 409, 'vault_stale')).min_ts, good.body.ts);
+    assert.equal((await regNow()).epoch, s0.epoch + 1);
+    // 이미 내려간 계정: 임시 사본만 바꾸고 retired:false — epoch·root 그대로
+    await tick();
+    const late = await vretire(rita, { prev: cf, profile: { birthYear: '1991', country: 'US' } });
+    const r2 = await cia.post(VAULT, late.body);
+    assert.equal(r2.status, 200, j(r2.body)); assert.deepEqual(Object.keys(r2.body).sort(), ['at', 'ok', 'retired']); assert.equal(r2.body.retired, false);
+    assert.deepEqual(await regNow(), { epoch: s0.epoch + 1, regRoot: r.body.regRoot, pendingSlots: 0 });
+    assert.equal((await vget(rita)).body.draft.ct, late.ct);
+    // 내린 자격증명으로는 다시 로그인하지 못한다(지금 규칙) — 새 자격증명(새 blind_u)의 로그인이 슬롯을 채워 게시하고 임시 사본을 지운다
+    { const old = await wrapIssue(rita, S1, { vault: vct }); assert.equal(old.r.status, 409, j(old.r.body)); assert.equal(old.r.body.reason, 'cred_revoked'); }
+    const re = await wrapIssue(rita, S1, { blind_u: randomScalar(), vault: vct });
+    assert.equal(re.r.status, 200, j(re.r.body)); assert.equal(re.cred.published, true); assert.notEqual(re.cred.Cf_u, cf); assert.equal(re.cred.slot, slot);
+    { const a = await acctOf(rita.uid); assert.equal(a.activeCf_u, re.cred.Cf_u); assert.notEqual(a.registryLeaf, '0'); }
+    { const n = await regNow(); assert.equal(n.epoch, s0.epoch + 2); assert.equal(n.pendingSlots, 0); assert.deepEqual(await chainNow(), { root: n.regRoot, epoch: n.epoch }); }
+    assert.equal((await vget(rita)).body.draft, null, '로그인 뒤에도 임시 사본이 남았다');
+  });
+  await t('속성 저장의 은퇴 — 거절은 put 과 같다: 다른 열쇠·다른 계정의 연결 열쇠·서명 뒤 바꾼 prev·put 의 서명은 vault_refused, 어긋난 시각은 vault_stale, 큰 ct·prev 없음은 vault_bad, 사본 없는 계정은 vault_empty, 폐기된 계정은 vault_refused — 등록부·자격증명은 그대로', async () => {
+    const { who: tom, cf } = await vaultUser('g-retire-tom'), { who: uma } = await vaultUser('g-retire-uma');
+    const s0 = await regNow();
+    for (const body of [(await vretire(tom, { prev: cf, s_u: tom.s_u + 1n })).body, (await vretire(tom, { prev: cf, s_u: uma.s_u })).body,
+      (await vretire(tom, { prev: cf, mut: (b) => { b.prev = (BigInt(cf) + 1n).toString(); } })).body,
+      (await vretire(tom, { prev: cf, mut: (b) => { b.ts = String(Number(b.ts) + 1); } })).body,
+      { ...(await vretire(tom, { prev: cf })).body, sig: (await vreq(tom, 'put', { profile: { birthYear: '1991', country: 'JP' } })).body.link_sig }]) assert.equal((await vrefuse(body, 409, 'vault_refused')).min_ts, undefined);
+    for (const off of [-11 * 60_000, 11 * 60_000]) await vrefuse((await vretire(tom, { prev: cf, ts: String(Date.now() + off) })).body, 409, 'vault_stale');
+    for (const mut of [(b) => { b.ct = 'A'.repeat(4097); }, (b) => { delete b.ct; }, (b) => { delete b.prev; }, (b) => { b.prev = '0x1'; }, (b) => { b.prev = Number(b.prev); }, (b) => { delete b.sig; }, (b) => { b.ts = Number(b.ts); }]) await vrefuse((await vretire(tom, { prev: cf, mut })).body, 400, 'vault_bad');
+    assert.deepEqual(await regNow(), s0); assert.equal((await acctOf(tom.uid)).activeCf_u, cf); assert.equal((await vget(tom)).body.draft, null);
+    // 사본 없이 로그인한 계정: put 처럼 vault_empty(살아 있는 자격증명이 있어도 내리지 않는다)
+    const noah = await person('g-retire-noah'), ni = await wrapIssue(noah, S1); assert.equal(ni.r.status, 200, j(ni.r.body));
+    const sn = await regNow();
+    await vrefuse((await vretire(noah, { prev: ni.cred.Cf_u })).body, 409, 'vault_empty');
+    assert.equal((await acctOf(noah.uid)).activeCf_u, ni.cred.Cf_u); assert.deepEqual(await regNow(), sn);
+    // 폐기된 계정: vault_refused
+    assert.equal((await cia.adminPost('/cia/revoke', { uid: tom.uid.toString(), scope: 'account' })).status, 200);
+    const s1 = await regNow(); await tick();
+    await vrefuse((await vretire(tom, { prev: cf })).body, 409, 'vault_refused');
+    assert.deepEqual(await regNow(), s1);
+  });
+  await t('속성 저장의 은퇴 — 동시에: 같은 계정의 은퇴 둘은 차례로(내리는 것은 하나, 게시 하나) · 은퇴와 새 자격증명의 로그인이 겹치면 로그인이 이기고(은퇴는 200 이거나 409 cred_changed) 끝에는 살아 있는 자격증명이 하나·등록부가 체인과 같다', async () => {
+    const { who: wes, cf } = await vaultUser('g-retire-wes');
+    const s0 = await regNow(), t0 = Date.now();
+    const [a, b] = await Promise.all([vretire(wes, { prev: cf, ts: String(t0) }), vretire(wes, { prev: cf, ts: String(t0 + 1) })].map(async (p) => cia.post(VAULT, (await p).body)));
+    const got = [a, b].map((x) => (x.status === 200 ? `200:${x.body.retired}` : `${x.status}:${x.body.reason}`)).sort();
+    assert.ok(j(got) === j(['200:false', '200:true']) || j(got) === j(['200:true', '409:vault_stale']), j(got));
+    assert.deepEqual(await regNow(), { epoch: s0.epoch + 1, regRoot: (await chainNow()).root, pendingSlots: 0 });
+    const { who: xia, cf: cx } = await vaultUser('g-retire-xia');
+    const [rr, li] = await Promise.all([(async () => cia.post(VAULT, (await vretire(xia, { prev: cx })).body))(), wrapIssue(xia, S1, { blind_u: randomScalar() })]);
+    assert.equal(li.r.status, 200, j(li.r.body));
+    assert.ok(rr.status === 200 ? rr.body.retired === true : rr.status === 409 && rr.body.reason === 'cred_changed', j(rr.body));
+    const ax = await acctOf(xia.uid); assert.equal(ax.activeCf_u, li.cred.Cf_u); assert.notEqual(ax.registryLeaf, '0');
+    const n = await regNow(); assert.equal(n.pendingSlots, 0); assert.deepEqual(await chainNow(), { root: n.regRoot, epoch: n.epoch });
+  });
+  await t('속성 저장의 은퇴 — 게시가 실패하면(이 IdP 의 게시 키에 가스가 없다) 503 publish_failed: 자격증명·슬롯·백로그·체인·임시 사본·draftTs 가 요청 전과 같다; 가스를 돌려주면 같은 요청이 받아진다', async () => {
+    const { who: vera, cf } = await vaultUser('g-retire-vera');
+    const d0 = await vreq(vera, 'put', { profile: { birthYear: '1990', country: 'US' } }); assert.equal((await cia.post(VAULT, d0.body)).status, 200);
+    await tick();
+    const s0 = await regNow(), c0 = await chainNow(), a0 = await acctOf(vera.uid);
+    const req = await vretire(vera, { prev: cf });
+    const bal = await provider.getBalance(cia.ethAddress);
+    let r;
+    await provider.send('hardhat_setBalance', [cia.ethAddress, '0x0']);
+    try { r = await cia.post(VAULT, req.body); } finally { await provider.send('hardhat_setBalance', [cia.ethAddress, `0x${bal.toString(16)}`]); }
+    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'publish_failed');
+    assert.deepEqual(await regNow(), s0); assert.deepEqual(await chainNow(), c0);
+    { const a = await acctOf(vera.uid); assert.equal(a.activeCf_u, cf); assert.equal(a.registryLeaf, a0.registryLeaf); assert.equal(a.slot, a0.slot); }
+    assert.equal((await vget(vera)).body.draft.ct, d0.ct, '실패한 은퇴가 임시 사본을 바꿨다');
+    // draftTs 도 되돌렸다 — 같은 요청(같은 ts)이 이번에는 받아진다. 실패한 게시가 서명한 epoch 는 다시 쓰지 않는다(건너뛴다)
+    const r2 = await cia.post(VAULT, req.body);
+    assert.equal(r2.status, 200, j(r2.body)); assert.equal(r2.body.retired, true);
+    assert.ok(Number(r2.body.epoch) > s0.epoch, j(r2.body)); assert.deepEqual(await chainNow(), { root: r2.body.regRoot, epoch: Number(r2.body.epoch) });
+    assert.equal((await acctOf(vera.uid)).activeCf_u, null); assert.equal((await vget(vera)).body.draft.ct, req.ct);
   });
   await t('래퍼 방식에서 막힌 경로: 가입·비밀번호 로그인·등록·슬롯·증명 로그인·일반 OIDC 는 403 wrapper_mode', async () => {
     for (const [m, p, body] of [['post', '/cia/signup', { id: 'abc', pwd: 'password123' }], ['post', '/cia/user/login', { id: 'abc', pwd: 'x' }], ['post', '/cia/register', { uid: '1', pwd: 'x', auid: '1' }], ['post', '/cia/slot', { uid: '1', nonce: '1' }], ['post', '/cia/signup/reserve', {}], ['post', '/cia/user/login_challenge', {}], ['get', '/oidc/authorize?client_id=x', undefined]]) {
