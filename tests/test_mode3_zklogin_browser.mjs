@@ -154,8 +154,8 @@ try {
     if (r.request().method() !== 'POST') return r.fallback();
     return r.fulfill({ status: 503, headers: { ...cors, 'Content-Type': 'application/json' }, body: '{"reason":"zklogin_prover_unavailable"}' });
   };
-  /** 실패 카드에서 막힌 곳이 없다: 선택 창의 두 버튼·"세션 복구" 가 풀리고, "증명 서버로 만들기"·"닫기" 가 보이고 눌린다. */
-  const unlockedAfterFail = () => page.evaluate(() => ({ zk: !document.getElementById('zkloginBtn').disabled, idp: !document.getElementById('idpLoginBtn').disabled, bar: !document.getElementById('sessionBarBtn').disabled,
+  /** 실패 카드에서 막힌 곳이 없다: 선택 창의 두 버튼이 풀리고(맨 위의 세션 띠·"세션 복구" 는 2026-12-11 에 없어졌다), "증명 서버로 만들기"·"닫기" 가 보이고 눌린다. */
+  const unlockedAfterFail = () => page.evaluate(() => ({ zk: !document.getElementById('zkloginBtn').disabled, idp: !document.getElementById('idpLoginBtn').disabled,
     server: document.getElementById('zkloginServerBtn').checkVisibility() && !document.getElementById('zkloginServerBtn').disabled, close: document.getElementById('zkloginCloseBtn').checkVisibility() && !document.getElementById('zkloginCloseBtn').disabled,
     pick: !document.getElementById('zkloginServerPick').disabled }));
   /** 브라우저 증명을 대신하는 번들 끝 한 줄(증명을 다시 만들지 않으려고 ② 가 서비스에 낸 증명을 돌려준다) — 불린 횟수를 window.__zkBrowserProveCalls 에 센다. 시간·크기는 0(가짜) */
@@ -220,8 +220,8 @@ try {
       assert.match(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')) ?? '', /^\d+$/, '증명 중인데 표시가 없다');
       // 증명 중에는 선택 창의 두 버튼이 잠기고 그 까닭을 말한다(두 번 누르기·증명 중 zkIdP 로그인 — Review Focus 5)
       await openChooser();
-      const lock = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled, bar: document.getElementById('sessionBarBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility() ? document.getElementById('loginModalNote').textContent : '' }));
-      assert.deepEqual([lock.idp, lock.zk, lock.bar], [true, true, true], j(lock)); assert.ok(lock.note.includes('zkLogin 증명을 만드는 중'), j(lock));
+      const lock = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility() ? document.getElementById('loginModalNote').textContent : '' }));
+      assert.deepEqual([lock.idp, lock.zk], [true, true], j(lock)); assert.ok(lock.note.includes('zkLogin 증명을 만드는 중'), j(lock));
       await page.keyboard.press('Escape');
     } });
     measured.browser1 = { ...(await lastResult()), rss: sampler.stop() };
@@ -441,9 +441,9 @@ try {
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('증명 자료를 받지 못했습니다'), v);
       for (const s of ['zkIdP 서버가 꺼져 있을 수 있습니다.', '그 서버에 증명 자료가 없을 수 있습니다.', '브라우저가 이 서비스 화면에서 그 서버로 가는 요청을 막았을 수 있습니다', '로컬 네트워크']) assert.ok(v.includes(s), `"${s}" 가 없다: ${v}`);
-      const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, idp: document.getElementById('idpLoginBtn').disabled, bar: document.getElementById('sessionBarBtn').disabled,
+      const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, idp: document.getElementById('idpLoginBtn').disabled,
         close: document.getElementById('zkloginCloseBtn').checkVisibility() && !document.getElementById('zkloginCloseBtn').disabled, server: document.getElementById('zkloginServerBtn').checkVisibility() }));
-      assert.deepEqual(st, { zk: false, idp: false, bar: false, close: true, server: false }, '잠금이 풀리지 않았다');
+      assert.deepEqual(st, { zk: false, idp: false, close: true, server: false }, '잠금이 풀리지 않았다');
       await shot('zk_assets_preflight');
       await page.click('#zkloginCloseBtn'); assert.equal(await cardState(), 'hidden');
     } finally { await page.unroute('**/zk/zklogin_like_final.zkey'); }
@@ -493,18 +493,18 @@ try {
       await zkLoginTrip({ until: ['failed', 'done'], timeout: 120_000, onWorking: async () => {
         await page.waitForFunction(() => /증명 자료/.test(document.getElementById('zkloginVerdict').textContent), null, { timeout: 30_000 });
         await openChooser();   // 선택 창을 연 채로 상한을 맞는다 — 끝나면 안내가 내려가야 한다(m5)
-        during = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled, bar: document.getElementById('sessionBarBtn').disabled,
+        during = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled,
           note: document.getElementById('loginModalNote').checkVisibility(), close: document.getElementById('zkloginCloseBtn').disabled }));
       } });
-      assert.deepEqual(during, { idp: true, zk: true, bar: true, note: true, close: true }, '증명 중의 잠금');
+      assert.deepEqual(during, { idp: true, zk: true, note: true, close: true }, '증명 중의 잠금');
       assert.equal(await cardState(), 'failed', await flat('#zkloginCard'));
       assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')), null, '상한으로 끝났는데 증명 중 표시가 남았다');
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('브라우저에서 증명을 만들지 못했습니다') && v.includes('5분') && v.includes('증명 서버로 만들기'), v);
       const after = await page.evaluate(() => ({ modal: !document.getElementById('loginModal').hidden, idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled,
-        bar: document.getElementById('sessionBarBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility(), close: document.getElementById('zkloginCloseBtn').disabled,
+        note: document.getElementById('loginModalNote').checkVisibility(), close: document.getElementById('zkloginCloseBtn').disabled,
         server: document.getElementById('zkloginServerBtn').checkVisibility() && !document.getElementById('zkloginServerBtn').disabled }));
-      assert.deepEqual(after, { modal: true, idp: false, zk: false, bar: false, note: false, close: false, server: true }, '상한 뒤 잠금이 풀리지 않았다');
+      assert.deepEqual(after, { modal: true, idp: false, zk: false, note: false, close: false, server: true }, '상한 뒤 잠금이 풀리지 않았다');
       await shot('zk_timeout');
       await page.keyboard.press('Escape');
       // 다시 돌지 않는다: 증명 자료·증명 서버·서비스 확인 요청이 더 없고 카드는 실패 그대로
@@ -595,7 +595,7 @@ try {
       assert.ok(v.includes('증명 서버를 쓸 수 없습니다'), v);
       assert.ok(v.includes('"로그인" → "zkLogin 으로 로그인" 을 다시 누르면 이 브라우저에서 만듭니다(메모리 약 5GB — 모자란 기기라면 증명 서버가 돌아온 뒤에 하세요). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.'), v);
       assert.ok(!v.includes('결과를 보세요') && !v.includes('끄고'), `이 길에 맞지 않는 할 일: ${v}`);
-      assert.deepEqual(await unlockedAfterFail(), { zk: true, idp: true, bar: true, server: true, close: true, pick: true }, '막힌 곳이 있다');
+      assert.deepEqual(await unlockedAfterFail(), { zk: true, idp: true, server: true, close: true, pick: true }, '막힌 곳이 있다');
       assert.equal(await page.evaluate(() => localStorage.getItem('rp.zkloginProver')), null, '"증명 서버로 다시 하기" 가 고르기를 저장했다');
       await shot('zk_server_unavailable_once'); await shot('zk_server_unavailable_once_narrow', { narrow: true });
     } finally { await page.unroute(PROVE_URL(), prover503); }
@@ -635,7 +635,7 @@ try {
       assert.ok(v.includes('증명 서버를 쓸 수 없습니다'), v);
       assert.ok(v.includes('"로그인" 에서 "브라우저 대신 증명 서버로 만들기" 를 끄고 다시 하면 이 브라우저에서 만듭니다(메모리 약 5GB). 증명 서버가 필요하면 build/zklogin 의 증명 키를 두고 데모를 다시 띄우세요.'), v);
       assert.ok(!v.includes('결과를 보세요'), `볼 브라우저 결과가 없는데 보라고 한다: ${v}`);
-      assert.deepEqual(await unlockedAfterFail(), { zk: true, idp: true, bar: true, server: true, close: true, pick: true }, '막힌 곳이 있다');
+      assert.deepEqual(await unlockedAfterFail(), { zk: true, idp: true, server: true, close: true, pick: true }, '막힌 곳이 있다');
       await shot('zk_server_unavailable_chosen'); await shot('zk_server_unavailable_chosen_narrow', { narrow: true });
       await page.click('#zkloginCloseBtn'); assert.equal(await cardState(), 'hidden');
     } finally { await page.unroute(PROVE_URL(), prover503); }
