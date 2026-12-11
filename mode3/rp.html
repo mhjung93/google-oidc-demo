@@ -1488,12 +1488,16 @@
         }
         if (recheckFirst === r_s) recheckFirst = null;
         if (!w?.ok) return { reason: recheckReason(w?.reason ?? 'internal'), detail: w };
-        const rv = await (await post('/api/mode3/revalidate', { r_s, proof: w.proof, publicSignals: w.publicSignals, sig: w.sig })).json().catch(() => ({ ok: false, reason: 'internal' }));
+        // 시간 제한(2026-12-12 fix round 1 M-3): 서비스가 답하지 않으면 잠금(recheckRunning)이 풀리지 않아 입금·구매·출금이 닫힌 창만 앞으로 하게 된다 — 20초 뒤 그만두고 결과 칸에 말한다(요청은 다시 보내지 않았다)
+        let rv;
+        try { rv = await (await fetch('/api/mode3/revalidate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ r_s, proof: w.proof, publicSignals: w.publicSignals, sig: w.sig }), signal: AbortSignal.timeout(RECHECK_RP_TIMEOUT_MS) })).json().catch(() => ({ ok: false, reason: 'internal' })); }
+        catch (e) { return { unreachable: true, detail: e?.message ?? null }; }
         // 서비스의 no_session 은 "서비스에 그 세션이 없다"(no_rp_session), 낡은 root 는 "그사이 다시 바뀌었다"
         if (!rv?.ok) return { reason: rv?.reason === 'no_session' ? 'no_rp_session' : rv?.reason === 'stale_registry_root' ? 'registry_changed_again' : rv?.reason ?? 'internal', detail: rv };
         return { ok: true };
       } finally { recheckRunning = false; }
     }
+    const RECHECK_RP_TIMEOUT_MS = 20_000;
     /** 다시 확인은 한 번에 하나 — 입금의 답을 기다리는 사이 구매를 눌러 둘 다 revalidate_required 를 받아도 승인 창은 하나이고 둘 다 그 결과로 이어 간다. */
     let recheckP = null;
     const recheckOnce = (r_s) => recheckP ?? (recheckP = recheckSession(r_s).finally(() => { recheckP = null; }));
@@ -1512,8 +1516,11 @@
       const log = (s) => console.debug('[rp]', s);
       const send = async (b) => (await post('/api/mode3/ledger', { body: b })).json();
       /** 다시 확인이 실패했다 — 그 동작의 결과 칸에 사유. 세션이 끝난 사유면 로그아웃된 화면(endedByRefusal), 아니면 로그인 그대로. */
-      const recheckFailed = async (c) => {
+      // fromFirst: 누름의 제스처 안에서 창부터 열었는데도 막혔다 — 그때는 "다시 누르면" 이 도움이 되지 않는다(사이트의 팝업 차단) — 팝업 허용을 말한다(2026-12-12 fix round 1 M-4)
+      const recheckFailed = async (c, fromFirst = false) => {
+        if (c.blocked && fromFirst) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked_site') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.' })); return null; }
         if (c.blocked) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.' })); return null; }
+        if (c.unreachable) { log(`다시 확인: 서비스가 답하지 않음 ${c.detail ?? ''}`); setVerdict(vEl, false, 'request_failed', () => ({ summary: tt('rp_recheck_unreachable') || '서비스 서버에 닿지 못했습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 잠시 뒤 다시 누르세요.' })); return null; }
         log(`다시 확인 실패: ${c.reason} ${JSON.stringify(c.detail ?? null)}`);
         const draw = (el) => setVerdict(el, false, 'request_failed', { reason: c.reason, detail: c.detail });
         draw(vEl);
@@ -1525,7 +1532,7 @@
         if (first) {
           pendingVerdict(vEl, 'rp_recheck_in_popup');
           const c = await first; if (currentSession !== rs) return null;
-          if (!c.ok) return await recheckFailed(c);
+          if (!c.ok) return await recheckFailed(c, true);
           rechecked = true; rb = await send(freshBody(body));
         } else {
           if (!quiet) pendingVerdict(vEl, 'working');

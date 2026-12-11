@@ -1291,7 +1291,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (wrapper?.restored === 'fresh' && pick.status === 403 && pick.reason === 'registry_mismatch') { await replaceUserCred(src, null); pick = await chooseUserCred(synced, src); }
       if (pick.status === 403) return R(403, { reason: pick.reason, ...(pick.registry ? { registry: pick.registry } : {}), timings });
       const issueArgs = { arid, r_s: rs, r_rp: rrp, pk_trace: { x: BigInt(pk_trace.x), y: BigInt(pk_trace.y) }, allowAgent, factoryAddress: factoryAddress ? ethers.getAddress(factoryAddress) : null, attrGateAddress: attrGateAddress ? ethers.getAddress(attrGateAddress) : null, head: synced.head, src, origin, n: issueN,
-        loginPredicate: WRAP ? JSON.parse(JSON.stringify({ disclose: disclose ?? null, set: set ?? null })) : null };   // 래퍼만 — 재검증이 같은 술어를 다시 싣는다(2026-12-12)
+        // 래퍼만 — 재검증이 같은 술어를 다시 싣는다(2026-12-12). 복사는 BigInt 를 10진 문자열로(fix round 1 M-6 — 승인 창의 postMessage 는 BigInt 를 그대로 옮기고 정규화는 그것을 받으므로,
+        // 그대로 JSON 으로 옮기면 검증을 다 지난 로그인이 여기서 던졌다). 같은 값의 10진 문자열이라 다시 정규화한 술어는 로그인 때와 같다
+        loginPredicate: WRAP ? JSON.parse(JSON.stringify({ disclose: disclose ?? null, set: set ?? null }, (k, v) => (typeof v === 'bigint' ? v.toString() : v))) : null };
       t = now();
       const oidcArg = oidcReq ? { ...oidcReq, registration: pubReg.pendingIdp ? await regMaterials(src) : null } : null;
       const issued = await issueSession({ ...issueArgs, blind_u: pick.blind_u, serviceName, policy, oidc: oidcArg, auth_code: authCode, wrapper });

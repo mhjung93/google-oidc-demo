@@ -293,6 +293,8 @@ window.DemoStrings = {
     rp_tx_in_popup: { ko: '승인 창에서 진행 중입니다 — 패스키로 확인하면 보냅니다', en: 'In progress in the approval window — confirm with your passkey to send' },
     // 2026-12-12(후속 — 등록부가 바뀌어 서비스가 거절한 입금·구매를 승인 창으로 다시 확인): 다시 확인하는 동안의 결과 칸, 창이 막혔을 때의 안내(다음 누름은 창부터 연다)
     rp_recheck_in_popup: { ko: '등록부가 바뀌어 승인 창에서 다시 확인하는 중입니다 — 패스키로 확인하면 이어서 처리합니다', en: 'The registry changed — confirming again in the approval window; confirm with your passkey and the request continues' },
+    rp_recheck_blocked_site: { ko: '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.', en: 'The registry changed, so one passkey confirmation is needed, but the browser is blocking pop-ups for this site. Allow pop-ups for this site, then press the button again.' },   // fix round 1 M-4: 창부터 연 누름도 막혔을 때
+    rp_recheck_unreachable: { ko: '서비스 서버에 닿지 못했습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 잠시 뒤 다시 누르세요.', en: 'Could not reach the service — the confirmation did not finish, so the request was not sent. The balance is unchanged. Press again in a moment.' },   // fix round 1 M-3
     rp_recheck_blocked: { ko: '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.', en: 'The registry changed, so one passkey confirmation is needed, but the browser blocked the approval window. Press the button again and the approval window opens first.' },
     rp_login_in_popup: { ko: '승인 창에서 진행 중입니다 — Google 계정을 고르고 패스키로 확인하세요', en: 'In progress in the approval window — pick your Google account and confirm with your passkey', ko_wr: '승인 창에서 진행 중입니다 — 그 창의 안내를 따르세요.', en_wr: 'In progress in the approval window — follow what that window says.' },
     rp_tx_ok: { ko: '{eth} ETH 를 보냈습니다.', en: 'Sent {eth} ETH.' },
@@ -445,7 +447,7 @@ window.DemoStrings = {
     user_tx_reproving: { ko: '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…', en: 'The registry changed meanwhile — making the proof again…' },
     // 2026-12-12(후속): 승인 창의 다시 확인(mode3-revalidate, 래퍼 화면) — 지금 하는 일·결과만 말한다(세션이 끝났다·끝난다는 말은 없다, D11)
     user_revalidating: { ko: '등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).', en: 'The registry changed — confirming again… Confirm with your passkey and the proof is made again (takes a few seconds).' },
-    user_revalidate_done: { ko: '다시 확인했습니다 — 창을 닫습니다.', en: 'Confirmed again — closing this window.' },
+    user_revalidate_done: { ko: '증명을 다시 만들었습니다 — 서비스에 넘기고 창을 닫습니다.', en: 'The proof was made again — handing it to the service and closing this window.' },   // fix round 1 M-7: 서비스가 판정하기 전의 줄
     user_revalidate_failed: { ko: '다시 확인하지 못했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.', en: 'Could not confirm again — the service page shows why. Closing this window.' },
     user_tx_rejected: { ko: '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.', en: 'The transaction was rejected — the service page shows why. Closing this window.' },   // 2026-12-10(스펙 §15.5)
     user_auth_idp_login_title: { ko: 'zkIdP 로그인 — 패스키로 본인 확인', en: 'zkIdP sign-in — verify with your passkey' },
