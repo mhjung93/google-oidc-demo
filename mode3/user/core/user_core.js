@@ -2213,7 +2213,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           const r = await vaultCall({ link, auid, op: 'retire', prev: live.prev, seal: (t) => sealDraft({ key: copyKey, auid, data: { v: 1, profile: normalized, attrs: attrs.map(String), t } }) });
           if (r?.status === 200 && r.body?.retired === true) up = { result: 'retired', at: atOf(r), wait: { slot: live.slot, leaf: live.leaf, epoch: isDec(String(r.body.epoch ?? '')) ? BigInt(r.body.epoch) : null } };
           // 서버는 살아 있는 자격증명이 없다고 봤다 — 임시 사본만 받았다. 지갑은 캐노니컬에서 살아 있는 리프를 봤으므로 내려갔다고 말하지 않는다(검토 M-4: 서버 로컬과 체인이 어긋난 경우 옛 세션이 거래할 수 있다)
-          else if (r?.status === 200) { up = { result: 'stored', at: atOf(r) }; notRetired = 'server_no_cred'; }
+          // 다만 캐노니컬을 한 번 다시 읽어 그 슬롯이 이제 비었으면 내려간 것이다(2026-12-12 최종 검토 M-3): 앞 차례의 은퇴가 답을 잃었는데(30초 초과) 그 게시가 이 요청보다 먼저 끝났다 —
+          // 서버의 계정 줄에서 이 요청은 "자격증명 없음" 을 본다. 그때는 은퇴한 것으로 보고 거울을 기다린다(거짓 "등록부에는 아직 반영하지 못했습니다" 를 내지 않는다)
+          else if (r?.status === 200) {
+            let gone = false;
+            try { gone = (await chain.canonicalRegistry()).leafAt(live.slot) === 0n; } catch { gone = false; }
+            if (gone) up = { result: 'retired', at: atOf(r), wait: { slot: live.slot, leaf: live.leaf, epoch: null } };
+            else { up = { result: 'stored', at: atOf(r) }; notRetired = 'server_no_cred'; }
+          }
           else if (r?.status === 503 && r.body?.reason === 'publish_failed') { up = { result: 'failed', at: null }; notRetired = 'publish_failed'; }
           else {
             notRetired = r && typeof r.body?.reason === 'string' ? r.body.reason : 'cia_unavailable';

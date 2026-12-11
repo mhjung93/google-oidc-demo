@@ -488,6 +488,7 @@ const REQUIRE_DISCLOSURE = process.env.MODE3_REQUIRE_DISCLOSURE === '1';
  * read(2026-12-10 스펙 §15.4): 읽기 경로(/api/rp/me·쿠키 장부의 balance)만 — 만료·세션 끝남은 보지 않는다(서비스 화면이 먼저 알리지 않게). 그 세션이 서비스에 남아 있고 체인을 읽을 수 있어야 한다.
  *   2026-12-11(스펙 attr-save-retires-credential D5): 읽기는 regRoot 일치도 보지 않는다 — 누구의 첫 로그인·속성 저장이든 root 가 바뀔 때마다 모든 로그인 사용자의 읽기가 닫히지 않게.
  *   잃는 것: 끝났거나 만료된 세션의 쿠키로 잔액·기록을 계속 읽을 수 있다(움직이는 동작은 read 없이 불러 지금처럼 거절한다).
+ *   자격증명이 내려간(속성 저장·계정 폐기) 세션의 쿠키도 서비스가 그 세션을 잊을 때까지 읽는다 — root 불일치(revalidate_required)는 잊는 까닭이 아니다(2026-12-12 Task 3 검토 M-2).
  */
 async function zkidCookieAlive(req, { read = false } = {}) {
   if (req.session?.via !== 'zkid') return true;
@@ -1030,7 +1031,8 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
     catch (e) {
       const name = revertName(e);
-      if (!REJECT_REVERTS.has(name) && !(name === MARKED_REJECT && expectReject === MARKED_REJECT)) return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name });
+      // 표시 없는 StaleRegistryRoot(정직한 경합)는 자리를 돌려준다(2026-12-12 최종 검토 M-5) — 지갑이 한 번 자동으로 다시 보내므로(D10) 한 번의 출금이 두 칸을 쓰지 않게. 그 밖의 relay_gas 는 지금처럼 한 칸
+      if (!REJECT_REVERTS.has(name) && !(name === MARKED_REJECT && expectReject === MARKED_REJECT)) { if (name === MARKED_REJECT) giveBackRelaySlot(to); return res.status(400).json({ ok: false, reason: 'relay_gas', detail: name }); }
       // 계정이 거절할 거래(스펙 §15.3) — 로그인한 적 있는 세션 키이고 서명이 맞고 아직 보낸 적이 없을 때만 보낸다. 그 밖에는 거래도 한도 소모도 없다.
       const pk_i = dec.pub[PUB_INDEX.PK_I], ppidStr = ppid.toString();
       const known = loggedInKeys.has(loginKey(ppidStr, pk_i)) || [...sessions.values()].some((x) => x.PPID === ppidStr && x.pk_i === pk_i);

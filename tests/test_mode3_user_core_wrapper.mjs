@@ -22,7 +22,9 @@ import * as snarkjs from 'snarkjs';
 
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });   // 정적 서버는 dist 가 없으면 기동을 거부한다
 // rootWindow 0(2026-12-11 스펙 attr-save-retires-credential — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 내려간 자격증명의 옛 증명이 체인에서 StaleRegistryRoot 로 거절된다
-const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0' } });
+// 둘째 서비스 W20(2026-12-12 최종 검토 M-8(d)): 팩토리 rootWindow 20 — 자격증명이 내려가도 옛 root 를 계정이 20블록 동안 받는 구성. 그 창 안에서는 지갑이 옛 증명 거래를 내지 않는다(가드 사례 하나만 쓴다)
+const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0' },
+  extraRps: [{ name: 'W20', env: { MODE3_ROOT_WINDOW: '20' } }] });
 const { wallet, rp, cia } = stack;
 const stub = stack.oidc;
 const provider = getProvider();
@@ -1296,6 +1298,48 @@ try {
     assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'failed', j(sv.body)); assert.equal(sv.body.notRetired, 'publish_failed', j(sv.body));
     assert.equal((await acctOf(uid)).registryLeaf, leaf0, '게시가 실패했는데 슬롯이 비었다'); assert.deepEqual(await rootsNow(), root0);
     const tx = await newTx(P, p.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body));
+  });
+  // 2026-12-12(최종 검토 M-3): 은퇴 요청의 답이 시간 안에 오지 않으면(30초 — 원격 RPC 가 느려 게시가 길다) 지갑은 다시 읽고 같은 prev 로 다시 은퇴를 보낸다. 서버의 계정 줄에서
+  // 첫 요청이 먼저 끝나면 둘째의 답은 200 retired:false(서버에 살아 있는 자격증명이 없다)다 — 실제로는 내려갔다. 여기서는 첫 요청이 늦게 닿는 것으로 흉내 낸다(첫 요청을 붙잡아 두었다가
+  // 둘째 요청 바로 앞에 서버로 보낸다). 지갑은 캐노니컬을 한 번 다시 읽어 리프가 없으면 retired 로 본다 — 거짓 덧붙임("등록부에는 아직 반영하지 못했습니다")을 내지 않는다
+  await t('은퇴의 답을 잃은 뒤 다시 보낸 은퇴가 200 retired:false(M-3): 캐노니컬에서 내 리프가 없으면 copy retired·notRetired 없음 — 거울까지 기다리고, 그 세션의 거래 준비는 expectReject', async () => {
+    const T = browser(undefined, 'Y2lkLVRNTw'); await T.core.passkeyConnect({ credentialId: T.cid, s_u: T.salt });
+    const a = await wlogin(T, 'g-lost'); assert.equal(a.r.status, 200, j(a.r.body)); assert.equal(a.v.status, 200, j(a.v.body));
+    const uid = uidOf(stub.provider, 'g-lost'); assert.notEqual((await acctOf(uid)).registryLeaf, '0', '시험 전제: 살아 있는 자격증명');
+    let n = 0; const held = {};
+    T.beforeSend = async (u, body) => {
+      if (!u.endsWith('/cia/wrapper/vault') || body.op !== 'retire') return;
+      n++;
+      if (n === 1) { held.u = u; held.body = body; throw new TypeError('fetch failed(테스트 — 첫 은퇴 요청의 답을 잃었다)'); }
+      if (n === 2) { const res = await globalThis.fetch(held.u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(held.body) }); held.status = res.status; held.res = await res.json().catch(() => null); }
+    };
+    let sv; try { sv = await T.core.wrapperAttrRecord({ profile: { birthYear: '1982', country: 'KR' } }); } finally { T.beforeSend = null; }
+    assert.equal(n, 2, `시험 전제: 은퇴 요청이 두 번 갔다(${n})`); assert.equal(held.status, 200, j(held.res)); assert.equal(held.res?.retired, true, `시험 전제: 늦게 닿은 첫 요청이 내렸다: ${j(held.res)}`);
+    const last = vaultRecv(T).filter((x) => x.body && typeof x.body === 'object' && 'retired' in x.body).at(-1);
+    assert.equal(last?.body?.retired, false, `시험 전제: 둘째 답은 retired:false: ${j(last)}`);
+    assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body)); assert.equal('notRetired' in sv.body, false, j(sv.body)); assert.equal('mirrorLag' in sv.body, false, j(sv.body));
+    assert.equal((await acctOf(uid)).registryLeaf, '0');
+    const r1 = await rootsNow(); assert.equal(r1.mirror, r1.canonical, '저장이 거울 반영을 기다리지 않았다');
+    const tx = await newTx(T, a.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal(tx.body.expectReject, 'StaleRegistryRoot', j(tx.body));
+  });
+  // 2026-12-12(최종 검토 M-8(d), Task 2 M-5 의 남은 절반): 팩토리 rootWindow 가 0 보다 큰 서비스 — 자격증명이 내려가도 계정이 옛 root 를 창 동안 받는다. 그 창 안에서 옛 증명을 보내면
+  // 실행돼 버리므로 지갑은 옛 증명 거래를 내지 않고 지금처럼 403 revoked(세션을 지운다)다 — 표시(expectReject)가 붙은 거래가 중계로 가지 않는다
+  await t('창 > 0 인 서비스(M-8(d) — rootWindow 20): 속성 저장 뒤 창 안의 옛 세션 거래 준비는 403 revoked·expectReject 없음·증명 0회 — 세션을 지운다', async () => {
+    const rpW = stack.rps[1];
+    let iw = (await rpW.get('/api/mode3/rp_info')).body;
+    for (let i = 0; i < 50 && !iw.attrGateAddress; i++) { await sleep(200); iw = (await rpW.get('/api/mode3/rp_info')).body; }
+    assert.equal(BigInt(await factoryAt(iw.factoryAddress, provider).rootWindow()), 20n, '시험 전제: 둘째 서비스의 팩토리 rootWindow 20');
+    const W = browser(undefined, 'Y2lkLVcyMA'); await W.core.passkeyConnect({ credentialId: W.cid, s_u: W.salt });
+    const bg = await W.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+    const ch = (await rpW.post('/api/mode3/challenge')).body;
+    const r = await W.core.wrapperLogin({ arid: iw.arid, origin: iw.origin, cert_s: iw.cert_s, pk_trace: iw.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: iw.factoryAddress, attrGateAddress: iw.attrGateAddress },
+      { idToken: await mint('g-win20', bg.body.googleNonce), verifiedOrigin: iw.origin, googleMs: 1 });
+    assert.equal(r.status, 200, j(r.body));
+    const v = await rpW.post('/api/mode3/login', { proof: r.body.proof, publicSignals: r.body.publicSignals, sig: r.body.sig, r_s: ch.r_s }); assert.equal(v.status, 200, j(v.body));
+    const sv = await W.core.wrapperAttrRecord({ profile: { birthYear: '1981', country: 'KR' } }); assert.equal(sv.body.copy, 'retired', j(sv.body));
+    const p0 = W.proves; const tx = await W.core.prepareTx({ r_s: BigInt(ch.r_s).toString(), to: ethers.Wallet.createRandom().address, value: '0' });
+    assert.equal(tx.status, 403, j(tx.body)); assert.equal(tx.body.reason, 'revoked', j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body)); assert.equal(W.proves - p0, 0, '내려간 자격증명으로 증명을 새로 만들었다');
+    assert.equal(await sessionOf(W, ch), undefined, '창 안의 revoked 인데 세션이 남았다');
   });
   // 2026-12-11 Task 2 검토 I-1: 조건 서비스(술어 로그인)의 세션 — 옛 증명 거래는 실은 증명의 술어로 서명해야 계정이 BadSignature 가 아니라 StaleRegistryRoot 로 거절한다
   /** 술어(D)를 건 로그인 — 처음이면 그 속성으로 등록한다(속성 기록을 먼저 만든다). → { r, ch } */

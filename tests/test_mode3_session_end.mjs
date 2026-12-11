@@ -291,7 +291,7 @@ try {
   });
   const staleTx = (L, extra = {}) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session, ...extra });
 
-  // 중계 한도(계정당 분당 10)는 relay_gas 답도 한 칸을 쓴다 — 같은 계정의 사례들이 한 분 안에 몰리므로 동시 요청(한꺼번에 다섯 칸)을 먼저 둔다.
+  // 중계 한도(계정당 분당 10)는 relay_gas 답도 한 칸을 쓴다(표시 없는 StaleRegistryRoot 만 빼고 — 2026-12-12 최종 검토 M-5) — 같은 계정의 사례들이 한 분 안에 몰리므로 동시 요청(한꺼번에 다섯 칸)을 먼저 둔다.
   await t('동시에 온 같은 옛 증명 거래 요청 다섯(표시 있음): 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash·rejected StaleRegistryRoot 이고 넷은 repeat', async () => {
     const x = await staleTx(RT.Z);
     const n0 = await sentByRelayer();
@@ -305,14 +305,16 @@ try {
     RT.zFirst = rs[0].body.txHash;
   });
 
-  await t('옛 증명 거래 + 표시 없음: 지금처럼 400 relay_gas(detail StaleRegistryRoot) — 거래 없음(정직한 경합이 체인에 실패 거래를 남기지 않게)', async () => {
+  // 2026-12-12(최종 검토 M-5): 그 답은 속도 제한의 자리를 돌려준다 — 정직한 경합이면 지갑이 한 번 자동으로 다시 보내므로(D10) 한 번의 출금이 두 칸을 쓰지 않게.
+  //   분당 한도(10)를 넘게 보내도 429 가 아니다(앞 사례가 이 계정의 자리를 하나 썼다).
+  await t('옛 증명 거래 + 표시 없음: 지금처럼 400 relay_gas(detail StaleRegistryRoot) — 거래 없음(정직한 경합이 체인에 실패 거래를 남기지 않게), 그 계정의 중계 한도도 쓰지 않는다(12번 보내도 429 가 아니다)', async () => {
     assert.ok(RT, '시험 전제: 준비 사례');
     const x = await staleTx(RT.K);
     assert.equal(await (async () => { try { await provider.call({ to: x.walletAddr, data: x.calldata }); return null; } catch (e) { return walletInterface.parseError(e.data)?.name; } })(), STALE, '시험 전제: 지금 상태에서 StaleRegistryRoot 로 되돌려진다');
     const n0 = await sentByRelayer();
-    for (const body of [{ to: x.walletAddr, data: x.calldata }, { to: x.walletAddr, data: x.calldata, expectReject: null }]) {
-      const r = await relay(body);
-      assert.equal(r.status, 400, j(r.body)); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: STALE });
+    for (let i = 0; i < 12; i++) {
+      const r = await relay(i % 2 ? { to: x.walletAddr, data: x.calldata, expectReject: null } : { to: x.walletAddr, data: x.calldata });
+      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: STALE }, `${i}`);
     }
     assert.equal(await sentByRelayer(), n0, '표시 없는 옛 증명 거래를 보냈다');
   });
