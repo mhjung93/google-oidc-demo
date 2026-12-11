@@ -370,9 +370,12 @@ t('zkLogin: 두 서비스의 Google ID 가 같으면(zkwrapper) 두 서비스에
   const run = (env) => spawnSync('bash', ['-c', `${body}\necho "@@$ZKLOGIN_SHARED_LINE"`], { encoding: 'utf8', env: { PATH: process.env.PATH, GOOGLE_RELAY: 'https://127.0.0.1:5100/google-relay', RP_GOOGLE_LINE: '', ...env } }).stdout;
   let out = run({ ZW: '1', RP1_GOOGLE_CLIENT_ID: 'same-77', RP2_GOOGLE_CLIENT_ID: 'same-77' });
   assert.match(out, /@@MODE3_RP_ZKLOGIN_SHARED_ID=1\s*$/); assert.ok(!out.includes('same-77'), '값을 출력한다');
+  // 2026-12-11 셀프 피드백 H1: zkLogin 비교의 "Google 이 본 것" 이 두 서비스에서 같은 ID 로 나온다는 경고 한 줄(zkwrapper 만)
+  assert.ok(out.includes("경고(zkLogin 비교): 결과 카드의 'Google 이 본 것' 이 두 서비스에서 같은 ID 로 나온다"), out);
   assert.match(run({ ZW: '1', RP_GOOGLE_LINE: 'MODE3_RP_GOOGLE_CLIENT_ID=shared-9' }), /@@MODE3_RP_ZKLOGIN_SHARED_ID=1\s*$/, '공유 ID 하나면 같은 ID 다');
   assert.match(run({ ZW: '1', RP1_GOOGLE_CLIENT_ID: 'a-1', RP2_GOOGLE_CLIENT_ID: 'b-2' }), /@@\s*$/);
-  assert.match(run({ ZW: '0', RP1_GOOGLE_CLIENT_ID: 'same-77', RP2_GOOGLE_CLIENT_ID: 'same-77' }), /@@\s*$/, 'zkwrapper 가 아니면 주지 않는다');
+  const out0 = run({ ZW: '0', RP1_GOOGLE_CLIENT_ID: 'same-77', RP2_GOOGLE_CLIENT_ID: 'same-77' });
+  assert.match(out0, /@@\s*$/, 'zkwrapper 가 아니면 주지 않는다'); assert.ok(!out0.includes('zkLogin 비교'), 'zkwrapper 가 아닌데 zkLogin 경고');
   for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{ZKLOGIN_SHARED_LINE:\\+"\\$ZKLOGIN_SHARED_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
 });
 t('zkLogin: 서비스 화면 번들(scripts/build_zklogin_app.mjs)은 zkwrapper 이고 스크립트가 있을 때만 다른 번들 뒤에 만든다', () => {
