@@ -168,7 +168,7 @@ try {
   const assertNoZeroCells = async () => {
     const vals = await page.$$eval('#zkTimes dd', (ds) => ds.map((d) => d.textContent.trim()));
     assert.equal(vals[0], '—', j(vals)); assert.equal(vals[2], '—', j(vals));
-    const card = await flat('#zkloginCard'); assert.ok(!card.includes('0.0초') && !card.includes('(0MB)'), `0 인 값이 보인다: ${j(vals)}`);
+    const card = await flat('#zkloginCard'); assert.ok(!/(^|[^\d])0\.0초/.test(card) && !card.includes('(0MB)'), `0 인 값이 보인다: ${j(vals)}`);
   };
   const expectedAddr = async (sub) => {
     const salt = await page.evaluate(() => localStorage.getItem('rp.zkloginSalt'));
@@ -254,7 +254,8 @@ try {
     const vals = await page.$$eval('#zkTimes dd', (ds) => ds.map((d) => d.textContent.trim()));
     assert.equal(vals[3], '— 여기서 zkIdP 로 로그인하면 나옵니다', j(vals));
     assert.ok([0, 1, 2, 4].every((i) => /\d+(\.\d)?초|0\.1초 미만/.test(vals[i])), j(vals));
-    assert.ok(!vals.some((v) => v.includes('0.0초')), `"0.0초" 가 남았다: ${j(vals)}`);   // L2
+    // 2026-12-12: 글자 포함(includes)으로 보면 "40.0초" 도 걸린다(증명이 마침 40.0초 걸린 실행에서 실패했다) — 숫자 뒤가 아닌 "0.0초" 만 본다
+    assert.ok(!vals.some((v) => /(^|[^\d])0\.0초/.test(v)), `"0.0초" 가 남았다: ${j(vals)}`);   // L2
     assert.equal(await page.$$eval('#zkloginCard .zk-last', (xs) => xs.length), 0, '표 밖의 굵은 zkIdP 문장이 남았다');
     assert.ok(!card.includes('승인 창이 증명 단계에서 잰 값'), 'zkIdP 시간이 없는데 그 시간의 조건 문장이 있다');
     assert.ok(card.includes('1,011,709') && card.includes('20,529'), `제약 수 둘: ${card}`);
