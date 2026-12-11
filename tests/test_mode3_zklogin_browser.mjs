@@ -268,8 +268,8 @@ try {
     const r = measured.browser1;
     assert.equal(r.threads.used, Math.min(4, r.threads.hardwareConcurrency || 4), j(r.threads));
     // 스레드 문장(검토 m7): 기본 수보다 적게 썼을 때만 "메모리를 줄이려고"
-    if (r.threads.hardwareConcurrency > r.threads.used) { assert.ok(cmp.ps[1].includes(`메모리를 줄이려고 스레드 ${r.threads.used}개로`), j(cmp)); assert.ok(cmp.ps[1].includes('zkIdP 증명도 그 PC 에서 스레드 4개로 재면 약 1.2초입니다'), j(cmp));
-      assert.ok(cmp.ps[1].includes('이 데모를 만든 PC(논리 코어 16개, 쓸 수 있는 메모리 약 12GB)에서 재 보니 기본 16개로는 10GB 를 넘겨 측정을 멈췄고, 8개로는 약 26초(4개로는 약 28~33초)였습니다.'), j(cmp)); }   // 둘째 차례 m-3
+    if (r.threads.hardwareConcurrency > r.threads.used) { assert.ok(cmp.ps[1].includes(`메모리를 줄이려고 스레드 ${r.threads.used}개로`), j(cmp)); assert.ok(cmp.ps[1].includes('zkIdP 증명도 그 PC 에서 스레드 4개로 재면 증명 단계가 약 1.1초입니다'), j(cmp));
+      assert.ok(cmp.ps[1].includes('이 데모를 만든 PC(논리 코어 16개, 쓸 수 있는 메모리 약 12GB)에서 재 보니 기본 16개로는 10GB 를 넘겨 측정을 멈췄고, 증명 단계만 보면(witness 제외) 8개로는 약 26초, 4개로는 약 28~33초였습니다.'), j(cmp)); }   // 둘째 차례 m-3
     else assert.ok(!card.includes('메모리를 줄이려고') && cmp.ps[1].includes(`기본 스레드 수(${r.threads.used}개)`), j(cmp));
     // 토큰은 서비스 서버로 가지 않는다: Google 로그인 경로를 부르지 않고, verify 의 몸은 증명과 공개 값뿐
     const toRp = trip.filter((x) => x.url.startsWith(rp.base));
@@ -691,7 +691,7 @@ try {
     await page.reload(); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1' && !document.getElementById('loginBtn').hidden, null, { timeout: 20_000 });
     await page.waitForFunction(() => document.getElementById('zkloginCard').dataset.state === 'failed', null, { timeout: 10_000 });
     await page.waitForTimeout(1000);   // rp_info 를 받은 뒤 다시 그린 글자를 본다
-    assert.equal(await page.$eval('#zkloginVerdict .summary', (p) => p.textContent), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요). 다시 하려면 "로그인" → "zkLogin 으로 로그인" 을 누르세요.');
+    assert.equal(await page.$eval('#zkloginVerdict .summary', (p) => p.textContent), '지난 zkLogin 증명이 끝나지 않았습니다 — 탭이 닫혔거나 메모리가 모자랐을 수 있습니다(약 5GB 필요).');
     const btns = await page.$$eval('#zkloginActions button', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.trim()));
     assert.deepEqual(btns, ['닫기'], j(btns));
     await shot('zk_interrupted_nobutton'); await shot('zk_interrupted_nobutton_narrow', { narrow: true });
