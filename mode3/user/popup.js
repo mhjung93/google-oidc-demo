@@ -857,29 +857,66 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (!(await waitDecision())) { step('거절'); return reply({ ok: false, reason: 'user_denied' }); }
         // 래퍼(2026-11-30 사용자 결정 — 승인 버튼은 두지 않는다): 패스키 확인이 곧 승인이다. 그 사실과 지금 하는 일을 보이는 줄로 말하고(step 은 전문가 칸에만 쓴다),
         // 패스키 창을 닫았으면 창을 닫아 버리지 않고 같은 자리에서 다시 확인하거나 그만둘 수 있게 한다(그전에는 3초 뒤 닫혀 서비스 화면에서 처음부터 다시 눌러야 했다).
-        let p;
-        for (;;) {
-          if (WRAP) say('user_tx_confirm_passkey', '받는 주소와 금액을 확인하세요 — 패스키로 확인하면 보냅니다(증명을 만드는 데 수 초 걸립니다).');
-          else step('증명·세션키 서명 중… (수 초 걸린다)');
-          p = await withUnlock(() => core.prepareTx({ r_s: req.r_s, to: req.to, value, data: req.data ?? '0x' }));
-          if (!WRAP || p.body?.reason !== 'passkey_cancelled') break;
-          const again = await new Promise((resolve) => {
-            const e = statusEl(), mk = (id, label, v, ghost) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
-            e.replaceChildren(document.createTextNode(tt('user_tx_passkey_cancelled') || '패스키 확인이 취소됐습니다 — 아직 아무것도 보내지 않았습니다.'), document.createElement('br'),
-              mk('authTxRetryBtn', tt('user_tx_retry_btn') || '패스키로 확인하고 보내기', true, false), ' ', mk('authTxCancelBtn', tt('user_tx_cancel_btn') || '보내지 않기', false, true));
-            e.hidden = false;
-          });
-          if (!again) { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
-        }
+        const txReq = { r_s: req.r_s, to: req.to, value, data: req.data ?? '0x' };
+        /** 거래 준비 한 번(패스키 취소면 같은 자리에서 다시 묻는다). 사용자가 그만두면 null. confirm: 처음 한 번만 "패스키로 확인하면 보냅니다" 를 말한다. */
+        const prepareOnce = async (confirm) => {
+          for (;;) {
+            if (WRAP && confirm) say('user_tx_confirm_passkey', '받는 주소와 금액을 확인하세요 — 패스키로 확인하면 보냅니다(증명을 만드는 데 수 초 걸립니다).');
+            else if (!WRAP) step('증명·세션키 서명 중… (수 초 걸린다)');
+            const q = await withUnlock(() => core.prepareTx(txReq));
+            if (!WRAP || q.body?.reason !== 'passkey_cancelled') return q;
+            const again = await new Promise((resolve) => {
+              const e = statusEl(), mk = (id, label, v, ghost) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
+              e.replaceChildren(document.createTextNode(tt('user_tx_passkey_cancelled') || '패스키 확인이 취소됐습니다 — 아직 아무것도 보내지 않았습니다.'), document.createElement('br'),
+                mk('authTxRetryBtn', tt('user_tx_retry_btn') || '패스키로 확인하고 보내기', true, false), ' ', mk('authTxCancelBtn', tt('user_tx_cancel_btn') || '보내지 않기', false, true));
+              e.hidden = false;
+            });
+            if (!again) return null;
+            confirm = true;
+          }
+        };
+        /** 거래 준비 — 등록부 반영 대기(2026-12-11 스펙 attr-save-retires-credential §7): 지갑이 503 registry_unpublished 로 답하면(캐노니컬 등록부는 바뀌었는데 응용 체인의 거울이
+         *  아직 옛 root — 그때 옛 증명을 보내면 실행돼 버린다) 2초 간격으로 최대 15번 다시 준비한다. 세션은 남아 있다. */
+        const prepare = async (confirm) => {
+          let q = await prepareOnce(confirm);
+          for (let i = 0; q && q.status === 503 && q.body?.reason === 'registry_unpublished' && i < 15; i++) {
+            step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); if (WRAP) say('user_tx_registry_wait', '등록부 반영을 기다리는 중…');
+            await new Promise((res) => setTimeout(res, 2000));
+            q = await prepareOnce(false);
+          }
+          return q;
+        };
+        /** 서비스의 중계로 보낸다. 지갑이 옛 증명 거래에 붙인 표시(expectReject — 내려간 자격증명의 세션)는 그대로 싣는다(스펙 §6: 중계는 표시가 있을 때만 그 거절 거래를 체인에 보낸다). */
+        const sendRelay = async (q) => {
+          const r = await fetch(`${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ to: q.body.walletAddr, data: q.body.calldata, ...(q.body.expectReject ? { expectReject: q.body.expectReject } : {}) }) });
+          return r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));
+        };
+        // 한 번의 승인(패스키 확인) 안에서 다시 준비하는 동안 패스키를 다시 묻지 않는다 — withSalt 범위가 처음 얻은 salt·금고 키를 이 동작이 끝날 때까지만 메모리에 둔다(R-8).
+        // 범위는 준비·전송까지다 — 영수증을 기다리는 동안에는 열쇠를 들고 있지 않다.
+        let p, relay;
+        const outcome = await core.withSalt(async () => {
+          p = await prepare(true);
+          if (!p) return 'denied';
+          if (p.cancelled || p.status !== 200) return 'prepare';
+          step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…');
+          try { relay = await sendRelay(p); } catch (e) { relay = { ok: false, reason: 'relay_unavailable', detail: e.message, thrown: true }; return 'relay'; }
+          // 정직한 경합(스펙 D10): 표시 없이 보낸 거래를 중계가 StaleRegistryRoot 로 미리 거절했다 — 준비와 전송 사이에 다른 사용자의 가입·저장으로 등록부 root 가 바뀌었다
+          // (내 자격증명은 그대로). 한 번만 자동으로 새 root 로 다시 준비해 보낸다 — 두 번째도 같으면 지금처럼 실패. 표시를 실은 거래의 같은 답은 "그 세션 키가 이 서비스에
+          // 로그인한 적이 없다" 는 뜻이라(Task 3 검토) 다시 하지 않는다.
+          if (!relay.ok && relay.reason === 'relay_gas' && relay.detail === 'StaleRegistryRoot' && !p.body.expectReject) {
+            step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…');
+            p = await prepare(false);
+            if (!p) return 'denied';
+            if (p.cancelled || p.status !== 200) return 'prepare';
+            try { relay = await sendRelay(p); } catch (e) { relay = { ok: false, reason: 'relay_unavailable', detail: e.message, thrown: true }; return 'relay'; }
+          }
+          return 'relay';
+        });
+        if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
-        const relayUrl = `${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`;
-        step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…');
-        let relay;
-        try {
-          const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: p.body.walletAddr, data: p.body.calldata }) });
-          relay = await r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));
-        } catch (e) { step('릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: e.message }); }
+        if (relay.thrown) { step('릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: relay.detail }); }
         if (!relay.ok) { step('릴레이 거절'); log(`${relay.reason ?? ''} ${relay.detail ?? ''}`); return reply({ ok: false, reason: relay.reason ?? 'internal', detail: relay.detail ?? null }); }
         step('영수증 대기…'); if (WRAP) say('user_tx_waiting', '거래를 보냈습니다 — 블록에 실리기를 기다리는 중입니다…');
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };
@@ -889,12 +926,15 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)이고 그 세션은 이미 지워졌다.
         // 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않는다(지갑이 체인에서 확인하지 않았다 — 2026-12-10 검토) — 아래의 tx_pending·기록 실패로 간다.
         // reason 은 같은 뜻의 세션 사유(revoked_session·expired)다 — 서비스 화면이 rejected 를 모르는 옛 빌드여도 끝난 세션으로 읽는다.
+        // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기). reason 은 stale_credential.
+        // 다시 보낸 답(repeat)의 rejected 는 그 (계정, 세션 키)의 처음 거래의 사유다 — 표시를 실었어도 SessionBounded·Expired 일 수 있고, 각자 제 사유로 답한다.
         const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
-        if (rejected === 'SessionBounded' || rejected === 'Expired') {
+        if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
           step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); if (WRAP) say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
+          const base = { ok: false, rejected, txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null, ...(relay.repeat ? { repeat: true } : {}) };
+          if (rejected === 'StaleRegistryRoot') return reply({ ...base, reason: 'stale_credential' });
           const known = rec.status === 200 && rec.body?.rejected === rejected;
-          return reply({ ok: false, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', rejected, atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null,
-            txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null, ...(relay.repeat ? { repeat: true } : {}) });
+          return reply({ ...base, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null });
         }
         if (rec.status !== 200) { step('영수증 기록 실패'); log(errText(rec.status, rec.body)); return reply({ ok: false, reason: rec.body?.reason ?? (rec.status === 202 ? 'tx_pending' : 'tx_record_failed'), detail: rec.body, txHash: relay.txHash }); }
         const { disclosure, onchainDisclosure, ...pub } = rec.body;

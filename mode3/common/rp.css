@@ -19,15 +19,7 @@ body { background: var(--bg); }
   text-align: center; padding: 8px 16px; font-size: 13.5px; font-weight: 700;
 }
 
-/* 2026-11-17: 끝난 세션의 맨 위 상단 바 — "세션 복구" 로 새 로그인 */
-.session-bar {
-  background: #fdecea; border-bottom: 1px solid #f5b5ae; color: #8a1c12;
-  text-align: center; padding: 8px 16px; font-size: 13.5px;
-  position: sticky; top: 0; z-index: 50;
-}
-.session-bar button { margin-left: 10px; font-weight: 700; }
-.session-bar #sessionBarDetail:not(:empty)::before { content: '— '; }   /* 제목과 사유가 구분 없이 붙어 읽혔다(2026-12-01) */
-.session-bar #sessionBarVerdict.verdict { max-width: 640px; margin: 8px auto 0; text-align: left; }   /* 2026-11-25: "세션 복구" 실패 사유 */
+/* 2026-11-17 의 세션 띠(.session-bar)는 2026-12-11(스펙 attr-save-retires-credential D11)에 없앴다 — 세션이 끝난 것은 거절된 동작의 결과 칸이 말한다 */
 
 /* ---- 상단 거래소 내비 ---- */
 .exchange-nav { background: var(--navy); color: #fff; }

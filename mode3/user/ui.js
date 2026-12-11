@@ -213,7 +213,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (WRAP) { drawAttrCard(); await loadAttrRec(); }
   }
   // ---- 내 속성(스펙 2026-11-25 user-attr-card, 래퍼 방식의 /user) — 속성 도구와 같은 기록(localStorage)을 쓴다. salt 는 코어 밖으로 나오지 않는다 ----
-  let attrRec = null, attrCardDirty = false;   // attrRec: 이 브라우저의 기록 { auid, profile } 또는 null. dirty: 고치는 중인 칸을 새로고침이 덮지 않게
+  let attrRec = null, attrCardDirty = false, attrSaving = false;   // attrSaving: 저장 요청이 진행 중이다(버튼을 잠가 둔다)   // attrRec: 이 브라우저의 기록 { auid, profile } 또는 null. dirty: 고치는 중인 칸을 새로고침이 덮지 않게
   const ATTR_LABEL = { birthYear: 'attr_birth_year', country: 'attr_country' };
   const attrCardSlots = () => (attrSchema?.slots ?? []).filter((s) => s.type !== 'unused' && !isSpareSlot(s));
   async function loadAttrRec() { try { attrRec = await readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage }); } catch { attrRec = null; } renderAttrCard(); }
@@ -244,13 +244,28 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const key = WRAP && s?.accountRevoked ? 'user_attr_state_revoked'
       : attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
-      : flag === 'applied' ? 'user_attr_state_applied' : flag === 'failed' ? 'user_attr_state_local' : flag === 'stored' || flag === 'unknown' ? 'user_attr_state_pending'   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)은 결과 문구처럼 "다음 로그인부터" 라고만 말한다
+      // retired(2026-12-11 스펙 attr-save-retires-credential): 임시 사본을 올리고 옛 자격증명을 등록부에서 내렸다 — stored 와 같이 다음 로그인이 반영한다("저장됨 — 다음 로그인부터 새 속성으로")
+      : flag === 'applied' ? 'user_attr_state_applied' : flag === 'failed' ? 'user_attr_state_local' : flag === 'retired' || flag === 'stored' || flag === 'unknown' ? 'user_attr_state_pending'   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)도 다음(첫) 로그인이 반영한다
       : reg && sameProfile(attrRec.profile, reg) ? 'user_attr_state_applied' : 'user_attr_state_pending';   // 표시가 없는 옛 기록만 이 브라우저의 등록과 견준다
     $('attrState').textContent = tt(key) || '';
   }
+  /** 저장 결과의 덧붙임 문장(2026-12-11 스펙 attr-save-retires-credential §7·D11 — 세션 이야기는 하지 않는다). 제목은 늘 "저장했습니다" 다.
+   *  copy: retired(임시 사본을 올리고 옛 자격증명을 등록부에서 내렸다) | applied(서버의 반영된 값과 같다) | stored(임시 사본만 — 내릴 자격증명이 없었다) | failed(서버에 못 올렸다) | unknown(서버에 계정이 없다).
+   *  mirrorLag: 내렸지만 응용 체인의 거울이 30초 안에 따라오지 않았다. notRetired: 내려야 했는데 못 내렸다(까닭 — chain_unavailable·cred_unknown·publish_failed·cred_changed·server_no_cred 등). */
+  function attrSavedSummary(body, copy) {
+    const parts = [];
+    if (copy === 'applied' || (body.registered && body.same)) parts.push(tt('user_attr_saved_same'));
+    if (copy === 'failed') parts.push(tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.');
+    if (copy === 'retired' && body.mirrorLag === true) parts.push(tt('user_attr_saved_mirror_lag') || '응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다.');
+    if (typeof body.notRetired === 'string' && body.notRetired) parts.push(tt(copy === 'failed' ? 'user_attr_saved_not_applied_local' : 'user_attr_saved_not_applied') || '등록부에는 아직 반영하지 못했습니다.');
+    return parts.filter(Boolean).join(' ');
+  }
   $('attrSaveBtn').addEventListener('click', async () => {
-    const btn = $('attrSaveBtn'), outEl = $('attrCardVerdict'); if (!WRAP || btn.disabled) return;
-    btn.disabled = true; pendingVerdict(outEl, 'working');
+    const btn = $('attrSaveBtn'), outEl = $('attrCardVerdict'); if (!WRAP || btn.disabled || attrSaving) return;
+    attrSaving = true; btn.disabled = true;
+    // 진행 줄(2026-12-11 §7): 저장은 게시 거래와 응용 체인의 거울을 기다린다(보통 수 초, 길게는 2분) — 그동안 이 줄이 남고 버튼은 잠긴다. 이 브라우저에 등록이 없으면 등록부를 말하지 않는다
+    // (등록 없는 브라우저도 계정에 자격증명이 살아 있으면 내리지만, 그때도 "저장하는 중…" 은 참이다)
+    pendingVerdict(outEl, lastStatus?.registered ? 'user_attr_saving' : 'user_attr_saving_plain');
     try {
       const profile = Object.fromEntries(attrCardSlots().map((s) => [s.name, $(`wa_${s.name}`).value.trim()]));
       // 앞날의 출생연도는 스키마(1900~2100)는 받지만 값으로는 말이 안 된다 — 저장 전에 말한다(2026-12-02)
@@ -258,15 +273,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const r = await core.wrapperAttrRecord({ profile });
       if (r.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) }); return; }
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
-      // V10: 이 값이 서버에도 있는가 — 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
+      // V10: 이 값이 서버에도 있는가 — 'retired'(임시 사본을 올리고 옛 자격증명을 내렸다, 2026-12-11) | 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
-      // 2026-12-11(스펙 attr-save-retires-credential — 화면 작업 전의 임시 연결): 'retired'(임시 사본을 올리고 옛 자격증명을 내렸다)는 이 화면의 기록에는 'stored' 와 같다(다음 로그인이 반영)
-      writeAttrRecord(localStorage, r.body, r.body.at, copy === 'retired' ? 'stored' : copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
+      writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
-      // 2026-12-04(사용자 지시): 저장 뒤에는 "저장되었습니다" 만 — "다음 로그인부터 반영됩니다" 를 붙이지 않는다. 덧붙이는 것은 둘뿐이다: 바뀐 것이 없을 때와, 서버에 올리지 못했을 때(되찾지 못할 수 있다)
-      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: [copy === 'applied' || (r.body.registered && r.body.same) ? tt('user_attr_saved_same') : '', copy === 'failed' ? (tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.') : ''].filter(Boolean).join(' ') }));
+      // 2026-12-04(사용자 지시)·2026-12-11(스펙 §7): 저장 뒤에는 "저장했습니다" 만 — 세션·다음 로그인 이야기를 붙이지 않는다. 덧붙이는 것은 사실이 그와 다를 때뿐이다:
+      // 바뀐 것이 없을 때, 서버에 올리지 못했을 때, 응용 체인이 늦을 때, 등록부에 반영하지 못했을 때(attrSavedSummary)
+      setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: attrSavedSummary(r.body, copy) }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
-    finally { btn.disabled = false; }
+    finally { attrSaving = false; btn.disabled = Boolean(lastStatus?.accountRevoked); }
   });
   /** 집합 원소를 이름으로 적었으면 코드로(enum 슬롯). 그 밖은 그대로 — 코어가 형식을 검사한다. */
   function encodeMember(slot, token) {
@@ -341,7 +356,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       $('attrEmptyNote').hidden = !(s?.registered && Array.isArray(lastAttrs) && lastAttrs.every((a) => String(a) === '0'));
       const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered || Boolean(s?.accountRevoked);
       // 폐기된 계정: 맨 위에서 그렇게 말하고, 해도 거절될 동작(속성 저장·Google 계정 더하기)은 누르지 못하게 한다
-      $('accountRevokedCard').hidden = !s?.accountRevoked; $('attrSaveBtn').disabled = Boolean(s?.accountRevoked);
+      $('accountRevokedCard').hidden = !s?.accountRevoked; $('attrSaveBtn').disabled = Boolean(s?.accountRevoked) || attrSaving;   // 저장 중에는(게시·거울을 기다리면 길게는 2분) 2초 새로고침이 버튼을 다시 열지 않는다
       // 할 수 없는 일의 안내도 바꾼다 — 비활성 버튼 옆에 까닭을 말하고, 보낼 세션이 없는 보내기 카드는 감춘다(2026-12-01)
       { const h = document.querySelector('[data-i18n="user_logins_add_hint"], [data-i18n="user_logins_add_hint_revoked"]'); if (h) { const k = s?.accountRevoked ? 'user_logins_add_hint_revoked' : 'user_logins_add_hint'; if (h.dataset.i18n !== k) { h.dataset.i18n = k; h.textContent = tt(k) || h.textContent; } } }
       $('txCard').hidden = Boolean(s?.accountRevoked);
@@ -686,8 +701,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-23(사용자 요청): PPID 숫자와 스마트 계정 주소를 따로 보인다 — 용어 사전의 'PPID' 이름표는 "PPID 스마트 계정 주소" 라 숫자에 붙이면 서비스 화면의 0x 주소와 달라 보였다.
       kvRow(dl, tt('wallet_session_ppid') || 'PPID', shortCode(c.PPID, 12));
       if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, termEl('PPID'), ac); }
-      // 끝낸 세션(2026-12-10 검토)에는 남은 블록을 보이지 않는다 — "N블록 남음" 이 아직 쓸 수 있는 세션처럼 읽혔다
-      kvRow(dl, tt('wallet_session_expiry') || '만료', WRAP ? (c.ended ? tt('wallet_session_expires_until', { h: String(c.max_height) }) || String(c.max_height) : expiryText(c.max_height, s?.head)) : (tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height)));
+      // 래퍼(2026-12-11 스펙 attr-save-retires-credential D11): 유효 블록 줄("블록 h까지 · n블록 남음")을 두지 않는다 — 세션이 끝나는 때를 미리 말하지 않는다(끝난 것은 거절된 거래로 안다)
+      if (!WRAP) kvRow(dl, tt('wallet_session_expiry') || '만료', tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height));
       const agent = document.createElement('span');
       agent.className = `badge ${c.allowAgent === '1' ? 'ok' : 'muted'}`;
       agent.textContent = tt(c.allowAgent === '1' ? 'rp_agent_yes' : 'rp_agent_no') || c.allowAgent;
@@ -720,14 +735,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       box.append(dl, btn);
       acts.appendChild(box);
     }
-  }
-  /** 래퍼 세션 카드의 유효 블록 줄 — "블록 N까지", 남은 블록이 있으면 " · M블록 남음". 2026-12-10(스펙 §15.5): 지난 세션도 "만료됨" 이라 쓰지 않는다 — 끝났다는 것은 거래의 거절로 안다. */
-  function expiryText(maxHeight, head) {
-    const h = String(maxHeight);
-    let mh, cur;
-    try { mh = BigInt(maxHeight); cur = head == null ? null : BigInt(head); } catch { return tt('wallet_session_expires_until', { h }) || h; }
-    if (cur == null || mh - cur <= 0n) return tt('wallet_session_expires_until', { h }) || h;
-    return tt('wallet_session_expires_left', { h, n: String(mh - cur) }) || h;
   }
   /** 마지막 트랜잭션의 증명 시간(전문가 줄). */
   function renderProofInfo() {
@@ -1182,12 +1189,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       detail,
     }));
   }
-  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다.
+  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다.
    *  해시는 서비스 화면과 같은 규칙(32바이트 hex)일 때만 링크로 — 아니면 글자도 링크도 없이 문장만(2026-12-10 검토). */
   function showTxRejected(rejected, rec, txHashIn) {
     const known = rec?.rejected === rejected, txHash = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null;
     const n = known ? rec.atNonce ?? null : null, h = known ? rec.maxHeight ?? null : null;
     setVerdict($('txVerdict'), false, 'tx_rejected', () => {
+      const link = txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {};
+      // 셋째 사유(2026-12-11 스펙 attr-save-retires-credential §7): 내려간 자격증명 — 서비스 화면과 같은 제목·문장
+      if (rejected === 'StaleRegistryRoot') return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
       const why = rejected === 'SessionBounded' ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
       return { summary: `${why} ${tt('tx_rejected_unchanged')}`, ...(txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {}), detail: safeDetail(rec ?? {}) };
     });
@@ -1225,7 +1235,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     txLog(`POST ${relayUrl} — RP 의 릴레이가 ${b.deployNeeded ? '계정을 배포하고 ' : ''}보낸다`);
     let relay;
     try {
-      const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata }) });
+      // 옛 증명 거래의 표시(expectReject, 2026-12-11 스펙 attr-save-retires-credential §6)는 그대로 싣는다 — 서비스 화면의 승인 창과 같다
+      const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }) });
       relay = await r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));
     } catch (e) {
       txLog(`릴레이 호출 실패: ${e.message}`);
@@ -1242,7 +1253,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
     // 세션이 이미 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
     { const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
-      if (rejected === 'SessionBounded' || rejected === 'Expired') {
+      if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
         txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`);
         showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash);
         // 서비스에도 그 세션을 잊으라고 알린다(최선 노력 — 서비스 화면이 자기 거절 뒤에 하는 것과 같다). 거절을 보낸 그 서비스의 릴레이와 같은 오리진·같은 CORS 경로다
@@ -1389,11 +1400,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     refresh(true);
   });
   $('wipeBtn').addEventListener('click', async () => {
-    // 서버에 올라가지 않은 속성이 있을 때만 그것을 잃는다고 알린다(스펙 profile-vault): 저장한 값은 서버의 임시 사본에도 있고('stored'), 로그인한 값은 사본에 있다('applied') —
+    // 서버에 올라가지 않은 속성이 있을 때만 그것을 잃는다고 알린다(스펙 profile-vault): 저장한 값은 서버의 임시 사본에도 있고('stored'·'retired'), 로그인한 값은 사본에 있다('applied') —
     // 다시 패스키로 열면 돌아온다. 못 올렸거나('failed') 서버가 받지 않은('unknown' — 한 번도 로그인하지 않았다) 값, 표시가 없는 옛 기록만 여기서 사라진다.
     const unapplied = WRAP && attrRec && !(lastStatus?.registered && sameProfile(attrRec.profile, lastStatus.profile ?? {}));
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
-    const warn = unapplied && flag !== 'stored' && flag !== 'applied' ? (tt('confirm_wipe_attr_lost') || '저장만 하고 아직 로그인하지 않은 속성이 서버에 올라가 있지 않습니다 — 지우면 그 값은 되찾을 수 없습니다.') : '';
+    const warn = unapplied && flag !== 'stored' && flag !== 'retired' && flag !== 'applied' ? (tt('confirm_wipe_attr_lost') || '저장만 하고 아직 로그인하지 않은 속성이 서버에 올라가 있지 않습니다 — 지우면 그 값은 되찾을 수 없습니다.') : '';
     if (!window.confirm([Demo.t('confirm_wipe'), warn].filter(Boolean).join('\n\n'))) return;
     pendingVerdict(storageVerdict(), 'working');
     try {
