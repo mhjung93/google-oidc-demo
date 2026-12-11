@@ -88,12 +88,15 @@
 
     <!-- 2026-12-10(스펙 zklogin-comparison-login §5): zkLogin 비교 로그인의 진행과 결과("zkLogin 증명 확인됨(비교 시연)" — 2026-12-11 셀프 피드백 M3) — 래퍼 방식만. 서비스의 계정·세션을 만들지 않으므로
          새로 고치면 사라진다. 결과의 본문(#zkloginResult)은 스크립트가 textContent 로만 채운다(renderZkResult). -->
+    <!-- 2026-12-11 셋째 차례 M5: 화면 읽기 프로그램에는 #zkloginLive(보이지 않는 칸) 하나로 알린다 — 단계가 바뀔 때·결과가 나올 때 한 번. 매초 바뀌는 경과 시간이 든 두 판정 칸은 aria-live 가 아니다.
+         M1: "서비스 확인 다시"(#zkloginVerifyAgainBtn)는 서비스 확인에 닿지 못한 뒤 이미 만든 브라우저 증명을 다시 보낸다. -->
     <section id="zkloginCard" class="card zklogin-panel" hidden>
-      <h2 id="zkloginTitle" data-i18n="rp_zklogin_title">zkLogin 으로 로그인(비교)</h2>
-      <div id="zkloginVerdict" aria-live="polite"></div>
+      <h2 id="zkloginTitle" data-i18n="rp_zklogin_title">zkLogin 비교 시연</h2>
+      <p id="zkloginLive" class="zk-live" aria-live="polite"></p>
+      <div id="zkloginVerdict"></div>
       <div id="zkloginResult" hidden></div>
-      <div id="zkloginServerVerdict" aria-live="polite"></div>
-      <p class="zk-actions" id="zkloginActions" hidden><button type="button" id="zkloginServerBtn" class="btn-ghost" data-i18n="rp_zklogin_server_btn">증명 서버로 만들기</button> <button type="button" id="zkloginRetryServerBtn" class="btn-ghost" data-i18n="rp_zklogin_retry_server_btn" hidden>증명 서버로 다시 하기</button> <button type="button" id="zkloginCloseBtn" class="btn-ghost" data-i18n="rp_zklogin_close_btn">닫기</button></p>
+      <div id="zkloginServerVerdict"></div>
+      <p class="zk-actions" id="zkloginActions" hidden><button type="button" id="zkloginServerBtn" class="btn-ghost" data-i18n="rp_zklogin_server_btn">증명 서버로 만들기</button> <button type="button" id="zkloginVerifyAgainBtn" class="btn-ghost" data-i18n="rp_zklogin_verify_again_btn" hidden>서비스 확인 다시</button> <button type="button" id="zkloginRetryServerBtn" class="btn-ghost" data-i18n="rp_zklogin_retry_server_btn" hidden>증명 서버로 다시 하기</button> <button type="button" id="zkloginCloseBtn" class="btn-ghost" data-i18n="rp_zklogin_close_btn">닫기</button></p>
     </section>
 
     <aside id="assets" class="card assets-panel">
@@ -362,7 +365,7 @@
     // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트(상태·표·세션)는 여기서 다시 그린다.
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
-      Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); };
+      Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다)
     }
 
     // ---- 서비스 상태 카드 ----
@@ -994,6 +997,12 @@
       // zkLogin 비교 로그인의 귀환(2026-12-10)이면 그 흐름으로 — 토큰을 서비스 서버에 내지 않는다. false 를 돌려 저장해 둔 zkIdP 세션은 그대로 되살린다(zkLogin 은 세션을 만들지도 끝내지도 않는다)
       const zk = takeZkPending(frag);
       if (zk) { resumeZklogin(zk); return false; }
+      // 대기 표시가 둘 다 없는 귀환(2026-12-11 셋째 차례 H3 — 다른 탭에서 시작했거나 저장소를 지웠다): 래퍼 방식의 서비스 화면에는 Google 로그인 버튼이 없어 zkLogin 의 귀환이다 —
+      // zkLogin 카드의 한 줄로 끝내고 false 를 돌려 저장해 둔 zkIdP 세션은 그대로 되살린다. 다른 방식은 아래 Google 리디렉션 로그인 그대로
+      if (sessionStorage.getItem(GOOGLE_PENDING_KEY) === null && sessionStorage.getItem(ZK_PENDING_KEY) === null) {
+        if (!info) { try { await loadInfo(); } catch { /* 래퍼 방식인지 모르면 아래 Google 갈래 */ } }
+        if (info?.walletKind === 'zkwrapper') { resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
+      }
       let pending = null;
       try { pending = JSON.parse(sessionStorage.getItem(GOOGLE_PENDING_KEY) ?? 'null'); } catch { pending = null; }
       sessionStorage.removeItem(GOOGLE_PENDING_KEY);
@@ -1033,7 +1042,7 @@
       try { if (on) sessionStorage.setItem(ZK_RUNNING_KEY, String(Date.now())); else sessionStorage.removeItem(ZK_RUNNING_KEY); } catch { /* 저장소 없음 — 표시 없이 진행 */ }
     }
     let zkBusy = false;    // 증명(브라우저·증명 서버) 중 — 선택 창의 두 버튼과 "증명 서버로 만들기"·"닫기" 를 잠근다(한 번에 하나: 메모리)
-    let zkCtx = null;      // 지난 zkLogin 의 { jwt, pending, salt, meta, inputMs, browser, verify, zkAddr, serverAllowed, serverChosen } — 메모리에만
+    let zkCtx = null;      // 지난 zkLogin 의 { jwt, pending, salt, meta, inputMs, browser, verify, zkAddr, serverAllowed, serverChosen, lastFail } — 메모리에만
     let zkBundleP = null, zkTick = null;
     const zkErr = (reason, extra = {}) => Object.assign(new Error(reason), { reason, ...extra });
     const zsec = (ms) => (Number(ms) / 1000).toFixed(1);
@@ -1058,19 +1067,36 @@
       $('zkloginDesc').hidden = !on;
       $('zkloginServerPickRow').hidden = !on; $('zkloginServerPick').disabled = zkBusy; $('zkloginServerPick').checked = zkServerPicked();
       const off = $('zkloginOff'); off.hidden = on;
-      if (!on) off.textContent = tt(`rp_zklogin_off_${z?.reason}`) || tt('rp_zklogin_off');
+      if (!on) off.textContent = !info ? tt('rp_zklogin_no_info') : tt(`rp_zklogin_off_${z?.reason}`) || tt('rp_zklogin_off');   // rp_info 를 받지 못했으면 "켜지 않았습니다" 가 아니다(셋째 차례 M8)
     }
     function zkTitle(key) { const h = $('zkloginTitle'); h.dataset.i18n = key; h.textContent = tt(key); }
     function zkShow(state) { const c = $('zkloginCard'); c.hidden = false; c.dataset.state = state; }
+    const ZK_FAIL_KIND = {
+      final: ['zklogin_wrong_aud', 'zklogin_wrong_iss', 'zklogin_expired', 'zklogin_wrong_key', 'zklogin_bad_proof', 'zklogin_bad_request', 'zklogin_disabled',
+        'zklogin_token_expired', 'zklogin_token_wrong_aud', 'zklogin_bad_signature', 'zklogin_token_wrong_key', 'zklogin_token_reuse_limit', 'zklogin_payload_too_large',
+        'zklogin_token_too_long', 'zklogin_token_shape', 'zklogin_nonce_mismatch'],
+      verify: ['zklogin_rp_unreachable', 'zklogin_internal', 'zklogin_keys_unavailable'],
+    };
+    const zkFailKind = (reason) => Object.keys(ZK_FAIL_KIND).find((k) => ZK_FAIL_KIND[k].includes(reason)) ?? 'retry';
+    const zkIdpBusy = () => $('loginBtn').dataset.tourBusy === '1';
+    /** 카드의 버튼(2026-12-11 셋째 차례 H1·M1·M3·M9): 보일지는 지난 실패의 갈래(ZK_FAIL_KIND)와 카드에 무엇이 있는지로만 정한다.
+     *  "서비스 확인 다시" = 브라우저 증명이 있고 서비스 확인에 닿지 못했다 · "증명 서버로 만들기" = 토큰이 있고, 다시 해도 같은 사유로 끝나는 실패가 아니고, "서비스 확인 다시" 가 없고, 증명 서버가 채운 카드가 아니다. */
     function renderZkActions() {
-      const server = Boolean(zkCtx?.jwt && zkCtx.serverAllowed);
-      $('zkloginActions').hidden = !$('zkloginCard').dataset.state || $('zkloginCard').dataset.state === 'working';
+      const card = $('zkloginCard'), ctx = zkCtx, kind = zkFailKind(ctx?.lastFail);
+      const verifyAgain = Boolean(ctx?.browser && !ctx.zkAddr && kind === 'verify');
+      const server = Boolean(ctx?.jwt && ctx.serverAllowed && kind !== 'final' && !verifyAgain && !(ctx.zkAddr && !ctx.browser));
+      $('zkloginActions').hidden = !card.dataset.state || card.dataset.state === 'working';
       $('zkloginServerBtn').hidden = !server; $('zkloginServerBtn').disabled = zkBusy; $('zkloginCloseBtn').disabled = zkBusy;
-      const retry = $('zkloginRetryServerBtn'); retry.hidden = !$('zkloginCard').dataset.interrupted || !info?.zklogin?.enabled; retry.disabled = zkBusy;
+      $('zkloginVerifyAgainBtn').hidden = !verifyAgain; $('zkloginVerifyAgainBtn').disabled = zkBusy;
+      const retry = $('zkloginRetryServerBtn'); retry.hidden = !card.dataset.interrupted || !info?.zklogin?.enabled; retry.disabled = zkBusy || zkIdpBusy();
       // 끝나지 않은 지난 증명의 안내는 그 버튼이 보일 때만 그 버튼을 가리킨다(둘째 차례 m-6) — rp_info 를 받은 뒤 다시 그린다
       if ($('zkloginCard').dataset.interrupted) { const v = $('zkloginVerdict'); if (v.__verdictArgs) Demo.verdict(v, v.__verdictArgs); }
     }
     function zkSetBusy(b) { zkBusy = b; renderZkChoice(); renderZkActions(); }
+    // 화면 읽기 프로그램에 알리기(셋째 차례 M5): 같은 글이면 다시 쓰지 않는다(매초 그리는 진행 줄이 다시 읽히지 않게). 판정은 again 으로 늘 알린다
+    let zkLiveLast = '';
+    function zkAnnounce(text, again = false) { if (!text || (!again && text === zkLiveLast)) return; zkLiveLast = text; $('zkloginLive').textContent = text; }
+    const zkAnnounceVerdict = (el) => zkAnnounce([...el.querySelectorAll('strong, p')].map((n) => n.textContent).join(' '), true);
     const zkStopTick = () => { if (zkTick) clearInterval(zkTick); zkTick = null; };
     // 증명 서버를 미리 고른 길(브라우저 증명을 건너뛰었다)에서 증명 서버가 답하지 않으면 그 길에 맞는 할 일(2026-12-11 둘째 차례 I-1) —
     // [선택 창의 고르기가 켜져 있을 때, 꺼져 있을 때("증명 서버로 다시 하기" — 그 한 번만)]. 할 일이 이 길에도 맞는 사유(같은 토큰 제한·증명 실패)는 그대로
@@ -1087,17 +1113,19 @@
     function zkFail(e) {
       zkStopTick(); zkShow('failed'); zkTitle('rp_zklogin_title');
       const chosen = Boolean(zkCtx?.serverChosen);
+      if (zkCtx) zkCtx.lastFail = e?.reason ?? 'zklogin_page_error';
       setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => zkFailArgs(e, chosen));
+      zkAnnounceVerdict($('zkloginVerdict'));
       renderZkActions();
     }
     /** "zkLogin 으로 로그인": 임시 키·nonce 를 만들어 Google 로(번들의 begin — 대기 표시는 sessionStorage 에 10분). server: 이 한 번만 증명 서버로("증명 서버로 다시 하기" — 저장하지 않는다). */
     async function startZklogin({ server = false } = {}) {
-      if (zkBusy || !info?.zklogin?.enabled) return;
+      if (zkBusy || !info?.zklogin?.enabled || (server && zkIdpBusy())) return;   // "증명 서버로 다시 하기" 는 zkIdP 로그인 중에 페이지를 떠나지 않는다(셋째 차례 M9)
       closeLoginModal();
       zkCtx = null; $('zkloginResult').hidden = true; clearVerdict($('zkloginServerVerdict')); delete $('zkloginCard').dataset.interrupted;
       zkBusy = true;   // Google 로 떠날 때까지 — 두 번 누르면 대기 표시(state)가 둘이 된다
       zkTitle('rp_zklogin_title'); zkShow('working'); renderZkActions();
-      setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: tt('rp_zklogin_to_google') });
+      setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: tt('rp_zklogin_to_google') }); zkAnnounce(tt('rp_zklogin_to_google'));
       // 떠나기 전에 이 화면에서 증명 키에 닿는지 본다(최종 검토 I-1·m-1) — 닿지 않으면 Google 을 다녀온 뒤에야 실패하므로 떠나지 않는다
       try {
         const Z = await loadZkBundle(); await Z.checkAssets(info.zklogin.assetsOrigin);
@@ -1130,8 +1158,8 @@
     async function runZklogin() {
       const ctx = zkCtx, z = info?.zklogin ?? {};
       const steps = [tt('rp_zklogin_p_back')];
-      let now = '', loaded = 0, proveAt = null;
-      const show = () => setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: [...steps, now].filter(Boolean).join(' → ') });
+      let now = '', nowSpoken = '', loaded = 0, proveAt = null;
+      const show = () => { setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: [...steps, now].filter(Boolean).join(' → ') }); zkAnnounce([...steps, nowSpoken || now].filter(Boolean).join(' → ')); };
       zkSetBusy(true); renderZkActions(); show();
       try {
         const Z = await loadZkBundle();
@@ -1140,7 +1168,7 @@
         ctx.meta = prep.meta; ctx.inputMs = prep.inputMs; ctx.serverAllowed = true;
         // 증명 서버를 골랐으면(셀프 피드백 H4) 브라우저 증명을 시작하지 않고 "증명 서버로 만들기" 와 같은 길로 — 실패는 아래 catch 가 카드의 실패로 보인다
         if (ctx.pending?.prover === 'server') {
-          ctx.serverChosen = true; now = tt('rp_zklogin_p_server'); show();
+          ctx.serverChosen = true; now = tt('rp_zklogin_p_server'); nowSpoken = ''; show();
           try { await zkServerProve(); } catch (e) { clearVerdict($('zkloginServerVerdict')); throw e; }
           zkSetBusy(false);
           return;
@@ -1148,15 +1176,15 @@
         zkMarkRunning(true);   // 증명 중 표시는 브라우저 증명에만(탭이 죽는 것은 이 증명의 메모리 때문이다)
         try {
           ctx.browser = await Z.proveInBrowser({ input: prep.input, assetsOrigin: z.assetsOrigin, onProgress: (p) => {
-            if (p.phase === 'download') { loaded = p.loaded; now = p.total ? tt('rp_zklogin_p_assets_of', { mb: zmb(p.loaded), total: zmb(p.total) }) : tt('rp_zklogin_p_assets', { mb: zmb(p.loaded) }); show(); return; }
+            if (p.phase === 'download') { loaded = p.loaded; now = p.total ? tt('rp_zklogin_p_assets_of', { mb: zmb(p.loaded), total: zmb(p.total) }) : tt('rp_zklogin_p_assets', { mb: zmb(p.loaded) }); nowSpoken = tt('rp_zklogin_p_assets_now'); show(); return; }
             if (proveAt !== null) return;
             steps.push(tt('rp_zklogin_p_assets_done', { mb: zmb(loaded) })); proveAt = Date.now();
-            const tick = () => { now = tt('rp_zklogin_p_prove', { s: Math.floor((Date.now() - proveAt) / 1000) }); show(); };
+            const tick = () => { now = tt('rp_zklogin_p_prove', { s: Math.floor((Date.now() - proveAt) / 1000) }); nowSpoken = tt('rp_zklogin_p_prove_now'); show(); };
             tick(); zkTick = setInterval(tick, 1000);
           } });
         } finally { zkStopTick(); }
         const tm = ctx.browser.timings;
-        steps.push(tt('rp_zklogin_p_prove_done', { s: zsec(tm.witnessMs + tm.proveMs) })); now = tt('rp_zklogin_p_verify'); show();
+        steps.push(tt('rp_zklogin_p_prove_done', { s: zsec(tm.witnessMs + tm.proveMs) })); now = tt('rp_zklogin_p_verify'); nowSpoken = ''; show();
         ctx.verify = await Z.verifyAtService(ctx.browser);
         ctx.zkAddr = ctx.verify.zk_addr;
         zkBusy = false; renderZkChoice();
@@ -1169,7 +1197,7 @@
       const ctx = zkCtx, z = info?.zklogin ?? {}, b = ctx.browser ?? null, root = $('zkloginResult');
       const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
       zkTitle('rp_zklogin_done_title'); zkShow('done');
-      setVerdict($('zkloginVerdict'), true, 'rp_zklogin_ok', () => ({ summary: tt('rp_zklogin_no_session') }));
+      setVerdict($('zkloginVerdict'), true, 'rp_zklogin_ok', () => ({ summary: tt('rp_zklogin_no_session') })); zkAnnounceVerdict($('zkloginVerdict'));
       root.textContent = '';
       const fmt = (n) => Number(n).toLocaleString('ko-KR');
       const copy = el('button', { type: 'button', className: 'copy-btn', textContent: '⧉', title: tt('rp_zklogin_copy') });
@@ -1225,7 +1253,7 @@
       const ctx = zkCtx;
       const v = $('zkloginServerVerdict'), t0 = Date.now(), before = ctx.zkAddr ?? null;
       const tick = () => setVerdict(v, null, 'rp_zklogin_server_title', { pending: true, summary: tt('rp_zklogin_server_running', { s: Math.floor((Date.now() - t0) / 1000) }) });
-      tick(); zkTick = setInterval(tick, 1000);
+      tick(); zkTick = setInterval(tick, 1000); zkAnnounce(tt('rp_zklogin_server_running_now'));
       try {
         const Z = await loadZkBundle();
         const s = await Z.proveOnServer({ assetsOrigin: info.zklogin.assetsOrigin, jwt: ctx.jwt, saltValue: ctx.salt ?? Z.salt(), pending: ctx.pending });
@@ -1235,7 +1263,7 @@
         const tm = s.timings ?? {};
         const vars = { s: zsec((tm.witnessMs ?? 0) + (tm.proveMs ?? 0)), w: zsec(tm.witnessMs ?? 0), p: zsec(tm.proveMs ?? 0), rt: zsec(s.roundTripMs), addr: ver.zk_addr };
         // 브라우저 증명이 없던 카드는 이 증명뿐이다 — "도" 없이, zk_addr 는 카드 맨 위에만(둘째 차례 m-4). 브라우저 증명과 주소가 다르면(일어나지 않아야 한다) 그 주소를 보인다
-        setVerdict(v, true, 'rp_zklogin_server_title', () => ({ summary: tt(!before ? 'rp_zklogin_server_sent_only' : before === ver.zk_addr ? 'rp_zklogin_server_sent' : 'rp_zklogin_server_sent_addr', vars) }));
+        setVerdict(v, true, 'rp_zklogin_server_title', () => ({ summary: tt(!before ? 'rp_zklogin_server_sent_only' : before === ver.zk_addr ? 'rp_zklogin_server_sent' : 'rp_zklogin_server_sent_addr', vars) })); zkAnnounceVerdict(v);
         v.dataset.result = JSON.stringify({ timings: tm, roundTripMs: s.roundTripMs, verifyMs: ver.verifyMs });
       } finally { zkStopTick(); }
     }
@@ -1243,20 +1271,35 @@
     $('zkloginServerBtn').addEventListener('click', async () => {
       const ctx = zkCtx;
       if (zkBusy || !ctx?.jwt || !ctx.serverAllowed) return;
-      zkSetBusy(true);
+      ctx.lastFail = null; zkSetBusy(true);
       try { await zkServerProve(); }
-      catch (e) { const chosen = Boolean(ctx.serverChosen); setVerdict($('zkloginServerVerdict'), false, 'rp_zklogin_server_failed', () => zkFailArgs(e, chosen)); }
+      catch (e) { const chosen = Boolean(ctx.serverChosen); ctx.lastFail = e?.reason ?? 'zklogin_page_error'; setVerdict($('zkloginServerVerdict'), false, 'rp_zklogin_server_failed', () => zkFailArgs(e, chosen)); zkAnnounceVerdict($('zkloginServerVerdict')); }
       finally { zkSetBusy(false); }
+    });
+    // "서비스 확인 다시"(셋째 차례 M1): 이미 만든 브라우저 증명({ proof, publicSignals })을 서비스에 다시 보낸다 — 새 증명을 만들지 않고, 되면 그 브라우저 결과로 카드를 채운다
+    $('zkloginVerifyAgainBtn').addEventListener('click', async () => {
+      const ctx = zkCtx;
+      if (zkBusy || !ctx?.browser || ctx.zkAddr) return;
+      ctx.lastFail = null; zkTitle('rp_zklogin_title'); zkShow('working'); zkSetBusy(true);
+      setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: tt('rp_zklogin_p_verify') }); zkAnnounce(tt('rp_zklogin_p_verify'), true);
+      try {
+        const Z = await loadZkBundle();
+        ctx.verify = await Z.verifyAtService(ctx.browser);
+        ctx.zkAddr = ctx.verify.zk_addr;
+        zkBusy = false; renderZkChoice();
+        renderZkResult();
+      } catch (e) { zkBusy = false; renderZkChoice(); zkFail(e); }
     });
     $('zkloginCloseBtn').addEventListener('click', () => {
       if (zkBusy) return;
-      zkCtx = null; const c = $('zkloginCard'); c.hidden = true; delete c.dataset.state; delete c.dataset.result; delete c.dataset.interrupted;
+      zkCtx = null; const c = $('zkloginCard'); c.hidden = true; delete c.dataset.state; delete c.dataset.result; delete c.dataset.interrupted; delete $('zkloginServerVerdict').dataset.result;
       $('zkloginResult').textContent = ''; clearVerdict($('zkloginVerdict')); clearVerdict($('zkloginServerVerdict'));
     });
     $('zkloginBtn').addEventListener('click', () => { startZklogin(); });
     $('zkloginServerPick').addEventListener('change', (ev) => { zkSetServerPick(ev.target.checked); });
     // 끝나지 않은 지난 증명의 안내(H4): zkLogin 을 다시 시작해 그 한 번만 증명 서버로(새 토큰 — 지난 토큰은 죽은 탭의 메모리와 함께 사라졌다). 고르기는 저장하지 않는다(둘째 차례 m-5)
-    $('zkloginRetryServerBtn').addEventListener('click', () => { if (zkBusy) return; startZklogin({ server: true }); });
+    $('zkloginRetryServerBtn').addEventListener('click', () => { if (zkBusy || zkIdpBusy()) return; startZklogin({ server: true }); });
+    new MutationObserver(() => renderZkActions()).observe($('loginBtn'), { attributes: true, attributeFilter: ['data-tour-busy'] });   // zkIdP 로그인 중에는 "증명 서버로 다시 하기" 를 잠근다(셋째 차례 M9)
     // Google 로 떠난 뒤 "뒤로" 로 돌아오면(bfcache) 떠나기 직전의 "Google 로 가는 중" 이 남는다 — 지우고 버튼을 푼다
     window.addEventListener('pageshow', (ev) => { if (ev.persisted && zkBusy && !zkCtx) { zkBusy = false; renderZkChoice(); const c = $('zkloginCard'); c.hidden = true; delete c.dataset.state; clearVerdict($('zkloginVerdict')); } });
     // 이 페이지가 증명하다 떠나면(새로 고침·다른 주소) 스스로 지운다 — 남는 것은 탭이 죽은 경우뿐이다. 남이 적은 표시(다른 페이지의 것)는 건드리지 않는다
@@ -1268,6 +1311,7 @@
       if (!at) return;
       zkTitle('rp_zklogin_title'); zkShow('failed'); $('zkloginCard').dataset.interrupted = '1';
       setVerdict($('zkloginVerdict'), false, 'rp_zklogin_failed', () => ({ summary: tt(info?.zklogin?.enabled ? 'rp_zklogin_interrupted' : 'rp_zklogin_interrupted_plain') }));   // 버튼(renderZkActions)과 같은 조건(둘째 차례 m-6)
+      zkAnnounceVerdict($('zkloginVerdict'));
       renderZkActions();
     }
     zkShowInterrupted();

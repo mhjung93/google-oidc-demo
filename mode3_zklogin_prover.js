@@ -1,5 +1,5 @@
 // mode3_zklogin_prover.js — zkLogin 비교 로그인의 증명 서버(스펙 2026-12-10 zklogin-comparison-login §4·§7). 실제 zkLogin 이 증명을 맡기는 "증명 서버" 의 대역이다.
-// 서비스 화면의 "증명 서버로 만들기" 가 지갑 서버(:5100)의 /zklogin/prove 를 부르면 그 서버가 몸을 그대로 여기로 넘긴다. 127.0.0.1 에만 듣는다.
+// 서비스 화면이 지갑 서버(:5100)의 /zklogin/prove 를 부르면("증명 서버로 만들기"·선택 창의 증명 서버 고르기·"증명 서버로 다시 하기") 그 서버가 몸을 그대로 여기로 넘긴다. 127.0.0.1 에만 듣는다.
 //   GET  /health → { ok, ready(증명 자료 있음), busy }
 //   POST /prove  { jwt, salt, ephHi, ephLo, maxEpoch, randomness }(수는 10진 글자열) → { ok: true, proof, publicSignals, timings: { witnessMs, proveMs, totalMs } }
 //        JWKS(MODE3_ZKLOGIN_JWKS_URL, 기본 Google)에서 토큰 머리의 kid 로 modulus 를 찾고 → 그 키로 서명을 확인하고 → buildZkLoginInput → witness·Groth16 증명.
@@ -134,19 +134,21 @@ async function startServer() {
     let gone = false;
     res.on('close', () => { if (!res.writableFinished) { gone = true; current?.kill('SIGKILL'); } });
     try {
-      // 토큰 머리의 kid → 발급자 키(modulus). 모양이 틀리면 buildZkLoginInput 과 같은 사유
+      // 토큰 머리의 kid → 발급자 키(modulus). 모양이 틀리면 buildZkLoginInput 과 같은 사유와 어긋난 곳(detail — 화면의 요약 줄)
       const parts = b.jwt.split('.');
-      let kid = null;
-      try { const h = JSON.parse(Buffer.from(parts[0] ?? '', 'base64url').toString('utf8')); kid = typeof h?.kid === 'string' ? h.kid : null; } catch { kid = null; }
-      if (parts.length !== 3 || kid === null) return fail(400, 'zklogin_token_shape');
+      let header = null;
+      try { header = JSON.parse(Buffer.from(parts[0] ?? '', 'base64url').toString('utf8')); } catch { header = null; }
+      if (parts.length !== 3) return fail(400, 'zklogin_token_shape', { detail: 'jwt_parts' });
+      if (header === null || typeof header !== 'object') return fail(400, 'zklogin_token_shape', { detail: 'header_json' });
+      if (typeof header.kid !== 'string') return fail(400, 'zklogin_token_shape', { detail: 'kid' });
       let key;
-      try { key = await keyFor(kid); } catch (e) { return fail(e.status ?? 502, e.reason ?? 'zklogin_keys_unavailable'); }
-      if (!key) return fail(400, 'zklogin_wrong_key');
+      try { key = await keyFor(header.kid); } catch (e) { return fail(e.status ?? 502, e.reason ?? 'zklogin_keys_unavailable'); }
+      if (!key) return fail(400, 'zklogin_token_wrong_key');   // 증명 전 — 서비스 확인의 zklogin_wrong_key(증명이 가리키는 키)와 다른 사유(2026-12-11 셋째 차례 H2)
       let built;
       try { built = await buildZkLoginInput({ jwt: b.jwt, modulus: key.n, salt: b.salt, ephHi: b.ephHi, ephLo: b.ephLo, maxEpoch: b.maxEpoch, randomness: b.randomness }); }
       catch (e) {
         if (typeof e?.reason !== 'string') return fail(500, 'zklogin_prove_failed');
-        return fail(400, e.reason, e.reason === 'zklogin_token_too_long' ? { msgBytes: e.msgBytes, maxBytes: e.maxBytes } : {});
+        return fail(400, e.reason, e.reason === 'zklogin_token_too_long' ? { msgBytes: e.msgBytes, maxBytes: e.maxBytes } : e.reason === 'zklogin_token_shape' ? { detail: e.detail } : {});
       }
       // 서명은 회로가 확인한다 — 틀린 서명이면 증명이 수십 초 뒤에 실패하므로 여기서 먼저 본다
       let sigOk = false;

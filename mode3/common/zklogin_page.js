@@ -1,6 +1,6 @@
 // mode3/common/zklogin_page.js — 서비스 화면(mode3/rp.html)의 zkLogin 비교 로그인 계산·증명·서버 호출(스펙 2026-12-10 zklogin-comparison-login §2·§5).
 // scripts/build_zklogin_app.mjs 가 mode3/common/dist/zklogin.js(IIFE, window.ZkLogin)로 묶는다. 화면 그리기는 rp.html 이 한다.
-// 토큰은 서비스 서버로 보내지 않는다 — 서비스에는 증명과 공개 값만 간다(verifyAtService). 토큰·salt 가 나가는 곳은 "증명 서버로 만들기"(proveOnServer) 하나뿐이다.
+// 토큰은 서비스 서버로 보내지 않는다 — 서비스에는 증명과 공개 값만 간다(verifyAtService). 토큰·salt 가 나가는 곳은 proveOnServer 하나뿐이다 — 화면의 "증명 서버로 만들기"·선택 창의 증명 서버 고르기·"증명 서버로 다시 하기" 가 모두 이 함수로 간다.
 // 실패는 reason 이 든 Error 로 던진다(사유 문구는 mode3/common/strings.js).
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeNonce, currentEpoch, ephPublicKeyParts, generateRandomness, generateSalt, buildZkLoginInput, ZKLOGIN_CIRCUIT } from '../../lib/mode3_zklogin.js';
@@ -67,16 +67,18 @@ function kidOf(jwt) {
 /**
  * 입력 준비: 서비스의 공개키 목록(/api/rp/zklogin/keys — 서비스가 Google 의 JWKS 를 옮겨 준다)에서 토큰 kid 의 modulus → buildZkLoginInput.
  * → { input, meta(msgBytes·aud·iss·…), inputMs }. 길이·모양·nonce 가 맞지 않으면 증명 전에 그 사유로 던진다(zklogin_token_too_long 은 msgBytes·maxBytes 를 싣는다).
+ * 토큰 머리에 kid 가 없으면 zklogin_token_shape(detail 'kid'), kid 가 목록에 없으면 zklogin_token_wrong_key.
  */
 export async function prepare({ jwt, pending, saltValue }) {
   const t0 = now();
   const kid = kidOf(jwt);
+  if (typeof kid !== 'string') throw fail('zklogin_token_shape', { detail: 'kid' });
   let r;
   try { r = await fetch('/api/rp/zklogin/keys'); } catch { throw fail('zklogin_rp_unreachable'); }
   const body = await r.json().catch(() => ({}));
   if (!r.ok || !Array.isArray(body?.keys)) throw fail(body?.reason ?? 'zklogin_keys_unavailable');
   const key = body.keys.find((k) => k.kid === kid);
-  if (!key) throw fail('zklogin_wrong_key');
+  if (!key) throw fail('zklogin_token_wrong_key');   // 증명 전 — 서비스 확인의 zklogin_wrong_key(증명이 가리키는 키)와 다른 사유(2026-12-11 셋째 차례 H2)
   const { input, meta } = await buildZkLoginInput({ jwt, modulus: BigInt(key.n), salt: saltValue, ephHi: pending.ephPub.hi, ephLo: pending.ephPub.lo, maxEpoch: pending.maxEpoch, randomness: pending.randomness });
   return { input, meta: { msgBytes: meta.msgBytes, aud: meta.aud, iss: meta.iss }, inputMs: Math.round(now() - t0) };
 }
@@ -127,6 +129,6 @@ export async function proveOnServer({ assetsOrigin, jwt, saltValue, pending }) {
       body: JSON.stringify({ jwt, salt: saltValue, ephHi: pending.ephPub.hi, ephLo: pending.ephPub.lo, maxEpoch: pending.maxEpoch, randomness: pending.randomness }) });
   } catch { throw fail('zklogin_prover_unreachable'); }
   const body = await r.json().catch(() => ({}));
-  if (!r.ok || !body?.proof) throw fail(body?.reason ?? 'zklogin_prove_failed', { msgBytes: body?.msgBytes, maxBytes: body?.maxBytes, status: r.status });
+  if (!r.ok || !body?.proof) throw fail(body?.reason ?? 'zklogin_prove_failed', { msgBytes: body?.msgBytes, maxBytes: body?.maxBytes, detail: body?.detail, status: r.status });
   return { proof: body.proof, publicSignals: body.publicSignals, timings: body.timings ?? {}, roundTripMs: Math.round(now() - t0) };
 }

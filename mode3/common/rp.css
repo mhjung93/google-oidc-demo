@@ -69,6 +69,8 @@ body { background: var(--bg); }
 @media (max-width: 560px) { .zklogin-panel #zkTimes { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); } }
 .zklogin-panel details { margin-top: 12px; font-size: 13px; } .zklogin-panel details ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; } .zklogin-panel details li { margin: 2px 0; }
 .zklogin-panel .zk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; } .zklogin-panel .zk-actions[hidden] { display: none; }
+/* 2026-12-11 셋째 차례 M5: 화면 읽기 프로그램에만 알리는 칸(#zkloginLive) — 보이지 않게 두되 접근성 트리에는 남긴다 */
+.zklogin-panel .zk-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 /* "알려 준 것" 카드(2026-11-19): sub·aud 줄은 크게, 설명·토큰 본문·그림은 그 아래 */
 .seen-panel .seen-body { font-size: 14px; line-height: 1.7; } .seen-panel .seen-body code { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }   /* 줄이지 않는 값(iss)이 좁은 화면에서 카드 안에 줄을 바꾼다(2026-11-20) */
 .seen-panel details { margin-top: 10px; font-size: 13px; } .seen-panel pre { max-height: 260px; overflow: auto; }
