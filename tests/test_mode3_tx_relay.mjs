@@ -50,7 +50,7 @@ await t('D10: 표시 없이 보낸 거래에 400 relay_gas + StaleRegistryRoot(�
   const { s, core, opts } = fake({ answers: [OK()], relays: [RACE, SENT] });
   const r = await prepareAndRelay(core, opts);
   assert.equal(r.outcome, 'relay'); assert.equal(r.relay, SENT);
-  assert.deepEqual(s.prepares, [true, false]); assert.equal(s.sends.length, 2); assert.equal(s.reproves, 1); assert.equal(s.scopes, 1); assert.equal(s.outside, 0);
+  assert.deepEqual(s.prepares, [true, false]); assert.equal(s.sends.length, 2); assert.equal(s.reproves, 1); assert.equal(s.sendings, 2, "다시 보낼 때 보내는 중 표시가 다시 나오지 않았다"); assert.equal(s.scopes, 1); assert.equal(s.outside, 0);
 });
 
 await t('M-8(a): D10 의 둘째도 relay_gas + StaleRegistryRoot 면 셋째는 없다 — 지금의 실패(둘째 답)로 끝난다', async () => {

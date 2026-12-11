@@ -47,6 +47,7 @@ export async function prepareAndRelay(core, { prepareOnce, send, retry = true, l
       p = await prepare(false);
       if (!p) return 'denied';
       if (p.cancelled || p.status !== 200) return 'prepare';
+      onSending();
       relay = await sendSafe(p);
     }
     return 'relay';
