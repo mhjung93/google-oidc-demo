@@ -9,6 +9,7 @@
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
+import { prepareAndRelay } from './tx_relay.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
 /** 동의 창에 보이는 서비스 이름 위생(2026-09-25 리뷰 D-2, wallet.html 과 같다) — 인증서가 덮는 것은 origin 뿐이고 이름은 임의 문자열이다. */
@@ -875,43 +876,21 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             confirm = true;
           }
         };
-        /** 거래 준비 — 등록부 반영 대기(2026-12-11 스펙 attr-save-retires-credential §7): 지갑이 503 registry_unpublished 로 답하면(캐노니컬 등록부는 바뀌었는데 응용 체인의 거울이
-         *  아직 옛 root — 그때 옛 증명을 보내면 실행돼 버린다) 2초 간격으로 최대 15번 다시 준비한다. 세션은 남아 있다. */
-        const prepare = async (confirm) => {
-          let q = await prepareOnce(confirm);
-          for (let i = 0; q && q.status === 503 && q.body?.reason === 'registry_unpublished' && i < 15; i++) {
-            step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); if (WRAP) say('user_tx_registry_wait', '등록부 반영을 기다리는 중…');
-            await new Promise((res) => setTimeout(res, 2000));
-            q = await prepareOnce(false);
-          }
-          return q;
-        };
         /** 서비스의 중계로 보낸다. 지갑이 옛 증명 거래에 붙인 표시(expectReject — 내려간 자격증명의 세션)는 그대로 싣는다(스펙 §6: 중계는 표시가 있을 때만 그 거절 거래를 체인에 보낸다). */
         const sendRelay = async (q) => {
           const r = await fetch(`${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ to: q.body.walletAddr, data: q.body.calldata, ...(q.body.expectReject ? { expectReject: q.body.expectReject } : {}) }) });
           return r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));
         };
-        // 한 번의 승인(패스키 확인) 안에서 다시 준비하는 동안 패스키를 다시 묻지 않는다 — withSalt 범위가 처음 얻은 salt·금고 키를 이 동작이 끝날 때까지만 메모리에 둔다(R-8).
+        // 준비·전송 한 벌(mode3/user/tx_relay.js — /user "트랜잭션 보내기" 와 같은 것, 2026-12-12 최종 검토 M-4): 등록부 반영 대기(지갑이 503 registry_unpublished — 캐노니컬 등록부는
+        // 바뀌었는데 응용 체인의 거울이 아직 옛 root 라 옛 증명을 보내면 실행돼 버린다 — 면 2초 간격으로 최대 15번 다시 준비, 끝내 따라오지 않으면 래퍼는 사유 mirror_lag(M-1 — 세션은 남아 있다)),
+        // 정직한 경합의 한 번 자동 다시(D10 — 표시 없이 보낸 거래의 relay_gas + StaleRegistryRoot), 한 번의 승인(패스키 확인) 안에서 다시 준비하는 동안 패스키를 다시 묻지 않는 withSalt 범위(R-8).
         // 범위는 준비·전송까지다 — 영수증을 기다리는 동안에는 열쇠를 들고 있지 않다.
-        let p, relay;
-        const outcome = await core.withSalt(async () => {
-          p = await prepare(true);
-          if (!p) return 'denied';
-          if (p.cancelled || p.status !== 200) return 'prepare';
-          step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…');
-          try { relay = await sendRelay(p); } catch (e) { relay = { ok: false, reason: 'relay_unavailable', detail: e.message, thrown: true }; return 'relay'; }
-          // 정직한 경합(스펙 D10): 표시 없이 보낸 거래를 중계가 StaleRegistryRoot 로 미리 거절했다 — 준비와 전송 사이에 다른 사용자의 가입·저장으로 등록부 root 가 바뀌었다
-          // (내 자격증명은 그대로). 한 번만 자동으로 새 root 로 다시 준비해 보낸다 — 두 번째도 같으면 지금처럼 실패. 표시를 실은 거래의 같은 답은 "그 세션 키가 이 서비스에
-          // 로그인한 적이 없다" 는 뜻이라(Task 3 검토) 다시 하지 않는다.
-          if (!relay.ok && relay.reason === 'relay_gas' && relay.detail === 'StaleRegistryRoot' && !p.body.expectReject) {
-            step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…');
-            p = await prepare(false);
-            if (!p) return 'denied';
-            if (p.cancelled || p.status !== 200) return 'prepare';
-            try { relay = await sendRelay(p); } catch (e) { relay = { ok: false, reason: 'relay_unavailable', detail: e.message, thrown: true }; return 'relay'; }
-          }
-          return 'relay';
+        const { outcome, p, relay } = await prepareAndRelay(core, {
+          prepareOnce, send: sendRelay, retry: true, lagReason: WRAP ? 'mirror_lag' : null,
+          onWait: (i) => { step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); if (WRAP) say('user_tx_registry_wait', '등록부 반영을 기다리는 중…'); },
+          onSending: () => { step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…'); },
+          onReprove: () => { step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…'); },
         });
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }

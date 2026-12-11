@@ -78,6 +78,8 @@ UNIT=(
   tests/test_mode3_zk_assets.mjs
   # zkWrapper 의 요청 결속(2026-11-20) — Google 토큰 nonce = H(요청 키), 발급·폐기 본문에 요청 키의 서명
   tests/test_mode3_wrapper_auth.mjs
+  # 거래 준비·중계 한 벌(2026-12-12 — 승인 창의 출금과 /user "트랜잭션 보내기" 가 같이 쓴다: 거울 대기·mirror_lag·정직한 경합의 한 번 자동 다시) — 코어·중계는 대역
+  tests/test_mode3_tx_relay.mjs
   tests/test_mode3_user_idp_return.mjs
   tests/test_mode3_wallet_idp_return_parity.mjs
   tests/test_attr_backup.mjs

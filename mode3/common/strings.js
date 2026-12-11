@@ -496,7 +496,9 @@ window.DemoStrings = {
     user_attr_load_failed: { ko: '서버에 저장해 둔 속성을 불러오지 못했습니다', en: 'Could not load the attributes stored on the server', ko_wr: '서버에 저장해 둔 속성을 불러오지 못했습니다', en_wr: 'Could not load the attributes stored on the server' },
     user_attr_saved: { ko: '저장했습니다', en: 'Saved' },   // 2026-12-11(스펙 attr-save-retires-credential §7): "저장했습니다" — 세션 이야기는 붙이지 않는다(D11)   // 2026-12-04(사용자 지시): 저장 뒤에는 이 말만 한다 — "다음 로그인부터 반영됩니다" 를 붙이지 않는다
     user_attr_save_failed: { ko: '저장하지 못했습니다', en: 'Could not save' },
-    user_attr_saved_same: { ko: '지금 등록된 속성과 같습니다 — 바뀌는 것이 없습니다.', en: 'Same as the registered attributes — nothing changes.' },
+    // 2026-12-12(최종 검토 M-2): "지금 등록된 속성과 같습니다 — 바뀌는 것이 없습니다." 는 되돌려 저장한 때(앞의 저장이 자격증명을 등록부에서 내렸다) 참이 아니었다 — 견주는 값은
+    // 서버의 사본(마지막 로그인이 올린 속성)이다. 그때 등록부에 자격증명이 있든 없든 참인 문장으로
+    user_attr_saved_same: { ko: '마지막으로 로그인한 속성과 같습니다.', en: 'Same as the attributes of your last sign-in.' },
     user_attr_state_none: { ko: '아직 넣지 않았습니다.', en: 'Not entered yet.' },
     user_attr_state_revoked: { ko: '폐기된 계정이라 저장하지 않습니다.', en: 'This account is revoked, so nothing is saved.' },
     user_attr_state_pending: { ko: '저장됨 — 다음 로그인부터 새 속성으로', en: 'Saved — your next sign-in uses the new attributes' },   // 2026-12-11(스펙 attr-save-retires-credential §7): 저장한 값(retired·stored·unknown)의 상태 줄
@@ -2100,6 +2102,9 @@ window.DemoStrings = {
     unknown_session: { where: 'aa', ko: { title: 'zkIdP 에 그 세션 기록이 없습니다', cause: '폐기하려는 세션이 이 계정의 기록에 없습니다 — 세션 기록을 남기기 전에 발급됐거나 만료 정리로 사라졌습니다.', action: '그 세션은 만료로만 끝납니다 — 새로 로그인한 세션에서 다시 시도하세요.' }, en: { title: 'The zkIdP has no record of that session', cause: 'The session you are revoking is not in this account’s records — it was issued before session records existed, or was cleaned up after expiry.', action: 'That session can only end by expiry — try again with a freshly created session.' } },
     // 등록부 확인(V9 §8.2)·시연 덮어쓰기(V9 §8.3)가 내는 사유.
     registry_mismatch: { where: 'wallet', ko: { title: '등록부의 내 자격증명이 바뀌었습니다', cause: '체인에 게시된 내 슬롯의 자격증명이 스냅이 든 것과 다릅니다. 내가 요청한 재발급이 아니라면 zkIdP 의 부정입니다.', action: '관리자 페이지에서 되돌리거나 zkIdP 에 문의하세요. 스냅은 로그인을 시도하지 않습니다.' }, en: { title: 'The registry holds a different credential for me', cause: 'The credential published in my registry slot differs from the one this Snap holds. Unless I requested a re-issuance, the zkIdP misbehaved.', action: 'Restore it from the admin page or contact the zkIdP. The Snap will not attempt a login.' } },
+    // 2026-12-12(최종 검토 M-1): 거래 준비(승인 창·/user "트랜잭션 보내기")가 응용 체인의 거울을 30초 기다려도 따라오지 않았다 — 아무것도 보내지 않았고 세션은 그대로다.
+    // registry_unpublished 의 문장(새 자격증명·다시 로그인)은 로그인용이라 거래에는 이 사유를 쓴다(mode3/user/tx_relay.js 의 lagReason)
+    mirror_lag: { where: 'wallet', ko: { title: '응용 체인이 등록부를 아직 따라오지 못했습니다', cause: '등록부의 마지막 변경이 아직 응용 체인에 실리지 않았습니다(30초 기다렸습니다) — 아무것도 보내지 않았습니다.', action: '잠시 뒤 다시 보내세요.' }, en: { title: 'The application chain has not caught up with the registry yet', cause: 'The latest registry change is not on the application chain yet (waited 30 s) — nothing was sent.', action: 'Send again in a moment.' } },
     registry_unpublished: { where: 'wallet', ko: { title: '등록부 게시 대기', cause: '새 자격증명이 아직 체인 등록부에 오르지 않았습니다(30초 기다렸습니다).', action: 'zkIdP 의 게시(하트비트)를 확인하고 다시 로그인하세요.' }, en: { title: 'Waiting for registry publication', cause: 'The new credential has not appeared in the on-chain registry (waited 30 s).', action: 'Check the zkIdP’s publication and log in again.' } },
     registry_slot_unknown: { where: 'wallet', ko: { title: '슬롯 번호를 몰라 등록부를 확인할 수 없습니다', cause: '옛 등록에 슬롯 번호가 없습니다 — zkIdP 에 슬롯을 묻는 절차는 로그인 때만 실행됩니다.', action: 'RP 에서 다시 로그인하세요.' }, en: { title: 'The registry cannot be checked without a slot number', cause: 'This older registration has no slot number — asking the zkIdP for one only happens during login.', action: 'Log in again at the RP.' } },
     // cia.js 의 /cia/issue 가 π_IdP 를 거절(400 bad idp proof, reason bad_idp_proof)했을 때 — 에이전트가 그대로

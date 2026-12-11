@@ -5,6 +5,7 @@
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
+import { prepareAndRelay } from './tx_relay.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -1221,26 +1222,36 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (bad) { txFailed(null, bad, null); return; }   // 요약 없이 — 사유의 제목("받는 주소 형식이 틀렸습니다")이 그대로 보인다
     }
     txLog('증명·서명 준비 중…');
-    const p = await withUnlock(() => core.prepareTx(f));
+    // 릴레이는 그 세션을 만든 RP 의 것이다(세션 레코드의 origin). 옛 세션에 origin 이 없으면 첫 RP 로 본다.
+    const rpOrigin = (await meta.session(f.r_s))?.origin ?? cfg.rpOrigins?.[0] ?? null;
+    const relayUrl = `${rpOrigin}${cfg.relayPath ?? '/api/mode3/relay'}`;
+    // 준비·전송 한 벌(mode3/user/tx_relay.js — 승인 창의 출금과 같은 것, 2026-12-12 최종 검토 M-4): 래퍼면 등록부 반영 대기(503 registry_unpublished — 2초 간격 최대 15번, 끝내 따라오지 않으면
+    // 사유 mirror_lag)와 정직한 경합의 한 번 자동 다시(D10)를 한다 — 그동안 결과 칸이 진행을 말한다. 다른 방식은 지금처럼 한 번 준비·한 번 전송(retry false)
+    let moved = false;
+    const { p, relay } = await prepareAndRelay(core, {
+      prepareOnce: () => withUnlock(() => core.prepareTx(f)),
+      send: async (q) => {
+        const b = q.body;
+        txLog(`PPID 계정 주소=${b.walletAddr}  nonce=${b.nonce}  배포 필요=${b.deployNeeded}  캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\ntimings=${JSON.stringify(b.timings)}`);
+        txLog(`POST ${relayUrl} — RP 의 릴레이가 ${b.deployNeeded ? '계정을 배포하고 ' : ''}보낸다`);
+        // 옛 증명 거래의 표시(expectReject, 2026-12-11 스펙 attr-save-retires-credential §6)는 그대로 싣는다 — 서비스 화면의 승인 창과 같다
+        const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }) });
+        return r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));
+      },
+      retry: WRAP, lagReason: 'mirror_lag',
+      onWait: (i) => { moved = true; txLog(`등록부 반영을 기다리는 중 (${i + 1}/15)`); pendingVerdict($('txVerdict'), 'user_tx_registry_wait'); },
+      onReprove: () => { moved = true; txLog('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); pendingVerdict($('txVerdict'), 'user_tx_reproving'); },
+      onSending: () => { if (moved) pendingVerdict($('txVerdict'), 'user_tx_sending'); },
+    });
     if (p.status !== 200) {
       txLog(errText(p.status, p.body));
       txFailed('wallet_tx_prepare_failed', p.body.reason ?? `HTTP ${p.status}`, safeDetail(p.body));
       return;
     }
     const b = p.body;
-    txLog(`PPID 계정 주소=${b.walletAddr}  nonce=${b.nonce}  배포 필요=${b.deployNeeded}  캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\ntimings=${JSON.stringify(b.timings)}`);
-    // 릴레이는 그 세션을 만든 RP 의 것이다(세션 레코드의 origin). 옛 세션에 origin 이 없으면 첫 RP 로 본다.
-    const rpOrigin = (await meta.session(f.r_s))?.origin ?? cfg.rpOrigins?.[0] ?? null;
-    const relayUrl = `${rpOrigin}${cfg.relayPath ?? '/api/mode3/relay'}`;
-    txLog(`POST ${relayUrl} — RP 의 릴레이가 ${b.deployNeeded ? '계정을 배포하고 ' : ''}보낸다`);
-    let relay;
-    try {
-      // 옛 증명 거래의 표시(expectReject, 2026-12-11 스펙 attr-save-retires-credential §6)는 그대로 싣는다 — 서비스 화면의 승인 창과 같다
-      const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }) });
-      relay = await r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));
-    } catch (e) {
-      txLog(`릴레이 호출 실패: ${e.message}`);
-      txFailed(null, null, `${relayUrl}: ${e.message}`);
+    if (relay.thrown) {
+      txLog(`릴레이 호출 실패: ${relay.detail}`);
+      txFailed(null, null, `${relayUrl}: ${relay.detail}`);
       return;
     }
     if (!relay.ok) {

@@ -125,7 +125,7 @@ t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐�
 // 그전부터 있던 영어 문구(스냅·passkey-web 화면 것 포함)에는 아직 아포스트로피가 남아 있어 파일 전체에는 걸지 않는다(규칙이 생기기 전의 문구다).
 t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없다', () => {
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
-  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account', 'relay_bad_sig', 'relay_send_failed', 'stale_credential', 'cred_changed', 'revalidate_required']) {
+  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account', 'relay_bad_sig', 'relay_send_failed', 'stale_credential', 'cred_changed', 'revalidate_required', 'mirror_lag']) {
     assert.ok(S.reasons[k], k);
     for (const [where, v] of en(S.reasons[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${where} 에 아포스트로피: ${v}`);
   }
@@ -206,6 +206,27 @@ t('속성 저장·셋째 거절 사유 문구(§7)가 글자 그대로이고 래
     'rp_session_bar_revoked', 'rp_session_bar_gone', 'rp_session_stale', 'rp_stale_relogin_btn', 'rp_session_ended_title', 'rp_session_ended', 'wallet_session_expires_left', 'wallet_session_expires_until']) assert.equal(k in ui, false, `남은 띠·안내 문구: ${k}`);
   assert.equal('ko_wr' in ui.wallet_session_expiry, false, '래퍼 세션 상자에는 유효 블록 줄이 없다');
   assert.equal(R.stale_credential?.where, 'wallet');
+});
+// 2026-12-12(최종 검토 M-1·M-2): 거래 준비가 거울을 30초 기다려도 따라오지 않은 사유(mirror_lag)는 거래의 문장이다 — 무엇이 일어났는지(아무것도 보내지 않았다)와 할 일(잠시 뒤 다시)만,
+// 다시 로그인하라거나 세션을 말하지 않는다(D11). 되돌려 저장의 덧붙임은 등록부에 자격증명이 있든 없든 참인 문장이다. 래퍼 화면(rp·wallet)에서도 글자가 같다.
+t('거울 대기 초과의 거래 사유(mirror_lag)와 되돌려 저장의 덧붙임(M-1·M-2)이 글자 그대로이고 래퍼 화면에서도 같다 — 로그인·세션을 말하지 않는다', () => {
+  const R = S.reasons, ui = S.ui;
+  const lag = { ko: ['응용 체인이 등록부를 아직 따라오지 못했습니다', '등록부의 마지막 변경이 아직 응용 체인에 실리지 않았습니다(30초 기다렸습니다) — 아무것도 보내지 않았습니다.', '잠시 뒤 다시 보내세요.'],
+    en: ['The application chain has not caught up with the registry yet', 'The latest registry change is not on the application chain yet (waited 30 s) — nothing was sent.', 'Send again in a moment.'] };
+  const same = { ko: '마지막으로 로그인한 속성과 같습니다.', en: 'Same as the attributes of your last sign-in.' };
+  assert.equal(R.mirror_lag?.where, 'wallet');
+  const save = { w: S.wrapper, p: S.page };
+  try {
+    for (const [wr, page] of [[false, null], [true, 'rp'], [true, 'wallet']]) {
+      S.wrapper = wr; S.page = page;
+      for (const l of ['ko', 'en']) {
+        const r = S.reasonText(R.mirror_lag, l); assert.deepEqual([r.title, r.cause, r.action], lag[l], `mirror_lag.${l} (wrapper=${wr}, ${page})`);
+        assert.equal(/로그인|세션|만료|게시|sign in|log in|session|expir/i.test(Object.values(r).join(' ')), false, `mirror_lag.${l}: ${JSON.stringify(r)}`);
+        assert.equal(S.text(ui.user_attr_saved_same, l), same[l], `user_attr_saved_same.${l} (wrapper=${wr}, ${page})`);
+      }
+    }
+  } finally { S.wrapper = save.w; S.page = save.p; }
+  assert.equal(JSON.stringify(ui).includes('바뀌는 것이 없습니다'), false, '옛 덧붙임 문장이 남았다');
 });
 // 지갑 "공개할 속성 조건" 새 폼(국가 선택·예비 체크박스) + AttrGate claim 버튼(2026-10-14 U2~U4).
 t('ui 에 지갑 공개 조건 폼·claim 버튼 키가 있다', () => {

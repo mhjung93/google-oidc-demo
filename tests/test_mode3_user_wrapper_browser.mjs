@@ -235,7 +235,7 @@ try {
     assert.ok((await text(rpPage, '#loginPolicy')).includes('스스로 넣은'), await text(rpPage, '#loginPolicy'));
     // 안내한 대로다: 속성이 바뀐 로그인은 이 브라우저의 앞 세션(zkONE)을 끝낸다. 반영되면 카드가 그렇게 말한다
     { const d = await idbDump(userPage); assert.ok(Object.values(d.sessions).every((x) => String(x.arid) === String(info2.arid)), '앞 서비스 세션이 남았다'); assert.equal(d.registration.profile.birthYear, '1990'); }
-    { const up = await openUser(await A.ctx.newPage()); await waitText(up, '#attrState', '반영됐습니다', 15_000); await up.click('#attrSaveBtn'); await waitText(up, '#attrCardVerdict', '바뀌는 것이 없습니다', 20_000); await up.close(); }
+    { const up = await openUser(await A.ctx.newPage()); await waitText(up, '#attrState', '반영됐습니다', 15_000); await up.click('#attrSaveBtn'); await waitText(up, '#attrCardVerdict', '마지막으로 로그인한 속성과 같습니다', 20_000); await up.close(); }
     const s2 = (await rp2.get('/api/mode3/sessions')).body.sessions; assert.ok(s2.length >= 1 && s2[0].disclosure?.set, `zkTWO 세션에 공개 집합이 없다: ${j(s2)}`);
     const p2 = ppidOf(noteSessions(await idbDump(userPage)), info2.arid)[0]; assert.ok(p2); assert.notEqual(p2, ppid1);
     // 2026-11-23(사용자 요청): 로그인 직후부터 "내 계정 주소" 는 0x 스마트 계정 주소다 — 잔액 조회 전에도. 그전에는 web 방식에서 잔액을 자동으로 읽지 않아 PPID 10진수로 남았다.
@@ -848,8 +848,9 @@ try {
       await rpPage.close(); await up.close();
     } finally { await X.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidX }).catch(() => {}); }
   });
-  // 2026-12-10(스펙 §15.5): 끝낸 세션의 다른 길 — 체인에 가지 않는 서비스의 장부 동작(입금)은 지금처럼 그 자리에서 거절 사유와 띠, 사용자 페이지의 "트랜잭션 보내기" 도 체인에 가서
-  // 같은 문장으로 거절되고("보낸 트랜잭션" 에 사유) 서비스에도 그 세션을 잊으라고 알린다 — 그래서 서비스 화면을 다시 열면 "이 서비스에 이 세션이 더 없습니다"(다시 열 때의 복원 알림).
+  // 2026-12-10(스펙 §15.5): 끝낸 세션의 다른 길 — 체인에 가지 않는 서비스의 장부 동작(입금)은 그 자리에서 거절되고, 사용자 페이지의 "트랜잭션 보내기" 도 체인에 가서
+  // 같은 문장으로 거절되고("보낸 트랜잭션" 에 사유) 서비스에도 그 세션을 잊으라고 알린다 — 그래서 서비스 화면을 다시 열면 로그아웃 상태다(12-10 에 있던 띠와 복원 알림 "이 서비스에 이 세션이
+  // 더 없습니다" 는 12-11 에 없어졌다 — 아래 D11 줄).
   // 영수증이 아직 없으면(지갑이 체인에서 확인하지 못함) 서비스의 말만으로 거절이라 하지 않는다. 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)인데 지갑에서 그 세션이 이미 지워졌으면
   // (recordTx 404) 오류가 아니라 거절로 보인다. (2026-12-10 검토 반영: 복원 알림·/user 거절 뒤 서비스 알림·영수증 대기)
   // 2026-12-11(스펙 attr-save-retires-credential D11): 띠와 "세션 복구" 가 없어졌다 — 입금 거절은 결과 칸(로그인 카드)의 사유 + 로그아웃된 화면, 다시 연 서비스 화면은 말없이 로그아웃 상태, 다시 하려면 "로그인"
@@ -2172,7 +2173,9 @@ try {
   });
   // D8·§7: 응용 체인의 거울이 늦으면 저장은 30초 기다린 뒤 "응용 체인 반영이 늦습니다" 를 덧붙이고, 그동안의 출금은 승인 창이 "등록부 반영을 기다리는 중…" 으로 기다렸다가
   // (패스키를 다시 묻지 않고) 거울이 따라오면 옛 증명을 보내 체인에서 거절된다 — 거울이 뒤처진 동안 옛 증명을 보내면 실행돼 버린다
-  await t('거울이 늦을 때: 저장은 "저장했습니다 응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다." · 그동안 누른 출금은 승인 창이 "등록부 반영을 기다리는 중…"(패스키 한 번) → 거울이 따라오면 셋째 사유로 거절', async () => {
+  // 2026-12-12(최종 검토 M-1): 승인 창이 30초(2초 × 15) 기다려도 거울이 따라오지 않으면 출금 칸은 거래의 문장(mirror_lag — 아무것도 보내지 않았다, 잠시 뒤 다시)이고
+  // 로그인 상태 그대로다(세션이 남아 있다 — 다시 로그인하라고 하지 않는다, D11). 다시 누르면 다시 기다린다
+  await t('거울이 늦을 때: 저장은 "저장했습니다 응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다." · 그동안 누른 출금은 승인 창이 "등록부 반영을 기다리는 중…"(패스키 한 번) — 30초 안에 따라오지 않으면 출금 칸에 "응용 체인이 등록부를 아직 따라오지 못했습니다"(로그인 상태 그대로); 다시 누르고 거울이 따라오면 셋째 사유로 거절', async () => {
     const M = await newBrowserWith('b2'.repeat(32)), uidM = uidOf(google.provider, 'google-user-attrM');
     const asM = () => { google.setNextSub('google-user-attrM'); google.setNextClaims({ email: 'mia@example.com', email_verified: true }); };
     const orig = cia.adminPost, hold = () => { cia.adminPost = (p, ...rest) => (p === '/cia/admin/relay' ? Promise.resolve({ status: 200, body: { held: true } }) : orig.call(cia, p, ...rest)); }, release = () => { cia.adminPost = orig; };
@@ -2190,13 +2193,89 @@ try {
       const [txPopup] = await Promise.all([M.ctx.waitForEvent('page'), rpPage.click('#txBtn')]);
       await txPopup.waitForFunction(() => (document.body?.innerText ?? '').includes('등록부 반영을 기다리는 중'), null, { timeout: 60_000 });
       await shot(txPopup, 'popup_registry_wait');
-      await txPopup.waitForTimeout(3000);
+      // M-1: 거울을 계속 붙잡아 둔다 — 승인 창이 기다리다 그만두면 출금 칸에 거래의 문장, 화면은 로그인 상태 그대로
+      await rpPage.waitForFunction(() => document.getElementById('txVerdict').classList.contains('bad'), null, { timeout: 90_000 });
+      { const tv = await flat(rpPage, '#txVerdict');
+        for (const want of ['응용 체인이 등록부를 아직 따라오지 못했습니다', '아무것도 보내지 않았습니다', '잠시 뒤 다시 보내세요']) assert.ok(tv.includes(want), `"${want}" 가 없다: ${tv}`);
+        assert.ok(!/로그인|세션|만료|게시/.test(tv), `거울 대기 초과의 문장이 로그인·세션을 말한다: ${tv}`);
+        assert.equal(await rpPage.evaluate(() => document.getElementById('loginBtn').checkVisibility()), false, '거울 대기 초과로 로그아웃됐다');
+        assert.equal(M.hits.get - g0, 1, `기다리는 동안 패스키를 다시 물었다: ${j(M.hits)}`); }
+      await shot(rpPage, 'rp_tx_mirror_lag');
+      { const end = Date.now() + 15_000; while (M.ctx.pages().some((x) => /authorize=1/.test(x.url())) && Date.now() < end) await new Promise((res) => setTimeout(res, 200)); }   // 승인 창이 닫히기를 기다린다
+      // 다시 누른다 — 승인 창이 다시 기다리는 동안 거울을 따라오게 한다
+      const [txPopup2] = await Promise.all([M.ctx.waitForEvent('page'), rpPage.click('#txBtn')]);
+      await txPopup2.waitForFunction(() => (document.body?.innerText ?? '').includes('등록부 반영을 기다리는 중'), null, { timeout: 60_000 });
+      await txPopup2.waitForTimeout(3000);
       release();   // 거울을 따라오게 한다(자동 중계)
       const r = await rpPage.waitForFunction(() => document.getElementById('loginBtn').checkVisibility() && document.getElementById('verdict').textContent.includes('계정이 거래를 받지 않았습니다'), null, { timeout: 120_000 }).then(() => true).catch(() => false);
       assert.ok(r, `거울이 따라온 뒤 거절되지 않았다: ${await flat(rpPage, '#txVerdict')} | ${await flat(rpPage, '#verdict')}`);
-      assert.equal(M.hits.get - g0, 1, `기다리는 동안 패스키를 다시 물었다: ${j(M.hits)}`);
+      assert.equal(M.hits.get - g0, 2, `기다리는 동안 패스키를 다시 물었다(출금 두 번에 패스키 두 번이어야 한다): ${j(M.hits)}`);
       await rpPage.close(); await up.close();
     } finally { release(); await M.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidM }).catch(() => {}); }
+  });
+  // 2026-12-12(최종 검토 M-4·M-8(c)): /user "트랜잭션 보내기" 도 승인 창과 같은 준비·전송 한 벌(mode3/user/tx_relay.js)이다 — 거울이 따라올 때까지 기다리고(패스키 한 번),
+  // 내려간 자격증명의 세션 거래는 체인에서 거절돼 "보낸 트랜잭션" 에 사유가 남는다. 앞부분은 내리지 못한 저장의 두 문장(notRetired — 화면 시험이 없던 것):
+  // 은퇴 요청이 서버에 닿지 않음(임시 사본만 올라감) · 서버가 게시에 실패(publish_failed — 임시 사본도 두지 않는다). 둘 다 은퇴 요청만 가로챈다(테스트의 경로 가로채기)
+  await t('/user "트랜잭션 보내기"(M-4): 내리지 못한 저장의 두 문장(닿지 않음·게시 실패) → 거울이 늦는 저장 뒤 옛 세션으로 보내면 결과 칸이 "등록부 반영을 기다리는 중…"(패스키 한 번) → 거울이 따라오면 셋째 사유로 거절, "보낸 트랜잭션" 에 거절됨(StaleRegistryRoot)', async () => {
+    const U = await newBrowserWith('b5'.repeat(32)), uidU = uidOf(google.provider, 'google-user-attrU');
+    const asU = () => { google.setNextSub('google-user-attrU'); google.setNextClaims({ email: 'uma@example.com', email_verified: true }); };
+    const acct = async () => (await accounts()).find((x) => String(x.uid) === uidU);
+    const orig = cia.adminPost, hold = () => { cia.adminPost = (p, ...rest) => (p === '/cia/admin/relay' ? Promise.resolve({ status: 200, body: { held: true } }) : orig.call(cia, p, ...rest)); }, release = () => { cia.adminPost = orig; };
+    let fault = null;   // 'abort'(은퇴 요청이 서버에 닿지 않는다) | 'publish_failed'(서버가 게시에 실패했다고 답한다) — 은퇴 요청(op retire)만
+    const vaultFault = async (route) => {
+      let op = null; try { op = JSON.parse(route.request().postData() ?? '{}').op; } catch { op = null; }
+      if (op !== 'retire' || !fault) return route.continue();
+      if (fault === 'abort') return route.abort('connectionrefused');
+      return route.fulfill({ status: 503, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': route.request().headers().origin ?? '*' }, body: JSON.stringify({ error: 'publish failed (test)', reason: 'publish_failed' }) });
+    };
+    try {
+      asU(); const { rpPage, popup } = await startLogin(U.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const cf0 = (await acct()).activeCf_u; assert.ok(cf0, '시험 전제: 살아 있는 자격증명');
+      await U.ctx.route('**/cia/wrapper/vault', vaultFault);
+      const up = await openUser(await U.ctx.newPage()); await up.waitForSelector('#wa_country');
+      const save = async (year, country) => {
+        await up.evaluate(() => { const v = document.getElementById('attrCardVerdict'); v.className = ''; v.textContent = ''; });
+        await up.fill('#wa_birthYear', year); await up.selectOption('#wa_country', country); await up.click('#attrSaveBtn');
+        await up.waitForFunction(() => document.getElementById('attrCardVerdict').classList.contains('ok') || document.getElementById('attrCardVerdict').classList.contains('bad'), null, { timeout: 150_000 });
+        return text(up, '#attrCardVerdict');
+      };
+      // (c-1) 은퇴 요청이 서버에 닿지 않는다 → 임시 사본만 올라가고(stored) 등록부는 그대로
+      fault = 'abort';
+      assert.equal(await save('1991', 'KR'), '✓저장했습니다다만 등록부에는 아직 반영하지 못했습니다 — 다시 저장하면 다시 시도하고, 그러지 않아도 다음 로그인 때 반영됩니다.');
+      await waitText(up, '#attrState', '저장됨 — 다음 로그인부터 새 속성으로', 10_000);
+      assert.equal((await acct()).activeCf_u, cf0, '닿지 않은 은퇴인데 자격증명이 내려갔다');
+      await shot(up, 'user_attr_saved_not_applied');
+      // (c-2) 서버가 게시에 실패했다 → 서버는 임시 사본까지 되돌렸다(failed) — 이 브라우저에만 있다
+      fault = 'publish_failed';
+      assert.equal(await save('1992', 'KR'), '✓저장했습니다서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다. 등록부에도 반영하지 못했습니다 — 잠시 뒤 다시 저장하세요.');
+      await waitText(up, '#attrState', '이 브라우저에만 있습니다', 10_000);
+      assert.equal((await acct()).activeCf_u, cf0, '게시가 실패한 은퇴인데 자격증명이 내려갔다');
+      await shot(up, 'user_attr_saved_not_applied_local');
+      { const card = `${await text(up, '#attrCardVerdict')} ${await text(up, '#attrState')}`; assert.ok(!/세션|만료/.test(card), `저장 문장이 세션을 말한다: ${card}`); }
+      // (M-4) 거울을 붙잡고 저장 → 자격증명이 내려가고 거울은 옛 root — 그동안 /user 에서 옛 세션(zkONE)으로 보내면 기다린다
+      fault = null; hold();
+      assert.equal(await save('1993', 'JP'), '✓저장했습니다응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다.');
+      assert.equal((await acct()).activeCf_u, null, '저장이 자격증명을 내리지 않았다');
+      const rs = Object.entries((await idbDump(up)).sessions ?? {}).find(([, x]) => String(x.arid) === String(info1.arid))?.[0]; assert.ok(rs, '시험 전제: zkONE 세션이 남아 있다');
+      await up.waitForFunction((x) => [...document.querySelectorAll('#txSession option')].some((o) => o.value === x), rs, { timeout: 15_000 });
+      await up.selectOption('#txSession', rs); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', '0'); await up.fill('#txData', '0x');
+      const g0 = U.hits.get;
+      await up.click('#txBtn');
+      await waitText(up, '#txVerdict', '등록부 반영을 기다리는 중…', 30_000);
+      await shot(up, 'user_tx_registry_wait');
+      await up.waitForTimeout(3000);
+      release();   // 거울을 따라오게 한다(자동 중계)
+      await waitText(up, '#txVerdict', '계정이 거래를 받지 않았습니다', 120_000);
+      { const tv = await flat(up, '#txVerdict');
+        for (const want of ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(tv.includes(want), `"${want}" 가 없다: ${tv}`);
+        const a = await up.$eval('#txVerdict a', (x) => ({ href: x.href, title: x.title })); assert.equal(a.href, `${EXPLORER}/tx/${a.title}`);
+        assert.equal((await chainRead.getTransactionReceipt(a.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
+        await up.waitForFunction((h) => [...document.querySelectorAll('#txsList tr')].some((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h) && tr.textContent.includes('거절됨(StaleRegistryRoot)')), a.title, { timeout: 20_000 }); }
+      assert.equal(U.hits.get - g0, 1, `기다리는 동안 패스키를 다시 물었다: ${j(U.hits)}`);
+      assert.equal((await idbDump(up)).sessions?.[rs], undefined, '거절된 뒤에도 지갑에 그 세션이 남았다');
+      await shot(up, 'user_tx_rejected_stale');
+      await up.close(); await rpPage.close();
+    } finally { release(); await U.ctx.unroute('**/cia/wrapper/vault', vaultFault).catch(() => {}); await U.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidU }).catch(() => {}); }
   });
   // D10: 정직한 경합 — 준비와 전송 사이에 다른 사용자의 저장으로 등록부 root 가 바뀌면(내 자격증명은 그대로) 중계가 표시 없는 StaleRegistryRoot 로 미리 거절하고, 승인 창이 한 번
   // 자동으로 다시 준비해 보낸다: 성공, 세션 유지, 실패 문장 없음, 체인에 실패 거래 없음. 그 뒤 움직이는 장부 요청(입금)은 root 가 달라 revalidate_required(스펙 §8 — 지금도 있는 불편)
