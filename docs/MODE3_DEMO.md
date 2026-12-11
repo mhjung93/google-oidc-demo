@@ -18,6 +18,7 @@ Mode 2 데모(:3000/:4000/:5001)와 **공존**한다. 포트·상태 파일이 �
 | RP | :3100 | `node mode3_rp.js` | `mode3_rp_registration.json`, `mode3_rp_logins.jsonl` |
 | RP #2 (선택) | :3101 | `bash scripts/run_mode3_rp2.sh` | `mode3_rp2_registration.json`, `mode3_rp2_logins.jsonl` — 아래 "두 번째 RP" 절 |
 | 스냅 serve (`snap` 모드에만) | :8082 | `cd snap-mode3 && npm run serve` | — (비밀은 MetaMask 안에) |
+| zkLogin 증명 서버 (zkIdP 방식, 선택 — 2026-12-10) | :5400 (127.0.0.1 만) | `node mode3_zklogin_prover.js` — 분리 데모는 시작 스크립트가 `build/zklogin/` 의 증명 키·wasm·검증 키가 모두 있을 때만 띄운다. 서비스 화면은 :5100 의 `/zklogin/prove` 중계로만 닿는다 | — (받은 토큰·salt 는 저장하지도 로그에 남기지도 않는다) |
 | (상태 확인) | 세 서버 공통 | `curl -s http://127.0.0.1:4100/mode3/health` (`:3100`·`:5100` 도 같다) | — |
 
 `GET /mode3/health` 는 2026-09-25 에 붙은 상태 엔드포인트다 — 페이지 위쪽의 상태 점 4개가 이것을 읽는다(아래 "상태 패널" 절).
@@ -1718,6 +1719,11 @@ RP 는 RPC 실패 시 10분 안의 체인 뷰 캐시로 검증을 계속하는�
 
 ## 테스트
 
+**이 브랜치에서 돌지 않는 테스트**(2026-12-07 — RCL 제거·세션 키별 counter): 에이전트·스냅·web·passkey-web 화면 흐름과 없어진 기능의 테스트는 `scripts/run_tests.sh` 의 `NOT_MAINTAINED` 배열로 옮겨 어느 그룹(`all` 포함)도 돌리지 않는다 — 아래 문단이 그룹의 테스트처럼 적은 것 가운데
+`tests/test_mode3_rcl_sync.mjs`·`test_mode3_demo_stack.mjs`·`test_mode3_demo_full.mjs`·`test_mode3_browser.mjs`·`test_mode3_user_web.mjs`·`test_mode3_passkey_browser.mjs`·`test_mode3_wallet_passkey.mjs`·`test_mode3_user_passkey_web.mjs`·`test_mode3_user_core_passkey.mjs`·`test_mode3_session_revoke.mjs`·`test_mode3_wallet_agent.mjs`·`test_mode3_wallet_snap.mjs` 가 그렇다(목록과 까닭은 그 배열이 정본이다).
+
+- `bash scripts/run_tests.sh zklogin`(2026-12-10, zkLogin 비교 로그인 — `all` 에 넣지 않는다) — `tests/test_zklogin_like_witness.mjs`(회로)·`test_mode3_zklogin_verify.mjs`(서비스의 확인)·`test_mode3_zklogin_prover.mjs`(증명 서버·중계)·`test_mode3_zklogin_wrapper_routes.mjs`(zkIdP 서버의 증명 자료 CORS·중계)·`test_mode3_zklogin_browser.mjs`(서비스 화면, `MODE3_SHOT_DIR=…` 이면 캡처)를 차례로(증명은 한 번에 하나).
+  전제: `build/zklogin/` 의 산출물(`bash scripts/build_zklogin_circuit.sh compile`·`setup` — 약 100만 제약, 증명 키 약 607MB), 증명하는 파일은 사용 가능 메모리 10GB(브라우저 증명 약 5GB·증명 서버 약 8GB), 마지막 두 파일은 :8545 hardhat 노드, 화면 테스트는 `build/mode3/` 와 Chrome(`channel: 'chrome'`)도. 회로 단위 테스트(`tests/test_mode3_zklogin_lib.mjs`)는 `unit` 에 있다.
 - `bash scripts/run_tests.sh chain` — 격리 스택(임시 포트)으로 전 구간. :8545 와 `build/mode3/`의 `pi_cred` zkey·vkey, (V11) `pi_idp` zkey·vkey·wasm 이 있으면 된다.
   `tests/test_mode3_rcl_sync.mjs` — 증분 동기화(복원·델타·불일치 fallback·fail-closed·동시성). `node scripts/bench_mode3_rcl_sync.mjs` 가 실측을 낸다(`results/mode3_rcl_sync_*.md`).
   격리 IdP(`tests/helpers/isolated_cia.mjs`)는 하트비트를 끄고 뜬다(`CIA_HEARTBEAT_BLOCKS: '0'`) — 게시 없이 `MODE3_MAX_ROOT_AGE`
