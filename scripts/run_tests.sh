@@ -90,6 +90,8 @@ UNIT=(
   tests/test_mode3_tls.mjs
   # zkLogin 비교 로그인의 회로 밖 계산(2026-12-10) — Sui SDK 시험 벡터·nonce·주소. 회로 산출물 없이 돈다
   tests/test_mode3_zklogin_lib.mjs
+  # zkLogin 방식 비교 로그인의 식(2026-12-13) — sub·salt·PPID = Poseidon(H(iss), aud, sub, salt)
+  tests/test_mode3_zkl_lib.mjs
 )
 
 CIRCUIT=(

@@ -740,8 +740,16 @@
       if (!accounts.length) { placeholder(host, 'admin_auidmap_empty'); return; }
       // 추적 기록 구성(2026-11-29 점검 M6): 서버가 남기지 않는 세 칸(최신 auid_s·본 서비스 둘)은 그리지 않고, 설명도 그렇게 말한다 — 늘 빈 칸을 값이 있는 듯 두지 않는다
       { const d = document.querySelector('[data-i18n^="admin_auidmap_desc"]'); if (d && traceOnly) { d.dataset.i18n = 'admin_auidmap_desc_trace'; d.textContent = Demo.t('admin_auidmap_desc_trace') || d.textContent; } }
-      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ['admin_col_slot']]);
+      // zkLogin 방식에서 본 서비스(2026-12-13 스펙 zkl-style-login D12): 래퍼 방식의 열 — 추적 기록 전용이어도 그린다(그 방식의 토큰은 aud 를 가리지 않는다). 값은 메모리 기록이다
+      const zkl = document.documentElement.dataset.wrapper === '1' || accounts.some((a) => a.lastZkl);
+      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ...(zkl ? [['admin_col_seen_zkl']] : []), ['admin_col_slot']]);
       const body = t.tBodies[0];
+      const zklCell = (row, a) => {
+        const c = cell(row, '', 'cell-lines'); c.dataset.seen = 'zkl';
+        if (!a.lastZkl) { c.className = 'muted'; c.textContent = '-'; return; }
+        const v = document.createElement('code'); v.textContent = a.lastZkl.name ?? `arid ${String(a.lastZkl.arid).slice(0, 10)}…`; v.title = `arid ${a.lastZkl.arid}`; c.append(v);
+        const when = document.createElement('small'); when.className = 'muted'; when.textContent = new Date(a.lastZkl.at).toLocaleString(); c.append(when);
+      };
       for (const a of accounts) {
         const row = body.insertRow();
         cell(row, uidShown(a.uid));
@@ -749,7 +757,7 @@
         // 2026-11-13: 같은 auid 가 두 줄에 보일 수 있다(2026-11-21 부터는 폐기된 계정도 스냅을 쥐어 새로 생기지 않지만, 그 전 상태 파일에는 있을 수 있다) — 어느 쪽이 폐기인지 여기서 가린다.
         cell(row, badge(a.disabled ? 'admin_state_disabled' : 'admin_state_active', a.disabled ? 'bad' : 'ok'));
         if (a.auid) cell(row, midVal(a.auid)); else { const c = cell(row, ''); c.className = 'muted'; tte(c, 'admin_auid_none'); }
-        if (traceOnly) { cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot)); continue; }
+        if (traceOnly) { if (zkl) zklCell(row, a); cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot)); continue; }
         // 2026-11-12(사용자 결정): zkIdP 가 계정마다 덮어써 두는 가장 최신 auid_s 하나와 그 발급 시각 — 기록은 없다.
         if (a.lastAuidS?.value) {
           // 2026-11-19(화면 셀프 리뷰): 값과 시각을 한 줄에 두면 표가 카드 밖으로 넘친다 — 시각은 아랫줄(.cell-lines)
@@ -770,9 +778,12 @@
         seenCell('oidc', a.lastOidc ? `${a.lastOidc.name} · rid ${ridShort}` : null, a.lastOidc?.rid ?? '', a.lastOidc?.at, null);
         seenCell('zk', a.lastAridS?.value ? `arid_s ${String(a.lastAridS.value).slice(0, 10)}…${String(a.lastAridS.value).slice(-8)}` : null, a.lastAridS?.value ?? '', a.lastAridS?.at, 'admin_seen_zk_note');
         if (a.lastIssue) { const c = row.cells[row.cells.length - 1], b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.dataset.figureUid = a.uid; b.textContent = Demo.t('flow_idp_btn'); b.addEventListener('click', () => renderIssueFigure(a)); c.append(b); }   // 로그인(발급)한 적 없는 계정에는 그릴 것이 없다
+        if (zkl) zklCell(row, a);
         cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot));
       }
-      host.replaceChildren(t);
+      if (!zkl) { host.replaceChildren(t); return; }
+      const note = document.createElement('p'); note.className = 'muted'; note.dataset.i18n = 'admin_zkl_note'; tte(note, 'admin_zkl_note');
+      host.replaceChildren(t, note);
     }
 
     /** "상태 보기" 버튼과 게시·폐기·복구·tamper 뒤 자동 갱신이 함께 부른다(U1) — 자격증명 표를 늘 최신으로 둔다(2026-12-07: 폐기된 세션 표는 없어졌다). */

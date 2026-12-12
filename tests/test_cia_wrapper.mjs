@@ -11,7 +11,9 @@ import { randomScalar } from '../lib/mode3_credential.js';
 import { createRpVerifier } from '../lib/mode3_rp.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { signOpenRequest } from '../lib/mode3_opening.js';
-import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest } from '../lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest, zklTokenDigest } from '../lib/mode3_wrapper_auth.js';
+import { zklSub } from '../lib/mode3_zkl.js';
+import { jwtVerify, createLocalJWKSet } from 'jose';
 import { auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from '../lib/mode3_salt_envelope.js';
 import { signLinkProof, linkWalletFromMat } from '../lib/mode3_link_key.js';
 // 연결 열쇠(2026-12-04 스펙 zkwrapper-session-key-vault §11): salt 가 아니라 패스키의 재료(copyMat)에서 나온다 — 서버 시험은 사람(salt)마다 고정된 재료로 흉내 낸다.
@@ -852,6 +854,120 @@ try {
     { const a = await acctOf(yuri.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); }
     assert.equal((await vget(yuri)).body.draft.ct, req.ct);
   });
+  // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5) ----
+  // POST /cia/wrapper/zkl_token { id_token, pk_e, sig, auid, link_sig, arid, nonce } — 본인 확인은 발급과 같은 부품(Google 토큰 + 요청 키 서명 + 연결 열쇠 서명),
+  // 등록부·C_u·사본·봉투·세션 기록은 건드리지 않는다(D8). 서명 글 zkwrapper|zkl|<aud>|<auid>|<arid>|<nonce>, 연결 열쇠 서명 { op:'zkl', auid, key }.
+  const ZKL = '/cia/wrapper/zkl_token';
+  /** signFor: 요청 키가 서명할 글의 칸을 바꾼다(다른 arid·nonce 의 서명). linkOp: 연결 열쇠 서명의 op('zkl' 이 맞다). */
+  const zklCall = async (who, svc, { key = null, token = null, arid = svc.arid, nonce = randomScalar().toString(), auid = who.auid.toString(), signFor = null, linkS = who.s_u, noLink = false, linkOp = 'zkl', mutate = null } = {}) => {
+    const k = key ?? await generateRequestKey();
+    const id_token = token ?? await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
+    const sig = await signDigest(k.privateKey, zklTokenDigest({ aud: AUD, auid, arid, nonce, ...(signFor ?? {}) }));
+    const keyHex = (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length);
+    const link_sig = noLink ? undefined : await signLinkProof(lk(linkS), { op: linkOp, auid, key: keyHex }, AUD);
+    const body = { id_token, pk_e: k.pkE, sig, auid, arid, nonce, ...(link_sig ? { link_sig } : {}) };
+    if (mutate) mutate(body);
+    return { r: await cia.post(ZKL, body), k, id_token, nonce };
+  };
+  const zklRefuse = (x, status, reason) => { assert.equal(x.r.status, status, j(x.r.body)); assert.equal(x.r.body.reason, reason, j(x.r.body)); };
+  /** 등록부·그 계정의 자격증명·사본 — zkl 경로 앞뒤로 같아야 한다(D8). */
+  const zklSnap = async (who) => {
+    const st = (await cia.get('/cia/state')).body, a = await acctOf(who.uid), v = (await vget(who)).body;
+    return { regRoot: st.regRoot, epoch: st.epoch, activeCf_u: a.activeCf_u, slot: a.slot, registryLeaf: a.registryLeaf, lastAuidS: a.lastAuidS, lastIssue: a.lastIssue, disabled: a.disabled, ct: v.ct ?? null, draft: v.draft ?? null };
+  };
+  const zoe = await person('g-zoe');
+  await t('zkl_token: 등록된 계정이 받는다 — 클레임은 iss·sub·aud(arid 10진)·nonce·iat·exp(iat+600)·zkl_style 뿐이고 sub = zklSub(auid), JWKS(ES256)로 검증된다', async () => {
+    const ct = await sealVault({ key: await ck(zoe.s_u), auid: zoe.auid.toString(), data: { v: 1, uid: zoe.uid.toString(), profile: null, attrs: zoe.attrs.map(String), blind_u: zoe.blind_u.toString(), t: Date.now() } });
+    assert.equal((await wrapIssue(zoe, S1, { vault: ct })).r.status, 200);
+    const x = await zklCall(zoe, S1);
+    assert.equal(x.r.status, 200, j(x.r.body)); assert.equal(x.r.body.ok, true);
+    assert.deepEqual(Object.keys(x.r.body).sort(), ['id_token', 'ok', 'sub']);
+    const { payload, protectedHeader } = await jwtVerify(x.r.body.id_token, createLocalJWKSet((await cia.get('/.well-known/jwks.json')).body), { issuer: AUD, audience: S1.arid });
+    assert.equal(protectedHeader.alg, 'ES256');
+    assert.deepEqual(Object.keys(payload).sort(), ['aud', 'exp', 'iat', 'iss', 'nonce', 'sub', 'zkl_style']);
+    assert.equal(payload.aud, BigInt(S1.arid).toString()); assert.equal(payload.nonce, x.nonce); assert.equal(payload.zkl_style, true);
+    assert.equal(payload.exp - payload.iat, 600);
+    const sub = (await zklSub(zoe.auid)).toString();
+    assert.equal(payload.sub, sub); assert.equal(x.r.body.sub, sub);
+    assert.notEqual(payload.sub, zoe.auid.toString(), '실제 auid 가 서비스에 간다');
+    // 다른 서비스의 토큰: aud 만 다르고 sub 는 같다(모든 서비스에서 같은 값)
+    const y = await zklCall(zoe, S2); assert.equal(y.r.status, 200, j(y.r.body));
+    const p2 = (await jwtVerify(y.r.body.id_token, createLocalJWKSet((await cia.get('/.well-known/jwks.json')).body), { issuer: AUD, audience: S2.arid })).payload;
+    assert.equal(p2.sub, sub); assert.equal(p2.aud, BigInt(S2.arid).toString());
+  });
+  await t('zkl_token: /cia/accounts 의 lastZkl = 가장 최근 하나 { arid, name, at } — 받은 적 없는 계정은 null', async () => {
+    const x = await zklCall(zoe, S1); assert.equal(x.r.status, 200, j(x.r.body));
+    const a = await acctOf(zoe.uid);
+    assert.equal(a.lastZkl.name, 's1'); assert.equal(a.lastZkl.arid, BigInt(S1.arid).toString()); assert.ok(Math.abs(Date.parse(a.lastZkl.at) - Date.now()) < 60_000, a.lastZkl.at);
+    assert.deepEqual(Object.keys(a.lastZkl).sort(), ['arid', 'at', 'name']);
+    assert.equal((await acctOf(alice.uid)).lastZkl, null);
+  });
+  await t('zkl_token: 등록부 root·epoch·그 계정의 자격증명·슬롯·최근 발급·사본이 호출 앞뒤로 같다(D8)', async () => {
+    const before = await zklSnap(zoe);
+    assert.ok(before.ct, '전제: 사본이 있다'); assert.ok(before.activeCf_u, '전제: 자격증명이 있다');
+    for (const svc of [S1, S2, S1]) assert.equal((await zklCall(zoe, svc)).r.status, 200);
+    assert.deepEqual(await zklSnap(zoe), before);
+  });
+  await t('zkl_token: 같은 Google 토큰은 한 번만(409 wrapper_token_used) — 발급에 쓴 토큰도, 거절된 요청의 토큰은 남는다', async () => {
+    const x = await zklCall(zoe, S1); assert.equal(x.r.status, 200, j(x.r.body));
+    zklRefuse(await zklCall(zoe, S1, { key: x.k, token: x.id_token }), 409, 'wrapper_token_used');
+    const iss = await wrapIssue(zoe, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
+    zklRefuse(await zklCall(zoe, S1, { key: iss.key, token: iss.id_token }), 409, 'wrapper_token_used');
+    // 거절(연결 열쇠 서명 없음)은 토큰을 쓰지 않는다 — 같은 토큰·요청 키로 맞게 다시 보내면 받는다
+    const bad = await zklCall(zoe, S1, { noLink: true }); zklRefuse(bad, 409, 'link_salt_proof');
+    assert.equal((await zklCall(zoe, S1, { key: bad.k, token: bad.id_token })).r.status, 200);
+  });
+  await t('zkl_token: 요청 키의 서명이 다른 arid·nonce·auid 의 것이거나 발급용 서명이면 400 wrapper_bad_signature — 거꾸로 zkl 서명으로는 발급받지 못한다', async () => {
+    zklRefuse(await zklCall(zoe, S1, { signFor: { arid: S2.arid } }), 400, 'wrapper_bad_signature');
+    zklRefuse(await zklCall(zoe, S1, { signFor: { nonce: '12345' } }), 400, 'wrapper_bad_signature');
+    zklRefuse(await zklCall(zoe, S1, { signFor: { aud: 'https://other.example' } }), 400, 'wrapper_bad_signature');
+    const k = await generateRequestKey();
+    const built = await buildWrapperIssueBody({ uid: zoe.uid, s_u: zoe.s_u, linkKey: (await lk(zoe.s_u)).address, blind_u: zoe.blind_u, attrs: zoe.attrs, arid: BigInt(S1.arid), r_rp: randomScalar(), r_s: randomScalar(), session: createSessionKey(), chainid: 31337n, allowAgent: 0n, max_height: 10n ** 9n });
+    const issueSig = await signIssue(k.privateKey, built.body, AUD);
+    zklRefuse(await zklCall(zoe, S1, { key: k, mutate: (b) => { b.sig = issueSig; } }), 400, 'wrapper_bad_signature');
+    // 거꾸로: zkl 글에 한 서명을 발급 본문에 붙인다
+    const k2 = await generateRequestKey(), n2 = randomScalar().toString();
+    const zSig = await signDigest(k2.privateKey, zklTokenDigest({ aud: AUD, auid: zoe.auid.toString(), arid: S1.arid, nonce: n2 }));
+    const r = (await wrapIssue(zoe, S1, { key: k2, mutate: (b) => { b.sig = zSig; } })).r; assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, 'wrapper_bad_signature');
+    // 본문의 arid 를 서명 뒤에 바꿔도 같다
+    zklRefuse(await zklCall(zoe, S1, { mutate: (b) => { b.arid = S2.arid; } }), 400, 'wrapper_bad_signature');
+  });
+  await t('zkl_token: 연결 열쇠 서명이 없거나·다른 salt 의 것이거나·발급용(op issue)이면 409 link_salt_proof', async () => {
+    zklRefuse(await zklCall(zoe, S1, { noLink: true }), 409, 'link_salt_proof');
+    zklRefuse(await zklCall(zoe, S1, { linkS: zoe.s_u + 1n }), 409, 'link_salt_proof');
+    zklRefuse(await zklCall(zoe, S1, { linkOp: 'issue' }), 409, 'link_salt_proof');
+    zklRefuse(await zklCall(zoe, S1, { mutate: (b) => { b.link_sig = '0x1234'; } }), 409, 'link_salt_proof');
+  });
+  await t('zkl_token: 계정 없는 Google 계정은 409 zkl_no_account(계정이 생기지 않는다), auid 가 계정의 것과 다르면 409 auid_pinned(봉투를 싣지 않는다)', async () => {
+    const nobody = await person('g-zkl-nobody');
+    zklRefuse(await zklCall(nobody, S1), 409, 'zkl_no_account');
+    assert.equal(await acctOf(nobody.uid), null);
+    const other = await person('g-zoe');   // 같은 Google 계정, 다른 패스키
+    const x = await zklCall(other, S1); zklRefuse(x, 409, 'auid_pinned');
+    assert.deepEqual(Object.keys(x.r.body).sort(), ['error', 'reason']);
+  });
+  await t('zkl_token: 폐기된 계정은 403 account_disabled', async () => {
+    const vic = await person('g-zkl-vic'); assert.equal((await wrapIssue(vic, S1)).r.status, 200);
+    assert.equal((await zklCall(vic, S1)).r.status, 200);
+    assert.equal((await cia.adminPost('/cia/revoke', { uid: vic.uid.toString(), scope: 'account' })).status, 200);
+    zklRefuse(await zklCall(vic, S1), 403, 'account_disabled');
+  });
+  await t('zkl_token: 승인되지 않은 arid(모르는 값·인증서를 회수해 대기 중인 서비스)는 400 zkl_unknown_service, 형식이 틀리면 400 wrapper_bad_request', async () => {
+    zklRefuse(await zklCall(zoe, S1, { arid: '12345' }), 400, 'zkl_unknown_service');
+    const S3 = await cia.registerRp('http://127.0.0.1:3103', 's3');
+    assert.equal((await zklCall(zoe, S3)).r.status, 200);
+    assert.equal((await cia.adminPost(`/cia/rps/${S3.arid}/revoke_cert`, {})).status, 200);
+    zklRefuse(await zklCall(zoe, S3), 400, 'zkl_unknown_service');
+    for (const mutate of [(b) => { b.nonce = 'abc'; }, (b) => { b.nonce = '1'.repeat(81); }, (b) => { delete b.arid; }, (b) => { b.auid = 'x'; }, (b) => { delete b.id_token; }])
+      zklRefuse(await zklCall(zoe, S1, { mutate }), 400, 'wrapper_bad_request');
+  });
+  await t('zkl_token: 기록은 메모리에만 — 재기동하면 lastZkl 이 사라지고(상태 파일에 없다), 계정·등록부는 그대로다', async () => {
+    assert.ok((await acctOf(zoe.uid)).lastZkl, '전제: 기록이 있다');
+    const before = await zklSnap(zoe);
+    await cia.restart();
+    assert.equal((await acctOf(zoe.uid)).lastZkl, null);
+    assert.deepEqual(await zklSnap(zoe), before);
+  });
   await t('래퍼 방식에서 막힌 경로: 가입·비밀번호 로그인·등록·슬롯·증명 로그인·일반 OIDC 는 403 wrapper_mode', async () => {
     for (const [m, p, body] of [['post', '/cia/signup', { id: 'abc', pwd: 'password123' }], ['post', '/cia/user/login', { id: 'abc', pwd: 'x' }], ['post', '/cia/register', { uid: '1', pwd: 'x', auid: '1' }], ['post', '/cia/slot', { uid: '1', nonce: '1' }], ['post', '/cia/signup/reserve', {}], ['post', '/cia/user/login_challenge', {}], ['get', '/oidc/authorize?client_id=x', undefined]]) {
       const r = await cia[m](p, body); assert.equal(r.status, 403, `${p}: ${j(r.body)}`); assert.equal(r.body.reason, 'wrapper_mode', p);
@@ -864,9 +980,13 @@ try {
     }
   });
 } finally { await cia.stop(); relaySrv.closeAllConnections(); relaySrv.close(); }
-await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope 가 없다(404)', async () => {
+await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token 이 없다(404)', async () => {
   const plain = await startIsolatedCia();
-  try { const r = await plain.post('/cia/wrapper/envelope', { op: 'add' }); assert.equal(r.status, 404, `${r.status}`); assert.equal((await plain.post('/cia/wrapper/link', { op: 'begin' })).status, 404, '연결 경로'); } finally { await plain.stop(); }
+  try {
+    const r = await plain.post('/cia/wrapper/envelope', { op: 'add' }); assert.equal(r.status, 404, `${r.status}`); assert.equal((await plain.post('/cia/wrapper/link', { op: 'begin' })).status, 404, '연결 경로');
+    assert.equal((await plain.post('/cia/wrapper/zkl_token', { arid: '1', nonce: '1', auid: '1' })).status, 404, 'zkLogin 방식 경로');   // 2026-12-13
+    assert.equal(((await plain.adminGet('/cia/accounts')).body.accounts ?? []).some((a) => 'lastZkl' in a && a.lastZkl !== null), false);
+  } finally { await plain.stop(); }
 });
 // 기동 검사: 래퍼의 Google 클라이언트 ID 가 서비스의 것과 같으면 뜨지 않는다(스펙 §10 C2)
 await t('기동 검사: 서비스와 같은 Google 클라이언트 ID 면 뜨지 않는다', async () => {

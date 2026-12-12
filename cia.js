@@ -50,7 +50,8 @@ import { CIA_STATE_VERSION, defaultCiaState, migrateCiaState, rpKeyTag, findRpSl
 import { buildAaHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { createOidcVerifier, GOOGLE_DEFAULTS } from './lib/mode3_oidc.js';
 import { uidOf, regNonce, issueNonce, isRevokeNonce, REG_PREFIX, REVOKE_PREFIX, ISSUE_PREFIX } from './lib/mode3_oidc_nonce.js';
-import { WRAPPER_PREFIX, wrapperNonce, verifyDigest, issueDigest, revokeDigest, envelopeDigest, linkDigest } from './lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, wrapperNonce, verifyDigest, issueDigest, revokeDigest, envelopeDigest, linkDigest, zklTokenDigest } from './lib/mode3_wrapper_auth.js';
+import { zklSub, ZKL_CLAIM } from './lib/mode3_zkl.js';
 import { isLinkKey, linkProofOk, linkProofSigner } from './lib/mode3_link_key.js';
 import { isVaultCt, draftHash } from './lib/mode3_profile_vault.js';
 import { openFromParts, partFromJson, ptFromJson } from './lib/mode3_trace_record.js';
@@ -1769,6 +1770,38 @@ async function linkWrapper(req, res) {
   persist();
   return res.json({ logins: loginsPublic(au.uid) });
 }
+// ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5, 래퍼 방식만) ----
+// 비교용 변형: 흐름은 우리 것 그대로인데 토큰의 aud 를 가리지 않는다 — zkIdP 가 어느 서비스의 로그인인지 안다(그것이 비교의 요점이다). 발급(/cia/issue)을 거치지 않는다(D8):
+// 등록부·C_u·사본·봉투·세션 기록을 읽지도 바꾸지도 않고, 상태 파일에 새 칸을 두지 않는다. 바꾸는 상태는 Google 토큰의 1회 소비(wrapperNonces)뿐이다.
+// 기록(D12)은 계정마다 가장 최근 하나 { arid, name, at } — 메모리에만 둔다(재기동하면 사라진다). 이 경로만 "발급의 서비스 흔적을 남기지 않는다"(TRACE_ONLY)에서 물러난다(선례 lastOidc).
+const zklSeen = new Map();   // 신원(주인 계정)의 uid → { arid, name, at }
+const ZKL_DEC = /^[0-9]{1,80}$/;
+/** POST /cia/wrapper/zkl_token { id_token, pk_e, sig, auid, link_sig, arid, nonce } → { ok: true, id_token, sub }. 본인 확인은 발급과 같은 부품이다:
+ *  Google 토큰 + 요청 키의 서명(zklTokenMessage — 목적 칸 'zkl' 이라 발급의 서명과 서로 바꿔 쓰지 못한다) + 연결 열쇠의 서명({ op: 'zkl', auid, key }).
+ *  토큰은 검사를 다 지난 뒤 동기 구간에서 소비한다 — 거절된 요청의 토큰은 남는다(봉투·연결 경로와 같다).
+ *  세션 토큰: sub = zklSub(auid)(실제 auid 는 서비스에 가지 않는다 — D1), aud = arid(10진), nonce = 서비스의 챌린지 그대로, zkl_style: true(D10). */
+async function zklTokenWrapper(req, res) {
+  const { auid, arid, nonce, link_sig } = req.body ?? {};
+  const bad = (status, reason, error) => res.status(status).json({ error, reason });
+  if (![auid, arid, nonce].every((v) => typeof v === 'string' && ZKL_DEC.test(v))) return bad(400, 'wrapper_bad_request', 'id_token, pk_e, sig, link_sig and auid, arid, nonce (decimal, at most 80 digits) required');
+  const au = await wrapperAuth(req.body, (b) => zklTokenDigest({ aud: PUBLIC_URL, auid: b.auid, arid: b.arid, nonce: b.nonce }), { consume: false });
+  if (au.error) return res.status(au.error.status).json(au.error.body);
+  // 이 아래 소비까지는 동기다 — 검사와 소비 사이에 다른 요청이 끼지 못한다
+  const acct = state.accounts[au.uid];
+  if (!acct?.auid) return bad(409, 'zkl_no_account', 'no zkIdP account for this Google account');   // 계정 만들기는 zkIdP 로 로그인하는 길에만 있다(D5)
+  if (acct.disabled) return bad(403, 'account_disabled', 'account disabled');
+  // 봉투는 싣지 않는다(D8 — 이 경로는 봉투를 읽지 않는다. 발급의 409 auid_pinned 는 복구용 봉투를 함께 준다)
+  if (BigInt(auid).toString() !== acct.auid) return bad(409, 'auid_pinned', 'this account is bound to another passkey');
+  if (!isLinkKey(acct.linkKey)) return bad(409, 'link_key_missing', 'this account has no link key');
+  if (!linkProofOk(acct.linkKey, { op: 'zkl', auid: acct.auid, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return bad(409, 'link_salt_proof', 'passkey proof does not match this account');
+  const aridStr = BigInt(arid).toString(), rp = Object.hasOwn(state.rps, aridStr) ? state.rps[aridStr] : null;
+  if (!rp || rp.status !== 'approved') return bad(400, 'zkl_unknown_service', 'arid is not an approved service');
+  if (!consumeWrapperNonce(au.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);
+  const sub = (await zklSub(acct.auid)).toString();
+  const id_token = await signIdToken({ sub, aud: aridStr, claims: { nonce, [ZKL_CLAIM]: true } });
+  zklSeen.set(au.uid, { arid: aridStr, name: typeof rp.name === 'string' ? rp.name : null, at: new Date().toISOString() });
+  return res.json({ ok: true, id_token, sub });
+}
 /** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear' | 'retire', auid, ts, link_sig, ct(put·retire), prev(retire) }.
  *  **읽기·쓰기 모두 연결 열쇠(패스키의 재료에서 유도 — 등록 때 고정한 주소. 2026-12-04 부터 salt 에서 만들지 않는다: 스펙 zkwrapper-session-key-vault §11)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
  *  · get   사본(발급 때 올라온 것 — 속성·blind_u)과 임시 사본(저장만 한 속성)을 준다: { ct | null, slot, at, draft: { ct, at } | null }. 상태를 바꾸지 않는다.
@@ -1934,6 +1967,9 @@ if (WRAPPER) app.post('/cia/wrapper/link', async (req, res) => {
 });
 if (WRAPPER) app.post('/cia/wrapper/envelope', async (req, res) => {
   try { return await envelopeWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
+});
+if (WRAPPER) app.post('/cia/wrapper/zkl_token', async (req, res) => {
+  try { return await zklTokenWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 app.post('/cia/issue', userCors, async (req, res) => {
   try {
@@ -2372,6 +2408,7 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
     if (!state.accounts[uid]) return res.status(409).json({ error: 'account vanished during revocation' });   // await 사이에 다른 삭제가 끼었다
     const loginId = acct.loginId ?? null;
     delete state.accounts[uid];
+    zklSeen.delete(uid);   // zkLogin 방식의 메모리 기록(2026-12-13) — 같은 uid 로 다시 만든 계정에 옛 기록이 보이지 않게
     if (loginId && state.loginIds[loginIdKey(loginId)] === uid) delete state.loginIds[loginIdKey(loginId)];
     for (const [k, v] of Object.entries(state.codes)) if (v.uid === uid) delete state.codes[k];
     persist();
@@ -2381,7 +2418,7 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
 
 // 관리자 계정 목록(관리 페이지의 계정 목록용). activeCred 는 위의 기존 헬퍼(사용자당 활성 자격증명 하나).
 app.get('/cia/accounts', requireAdmin, (req, res) => res.json({
-  accounts: Object.entries(state.accounts).map(([uid, a]) => ({ uid, id: a.loginId ?? null, auid: a.auid ?? null, disabled: a.disabled, activeCf_u: activeCfU(a), slot: a.slot, tampered: Boolean(a.tampered), registryLeaf: state.registry.leaves[a.slot] ?? '0', provider: a.provider ?? 'demo', logins: (a.logins ?? []).map((l) => ({ uid: l.uid, email: l.email ?? null, at: l.at ?? null })), lastAuidS: a.lastAuidS ?? null, lastAridS: a.lastAridS ?? null, lastOidc: a.lastOidc ?? null, lastIssue: a.lastIssue ?? null })),   // lastAuidS: 최신 auid_s 하나(2026-11-12), lastAridS·lastOidc: zkIdP 가 본 서비스(2026-11-19)
+  accounts: Object.entries(state.accounts).map(([uid, a]) => ({ uid, id: a.loginId ?? null, auid: a.auid ?? null, disabled: a.disabled, activeCf_u: activeCfU(a), slot: a.slot, tampered: Boolean(a.tampered), registryLeaf: state.registry.leaves[a.slot] ?? '0', provider: a.provider ?? 'demo', logins: (a.logins ?? []).map((l) => ({ uid: l.uid, email: l.email ?? null, at: l.at ?? null })), lastAuidS: a.lastAuidS ?? null, lastAridS: a.lastAridS ?? null, lastOidc: a.lastOidc ?? null, lastIssue: a.lastIssue ?? null, lastZkl: zklSeen.get(uid) ?? null })),   // lastAuidS: 최신 auid_s 하나(2026-11-12), lastAridS·lastOidc: zkIdP 가 본 서비스(2026-11-19), lastZkl: zkLogin 방식에서 본 서비스(2026-12-13, 메모리)
 }));
 
 // ---- V9 등록부 관리(설계 2026-10-01 §9) ----
