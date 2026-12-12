@@ -1036,6 +1036,12 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
   IdP VM 은 쓰지 않는다. zkWrapper 를 VM 에 올리는 것은 아직 하지 않았다(hosts·인증서 바꿈이 필요하다 — 스펙 §8-2).
 - **테스트**: `tests/test_mode3_wrapper_auth.mjs`(unit) · `tests/test_cia_wrapper.mjs`·`tests/test_mode3_user_core_wrapper.mjs`·`tests/test_mode3_zkwrapper_server.mjs`(chain) · `tests/test_mode3_user_wrapper_browser.mjs`(browser, `MODE3_TEST_SPLIT=1` 이면 지갑 정적 서버 + 따로 뜬 발급 서버 배치) · `tests/test_demo_split_zkwrapper.mjs`(unit).
 - **미검증**: 실제 Google·실제 Chrome·VM 으로 처음부터 끝까지 돌려 보지 않았다. 대역 Google(격리 발급자)·WebAuthn 대역으로만 확인했다.
+- **zkLogin 방식(2026-12-13, 스펙 `docs/superpowers/specs/2026-12-13-mode3-zkl-style-login-design.md`)**: 서비스 선택 창의 둘째 버튼 "zkLogin 방식으로 로그인" — 같은 승인 창 걸음(Google → 패스키 한 번)으로 zkIdP 의
+  `POST /cia/wrapper/zkl_token` 이 aud 를 가리지 않은 세션 토큰(`zkl_style: true`, sub = Poseidon(T, auid))을 내고, 지갑(승인 창 `mode3-zkl`)이 PPID = Poseidon(H(iss), aud, sub, salt) 를 계산해, 서비스의 `POST /api/rp/zkl/login` 이 쿠키 세션(수단 `zkl`, 서비스가 보관하는 계정)을 연다.
+  증명은 없다 — 서비스는 PPID 를 검증하지 못한다. 조건 서비스(`MODE3_REQUIRE_DISCLOSURE`)는 세션을 만들지 않는다. 등록부·자격증명·지갑의 세션은 건드리지 않는다. zkIdP 는 계정마다 마지막으로 본 서비스를 메모리에만 남겨 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 보인다.
+  서비스 화면의 "zkLogin 방식 비교" 카드가 두 방식을 표로 견준다. 식은 `lib/mode3_zkl.js`, 서비스 쪽은 `lib/mode3_rp_zkl.js`.
+  **무거운 zkLogin 증명**("zkLogin 으로 로그인", 2026-12-10)은 서비스가 `MODE3_RP_ZKLOGIN_PROOF=1` 일 때만 셋째 버튼으로 보인다(아니면 `rp_info.zklogin.reason = not_shown` 이고 버튼이 숨는다) — 분리 데모는 `ZKLOGIN_PROOF=1` 이면 그 표시를 서비스에 주고 증명 서버(:5400)를 띄운다. 기본은 꺼짐.
+  테스트: `tests/test_mode3_zkl_lib.mjs`(unit) · `tests/test_mode3_rp_zkl.mjs`(chain — 서비스의 로그인·토큰 혼동·조건 서비스·보관 계정) · `tests/test_cia_wrapper.mjs`·`tests/test_mode3_user_core_wrapper.mjs`(chain, zkl 사례) · `tests/test_mode3_user_wrapper_browser.mjs`(browser, "zkLogin 방식" 사례 — `MODE3_CASES='zkLogin 방식'` 로 그 묶음만).
 
 ## IdP 페이지·폐기 상한 (2026-10-22)
 
@@ -1722,7 +1728,7 @@ RP 는 RPC 실패 시 10분 안의 체인 뷰 캐시로 검증을 계속하는�
 **이 브랜치에서 돌지 않는 테스트**(2026-12-07 — RCL 제거·세션 키별 counter): 에이전트·스냅·web·passkey-web 화면 흐름과 없어진 기능의 테스트는 `scripts/run_tests.sh` 의 `NOT_MAINTAINED` 배열로 옮겨 어느 그룹(`all` 포함)도 돌리지 않는다 — 아래 문단이 그룹의 테스트처럼 적은 것 가운데
 `tests/test_mode3_rcl_sync.mjs`·`test_mode3_demo_stack.mjs`·`test_mode3_demo_full.mjs`·`test_mode3_browser.mjs`·`test_mode3_user_web.mjs`·`test_mode3_passkey_browser.mjs`·`test_mode3_wallet_passkey.mjs`·`test_mode3_user_passkey_web.mjs`·`test_mode3_user_core_passkey.mjs`·`test_mode3_session_revoke.mjs`·`test_mode3_wallet_agent.mjs`·`test_mode3_wallet_snap.mjs` 가 그렇다(목록과 까닭은 그 배열이 정본이다).
 
-- `bash scripts/run_tests.sh zklogin`(2026-12-10, zkLogin 비교 로그인 — `all` 에 넣지 않는다) — `tests/test_zklogin_like_witness.mjs`(회로)·`test_mode3_zklogin_verify.mjs`(서비스의 확인)·`test_mode3_zklogin_prover.mjs`(증명 서버·중계)·`test_mode3_zklogin_wrapper_routes.mjs`(zkIdP 서버의 증명 자료 CORS·중계)·`test_mode3_zklogin_browser.mjs`(서비스 화면, `MODE3_SHOT_DIR=…` 이면 캡처)를 차례로(증명은 한 번에 하나).
+- `bash scripts/run_tests.sh zklogin`(2026-12-10, zkLogin 비교 로그인 — `all` 에 넣지 않는다. 2026-12-13 부터 화면의 버튼은 서비스의 `MODE3_RP_ZKLOGIN_PROOF=1` 일 때만 보인다 — 이 그룹의 테스트는 그 표시를 스스로 켠다) — `tests/test_zklogin_like_witness.mjs`(회로)·`test_mode3_zklogin_verify.mjs`(서비스의 확인)·`test_mode3_zklogin_prover.mjs`(증명 서버·중계)·`test_mode3_zklogin_wrapper_routes.mjs`(zkIdP 서버의 증명 자료 CORS·중계)·`test_mode3_zklogin_browser.mjs`(서비스 화면, `MODE3_SHOT_DIR=…` 이면 캡처)를 차례로(증명은 한 번에 하나).
   전제: `build/zklogin/` 의 산출물(`bash scripts/build_zklogin_circuit.sh compile`·`setup` — 약 100만 제약, 증명 키 약 607MB), 증명하는 파일은 사용 가능 메모리 10GB(브라우저 증명 약 5GB·증명 서버 약 8GB), 마지막 두 파일은 :8545 hardhat 노드, 화면 테스트는 `build/mode3/` 와 Chrome(`channel: 'chrome'`)도. 회로 단위 테스트(`tests/test_mode3_zklogin_lib.mjs`)는 `unit` 에 있다.
 - `bash scripts/run_tests.sh chain` — 격리 스택(임시 포트)으로 전 구간. :8545 와 `build/mode3/`의 `pi_cred` zkey·vkey, (V11) `pi_idp` zkey·vkey·wasm 이 있으면 된다.
   `tests/test_mode3_rcl_sync.mjs` — 증분 동기화(복원·델타·불일치 fallback·fail-closed·동시성). `node scripts/bench_mode3_rcl_sync.mjs` 가 실측을 낸다(`results/mode3_rcl_sync_*.md`).

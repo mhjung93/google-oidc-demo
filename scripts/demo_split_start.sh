@@ -43,7 +43,7 @@
 #        WALLET_MODE=zkwrapper ZKWRAPPER_GOOGLE_CLIENT_ID=… bash scripts/demo_split_start.sh  # (2026-11-20 스펙 zkwrapper) 별도 IdP 없이 zkWrapper: 이 PC 의 한 서버(:5100, https://zkwrapper.zkd.test — 2026-11-25 전에는 wallet.zkd.test)가
 #                                                          # 지갑 화면과 발급(Google 토큰 → 세션 토큰)을 함께 맡는다. IdP VM 에는 아무것도 띄우지 않는다. passkey-web 과 같은 데모 CA·hosts 가 필요하고,
 #                                                          # 래퍼 전용 Google 클라이언트 ID(서비스의 ID 와 달라야 한다 — 같으면 멈춘다)의 승인된 리디렉션 URI 에 https://127.0.0.1:5100/google-relay 가 있어야 한다.
-#        ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-10 zkLogin 비교 로그인) build/zklogin/ 에 증명 키·wasm·검증 키가 모두 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(하나라도 없으면 그 이름을 대고 건너뜀). stop 이 내린다
+#        ZKLOGIN_PROOF=1 ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-13 스펙 zkl-style-login D7: 무거운 zkLogin 증명은 ZKLOGIN_PROOF=1 일 때만 — 기본은 꺼져 증명 서버를 띄우지 않고 서비스의 버튼도 숨는다. 2026-12-10 zkLogin 비교 로그인) build/zklogin/ 에 증명 키·wasm·검증 키가 모두 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(하나라도 없으면 그 이름을 대고 건너뜀). stop 이 내린다
 #        (zkLogin) 증명 키를 다시 만들었으면(groth16 setup) SYNC=1 로 다시 띄운다 — 아니면 서비스 VM 이 옛 검증 키를 써서 모든 zkLogin 이 zklogin_bad_proof 로 끝난다
 # 주소는 SPLIT_HOST_IP·SPLIT_IDP_IP·SPLIT_RP1_IP·SPLIT_RP2_IP·SPLIT_SSH_USER 로 바꿀 수 있다. 로그는 DEMO_LOG_DIR(기본 /tmp/mode3-split).
 # 새 체인은 Ethernal 플러그인을 싣지 않는 최소 hardhat 설정으로 띄운다 — 프로젝트 설정은 노드 기동 때 .env 의 Ethernal 워크스페이스를 초기화한다.
@@ -351,7 +351,8 @@ fi
 # 5c. zkLogin 증명 서버(2026-12-10 스펙 zklogin-comparison-login §4·§7) — zkwrapper 방식에서만, 증명 키·wasm·검증 키가 모두 있을 때만. 127.0.0.1 에만 듣고 zkIdP 서버(:5100)의
 #     /zklogin/prove 가 그리로 넘긴다. 증명 한 번에 메모리 약 8.4GB — 한 번에 하나만 받는다. 없으면 서비스 화면의 "증명 서버로 만들기" 가 쓸 수 없다고 말한다.
 ZKLOGIN_PROVER_URL=""
-if [ "$ZW" = 1 ]; then
+# 2026-12-13(스펙 zkl-style-login D7): ZKLOGIN_PROOF=1 일 때만 — 기본은 띄우지 않는다(앞의 stop_local 이 지난번에 띄운 증명 서버는 내렸다)
+if [ "$ZW" = 1 ] && [ "${ZKLOGIN_PROOF:-0}" = 1 ]; then
   # 증명 키만 보면 wasm 이 없을 때도 띄워 "up" 이라 말하고 누르면 503 이었다(최종 검토 m-2) — 셋 다 있어야 띄우고, 빠진 것은 이름으로 댄다
   ZKLOGIN_MISSING=""
   for f in build/zklogin/zklogin_like_final.zkey build/zklogin/zklogin_like_js/zklogin_like.wasm build/zklogin/zklogin_like_vkey.json; do [ -f "$f" ] || ZKLOGIN_MISSING="${ZKLOGIN_MISSING:+$ZKLOGIN_MISSING·}${f##*/}"; done
@@ -439,10 +440,12 @@ fi
 # root 유효 창(2026-12-04 사용자 지시 — "옛 root 는 아예 받지 않는다"): zkwrapper 방식의 서비스는 계정 팩토리를 rootWindow 0 으로 배포한다 — 가장 최근에 게시된 root 로 만든 증명만 받는다
 # (등록부가 바뀌면 그전 root 의 증명은 StaleRegistryRoot 로 막힌다 — 2026-12-07 폐기 목록 root 는 없다). 코드 기본값(20블록)으로 띄우려면 ROOT_WINDOW=20. 다른 방식은 기본값 그대로다.
 RW_LINE=""; [ "$ZW" = 1 ] && RW_LINE="MODE3_ROOT_WINDOW=${ROOT_WINDOW:-0}"
+# 2026-12-13(스펙 zkl-style-login D7): 서비스의 무거운 zkLogin 버튼은 이 표시가 있을 때만 보인다 — ZKLOGIN_PROOF=1 일 때만 준다
+ZKLOGIN_PROOF_LINE=""; [ "$ZW" = 1 ] && [ "${ZKLOGIN_PROOF:-0}" = 1 ] && ZKLOGIN_PROOF_LINE="MODE3_RP_ZKLOGIN_PROOF=1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP1_PORT" "MODE3_RP_NAME=zkONE" "MODE3_RP_PUBLIC_ORIGIN=$RP1_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP2_PORT" "MODE3_RP_NAME=zkTWO" "MODE3_RP_PUBLIC_ORIGIN=$RP2_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
 unset NAVER_ID NAVER_SECRET
 start_remote() { # $1 호스트 $2 스크립트 $3 포트
   on "$1" "cd ~/zkd-demo && set -a && . ./role.env && set +a && { setsid nohup \$HOME/zkd-demo/bin/node $2 > logs/${2%.js}.log 2>&1 < /dev/null & }"
