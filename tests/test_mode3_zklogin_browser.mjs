@@ -181,16 +181,17 @@ try {
   let addr1 = null;
   const measured = {};
 
-  await t('① "로그인" → 선택 창에 두 버튼("zkIdP 로 로그인"·"zkLogin 으로 로그인")과 각 한 줄 설명 — 맨 위·로그인 카드의 버튼 글자는 "로그인"', async () => {
+  // 2026-12-13(스펙 zkl-style-login D7): 이 스택은 MODE3_RP_ZKLOGIN_PROOF=1 — 선택 창은 셋("zkIdP 로 로그인"·"zkLogin 방식으로 로그인"·무거운 "zkLogin 으로 로그인"). 설정이 없을 때의 두 갈래는 test_mode3_user_wrapper_browser.mjs 가 본다
+  await t('① "로그인" → 선택 창에 세 버튼("zkIdP 로 로그인"·"zkLogin 방식으로 로그인"·"zkLogin 으로 로그인")과 각 한 줄 설명 — 맨 위·로그인 카드의 버튼 글자는 "로그인"', async () => {
     await openRp();
     for (const id of ['#loginBtn', '#cardLoginBtn']) assert.equal((await text(id)).trim(), '로그인', id);
     await openChooser();
     const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.trim(), disabled: b.disabled })));
-    assert.deepEqual(vis.map((b) => b.id), ['idpLoginBtn', 'zkloginBtn'], j(vis));
-    assert.deepEqual(vis.map((b) => b.text), ['zkIdP 로 로그인', 'zkLogin 으로 로그인']);
+    assert.deepEqual(vis.map((b) => b.id), ['idpLoginBtn', 'zklBtn', 'zkloginBtn'], j(vis));
+    assert.deepEqual(vis.map((b) => b.text), ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인', 'zkLogin 으로 로그인']);
     assert.ok(vis.every((b) => !b.disabled), j(vis));
     const descs = await page.$$eval('#loginModal .social-desc', (ps) => ps.filter((p) => p.checkVisibility()).map((p) => p.textContent.trim()));
-    assert.deepEqual(descs, ['Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.', '비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.',
+    assert.deepEqual(descs, ['Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.', '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', '비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.',
       '브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다']);
     // 셀프 피드백 H4: 증명 서버 고르기는 zkLogin 버튼 아래, 기본은 꺼짐(브라우저)
     const pick = await page.evaluate(() => ({ checked: document.getElementById('zkloginServerPick').checked, disabled: document.getElementById('zkloginServerPick').disabled, stored: localStorage.getItem('rp.zkloginProver'),
