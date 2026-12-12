@@ -360,7 +360,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     say('user_wrap_checking', '서비스를 확인하는 중입니다…');
     const pre = zkl ? await core.zklPrecheck(zklBodyOf(req), { verifiedOrigin: evOrigin })
       : await core.precheck({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null });
-    if (zkl && pre.body?.reason === 'zkl_no_account') { step('zkIdP 계정 없음 — Google 로 가지 않는다.'); showHint(null, whyOf(pre), null); return reply(fail(pre, 'zkl_no_account'), { closeMs: 15_000 }); }
+    // 2026-12-13(Task 4 화면 확인): 안내가 15초 보이는 동안 위의 "서비스를 확인하는 중입니다…" 가 남아 아직 확인 중처럼 읽혔다 — 진행 줄을 내리고 안내만
+    if (zkl && pre.body?.reason === 'zkl_no_account') { step('zkIdP 계정 없음 — Google 로 가지 않는다.'); statusEl().hidden = true; showHint(null, whyOf(pre), null); return reply(fail(pre, 'zkl_no_account'), { closeMs: 15_000 }); }
     if (pre.status !== 200) { step('서비스 확인 실패'); log(errText(pre.status, pre.body)); return reply(fail(pre, 'precheck_failed')); }
     // 2026-11-24(사용자 결정): 속성 기본값이 없다 — 서비스가 조건을 거는 칸이 비어 있으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(2026-11-25 — 전에는 속성 도구. 패스키도 묻지 않는다)
     const attrsReady = async () => core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
@@ -648,7 +649,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       }
       if (r.body?.reason === 'passkey_cancelled') { await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', 'user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'); continue; }
       step('zkLogin 방식 로그인 실패'); log(errText(r.status, r.body));
-      if (r.body?.reason === 'zkl_no_account') { showHint(null, whyOf(r), null); return reply(fail(r, 'login_failed'), { closeMs: 15_000 }); }
+      if (r.body?.reason === 'zkl_no_account') { statusEl().hidden = true; showHint(null, whyOf(r), null); return reply(fail(r, 'login_failed'), { closeMs: 15_000 }); }
       return reply(fail(r, 'login_failed'));
     }
   }

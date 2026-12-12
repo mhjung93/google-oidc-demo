@@ -62,6 +62,14 @@
   </nav>
 
   <main class="exchange-main">
+    <!-- 2026-12-13(스펙 zkl-style-login §8): "zkLogin 방식" 비교 카드 — 래퍼 방식만. 로그인 답의 seen 과 /api/rp/me 의 seen 을 한 함수(renderZklCard)가 그린다.
+         이 탭에서 마지막으로 받은 값(sub·aud·ppid — 토큰은 아니다)을 sessionStorage 에 두어, 로그아웃하고 "zkIdP 로 로그인" 해도 다음 zkLogin 방식 로그인이 바꿀 때까지 남는다(왼쪽 열이 그 로그인으로 찬다).
+         값은 스크립트가 textContent 로만 채운다. -->
+    <section id="zklCard" class="card zkl-panel" hidden>
+      <h2 data-i18n="rp_zkl_title">zkLogin 방식 비교</h2>
+      <div id="zklBody"></div>
+    </section>
+
     <section id="market" class="card market-panel">
       <h2 data-i18n="market_title">KRW 마켓</h2>
       <p class="market-note" data-i18n="market_demo_note">실시간 시세가 아닌 데모용 가상 데이터입니다.</p>
@@ -224,12 +232,16 @@
         <button type="button" id="idpLoginBtn" class="social-btn social-btn-idp">
           <span data-i18n="rp_idp_btn">zkIdP 로 로그인</span>
         </button>
-        <!-- 2026-12-10(스펙 zklogin-comparison-login §5): 래퍼 방식만(.zk-choice) — 두 갈래와 각 한 줄 설명. zkLogin 이 꺼진 서비스면 버튼이 잠기고 설명 대신 이유 한 줄(#zkloginOff). -->
+        <!-- 2026-12-10(스펙 zklogin-comparison-login §5): 래퍼 방식만(.zk-choice) — 갈래마다 한 줄 설명. -->
         <p class="social-desc zk-choice" data-i18n="rp_choice_zkidp_desc">Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.</p>
-        <button type="button" id="zkloginBtn" class="social-btn zk-choice"><span data-i18n="rp_zklogin_btn">zkLogin 으로 로그인</span></button>
-        <p class="social-desc zk-choice" id="zkloginDesc" data-i18n="rp_zklogin_desc">비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.</p>
+        <!-- 2026-12-13(스펙 zkl-style-login §8): 둘째 갈래 "zkLogin 방식으로 로그인" — 우리 프로토콜에서 aud 를 가리지 않고 PPID = Poseidon(H(iss), aud, sub, salt) 인 변형(증명 없음, startZklLogin). -->
+        <button type="button" id="zklBtn" class="social-btn zk-choice"><span data-i18n="rp_zkl_btn">zkLogin 방식으로 로그인</span></button>
+        <p class="social-desc zk-choice" id="zklDesc" data-i18n="rp_zkl_desc">비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.</p>
+        <!-- 무거운 zkLogin 증명(2026-12-10 스펙)은 서비스의 MODE3_RP_ZKLOGIN_PROOF=1 일 때만 셋째로 보인다(2026-12-13 D7 — 아니면 숨는다, renderZkChoice). 켰는데 쓸 수 없으면 잠기고 이유 한 줄(#zkloginOff). -->
+        <button type="button" id="zkloginBtn" class="social-btn zk-choice" hidden><span data-i18n="rp_zklogin_btn">zkLogin 으로 로그인</span></button>
+        <p class="social-desc zk-choice" id="zkloginDesc" data-i18n="rp_zklogin_desc" hidden>비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.</p>
         <!-- 2026-12-11(셀프 피드백 H4): 메모리가 모자란 기기에서 끝낼 길 — 고르면 Google 에서 돌아온 뒤 브라우저 증명을 건너뛰고 증명 서버로. 기본은 브라우저, 고른 것은 이 서비스 저장소(rp.zkloginProver)에 남는다. -->
-        <label class="social-desc zk-choice zk-server-pick" id="zkloginServerPickRow"><input type="checkbox" id="zkloginServerPick"> <span data-i18n="rp_zklogin_server_pick">브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다</span></label>
+        <label class="social-desc zk-choice zk-server-pick" id="zkloginServerPickRow" hidden><input type="checkbox" id="zkloginServerPick"> <span data-i18n="rp_zklogin_server_pick">브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다</span></label>
         <p class="social-desc zk-choice zk-off" id="zkloginOff" hidden></p>
         <!-- 2026-11-19(스펙 oidc-comparison C7): zkIdP 의 일반 OIDC — 비교용. 이 서비스가 켰을 때만 보인다(rp_info.social.zkoidc). 서비스는 uid 를 그대로 받고 zkIdP 는 어느 서비스인지 안다. -->
         <button type="button" id="zkoidcLoginBtn" class="social-btn" hidden>
@@ -354,7 +366,7 @@
     // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트(상태·표·세션)는 여기서 다시 그린다.
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
-      Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다)
+      Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); renderZklCard(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다) · zkLogin 방식 비교 카드(2026-12-13)
     }
 
     // ---- 서비스 상태 카드 ----
@@ -463,7 +475,7 @@
       $('loginProof').hidden = !showProof; if (showProof) $('loginProof').textContent = loginProofText();
       const via = rpMe?.via ?? (currentSession ? 'zkid' : null);
       $('viaBadge').textContent = via ? (tt(`rp_via_${via}`) || via) : ''; $('viaBadge').hidden = !via;
-      renderMethods(); renderSeen();
+      renderMethods(); renderSeen(); renderZklCard();
     }
     /** 데모 시나리오 7(2026-11-19): 이 서비스가 이 로그인에서 받은 것·검증한 것. zk-Delegation 은 "알 수 없는 것", 기존 OIDC(Google·zkIdP 일반 OIDC)는 "알게 되는 것" 을 함께 적는다. */
     function renderSeenFigure(seen) {
@@ -510,7 +522,8 @@
     }
     /** "zkIdP 가 이 서비스에 알려 준 사용자 식별자"(스펙 oidc-comparison C8) — /api/rp/me 의 seen. 긴 값은 줄여 보이고 전체는 title 에 둔다. 값은 textContent 로만 넣는다. */
     function renderSeen() {
-      const seen = rpMe?.seen ?? null, body = $('seenBody');
+      // zkLogin 방식(2026-12-13): 그 로그인의 iss·sub·aud·토큰 본문은 비교 카드(renderZklCard)가 보인다 — 이 칸의 zk·OIDC 그림은 그 방식의 것이 아니다
+      const seen = rpMe?.seen?.protocol === 'zkl' ? null : rpMe?.seen ?? null, body = $('seenBody');
       $('seenBox').hidden = !seen; body.replaceChildren();
       $('flowFigureRow').hidden = info?.walletKind !== 'zkwrapper';
       if (!seen) return;
@@ -707,6 +720,7 @@
       { const gl = $('googleLoginBtn').querySelector('[data-i18n]'), key = document.documentElement.dataset.googleRelay === '1' ? 'rp_google_btn_oidc' : 'rp_google_btn';
         if (gl && gl.dataset.i18n !== key) { gl.dataset.i18n = key; gl.textContent = tt(key) || (key === 'rp_google_btn_oidc' ? 'Google 로 로그인 (일반 OIDC)' : 'Google 계정으로 로그인'); } }
       renderBrand();
+      renderZklCard();   // 2026-12-13: 비교 카드는 래퍼 방식·이 서비스(arid)의 값일 때만 — rp_info 를 받은 뒤 다시 본다
       const pending = info.status !== 'approved';
       renderStatus();
       // 2026-10-15: 로그인 버튼은 항상 활성(사용자 요청) — 승인 전이면 눌렀을 때 RP 가 사유(inactiveReason)로 거절하는 것을 보여 준다.
@@ -947,9 +961,10 @@
       if (zk) { resumeZklogin(zk); return false; }
       // Google 리디렉션 로그인의 대기 표시가 없는 귀환(2026-12-11 셋째 차례 H3 — 다른 탭에서 시작했거나 저장소를 지웠다; 확인 I-2: zkLogin 대기 표시가 남아 있어도 state 가 다르면 여기다 — 그 표시는 건드리지 않는다): 래퍼 방식의 서비스 화면에는 Google 로그인 버튼이 없어 zkLogin 의 귀환이다 —
       // zkLogin 카드의 한 줄로 끝내고 false 를 돌려 저장해 둔 zkIdP 세션은 그대로 되살린다. 다른 방식은 아래 Google 리디렉션 로그인 그대로
+      // 2026-12-13(스펙 zkl-style-login §8): 그 한 줄은 무거운 zkLogin 이 켜진 서비스에서만 — 꺼져 있으면(기본) 화면에 아무것도 보이지 않고 저장해 둔 zkIdP 세션만 되살린다
       if (sessionStorage.getItem(GOOGLE_PENDING_KEY) === null) {
         if (!info) { try { await loadInfo(); } catch { /* 래퍼 방식인지 모르면 아래 Google 갈래 */ } }
-        if (info?.walletKind === 'zkwrapper') { resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
+        if (info?.walletKind === 'zkwrapper') { if (zkloginShown()) resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
       }
       let pending = null;
       try { pending = JSON.parse(sessionStorage.getItem(GOOGLE_PENDING_KEY) ?? 'null'); } catch { pending = null; }
@@ -1005,17 +1020,21 @@
         document.head.appendChild(s);
       }).catch((e) => { zkBundleP = null; throw e; }));
     }
-    /** 선택 창의 zkLogin 갈래: 꺼진 서비스면 잠그고 rp_info.zklogin.reason 별 이유 한 줄. 증명 중이면 두 버튼과 "세션 복구" 를 잠그고 열린 선택 창에 그 안내를 — 풀리면 안내를 내린다. */
+    /** 무거운 zkLogin 증명을 이 서비스가 켰는가(2026-12-13 스펙 zkl-style-login D7): 서비스가 MODE3_RP_ZKLOGIN_PROOF=1 이 아니면 rp_info.zklogin.reason 이 not_shown — 그 버튼·설명·고르기·이유 줄을 숨긴다.
+     *  켰는데 쓸 수 없으면(Google 클라이언트 ID·돌아올 주소·검증 키가 없다) 예전처럼 잠긴 버튼과 이유 한 줄. rp_info 를 받지 못했으면 켰는지 모른다 — 버튼은 숨기고 "서비스 정보를 받지 못했습니다" 줄만. */
+    const zkloginShown = () => Boolean(info?.zklogin) && info.zklogin.reason !== 'not_shown';
+    /** 선택 창의 갈래: "zkLogin 방식으로 로그인"(래퍼 방식의 서비스면 늘)과 무거운 zkLogin(위 규칙). 무거운 증명 중이면 버튼들을 잠그고 열린 선택 창에 그 안내를 — 풀리면 안내를 내린다. */
     function renderZkChoice() {
-      const z = info?.zklogin, on = Boolean(z?.enabled);
-      $('zkloginBtn').disabled = !on || zkBusy; $('idpLoginBtn').disabled = zkBusy;
+      const z = info?.zklogin, on = Boolean(z?.enabled), shown = zkloginShown();
+      $('zkloginBtn').hidden = !shown; $('zkloginBtn').disabled = !on || zkBusy; $('idpLoginBtn').disabled = zkBusy;
+      { const zklOff = Boolean(info) && !info.zkl?.enabled; $('zklBtn').hidden = zklOff; $('zklDesc').hidden = zklOff; $('zklBtn').disabled = zkBusy; }
       const note = $('loginModalNote');
       if (zkBusy && !$('loginModal').hidden) { showModalNote('rp_zklogin_busy', ''); note.dataset.zkBusy = '1'; }
       else if (note.dataset.zkBusy) { if (!zkBusy) note.hidden = true; delete note.dataset.zkBusy; }
       $('zkloginDesc').hidden = !on;
       $('zkloginServerPickRow').hidden = !on; $('zkloginServerPick').disabled = zkBusy; $('zkloginServerPick').checked = zkServerPicked();
-      const off = $('zkloginOff'); off.hidden = on;
-      if (!on) off.textContent = !info ? tt('rp_zklogin_no_info') : tt(`rp_zklogin_off_${z?.reason}`) || tt('rp_zklogin_off');   // rp_info 를 받지 못했으면 "켜지 않았습니다" 가 아니다(셋째 차례 M8)
+      const off = $('zkloginOff'); off.hidden = on || (Boolean(info) && !shown);
+      if (!off.hidden) off.textContent = !info ? tt('rp_zklogin_no_info') : tt(`rp_zklogin_off_${z?.reason}`) || tt('rp_zklogin_off');   // rp_info 를 받지 못했으면 "켜지 않았습니다" 가 아니다(셋째 차례 M8)
     }
     function zkTitle(key) { const h = $('zkloginTitle'); h.dataset.i18n = key; h.textContent = tt(key); }
     function zkShow(state) { const c = $('zkloginCard'); c.hidden = false; c.dataset.state = state; }
@@ -1264,6 +1283,117 @@
       renderZkActions();
     }
     zkShowInterrupted();
+
+    // ---- zkLogin 방식(2026-12-13 스펙 zkl-style-login §8 — 래퍼 방식만) ----
+    // 흐름은 "zkIdP 로 로그인" 과 같은 승인 창(Google → 패스키 한 번)인데 세션 토큰의 aud 가 이 서비스이고, PPID = Poseidon(H(iss), aud, sub, salt) 는 지갑이 계산해 보낸다(증명 없음).
+    // 승인 창의 답은 popupCall 이 지갑 오리진·이 요청(r_s)의 것만 받는다. 서비스에 내는 r_s 는 이 페이지가 받은 챌린지 그대로다(창이 준 값을 쓰지 않는다 — 로그인 CSRF 방어).
+    // 토큰·PPID 는 주소창·저장소에 두지 않는다 — 비교 카드에 다시 그릴 표시 값(iss·sub·aud·ppid)만 이 탭의 sessionStorage 에 둔다.
+    const ZKL_SEEN_KEY = 'rp.zklSeen', ZKID_LAST_KEY = 'rp.zkidLast';
+    const ssGet = (k) => { try { return JSON.parse(sessionStorage.getItem(k) ?? 'null'); } catch { return null; } };
+    const ssSet = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* 저장소 없음 — 이 화면에서만 */ } };
+    let zklLive = null;   // 이 탭이 방금 받은 로그인 답의 seen(토큰 본문 포함) — 메모리에만
+    const decOf = (v) => { try { return BigInt(String(v)).toString(); } catch { return null; } };
+    function keepZklSeen(seen) {
+      if (seen?.protocol !== 'zkl') return;
+      zklLive = seen;
+      ssSet(ZKL_SEEN_KEY, { protocol: 'zkl', iss: seen.iss, sub: seen.sub, aud: seen.aud, ppid: seen.ppid });
+    }
+    /** "zkIdP 로 로그인" 이 성공했다 — 카드의 왼쪽 열(이 탭의 마지막 zkIdP 로그인: PPID·승인 창이 잰 증명 시간) */
+    function noteZkidLogin(PPID, proveMs) {
+      if (PPID == null) return;
+      ssSet(ZKID_LAST_KEY, { PPID: String(PPID), proveMs: Number(proveMs) > 0 ? Math.round(Number(proveMs)) : null });
+    }
+    /** 카드에 그릴 seen: 로그인된 zkLogin 방식 세션(/api/rp/me) → 방금 받은 답 → 이 탭에 남긴 값. 래퍼 방식이 아니거나 다른 서비스 등록(arid — 데모 초기화)의 값이면 없다. */
+    function zklShownSeen() {
+      if (info?.walletKind !== 'zkwrapper') return null;
+      const live = rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl' ? rpMe.seen : null;
+      const s = live ?? zklLive ?? ssGet(ZKL_SEEN_KEY);
+      if (s?.protocol !== 'zkl' || decOf(s.aud) === null || decOf(s.aud) !== decOf(info.arid)) return null;
+      return s;
+    }
+    /** 비교 카드(스펙 §8) — 첫 줄(zkLogin 이 아니다) · (조건 서비스면) 세션을 만들지 않는다는 문장 · 다섯 줄 두 칸 표 · 사실 문장 · 접힌 토큰 본문. 값은 textContent 로만. */
+    function renderZklCard() {
+      const card = $('zklCard'), body = $('zklBody'), s = zklShownSeen();
+      card.hidden = !s; body.replaceChildren(); if (!s) return;
+      const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+      // 긴 값은 공용 규칙(Demo.short)으로 줄이고 전체는 title·data-value 에 — 복사 버튼은 sub·PPID 에
+      const val = (name, v, copy = false) => {
+        const c = el('code', { textContent: Demo.short(String(v)), title: String(v) }); c.dataset.zkl = name; c.dataset.value = String(v);
+        if (!copy) return [c];
+        const b = el('button', { type: 'button', className: 'copy-btn', textContent: '⧉', title: tt('rp_copy_btn_title') || '복사' }); b.setAttribute('aria-label', b.title);
+        b.addEventListener('click', () => Demo.copyText(String(v), b));
+        return [c, ' ', b];
+      };
+      body.append(el('p', { id: 'zklFirst', className: 'zkl-first', textContent: tt('rp_zkl_first') }));
+      if (info?.zkl?.session === false) body.append(el('p', { id: 'zklNoSession', className: 'zkl-no-session', textContent: tt('rp_zkl_no_session') }));
+      // 왼쪽 열: 지금 로그인된 zkIdP 세션 → 이 탭의 마지막 zkIdP 로그인 → 없으면 안내
+      const lastZk = ssGet(ZKID_LAST_KEY), zkPPID = rpMe?.seen?.protocol === 'zk' ? rpMe.seen.PPID : lastZk?.PPID ?? null;
+      const proveMs = Number(lastZk?.proveMs) > 0 ? Number(lastZk.proveMs) : null;
+      // 값은 식·설명 아랫줄에 — 좁은 칸에서 줄인 값이 가운데에서 꺾이지 않게
+      const zkPpidCell = zkPPID != null ? ['Poseidon(s_u, arid, chainid) =', el('br'), ...val('ppid-zk', zkPPID)] : ['Poseidon(s_u, arid, chainid)', el('br'), el('span', { className: 'muted', textContent: tt('rp_zklogin_zkidp_none') })];
+      const aridShort = (v) => { const x = String(v); return x.length > 12 ? `${x.slice(0, 8)}…` : x; };
+      const audCode = el('code', { textContent: `arid ${aridShort(s.aud)}`, title: `arid ${s.aud}` }); audCode.dataset.zkl = 'aud'; audCode.dataset.value = String(s.aud);
+      const rows = [
+        ['rp_zkl_r_aud', [tt('rp_zkl_v_aud_zk')], [tt('rp_zkl_v_aud_zkl', { name: info?.name || SERVICE_NAME }), el('br'), audCode]],   // zkIdP 가 아는 이름(등록한 이름 — 관리자 화면의 열과 같다)
+        ['rp_zkl_r_sub', [tt('rp_zkl_v_sub_zk')], [tt('rp_zkl_v_sub_zkl'), el('br'), ...val('sub', s.sub, true)]],
+        ['rp_zkl_r_ppid', zkPpidCell, ['Poseidon(H(iss), aud, sub, salt) =', el('br'), ...val('ppid', s.ppid, true)]],
+        ['rp_zkl_r_proof', [proveMs !== null ? tt('rp_zkl_v_proof_zk', { s: (proveMs / 1000).toFixed(1) }) : tt('rp_zkl_v_proof_zk_typ')], [tt('rp_zkl_v_proof_zkl')]],
+        ['rp_zkl_r_eth', [tt('rp_zkl_v_eth_zk')], [tt('rp_zkl_v_eth_zkl')]],
+      ];
+      const table = el('table', { id: 'zklTable', className: 'zkl-cmp' });
+      table.append(el('thead', {}, el('tr', {}, el('th', { scope: 'col' }), el('th', { scope: 'col', textContent: tt('rp_zkl_col_zkidp') }), el('th', { scope: 'col', className: 'zkl-col', textContent: tt('rp_zkl_col_zkl') }))));
+      const tb = el('tbody');
+      for (const [k, left, right] of rows) tb.append(el('tr', {}, el('th', { scope: 'row', textContent: tt(k) }), el('td', {}, ...left), el('td', { className: 'zkl-col' }, ...right)));
+      table.append(tb);
+      body.append(el('div', { className: 'zkl-table-wrap' }, table));
+      const facts = el('div', { id: 'zklFacts', className: 'zkl-facts' });
+      for (const k of ['rp_zkl_fact_proof', 'rp_zkl_fact_sub', 'rp_zkl_fact_admin']) facts.append(el('p', { textContent: tt(k) }));
+      body.append(facts);
+      // 받은 세션 토큰의 본문(서명 없음) — 이 탭의 메모리나 로그인된 세션에 있을 때만("#seenBox" 와 같은 접힌 칸)
+      const payload = (rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl' ? rpMe.seen : zklLive)?.jwt?.payload ?? null;
+      if (payload && decOf(payload.aud) === decOf(s.aud)) body.append(el('details', { id: 'zklJwt' }, el('summary', { textContent: tt('rp_seen_jwt') }), el('pre', { textContent: JSON.stringify(payload, null, 2) })));
+    }
+    /** "zkLogin 방식으로 로그인": 챌린지 → 승인 창(mode3-zkl) → POST /api/rp/zkl/login. 세션이면 로그인된 화면(보관 계정 보기)과 카드, 조건 서비스면 카드만(세션 없음 — D3).
+     *  실패는 로그인 카드의 결과 칸(#verdict)에 사유 문장으로(D11). 처리 중에는 "로그인" 이 열린 승인 창을 앞으로 가져온다(zkIdP 로그인과 같은 잠금). */
+    async function startZklLogin() {
+      if ($('loginBtn').dataset.tourBusy === '1') { focusPopup(); return; }
+      $('loginBtn').dataset.tourBusy = '1';
+      $('log').textContent = '';
+      pendingVerdict($('verdict'), 'working');
+      try {
+        if (!info) await loadInfo();
+        const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
+        if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, 'login_failed', { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
+        const r_s = String(ch.r_s);
+        pendingVerdict($('verdict'), 'rp_login_in_popup');
+        let res;
+        try { res = await popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s }); }
+        catch (e) {
+          setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'login_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
+          return;
+        }
+        if (!res?.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: res?.reason ?? 'internal', detail: res }); return; }
+        const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
+        if (!rb.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: rb.reason ?? 'internal', detail: rb }); return; }
+        keepZklSeen(rb.seen);
+        if (rb.session) {
+          // 쿠키 세션이 이 zkLogin 방식 계정으로 바뀌었다 — 이 탭에 남은 zkIdP 세션(저장분·PPID)은 Google 로그인처럼 지운다(되살아나 두 계정이 섞이지 않게)
+          let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; }
+          await endZkidSession(saved?.r_s ? String(saved.r_s) : null);
+          lastPPID = null; lastAccount = null;
+          setVerdict($('verdict'), true, 'login_ok', () => ({ summary: tt('rp_zkl_login_ok') }));
+          await refreshMe();
+        } else {
+          clearVerdict($('verdict'));
+          renderZklCard();
+          $('zklCard').scrollIntoView({ block: 'start' });
+        }
+      } catch (e) {
+        setVerdict($('verdict'), false, 'login_failed', () => ({ summary: e.message, detail: e.message }));
+      } finally { delete $('loginBtn').dataset.tourBusy; Demo.tour?.applyLocks(); }
+    }
+    $('zklBtn').addEventListener('click', () => { closeLoginModal(); startZklLogin(); });
+
     // zkIdP 일반 OIDC(비교용, 2026-11-19): 서비스가 zkIdP 의 인가 화면으로 보낸다 — 지갑 창을 쓰지 않는다.
     $('zkoidcLoginBtn').addEventListener('click', () => { location.assign('/api/rp/zkoidc/start?purpose=login'); });
     $('mLink_google').addEventListener('click', () => renderGoogle($('linkGsiSlot'), 'link', $('accountVerdict')));
@@ -1367,6 +1497,7 @@
           }));
           // 2026-12-10(zkLogin 비교 카드): 이 브라우저의 마지막 zkIdP 로그인 증명 시간 — 승인 창이 잰 값(같은 브라우저의 snarkjs)
           if (info?.walletKind === 'zkwrapper' && Number(tm.proveMs) > 0) { try { localStorage.setItem(ZK_LAST_ZKIDP_KEY, String(Math.round(Number(tm.proveMs)))); } catch { /* 저장소 없음 */ } }
+          if (info?.walletKind === 'zkwrapper') noteZkidLogin(rb.PPID, tm.proveMs);   // 2026-12-13: zkLogin 방식 비교 카드의 왼쪽 열(이 탭의 마지막 zkIdP 로그인)
           if (pred?.require) progress.disclosed = true;
           // U6: 서버 사실(two_rps 판정)이 아직 안 닿아도 이 페이지가 "방금 두 번째 RP 에서 로그인했다"를 직접 안다.
           if (isSecondRp()) progress.login2 = true;
@@ -1569,7 +1700,9 @@
     }
     // 원화는 어디서나 천 단위 쉼표로(2026-11-30 — 입금액만 쉼표가 있고 잔액·구매액은 숫자 그대로였다)
     const won = (v) => (/^[0-9]+(\.[0-9]+)?$/.test(String(v ?? '')) ? Number(v).toLocaleString('ko-KR') : String(v ?? '-'));
-    const ledgerLine = (rb) => tt('rp_balance_ok', { krw: won(rb.balance?.ledger?.KRW), eth: rb.balance?.ledger?.ETH ?? '-' }) || `KRW ${rb.balance?.ledger?.KRW ?? '-'} · ETH ${rb.balance?.ledger?.ETH ?? '-'}`;
+    // 결과 문장의 ETH 잔액(2026-12-13): 서비스가 보관하는 계정 보기(래퍼 방식의 쿠키 세션 — zkLogin 방식)면 보관 잔액(ETH_CUSTODY) — 그 계정에는 PPID 계정이 없어 ETH 가 '-' 라 "잔액 - ETH" 로 나왔다
+    const ethOf = (rb) => { const l = rb.balance?.ledger ?? {}; return (!$('custodyIdRow').hidden ? l.ETH_CUSTODY : l.ETH) ?? '-'; };
+    const ledgerLine = (rb) => tt('rp_balance_ok', { krw: won(rb.balance?.ledger?.KRW), eth: ethOf(rb) }) || `KRW ${rb.balance?.ledger?.KRW ?? '-'} · ETH ${ethOf(rb)}`;
     const LV = () => $('ledgerVerdict');
     /** 장부 요청(2026-11-10): zkIdP r_s 세션이면 지금처럼 세션키 서명 요청, 아니고 쿠키 세션(소셜)이면 /api/rp/ledger — 본문 문법은 같다. */
     async function ledgerRequest(body, opts = {}) {
@@ -1599,7 +1732,7 @@
     $('buyBtn').addEventListener('click', () => {
       const amt = $('buyAmount').value.trim();
       if (!/^[0-9]+(\.[0-9]{1,18})?$/.test(amt) || Number(amt) <= 0) { setVerdict(LV(), false, 'request_failed', { reason: 'bad_amount' }); return; }
-      ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: won(rb.costKrw), krw: won(rb.balance?.ledger?.KRW), ethBal: rb.balance?.ledger?.ETH ?? '-' }) || ledgerLine(rb) });
+      ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: won(rb.costKrw), krw: won(rb.balance?.ledger?.KRW), ethBal: ethOf(rb) }) || ledgerLine(rb) });
     });
     // 엔터 키(2026-12-02): 수량·금액 칸에서 엔터는 그 줄의 버튼과 같다 — 칸을 채우고 엔터를 눌러도 아무 일이 없었다
     for (const [inp, btn] of [['buyAmount', 'buyBtn'], ['txValue', 'txBtn'], ['txTo', 'txBtn']]) $(inp)?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $(btn).click(); } });
