@@ -150,6 +150,8 @@ CHAIN=(
   tests/test_mode3_rp_relay.mjs
   # 세션 끝내기 중계(2026-12-07 RCL 제거) — /api/mode3/session/end, 계정의 sessionBound 로 끝난 세션의 로그인·재검증·요청·중계 거절. 격리 zkIdP + 서비스 하나
   tests/test_mode3_session_end.mjs
+  # zkLogin 방식 로그인(2026-12-13 스펙 zkl-style-login §7) — 서비스의 POST /api/rp/zkl/login(세션 토큰 확인·쿠키 세션·보관 계정)·조건 서비스·무거운 zkLogin 끄기. 격리 zkIdP(래퍼) + 서비스 셋
+  tests/test_mode3_rp_zkl.mjs
   # web 모드 정적 서버 — 번들을 스스로 만든다(esbuild devDependency)
   tests/test_mode3_user_static.mjs
   # 브라우저 사용자 코어(mode3/user/core)를 Node 에서 — 메모리 kv·진짜 snarkjs, 격리 IdP·RP(릴레이 포함). 2026-12-08: 낡은 4 사례(세션 폐기·29칸)를 세션 끝내기·27칸으로 고쳐 되돌렸다

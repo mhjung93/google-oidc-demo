@@ -213,7 +213,9 @@ await t('꺼진 verifier(클라이언트 ID·검증 키 없음): enabled false, 
 
 await t('loadZkLogin: 켜짐 = Google ID + 돌아올 주소 + 검증 키 — 사유 no_google_id·no_redirect·no_vkey, 공개 설정의 칸', async () => {
   const g = { enabled: true, clientId: aud, issuer: GOOGLE_ISS, jwksUrl: JWKS_URL, authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth', redirectUri: 'https://127.0.0.1:5100/google-relay' };
-  const base = { google: g, dir: OUT_DIR, assetsOrigin: 'https://zkwrapper.zkd.test:5100', sharedClientId: false };
+  // proof(2026-12-13 스펙 zkl-style-login D7): 무거운 증명은 서비스 MODE3_RP_ZKLOGIN_PROOF=1 일 때만 — 없으면 다른 조건이 다 맞아도 not_shown
+  const base = { google: g, dir: OUT_DIR, assetsOrigin: 'https://zkwrapper.zkd.test:5100', sharedClientId: false, proof: true };
+  assert.deepEqual([loadZkLogin({ ...base, proof: false }).public.reason, loadZkLogin({ ...base, proof: false }).verifier], ['not_shown', null]);
   const on = loadZkLogin(base);
   assert.equal(on.public.enabled, true); assert.equal('reason' in on.public, false);
   assert.equal(on.verifier.enabled, true);

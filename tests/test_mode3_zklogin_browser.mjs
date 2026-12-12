@@ -101,7 +101,8 @@ try {
     walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' },
     ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_ZKLOGIN_PROVER_URL: `http://127.0.0.1:${proverPort}` },
     rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_RP_GOOGLE_CLIENT_ID: SVC_ID, MODE3_RP_GOOGLE_ISSUER: svcGoogle.issuer, MODE3_RP_GOOGLE_JWKS_URL: svcGoogle.jwksUrl,
-      MODE3_RP_GOOGLE_AUTHORIZE_URL: svcGoogle.authorizeUrl, MODE3_RP_GOOGLE_REDIRECT_URI: '{walletOrigin}/google-relay' } });
+      MODE3_RP_GOOGLE_AUTHORIZE_URL: svcGoogle.authorizeUrl, MODE3_RP_GOOGLE_REDIRECT_URI: '{walletOrigin}/google-relay',
+      MODE3_RP_ZKLOGIN_PROOF: '1' } });   // 2026-12-13(스펙 zkl-style-login D7): 무거운 zkLogin 증명은 이 설정이 있을 때만 켜진다
   const { cia, wallet, rp } = stack;
   const zkGoogle = stack.oidc;   // zkIdP(래퍼)의 Google 대역
   browser = await launchBrowser();

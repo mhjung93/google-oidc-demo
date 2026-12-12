@@ -12,7 +12,7 @@ let n = 0;
 const fresh = () => { const file = path.join(dir, `a${++n}.json`); let i = 0; return { file, store: openAccountStore({ file, now: () => '2026-11-10T00:00:00.000Z', newId: () => `acct_${n}_${++i}` }) }; };
 const rejectsWith = (fn, status, reason) => assert.throws(fn, (e) => e instanceof AccountError && e.status === status && e.reason === reason);
 
-await t('METHODS 는 zkid·google·naver·zkoidc(2026-11-19 — zkIdP 일반 OIDC, 비교용)', () => assert.deepEqual([...METHODS], ['zkid', 'google', 'naver', 'zkoidc']));
+await t('METHODS 는 zkid·google·naver·zkoidc(2026-11-19 — zkIdP 일반 OIDC, 비교용)·zkl(2026-12-13 — zkLogin 방식)', () => assert.deepEqual([...METHODS], ['zkid', 'google', 'naver', 'zkoidc', 'zkl']));
 // 2026-11-19(스펙 oidc-comparison C7): 네 번째 칸 zkoidc — 색인 키는 토큰의 sub(= uid). 다른 수단과 색인이 따로이고, 칸·색인이 없는 옛 파일도 그대로 열린다.
 await t('zkoidc: sub 로 로그인·계정 생성, 다른 수단과 색인이 따로, view 는 sub 없이 linkedAt 만, 풀면 색인도 지워진다', () => {
   const { store } = fresh();
@@ -21,7 +21,7 @@ await t('zkoidc: sub 로 로그인·계정 생성, 다른 수단과 색인이 �
   assert.equal(store.get(a.id).zkoidc.sub, '100001'); assert.equal(store.findBy('google', { sub: '100001' }), null);
   const v = store.view(a.id);
   assert.deepEqual(v.methods.zkoidc, { linkedAt: '2026-11-10T00:00:00.000Z' }); assert.equal(JSON.stringify(v).includes('100001'), false);
-  assert.deepEqual(Object.keys(v.methods), ['zkid', 'google', 'naver', 'zkoidc']);
+  assert.deepEqual(Object.keys(v.methods), ['zkid', 'google', 'naver', 'zkoidc', 'zkl']);
   store.link(a.id, 'zkid', { PPID: '777' }); store.unlink(a.id, 'zkoidc');
   assert.equal(store.findBy('zkoidc', { sub: '100001' }), null); assert.equal(store.get(a.id).zkoidc, null);
 });
@@ -32,6 +32,43 @@ await t('zkoidc: 칸·색인(byZkOidc)이 없는 옛 version 2 파일도 열리�
   assert.equal(store.view('acct_old').methods.zkoidc, null);
   store.link('acct_old', 'zkoidc', { sub: '42' });
   assert.equal(store.findBy('zkoidc', { sub: '42' }), 'acct_old'); assert.equal(store.loginOrCreate('zkid', { PPID: '5' }).id, 'acct_old');
+});
+// 2026-12-13(스펙 zkl-style-login §7·D2·D4·D13): 다섯 번째 칸 zkl — 색인 키는 세션 토큰의 sub, 칸에 지갑이 보낸 ppid 도 둔다. 같은 sub 의 다른 ppid 는 받지 않고,
+// 다른 수단과 잇지 않는다. ppid 는 zkid 칸(PPID 스마트 계정)으로 가지 않는다.
+await t('zkl: sub 로 계정·칸 { sub, ppid }, 같은 sub·같은 ppid 는 같은 계정, 다른 ppid 는 409 zkl_ppid_mismatch(아무것도 바뀌지 않는다), zkid 칸·byPPID 에 ppid 가 없다', () => {
+  const { file, store } = fresh();
+  const a = store.loginOrCreate('zkl', { sub: '900', ppid: '1234' });
+  assert.equal(a.created, true); assert.deepEqual(store.loginOrCreate('zkl', { sub: '900', ppid: '1234' }), { id: a.id, created: false });
+  const acc = store.get(a.id);
+  assert.equal(acc.zkl.sub, '900'); assert.equal(acc.zkl.ppid, '1234'); assert.equal(acc.zkid, null);
+  assert.equal(store.findBy('zkl', { sub: '900' }), a.id); assert.equal(store.findBy('zkid', { PPID: '1234' }), null);
+  const before = fs.readFileSync(file, 'utf8');
+  rejectsWith(() => store.loginOrCreate('zkl', { sub: '900', ppid: '1235' }), 409, 'zkl_ppid_mismatch');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  rejectsWith(() => store.loginOrCreate('zkl', { sub: '901' }), 400, 'bad_ppid');
+  rejectsWith(() => store.loginOrCreate('zkl', { sub: '901', ppid: '0x12' }), 400, 'bad_ppid');
+  assert.equal(store.findBy('zkl', { sub: '901' }), null, '틀린 요청이 계정을 만들었다');
+  const v = store.view(a.id);
+  assert.deepEqual(v.methods.zkl, { linkedAt: '2026-11-10T00:00:00.000Z' }); assert.equal(JSON.stringify(v).includes('1234'), false);
+  assert.deepEqual(openAccountStore({ file }).get(a.id).zkl, acc.zkl, '다시 열어도 남는다');
+});
+await t('zkl: 잇지 않는다 — zkl 칸을 붙이거나 zkl 계정에 다른 수단을 붙이면 409 zkl_no_link; 마지막 수단이라 풀 수도 없다', () => {
+  const { store } = fresh();
+  const Z = store.loginOrCreate('zkl', { sub: '910', ppid: '5' }).id, G = store.loginOrCreate('google', { sub: 'g910' }).id;
+  rejectsWith(() => store.link(Z, 'zkid', { PPID: '77' }), 409, 'zkl_no_link');
+  rejectsWith(() => store.link(Z, 'google', { sub: 'g911' }), 409, 'zkl_no_link');
+  rejectsWith(() => store.link(G, 'zkl', { sub: '911', ppid: '6' }), 409, 'zkl_no_link');
+  assert.equal(store.get(Z).zkid, null); assert.equal(store.get(G).zkl, null);
+  rejectsWith(() => store.unlink(Z, 'zkl'), 409, 'last_method');
+});
+await t('zkl: 칸·색인(byZkl)이 없는 옛 version 2 파일도 열리고 zkl 로 새 계정을 만들 수 있다', () => {
+  const file = path.join(dir, `old${++n}.json`);
+  fs.writeFileSync(file, JSON.stringify({ version: 2, accounts: { acct_old: { id: 'acct_old', createdAt: 't', zkid: null, google: { sub: 'g1', linkedAt: 't' }, naver: null, zkoidc: null } }, byPPID: {}, byGoogle: { g1: 'acct_old' }, byNaver: {}, byZkOidc: {}, krw: {}, custodyKey: null }));
+  const store = openAccountStore({ file, now: () => 't2', newId: () => 'acct_new' });
+  assert.equal(store.view('acct_old').methods.zkl, null);
+  assert.equal(store.loginOrCreate('google', { sub: 'g1' }).id, 'acct_old');
+  assert.equal(store.loginOrCreate('zkl', { sub: '1', ppid: '2' }).id, 'acct_new');
+  assert.equal(openAccountStore({ file }).findBy('zkl', { sub: '1' }), 'acct_new');
 });
 await t('loginOrCreate: 처음 보는 수단이면 그 칸만 채운 새 계정, 두 번째는 같은 계정', () => {
   const { store } = fresh();

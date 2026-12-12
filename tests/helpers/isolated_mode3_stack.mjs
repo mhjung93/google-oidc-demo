@@ -32,7 +32,7 @@ export const PINNED_ENV = {
   // TLS 를 쓰는 테스트(test_mode3_tls_stack.mjs)는 MODE3_TLS_*·NODE_EXTRA_CA_CERTS 를 env 로 명시한다. 보관 시간은 '' 가 아니라 기본값 600 으로 고정한다 —
   // 에이전트(mode3_wallet_agent.js)는 '' 를 0(보관 끔)으로 읽는다. 정적 서버(passkey-web)는 2026-11-20 부터 이 값을 읽지 않는다(salt 를 보관하지 않는다).
   MODE3_TLS_CERT: '', MODE3_TLS_KEY: '', NODE_EXTRA_CA_CERTS: '', MODE3_WALLET_SECRETS: '', MODE3_PASSKEY_HOLD_SECONDS: '600',
-  MODE3_RP_GOOGLE_REDIRECT_URI: '', MODE3_RP_ZKLOGIN_SHARED_ID: '', MODE3_ZKLOGIN_PROVER_URL: '',   // 2026-12-10 zkLogin 비교 로그인 — 셸에 남은 데모 값이 새지 않게(쓰는 테스트는 env 로 준다)
+  MODE3_RP_GOOGLE_REDIRECT_URI: '', MODE3_RP_ZKLOGIN_SHARED_ID: '', MODE3_ZKLOGIN_PROVER_URL: '', MODE3_RP_ZKLOGIN_PROOF: '',   // 2026-12-10 zkLogin 비교 로그인 — 셸에 남은 데모 값이 새지 않게(쓰는 테스트는 env 로 준다). PROOF(2026-12-13): 무거운 증명 버튼은 이 값이 1 일 때만
 };
 
 /** node <script> 를 env 로 띄우고 readyUrl 이 200 을 줄 때까지 기다린다. */

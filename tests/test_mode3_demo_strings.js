@@ -394,10 +394,13 @@ t('서버·화면 소스의 reason 리터럴이 전부 사전(reasons)에 있다
   const root = new URL('../', import.meta.url);
   // 2026-11-17(passkey-web 미뤄 둔 Minor): 사용자 정적 서버·RPC 프록시도 본다 — 405 method_not_allowed·404 not_found 가 사전에 없던 것을 이 목록이 지나쳤다.
   // 2026-12-10: zkLogin 비교 로그인의 서비스 확인·지갑 서버 중계·증명 서버·서비스 화면 번들(그 사유는 서비스 화면이 보인다)
-  const files = ['cia.js', 'mode3_rp.js', 'mode3_wallet_agent.js', 'mode3_user_static.js', 'lib/mode3_rpc_proxy.js', 'lib/mode3_rp_zklogin.js', 'lib/mode3_user_app_routes.js', 'mode3_zklogin_prover.js', 'mode3/common/zklogin_page.js', 'mode3/common/zklogin_worker.js', ...fs.readdirSync(new URL('mode3/', root)).filter((f) => f.endsWith('.html')).map((f) => `mode3/${f}`)];
+  // 2026-12-13: zkLogin 방식의 서비스 로그인(lib/mode3_rp_zkl.js)
+  const files = ['cia.js', 'mode3_rp.js', 'mode3_wallet_agent.js', 'mode3_user_static.js', 'lib/mode3_rpc_proxy.js', 'lib/mode3_rp_zklogin.js', 'lib/mode3_rp_zkl.js', 'lib/mode3_user_app_routes.js', 'mode3_zklogin_prover.js', 'mode3/common/zklogin_page.js', 'mode3/common/zklogin_worker.js', ...fs.readdirSync(new URL('mode3/', root)).filter((f) => f.endsWith('.html')).map((f) => `mode3/${f}`)];
   const missing = new Set();
   for (const f of files) for (const m of fs.readFileSync(new URL(f, root), 'utf8').matchAll(/reason: ([^,}\n]{1,200})/g)) for (const q of m[1].matchAll(/'([a-z0-9_]+)'/g)) if (!S.reasons[q[1]]) missing.add(`${q[1]}@${f}`);
   assert.deepEqual([...missing], [], '사전에 없는 사유');
+  // 계정 저장소(lib/mode3_rp_accounts.js)는 사유를 fail(상태, '코드') 로 던져 위 검사에 걸리지 않는다 — zkLogin 방식 계정 칸의 둘(2026-12-13)은 여기서 본다
+  for (const k of ['zkl_ppid_mismatch', 'zkl_no_link']) { assert.ok(S.reasons[k], k); assert.ok(fs.readFileSync(new URL('lib/mode3_rp_accounts.js', root), 'utf8').includes(`'${k}'`), k); }
   for (const k of ['revalidate_required', 'needs_consent']) { assert.equal(/재검증"을|재검증해/.test(S.reasons[k].ko.action), false, S.reasons[k].ko.action); assert.match(S.reasons[k].ko.action, /다시 로그인/); assert.match(S.reasons[k].en.action, /log in again/i); }
 });
 

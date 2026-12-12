@@ -31,6 +31,7 @@ import { openCustody, custodySeedFileOf } from './lib/mode3_rp_custody.js';
 import { socialConfigFromEnv, mountRpSocial, setRpSession, jwtPublicView } from './lib/mode3_rp_social.js';
 import { listenMaybeTls } from './lib/mode3_tls.js';
 import { loadZkLogin, mountZkLogin } from './lib/mode3_rp_zklogin.js';
+import { mountRpZkl, createZklTokenVerifier, tokenKind } from './lib/mode3_rp_zkl.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MODE3_RP_PORT) || 3100;
@@ -138,7 +139,8 @@ const SOCIAL = socialConfigFromEnv(process.env, { publicOrigin: PUBLIC_ORIGIN })
 // zkLogin 비교 로그인(스펙 2026-12-10 zklogin-comparison-login §6): 이 서비스의 Google 클라이언트 ID 로 받은 토큰에 대한 zkLogin 식 증명을 확인만 한다(계정·세션 없음).
 // 켜짐 = Google 클라이언트 ID + 돌아올 주소 + 검증 키(MODE3_RP_ZKLOGIN_DIR, 기본 build/zklogin). 증명 자료는 지갑 서버(WALLET_ORIGIN)가 낸다.
 // MODE3_RP_ZKLOGIN_SHARED_ID=1: 두 서비스가 클라이언트 ID 하나를 함께 쓴다(결과 카드가 그렇게 덧붙인다).
-const ZKLOGIN = loadZkLogin({ google: SOCIAL.google, dir: process.env.MODE3_RP_ZKLOGIN_DIR || path.join(__dirname, 'build', 'zklogin'), assetsOrigin: WALLET_ORIGIN, sharedClientId: process.env.MODE3_RP_ZKLOGIN_SHARED_ID === '1' });
+// MODE3_RP_ZKLOGIN_PROOF=1 일 때만 켠다(2026-12-13 스펙 zkl-style-login D7 — 그 자리는 "zkLogin 방식" 이 차지한다). 없으면 꺼짐 이유 not_shown, 경로는 꺼진 서비스처럼 503.
+const ZKLOGIN = loadZkLogin({ google: SOCIAL.google, dir: process.env.MODE3_RP_ZKLOGIN_DIR || path.join(__dirname, 'build', 'zklogin'), assetsOrigin: WALLET_ORIGIN, sharedClientId: process.env.MODE3_RP_ZKLOGIN_SHARED_ID === '1', proof: process.env.MODE3_RP_ZKLOGIN_PROOF === '1' });
 console.log(`[rp] zkLogin 비교 로그인: ${ZKLOGIN.public.enabled ? '켜짐' : `꺼짐(${ZKLOGIN.public.reason})`}`);
 // zkIdP ID 토큰 검증: 키는 MODE3_CIA_URL 의 JWKS 에서(서버 간), issuer 는 같은 곳의 discovery 문서에서 읽는다 — IdP 의 CIA_PUBLIC_URL 과 이 RP 의
 // MODE3_CIA_URL 이 다른 형태(127.0.0.1 vs VM 주소)여도 된다. sub·aud 는 호출자가 π_RP 의 공개 신호(auid_s·arid_s)로 넘긴다 — 토큰이 이 증명의 것임을 묶는다.
@@ -158,6 +160,7 @@ async function verifyIdToken(token, { sub, aud }) {
     const { payload } = await jwtVerify(token, idpJwks, { issuer, audience: aud, algorithms: ['ES256'] });
     if (payload.sub !== sub) return { ok: false, detail: 'sub ≠ auid_s' };
     if (payload.zkid_plain === true) return { ok: false, detail: 'plain oidc token' };   // 일반 OIDC(비교용) 토큰은 zk 로그인에 쓸 수 없다(스펙 oidc-comparison §5)
+    if (tokenKind(payload) !== 'zk') return { ok: false, detail: `${tokenKind(payload)} token` };   // zkLogin 방식의 토큰(zkl_style)도 쓸 수 없다(2026-12-13 스펙 zkl-style-login D10)
     const name = typeof payload.name === 'string' ? payload.name : undefined;
     return { ok: true, name };
   } catch (e) { return { ok: false, detail: e.message }; }
@@ -524,7 +527,8 @@ const ZKOIDC = {
     let payload;
     try { ({ payload } = await jwtVerify(token, idpJwks, { issuer: await idpIssuer(), audience: ZKOIDC.clientId() ?? ' ', algorithms: ['ES256'], requiredClaims: ['exp', 'iat', 'sub'] })); }
     catch (e) { throw bad('oidc_invalid', e?.code ?? e?.name ?? 'unknown'); }
-    if (payload.zkid_plain !== true || typeof payload.sub !== 'string' || !/^[0-9]+$/.test(payload.sub)) throw bad('oidc_invalid', 'not a plain token');
+    // 종류(2026-12-13 D10): zkid_plain 만 있는 토큰 — zkLogin 방식의 토큰(zkl_style)은 aud 가 같은 arid 라도 여기서 걸린다
+    if (tokenKind(payload) !== 'plain' || typeof payload.sub !== 'string' || !/^[0-9]+$/.test(payload.sub)) throw bad('oidc_invalid', 'not a plain token');
     if (payload.nonce !== nonce) throw bad('bad_nonce', 'nonce');
     return { sub: payload.sub, jwt: jwtPublicView(token) };
   },
@@ -533,6 +537,8 @@ const ZKOIDC = {
  *  일반 OIDC: uid(= sub)·rid(= aud = 이 서비스의 arid). zk-Delegation: 그 세션의 auid_s(= sub)·arid_s(= aud)와 PPID. 둘 다 받은 토큰의 머리·본문(jwt)을 함께 준다 —
  *  zk 쪽은 지갑이 토큰을 넘겼을 때만(없으면 null, 값은 증명의 공개 신호에서). 그 밖(Google·네이버)은 null. */
 function seenOf(req, account) {
+  // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): 로그인 때 확인한 토큰의 iss·sub·aud 와 지갑이 보낸 ppid — 쿠키 세션에 둔 것(계정의 칸과 같은 sub 일 때만)
+  if (req.session?.via === 'zkl') { const z = req.session.zklSeen; return z && accountStore.get(account)?.zkl?.sub === z.sub ? z : null; }
   if (req.session?.via === 'zkoidc') { const sub = accountStore.get(account)?.zkoidc?.sub; return sub ? { protocol: 'oidc', issuer: 'zkidp', uid: sub, rid: ZKOIDC.clientId(), jwt: req.session.zkoidcJwt ?? null } : null; }
   // Google(실제 OIDC, 2026-11-19 시나리오 3·4): 서비스는 Google 의 sub(uid)를 그대로 받고, aud 는 이 서비스의 클라이언트 ID(rid — Google 이 아는 서비스 식별자)다.
   if (req.session?.via === 'google') { const sub = accountStore.get(account)?.google?.sub; return sub ? { protocol: 'oidc', issuer: 'google', uid: sub, rid: SOCIAL.google.clientId, jwt: req.session.googleJwt ?? null } : null; }
@@ -541,16 +547,24 @@ function seenOf(req, account) {
     received: { arid: String(reg.arid), pk_i: s.pk_i, max_height: s.max_height, regRoot: s.regRoot, r_s: rsShort(req.session.rs), hasIdToken: Boolean(s.idToken) } } : null; }
   return null;
 }
-mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: ({ account, via }) => {
+/** 쿠키 전용 로그인의 기록(소셜·일반 OIDC·zkLogin 방식) — PPID 칸은 비운다(관리자 화면이 PPID 로 계정 주소를 계산하지 않게). */
+function logCookieLogin({ account, via }) {
   const at = new Date().toISOString();
   logins.push({ via, rpAccount: account, PPID: '', at, regRoot: '', r_s: '', allowAgent: '0', disclosure: null });
   fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via, rpAccount: account }) + '\n', { mode: 0o600 });
-} });
+}
+mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: logCookieLogin });
+// zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): zkIdP 방식의 서비스만. 토큰은 zk 로그인과 같은 JWKS·discovery 의 발급자로, aud 는 이 서비스의 arid 로 확인한다.
+// 조건 서비스(REQUIRE_DISCLOSURE)는 증명 없이 나이·국가를 알 수 없으므로 세션을 만들지 않는다(D3). 챌린지는 zk 로그인과 같은 1회용 저장소(/api/mode3/challenge)다.
+const ZKL_ENABLED = WALLET_KIND === 'zkwrapper';
+mountRpZkl(app, { enabled: ZKL_ENABLED, inactive: () => (verifier ? null : inactiveReason()), conditionService: REQUIRE_DISCLOSURE, consumeChallenge,
+  verify: createZklTokenVerifier({ jwks: idpJwks, issuer: idpIssuer, arid: () => (reg?.status === 'approved' && reg.arid ? String(reg.arid) : null) }), store: accountStore, onLogin: logCookieLogin });
 if (SOCIAL.google.enabled || SOCIAL.naver.enabled) console.log(`[rp] 소셜 로그인: Google ${SOCIAL.google.enabled ? '켜짐' : '꺼짐'} · 네이버 ${SOCIAL.naver.enabled ? `켜짐(콜백 ${SOCIAL.naver.redirectUri})` : '꺼짐'}`);
 app.get('/api/mode3/rp_info', (req, res) => {
   res.json({ name: RP_NAME, requireDisclosure: REQUIRE_DISCLOSURE,   // 2026-10-15: 페이지 브랜드(zkONE/zkTWO) 표기용
        status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null, predicates: currentPredicates(),
        social: { google: { enabled: SOCIAL.google.enabled, clientId: SOCIAL.google.clientId, authorizeUrl: SOCIAL.google.authorizeUrl, redirectUri: SOCIAL.google.redirectUri }, naver: { enabled: SOCIAL.naver.enabled }, zkoidc: { enabled: ZKOIDC.enabled && ZKOIDC.clientId() !== null } },   // zkoidc: zkIdP 일반 OIDC(비교용, 2026-11-19)   // 2026-11-10 RP 소셜 버튼
+       zkl: { enabled: ZKL_ENABLED, session: !REQUIRE_DISCLOSURE },   // 2026-12-13 zkLogin 방식(스펙 zkl-style-login §7) — session: 조건 서비스면 세션을 만들지 않는다
        zklogin: ZKLOGIN.public,   // 2026-12-10 zkLogin 비교 로그인(스펙 zklogin-comparison-login §6) — enabled·reason·클라이언트 ID·돌아올 주소·증명 자료 오리진·회로 크기
        oidc: pkCIA.oidc });   // 2026-10-16: IdP 의 public_keys.oidc 중계 — 페이지는 enabled·provider, 2026-11-09 부터 providers.{google,naver}.enabled(버튼 활성)를 본다
 });
@@ -728,7 +742,7 @@ async function ledgerView(acctId) {
   const addr = custody.addressOf(acctId);
   let held = null, max = null;
   try { held = await provider.getBalance(addr); } catch { held = null; }
-  const shown = Boolean(a?.google || a?.naver || a?.zkoidc) || (held ?? 0n) > 0n;
+  const shown = Boolean(a?.google || a?.naver || a?.zkoidc || a?.zkl) || (held ?? 0n) > 0n;   // zkl(2026-12-13): zkLogin 방식의 ETH 는 보관 계정에만 있다
   if (shown && held !== null) { try { const left = held - PLAIN_SEND_GAS * feeCap(await custodyFees()); max = left > 0n ? left : 0n; } catch { max = null; } }
   return { ledger: { KRW: fmtKrw(accountStore.krw(acctId)), ETH: wei === null ? '-' : fmtEth(wei), ETH_CUSTODY: !shown ? '0' : held === null ? '-' : fmtEth(held) }, account, ethWei: wei === null ? null : wei.toString(),
     custodyAddress: shown ? addr : null, custodyWei: held === null ? null : held.toString(), custodyMaxEth: max === null ? null : fmtEth(max), priceKrw: ETH_PRICE_KRW.toString() };

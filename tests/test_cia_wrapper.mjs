@@ -16,6 +16,7 @@ import { zklSub } from '../lib/mode3_zkl.js';
 import { jwtVerify, createLocalJWKSet } from 'jose';
 import { auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from '../lib/mode3_salt_envelope.js';
 import { signLinkProof, linkWalletFromMat } from '../lib/mode3_link_key.js';
+import { zklTokenCall } from './helpers/mode3_zkl_flow.mjs';
 // 연결 열쇠(2026-12-04 스펙 zkwrapper-session-key-vault §11): salt 가 아니라 패스키의 재료(copyMat)에서 나온다 — 서버 시험은 사람(salt)마다 고정된 재료로 흉내 낸다.
 // 약속을 그대로 돌려준다(signLinkProof 가 기다린다) — await 를 쓸 수 없는 자리에서도 부를 수 있게.
 const LKS = new Map();
@@ -857,18 +858,9 @@ try {
   // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5) ----
   // POST /cia/wrapper/zkl_token { id_token, pk_e, sig, auid, link_sig, arid, nonce } — 본인 확인은 발급과 같은 부품(Google 토큰 + 요청 키 서명 + 연결 열쇠 서명),
   // 등록부·C_u·사본·봉투·세션 기록은 건드리지 않는다(D8). 서명 글 zkwrapper|zkl|<aud>|<auid>|<arid>|<nonce>, 연결 열쇠 서명 { op:'zkl', auid, key }.
-  const ZKL = '/cia/wrapper/zkl_token';
-  /** signFor: 요청 키가 서명할 글의 칸을 바꾼다(다른 arid·nonce 의 서명). linkOp: 연결 열쇠 서명의 op('zkl' 이 맞다). */
-  const zklCall = async (who, svc, { key = null, token = null, arid = svc.arid, nonce = randomScalar().toString(), auid = who.auid.toString(), signFor = null, linkS = who.s_u, noLink = false, linkOp = 'zkl', mutate = null } = {}) => {
-    const k = key ?? await generateRequestKey();
-    const id_token = token ?? await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: {} });
-    const sig = await signDigest(k.privateKey, zklTokenDigest({ aud: AUD, auid, arid, nonce, ...(signFor ?? {}) }));
-    const keyHex = (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length);
-    const link_sig = noLink ? undefined : await signLinkProof(lk(linkS), { op: linkOp, auid, key: keyHex }, AUD);
-    const body = { id_token, pk_e: k.pkE, sig, auid, arid, nonce, ...(link_sig ? { link_sig } : {}) };
-    if (mutate) mutate(body);
-    return { r: await cia.post(ZKL, body), k, id_token, nonce };
-  };
+  /** signFor: 요청 키가 서명할 글의 칸을 바꾼다(다른 arid·nonce 의 서명). linkOp: 연결 열쇠 서명의 op('zkl' 이 맞다). 요청 하나의 꼴은 tests/helpers/mode3_zkl_flow.mjs(서비스 시험과 같이 쓴다). */
+  const zklCall = (who, svc, { key = null, token = null, arid = svc.arid, nonce = randomScalar().toString(), auid = who.auid.toString(), signFor = null, linkS = who.s_u, noLink = false, linkOp = 'zkl', mutate = null } = {}) =>
+    zklTokenCall({ post: (p, b) => cia.post(p, b), mint: (n) => stub.mint({ sub: who.sub, nonce: n, extra: {} }), aud: AUD, auid, arid, nonce, link: lk(linkS), key, token, signFor, linkOp, noLink, mutate });
   const zklRefuse = (x, status, reason) => { assert.equal(x.r.status, status, j(x.r.body)); assert.equal(x.r.body.reason, reason, j(x.r.body)); };
   /** 등록부·그 계정의 자격증명·사본 — zkl 경로 앞뒤로 같아야 한다(D8). */
   const zklSnap = async (who) => {
