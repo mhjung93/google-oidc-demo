@@ -61,6 +61,7 @@
 - 승인 창의 새 요청 종류 `mode3-zkl`: 요청 `{ arid, origin, cert_s, serviceName, r_s }`. 흐름은 로그인과 같은 걸음(서비스 확인 → Google(`login_hint`, 계정 고르기 없음) → 패스키 한 번). 동의 버튼 없음. 창의 요약에 한 줄: "zkLogin 방식 — zkIdP 가 이 서비스를 알게 되고, 서비스는 모든 서비스에서 같은 식별자를 받습니다."
 - `core.zklLogin({ arid, origin, cert_s, r_s })`(래퍼만): 등록이 없으면 `409 zkl_no_account` → 서비스 확인(`checkService`) → 패스키(salt·연결 열쇠) → `POST /cia/wrapper/zkl_token` → 받은 토큰의 `aud`·`nonce`·`sub` 를 대조 → `ppid = zklPpid(…)` → `{ id_token, ppid, sub, timings }`.
 - 지갑의 `sessions`·`registration`·사본·증명 캐시를 쓰지 않는다(D13).
+- 2026-12-13(구현·검토 반영): 요청과 `core.zklLogin`·`core.zklPrecheck`(Google 가기 전의 같은 검사) 의 본문에 `pk_trace` 도 싣는다 — 서비스 인증서 `cert_s` 가 (arid, origin, pk_trace) 위의 서명이라 없으면 `checkService` 를 할 수 없다. 검사 순서는 형식(400 `zkl_bad_request`) → 요청 오리진 = 인증서 오리진·`checkService`(403 `bad_rp_cert`) → 계정(409 `zkl_no_account`) → 이 브라우저가 아는 폐기(403 `account_disabled`) → 패스키 연결(409 `passkey_setup_required`) — 인증서가 먼저라 계정 유무는 인증서를 가진 서비스에만 알린다. 받은 토큰이 요청과 다르면 502 `zkl_token_mismatch`. 토큰의 서명·만료는 서비스가 본다(지갑은 iss·aud·sub·nonce·zkl_style 을 아는 값과 대조할 뿐이다).
 
 ## 7. 서비스(`mode3_rp.js`, 새 `lib/mode3_rp_zkl.js`, `lib/mode3_rp_accounts.js`)
 

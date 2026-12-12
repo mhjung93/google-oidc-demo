@@ -535,8 +535,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     return r.status === 200 ? { r } : { err: R(r.status, r.body ?? {}) };
   }
   /** zkLogin 방식(스펙 2026-12-13 zkl-style-login §6, 래퍼만)의 앞부분 — 승인 창이 Google 로 가기 전(zklPrecheck)과 돌아온 뒤(zklLogin)에 같은 검사를 한다.
-   *  형식(arid·r_s — Google 토큰은 1회용이라 될 수 없는 요청으로 Google 을 다녀오지 않는다) → 이 브라우저의 zkIdP 계정(없으면 409 zkl_no_account — 어디에도 묻지 않는다, D5)
-   *  → 요청 오리진 = 인증서 오리진 → 서비스 인증서(checkService — zkIdP 는 arid 를 페이지의 오리진과 맞춰 보지 못한다: 남의 서비스 토큰을 받아 가지 못하게 토큰 요청 앞에서).
+   *  형식(arid·r_s — Google 토큰은 1회용이라 될 수 없는 요청으로 Google 을 다녀오지 않는다) → 요청 오리진 = 인증서 오리진 → 서비스 인증서(checkService — zkIdP 는 arid 를
+   *  페이지의 오리진과 맞춰 보지 못한다: 남의 서비스 토큰을 받아 가지 못하게 토큰 요청 앞에서) → 이 브라우저의 zkIdP 계정(없으면 409 zkl_no_account — D5) → 이 브라우저가 아는
+   *  폐기(403 account_disabled) → 패스키 연결(409 passkey_setup_required). 인증서가 계정보다 먼저다(검토 I-1): 계정이 있는지는 인증서를 가진 서비스 오리진에만 알린다
+   *  (mode3-config 가 설정의 서비스 오리진에만 알리는 것과 같다). pk_CIA 가 고정이면 인증서 확인은 로컬이라 계정이 없을 때 어디에도 묻지 않는다.
    *  팩토리는 보지 않는다 — 이 방식에는 PPID 스마트 계정이 없다(D2). 통과면 { reg }, 아니면 { err }. */
   async function zklFront(body, verifiedOrigin) {
     if (!WRAP) return { err: R(409, { reason: 'not_wrapper_mode' }) };
@@ -544,11 +546,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const canon = (v) => typeof v === 'string' && /^(0|[1-9][0-9]{0,79})$/.test(v);
     if (!canon(arid) || BigInt(arid) >= SCALAR_MAX || typeof r_s !== 'string' || !/^[0-9]{1,80}$/.test(r_s)) return { err: R(400, { reason: 'zkl_bad_request', detail: 'arid(10진)·r_s(10진 1~80자) 필요' }) };
     if (typeof origin !== 'string' || !origin || !cert_s || typeof cert_s !== 'object' || !pk_trace || !isDec(pk_trace.x) || !isDec(pk_trace.y)) return { err: R(400, { reason: 'zkl_bad_request', detail: 'origin, cert_s, pk_trace{x,y} 필요' }) };
-    const reg = await getReg();
-    if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'zkl_no_account' }) };
     if (verifiedOrigin !== origin) return { err: R(403, { reason: 'bad_rp_cert' }) };
     const bad = await checkService({ arid, origin, cert_s, pk_trace, factoryAddress: null });
-    return bad ? { err: bad } : { reg };
+    if (bad) return { err: bad };
+    const reg = await getReg();
+    if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'zkl_no_account' }) };
+    if (reg.accountRevokedAt) return { err: R(403, { reason: 'account_disabled' }) };
+    if (!(await kv.get('passkey'))?.credentialId) return { err: R(409, { reason: 'passkey_setup_required' }) };
+    return { reg };
   }
   /** 래퍼 요청의 공통 앞부분(로그인·복구·계정 폐기·백업·로그인 계정이 모두 이것을 쓴다): Google 토큰의 모양, 그 토큰이 **지금의 1회용 요청 키**에 묶였는가(아니면 서버가 어차피
    *  거절한다 — 패스키를 묻기 전에 걸러 처음부터 다시 하게 한다)와 그 키의 수명, 서버의 공개 설정. 성공 { claims, wk, pub, uid(토큰의 계정) }, 실패 { err }.

@@ -1615,21 +1615,34 @@ try {
     assert.deepEqual([v.body.seen.sub, v.body.seen.ppid, v.body.seen.aud], [r.body.sub, r.body.ppid, BigInt(infoZ2.arid).toString()]);
     const me = await B.get(rpZ2, '/api/rp/me'); assert.equal(me.status, 200, j(me.body)); assert.equal(me.body.via, 'zkl');
   });
-  await t('zklLogin ③: 등록 없는 지갑 → 409 zkl_no_account — 패스키를 묻지 않고 어디에도(zkIdP 포함) 요청하지 않는다, 계정·로컬 등록이 생기지 않는다; zklPrecheck 도 같다', async () => {
+  // 묻지 않는다는 것의 범위(검토 I-1 뒤): 인증서 확인이 계정보다 먼저라 pk_CIA 를 고정하지 않은 이 스택에서는 pk_CIA 를 읽는 GET 하나가 있을 수 있다 — 그 밖에는 zkIdP 의 경로(POST·/cia/wrapper/)도 Google 도 패스키도 없다
+  const zklQuiet = (b, u0, n0) => {
+    assert.deepEqual(b.sent.slice(n0), [], 'zkIdP 로 POST 를 보냈다');
+    const extra = b.urls.slice(u0).filter((u) => !u.endsWith('/cia/public_keys'));
+    assert.deepEqual(extra, [], `pk_CIA 읽기 밖의 요청: ${j(extra)}`);
+  };
+  await t('zklLogin ③: 등록 없는 지갑 → 409 zkl_no_account — 패스키를 묻지 않고 zkIdP 의 경로를 부르지 않는다(pk_CIA 읽기만), 계정·로컬 등록이 생기지 않는다; zklPrecheck 도 같다; 인증서가 틀리면 계정 유무를 말하지 않고 bad_rp_cert', async () => {
     const NB = browser(undefined, 'Y2lkLVpLTE4'); await NB.core.passkeyConnect({ credentialId: NB.cid, s_u: NB.salt });
     const tok = await tokenFor(NB, 'g-zkln');
-    const u0 = NB.urls.length, c0 = NB.calls;
+    const u0 = NB.urls.length, n0 = NB.sent.length, c0 = NB.calls;
     const ch = await challenge();
     const r = await NB.core.zklLogin(zklBody(info, ch), { idToken: tok, verifiedOrigin: info.origin });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'zkl_no_account');
     const pre = await NB.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
     assert.equal(pre.status, 409, j(pre.body)); assert.equal(pre.body.reason, 'zkl_no_account');
-    assert.deepEqual(NB.urls.slice(u0), [], '등록 없는 지갑이 요청을 보냈다'); assert.equal(NB.calls - c0, 0, '패스키를 물었다');
+    zklQuiet(NB, u0, n0); assert.equal(NB.calls - c0, 0, '패스키를 물었다');
+    // 검토 I-1: 인증서가 없는(틀린) 오리진은 이 브라우저에 계정이 있는지 알 수 없다 — 계정 없음보다 bad_rp_cert 가 먼저
+    for (const body of [{ ...zklBody(info, ch), cert_s: infoZ2.cert_s }, { ...zklBody(info, ch), cert_s: { R8x: '1', R8y: '2', S: '3' } }]) {
+      const w = await NB.core.zklPrecheck(body, { verifiedOrigin: info.origin });
+      assert.equal(w.status, 403, j(w.body)); assert.equal(w.body.reason, 'bad_rp_cert', '인증서보다 계정 유무를 먼저 말했다');
+    }
+    const evil = await NB.core.zklPrecheck({ ...zklBody(info, ch), origin: 'https://evil.example' }, { verifiedOrigin: 'https://evil.example' });
+    assert.equal(evil.body.reason, 'bad_rp_cert', j(evil.body));
     assert.equal(await NB.kv.get('registration'), undefined); assert.equal((await accounts()).some((a) => a.uid === uidOf(stub.provider, 'g-zkln')), false);
     // 패스키 연결조차 없는 브라우저도 같다(패스키를 만들지 않는다)
     const NC = browser(undefined, 'Y2lkLVpLTEM');
     const r2 = await NC.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
-    assert.equal(r2.body.reason, 'zkl_no_account'); assert.deepEqual(NC.urls, []); assert.equal(NC.calls, 0); assert.deepEqual(NC.creates, []);
+    assert.equal(r2.body.reason, 'zkl_no_account'); zklQuiet(NC, 0, 0); assert.equal(NC.calls, 0); assert.deepEqual(NC.creates, []);
   });
   await t('zklLogin ④: 호출 전후로 지갑의 저장소(sessions·registration·증명 기록·loginFlow·세션 키·사본 열쇠 — 요청 키만 빼고 전부)와 zkIdP 의 등록부·자격증명·계정 줄·사본이 같다', async () => {
     assert.ok(zklA, '시험 전제: ①');
@@ -1662,8 +1675,12 @@ try {
     const n0 = ZA.sent.length;
     const wrongCert = await zklRun(ZA, 'g-zkla', { idToken: tok, body: (ch) => ({ ...zklBody(info, ch), cert_s: infoZ2.cert_s }) });
     assert.equal(wrongCert.r.status, 403, j(wrongCert.r.body)); assert.equal(wrongCert.r.body.reason, 'bad_rp_cert');
-    const otherSvc = await zklRun(ZA, 'g-zkla', { idToken: tok, body: (ch) => ({ ...zklBody(infoZ2, ch), arid: info.arid }) });
-    assert.equal(otherSvc.r.body.reason, 'bad_rp_cert', 'B 의 인증서로 A 의 arid 를 청했다');
+    // A 오리진의 페이지가 B 의 arid·인증서·pk_trace 를 들고 B 의 aud 토큰을 청한다 — 인증서가 오리진을 덮는다(검토 m2)
+    const otherSvc = await zklRun(ZA, 'g-zkla', { idToken: tok, body: (ch) => ({ arid: infoZ2.arid, origin: info.origin, cert_s: infoZ2.cert_s, pk_trace: infoZ2.pk_trace, r_s: ch.r_s }) });
+    assert.equal(otherSvc.r.status, 403, j(otherSvc.r.body)); assert.equal(otherSvc.r.body.reason, 'bad_rp_cert', 'A 오리진이 B 의 인증서로 B 의 토큰을 청했다');
+    // 인증서와 다른 pk_trace — 인증서가 pk_trace 도 덮는다
+    const badTrace = await zklRun(ZA, 'g-zkla', { idToken: tok, body: (ch) => ({ ...zklBody(info, ch), pk_trace: { x: '1', y: '2' } }) });
+    assert.equal(badTrace.r.status, 403, j(badTrace.r.body)); assert.equal(badTrace.r.body.reason, 'bad_rp_cert');
     const wrongOrigin = await zklRun(ZA, 'g-zkla', { idToken: tok, verifiedOrigin: infoZ2.origin });
     assert.equal(wrongOrigin.r.status, 403, j(wrongOrigin.r.body)); assert.equal(wrongOrigin.r.body.reason, 'bad_rp_cert');
     const u0 = ZA.urls.length;
@@ -1691,12 +1708,26 @@ try {
       const { r } = await zklRun(ZA, 'g-zkla'); assert.equal(r.body.reason, 'zkl_token_mismatch'); assert.equal(r.body.detail, 'token');
     } finally { ZA.rewrite = null; }
   });
-  await t('zklLogin: 폐기된 계정은 zkIdP 의 사유(403 account_disabled)가 그대로 온다', async () => {
+  await t('zklLogin: 폐기를 아는 브라우저·패스키 연결이 없는 등록된 브라우저는 Google 앞(zklPrecheck)에서 멈춘다(403 account_disabled·409 passkey_setup_required, zkIdP 경로·패스키 없음); 폐기를 모르는 브라우저는 zkIdP 의 사유(403 account_disabled)가 그대로 온다', async () => {
     const ZR = browser(undefined, 'Y2lkLVpLTFI'); await ZR.core.passkeyConnect({ credentialId: ZR.cid, s_u: ZR.salt });
     const a = await wlogin(ZR, 'g-zklr'); assert.equal(a.r.status, 200, j(a.r.body));
     const rv = await ZR.core.wrapperRevokeAccount({ idToken: await tokenFor(ZR, 'g-zklr') }); assert.equal(rv.status, 200, j(rv.body));
+    assert.ok((await ZR.kv.get('registration')).accountRevokedAt, '시험 전제: 이 브라우저가 폐기를 안다');
+    const ch = await challenge();
+    let u0 = ZR.urls.length, n0 = ZR.sent.length, c0 = ZR.calls;
+    const pre = await ZR.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
+    assert.equal(pre.status, 403, j(pre.body)); assert.equal(pre.body.reason, 'account_disabled');
+    zklQuiet(ZR, u0, n0); assert.equal(ZR.calls - c0, 0, '패스키를 물었다');
+    // 다른 기기에서 폐기돼 이 브라우저가 모르는 경우: zkIdP 가 거절한다(사유 그대로)
+    const reg = await ZR.kv.get('registration'); delete reg.accountRevokedAt; await ZR.kv.set('registration', reg);
     const { r } = await zklRun(ZR, 'g-zklr');
     assert.equal(r.status, 403, j(r.body)); assert.equal(r.body.reason, 'account_disabled');
+    // 등록은 있는데 패스키 연결이 없다: Google 앞에서 passkey_setup_required(패스키를 만들지 않는다)
+    await ZR.kv.del('passkey');
+    u0 = ZR.urls.length; n0 = ZR.sent.length; c0 = ZR.calls;
+    const np = await ZR.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
+    assert.equal(np.status, 409, j(np.body)); assert.equal(np.body.reason, 'passkey_setup_required');
+    zklQuiet(ZR, u0, n0); assert.equal(ZR.calls - c0, 0); assert.deepEqual(ZR.creates, []);
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();

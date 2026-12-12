@@ -636,8 +636,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  패스키를 만들거나 고르지 않는다(계정은 "zkIdP 로 로그인" 에서만 생긴다 — D5). 지갑에 세션이 생기지 않으므로 존재 신호(postPresence)·속성 기록도 건드리지 않는다(D13).
    *  패스키를 취소하면 같은 자리에서 다시 묻는다(토큰·요청 키는 아직 쓰지 않았다). 그 밖의 거절은 사유 그대로 — auid_pinned 도 복구·연결 끊기로 잇지 않는다. */
   async function finishZkl({ req, pend, idToken, googleMs, reply }) {
-    const ps = await core.passkeyState();
-    if (ps.status !== 200 || !ps.body?.credentialId) { step('패스키 연결 없음 — zkIdP 계정이 없다.'); const r = { status: 409, body: { reason: 'zkl_no_account' } }; showHint(null, whyOf(r), null); return reply(fail(r, 'zkl_no_account'), { closeMs: 15_000 }); }
+    // 계정·폐기·패스키 연결은 코어(zklFront)가 Google 가기 전과 여기서 한 번 더 본다 — 이 창은 패스키를 만들거나 고르지 않는다
     for (;;) {
       say('user_zkl_working', '패스키를 확인하고 zkIdP 의 세션 토큰을 받는 중입니다…');
       const r = await withUnlock(() => core.zklLogin(zklBodyOf(req), { idToken, verifiedOrigin: pend.origin, googleMs }));
