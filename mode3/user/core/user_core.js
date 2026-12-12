@@ -23,7 +23,8 @@ import { verifyRpCert } from '../../../lib/mode3_rp_cert.js';
 import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
 import { bounded } from '../../../lib/mode3_health.js';
 import { uidOf, regNonce, issueNonce } from '../../../lib/mode3_oidc_nonce.js';
-import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest } from '../../../lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest, zklTokenDigest } from '../../../lib/mode3_wrapper_auth.js';
+import { zklSub, zklSalt, zklPpid } from '../../../lib/mode3_zkl.js';
 import { signLinkProof, linkWalletFromMat } from '../../../lib/mode3_link_key.js';
 import { sealVault, openVault, sealDraft, openDraft, draftHash, copyKeyFromMat, isCopyMat } from '../../../lib/mode3_profile_vault.js';
 import { traceWitness, samePublicSignals } from '../../../lib/mode3_trace_record.js';
@@ -532,6 +533,22 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     let r;
     try { r = await idp.post(path, body); } catch (e) { return { err: R(502, { reason: 'cia_unavailable', detail: e.message }) }; }
     return r.status === 200 ? { r } : { err: R(r.status, r.body ?? {}) };
+  }
+  /** zkLogin 방식(스펙 2026-12-13 zkl-style-login §6, 래퍼만)의 앞부분 — 승인 창이 Google 로 가기 전(zklPrecheck)과 돌아온 뒤(zklLogin)에 같은 검사를 한다.
+   *  형식(arid·r_s — Google 토큰은 1회용이라 될 수 없는 요청으로 Google 을 다녀오지 않는다) → 이 브라우저의 zkIdP 계정(없으면 409 zkl_no_account — 어디에도 묻지 않는다, D5)
+   *  → 요청 오리진 = 인증서 오리진 → 서비스 인증서(checkService — zkIdP 는 arid 를 페이지의 오리진과 맞춰 보지 못한다: 남의 서비스 토큰을 받아 가지 못하게 토큰 요청 앞에서).
+   *  팩토리는 보지 않는다 — 이 방식에는 PPID 스마트 계정이 없다(D2). 통과면 { reg }, 아니면 { err }. */
+  async function zklFront(body, verifiedOrigin) {
+    if (!WRAP) return { err: R(409, { reason: 'not_wrapper_mode' }) };
+    const { arid, origin, cert_s, pk_trace, r_s } = body ?? {};
+    const canon = (v) => typeof v === 'string' && /^(0|[1-9][0-9]{0,79})$/.test(v);
+    if (!canon(arid) || BigInt(arid) >= SCALAR_MAX || typeof r_s !== 'string' || !/^[0-9]{1,80}$/.test(r_s)) return { err: R(400, { reason: 'zkl_bad_request', detail: 'arid(10진)·r_s(10진 1~80자) 필요' }) };
+    if (typeof origin !== 'string' || !origin || !cert_s || typeof cert_s !== 'object' || !pk_trace || !isDec(pk_trace.x) || !isDec(pk_trace.y)) return { err: R(400, { reason: 'zkl_bad_request', detail: 'origin, cert_s, pk_trace{x,y} 필요' }) };
+    const reg = await getReg();
+    if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'zkl_no_account' }) };
+    if (verifiedOrigin !== origin) return { err: R(403, { reason: 'bad_rp_cert' }) };
+    const bad = await checkService({ arid, origin, cert_s, pk_trace, factoryAddress: null });
+    return bad ? { err: bad } : { reg };
   }
   /** 래퍼 요청의 공통 앞부분(로그인·복구·계정 폐기·백업·로그인 계정이 모두 이것을 쓴다): Google 토큰의 모양, 그 토큰이 **지금의 1회용 요청 키**에 묶였는가(아니면 서버가 어차피
    *  거절한다 — 패스키를 묻기 전에 걸러 처음부터 다시 하게 한다)와 그 키의 수명, 서버의 공개 설정. 성공 { claims, wk, pub, uid(토큰의 계정) }, 실패 { err }.
@@ -1472,6 +1489,53 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
             return R(409, { reason: 'auid_pinned', recover: { envelopes: envs.map(({ id, kind, credentialId }) => ({ id, kind, credentialId })) } });
           }
           return r;
+        });
+      } catch (e) {
+        if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) keepKey = true;
+        throw e;
+      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+    },
+    /** zkLogin 방식의 1단계(승인 창이 Google 로 가기 전) — zklFront 의 검사만. 패스키를 묻지 않는다. 통과면 200 { ok: true }. */
+    async zklPrecheck(body, { verifiedOrigin = null } = {}) {
+      const f = await zklFront(body, verifiedOrigin);
+      return f.err ?? R(200, { ok: true });
+    },
+    /** zkLogin 방식(스펙 2026-12-13 zkl-style-login §6, 래퍼만) — Google 에서 돌아온 뒤: zklFront → 패스키 한 번(salt·연결 열쇠) → POST /cia/wrapper/zkl_token
+     *  (요청 키의 서명 zkwrapper|zkl|… + 연결 열쇠의 서명 op 'zkl' — 발급과 같은 결속) → 받은 세션 토큰의 zkl_style·aud(= arid)·nonce(= r_s)·iss(= zkIdP 주소)·sub(= zklSub(auid))를
+     *  대조하고(다르면 502 zkl_token_mismatch — 내보내지 않는다) → PPID' = zklPpid({ iss, aud: arid, sub, salt: zklSalt(s_u) }). 증명은 없다(U2).
+     *  지갑의 sessions·registration·사본·증명 기록·증명 캐시를 쓰지 않고 "서비스 하나에 세션 하나" 도 쓰지 않는다(D13) — 요청 키만 지운다(패스키 취소면 남긴다 — 같은 창에서 다시).
+     *  zkIdP 의 거절(계정 없음·폐기·다른 패스키 auid_pinned — 봉투 없는 답이라 복구로 잇지 않는다·모르는 서비스)은 사유 그대로. 응답 { id_token, ppid, sub, timings }. */
+    async zklLogin(body, { idToken = null, verifiedOrigin = null, googleMs = null } = {}) {
+      const f = await zklFront(body, verifiedOrigin); if (f.err) return f.err;
+      if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
+      const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
+      const { wk, pub } = p, reg = f.reg;
+      if (!mineUid(reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
+      const aud = pub.wrapperAud, arid = BigInt(body.arid).toString(), nonce = body.r_s, auid = BigInt(reg.auid).toString();
+      let keepKey = false;
+      try {
+        return await core.withSalt(async () => {
+          const tp = tick();
+          const k = await keysNow();   // 등록의 auid 와 맞지 않는 패스키면 여기서 passkey_mismatch(deriveNow)
+          const passkeyMs = tick() - tp;
+          const key = (await wrapperNonce(wk.pkE)).slice(WRAPPER_PREFIX.length);
+          const req = { id_token: idToken, pk_e: wk.pkE, sig: await signDigest(wk.privateKey, zklTokenDigest({ aud, auid, arid, nonce })), auid, arid, nonce,
+            link_sig: await signLinkProof(k.link, { op: 'zkl', auid, key }, aud) };
+          const tt = tick();
+          const q = await wrapperPost('/cia/wrapper/zkl_token', req); if (q.err) return q.err;
+          const tokenMs = tick() - tt;
+          const tok = q.r.body?.id_token;
+          let pl = null;
+          try { pl = typeof tok === 'string' ? jwtPayload(tok) : null; } catch { pl = null; }
+          const sub = (await zklSub(auid)).toString();
+          const off = !pl ? 'token' : pl.zkl_style !== true ? 'zkl_style' : pl.aud !== arid ? 'aud' : pl.nonce !== nonce ? 'nonce' : pl.iss !== aud ? 'iss'
+            : pl.sub !== sub || q.r.body?.sub !== sub ? 'sub' : null;
+          if (off) return R(502, { reason: 'zkl_token_mismatch', detail: off });
+          const tz = tick();
+          const ppidZ = (await zklPpid({ iss: pl.iss, aud: arid, sub, salt: await zklSalt(BigInt(k.s_u)) })).toString();
+          const ppidMs = tick() - tz;
+          const ms = (v) => Math.round(v * 1000) / 1000;
+          return R(200, { id_token: tok, ppid: ppidZ, sub, timings: { googleMs: Number.isFinite(googleMs) ? googleMs : null, passkeyMs: ms(passkeyMs), tokenMs: ms(tokenMs), ppidMs: ms(ppidMs) } });
         });
       } catch (e) {
         if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) keepKey = true;

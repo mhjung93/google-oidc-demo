@@ -1,5 +1,5 @@
 // mode3/user/popup.js — 사용자 페이지의 승인 팝업(?authorize=1, 스펙 2026-10-15 §4.2). mode3/wallet.html 의 runAuthorize 를 옮기고
-// 메시지 종류(req.type)로 가른다: mode3-config·mode3-precheck·mode3-authorize·mode3-revalidate·mode3-request.
+// 메시지 종류(req.type)로 가른다: mode3-config·mode3-precheck·mode3-authorize·mode3-revalidate·mode3-request·mode3-zkl(zkLogin 방식 — 래퍼만, 스펙 2026-12-13 zkl-style-login §6).
 // 요청은 주소창이 아니라 postMessage 로 받고, 결과는 말을 건 오리진에만 돌려준다. 결과에는 비밀이 없다 — 코어의 성공 본문은
 // 증명·공개 입력·세션 서명·pk_i 뿐이고(에이전트 /wallet/login 과 같은 모양), userCredIssued·attrsChanged 같은 이름은 혹시 몰라 뺀다.
 // passkey-web(2026-11-17 계획 Task 6): 로그인은 승인 뒤 이 창이 zkIdP 인증 창(CIA_ISSUE_AUTH=code)을 다녀오고(idp_return.js — zk 스냅 화면의 goIdpAuth 와 같다),
@@ -11,7 +11,7 @@ import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpRe
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 import { prepareAndRelay } from './tx_relay.js';
 
-const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login'];
+const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login', 'mode3-zkl'];
 /** 동의 창에 보이는 서비스 이름 위생(2026-09-25 리뷰 D-2, wallet.html 과 같다) — 인증서가 덮는 것은 origin 뿐이고 이름은 임의 문자열이다. */
 const MAX_SERVICE_NAME = 48;
 function cleanServiceName(v) {
@@ -83,6 +83,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const conds = requestConditions(req);
       row('wallet_auth_conditions', conds.length ? conds.join(' · ') : tt('wallet_cond_none'));
     }
+    // zkLogin 방식(스펙 2026-12-13 §6): 조건 줄이 없다(이 방식은 조건을 증명하지 않는다) — 무엇이 드러나는지 한 줄
+    if (req.type === 'mode3-zkl') row('user_auth_zkl_label', tt('user_auth_zkl_line'));
     if (req.type === 'mode3-request') row('user_auth_request_title', req.body === 'balance' ? (tt('user_auth_sign_balance') || '현재 잔액 확인 요청에 세션키로 서명합니다') : (tt('user_auth_sign_body', { body: String(req.body) }) || String(req.body)));   // 2026-10-21: RP 의 잔액 확인
   }
   /** 신원 줄(스펙 2026-10-16 §3.2): 어느 계정으로 로그인하는지 — provider 만, 이메일·이름은 없다(범위 밖). */
@@ -347,16 +349,22 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     allowAgent: req.allowAgent === '1' || req.allowAgent === true ? '1' : '0',
     factoryAddress: req.factoryAddress ?? null, attrGateAddress: req.attrGateAddress ?? null, disclose: req.disclose ?? null, set: req.set ?? null,
   });
-  /** 1단계(서비스가 연 창): 서비스 인증서를 먼저 확인하고(틀린 서비스 때문에 Google 을 다녀오지 않게) 요청 키를 만든 뒤 Google 로 간다. 패스키는 아직 묻지 않는다. */
+  /** zkLogin 방식의 요청에서 코어로 가는 칸(스펙 2026-12-13 §6) — pk_trace 는 서비스 인증서가 덮는 값이라 그 확인에 필요하다. */
+  const zklBodyOf = (req) => ({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s });
+  /** 1단계(서비스가 연 창): 서비스 인증서를 먼저 확인하고(틀린 서비스 때문에 Google 을 다녀오지 않게) 요청 키를 만든 뒤 Google 로 간다. 패스키는 아직 묻지 않는다.
+   *  zkLogin 방식(mode3-zkl)도 같은 걸음이다 — 확인은 core.zklPrecheck(형식·이 브라우저의 zkIdP 계정·인증서)이고, 계정이 없으면 Google·패스키 없이 안내만 한다(D5). 속성 조건은 없다. */
   async function authorizeWrapper(req, evOrigin, { reply }) {
+    const zkl = req.type === 'mode3-zkl';
     const cfg = await wrapperConfig();
     if (!cfg) { step('zkIdP 설정을 읽지 못했다.'); return reply({ ok: false, reason: 'wrapper_disabled' }); }
     say('user_wrap_checking', '서비스를 확인하는 중입니다…');
-    const pre = await core.precheck({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null });
+    const pre = zkl ? await core.zklPrecheck(zklBodyOf(req), { verifiedOrigin: evOrigin })
+      : await core.precheck({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null });
+    if (zkl && pre.body?.reason === 'zkl_no_account') { step('zkIdP 계정 없음 — Google 로 가지 않는다.'); showHint(null, whyOf(pre), null); return reply(fail(pre, 'zkl_no_account'), { closeMs: 15_000 }); }
     if (pre.status !== 200) { step('서비스 확인 실패'); log(errText(pre.status, pre.body)); return reply(fail(pre, 'precheck_failed')); }
     // 2026-11-24(사용자 결정): 속성 기본값이 없다 — 서비스가 조건을 거는 칸이 비어 있으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(2026-11-25 — 전에는 속성 도구. 패스키도 묻지 않는다)
     const attrsReady = async () => core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
-    let ar = await attrsReady();
+    let ar = zkl ? { status: 200 } : await attrsReady();
     if (ar.status !== 200) {
       // 2026-11-30(걸음 줄이기): 여기서 끝내고 서비스에서 다시 로그인하게 하지 않는다 — 이 창이 기다렸다가, 사용자 페이지에서 속성을 저장하면 이어서 로그인한다.
       // 속성 기록은 같은 오리진의 저장소에 있어 1초마다 다시 본다. "그만두기" 를 누르거나 ATTR_WAIT_MS 가 지나면 예전처럼 attrs_unset 으로 답한다(서비스의 창 대기는 300초다).
@@ -624,6 +632,27 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       return r;
     }
   }
+  /** zkLogin 방식의 2단계(finishWrapper 가 Google 토큰을 받은 뒤 넘긴다): 패스키 한 번 → zkIdP 의 zkl 세션 토큰 → PPID' 계산 → 서비스에 { id_token, ppid, sub, timings }.
+   *  패스키를 만들거나 고르지 않는다(계정은 "zkIdP 로 로그인" 에서만 생긴다 — D5). 지갑에 세션이 생기지 않으므로 존재 신호(postPresence)·속성 기록도 건드리지 않는다(D13).
+   *  패스키를 취소하면 같은 자리에서 다시 묻는다(토큰·요청 키는 아직 쓰지 않았다). 그 밖의 거절은 사유 그대로 — auid_pinned 도 복구·연결 끊기로 잇지 않는다. */
+  async function finishZkl({ req, pend, idToken, googleMs, reply }) {
+    const ps = await core.passkeyState();
+    if (ps.status !== 200 || !ps.body?.credentialId) { step('패스키 연결 없음 — zkIdP 계정이 없다.'); const r = { status: 409, body: { reason: 'zkl_no_account' } }; showHint(null, whyOf(r), null); return reply(fail(r, 'zkl_no_account'), { closeMs: 15_000 }); }
+    for (;;) {
+      say('user_zkl_working', '패스키를 확인하고 zkIdP 의 세션 토큰을 받는 중입니다…');
+      const r = await withUnlock(() => core.zklLogin(zklBodyOf(req), { idToken, verifiedOrigin: pend.origin, googleMs }));
+      if (r.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
+      if (r.status === 200) {
+        step('세션 토큰을 받았다 — 창을 닫는다.');
+        const { id_token, ppid, sub, timings } = r.body;
+        return reply({ ok: true, id_token, ppid, sub, timings });
+      }
+      if (r.body?.reason === 'passkey_cancelled') { await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', 'user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'); continue; }
+      step('zkLogin 방식 로그인 실패'); log(errText(r.status, r.body));
+      if (r.body?.reason === 'zkl_no_account') { showHint(null, whyOf(r), null); return reply(fail(r, 'login_failed'), { closeMs: 15_000 }); }
+      return reply(fail(r, 'login_failed'));
+    }
+  }
   /** 2단계(Google 에서 돌아온 길): (패스키가 없으면 버튼 한 번으로 만들고) 패스키 → 발급 → π_RP → 서비스에 결과. 결과는 가기 전에 대조를 통과한 서비스 오리진(pend.origin)에만 돌려준다. */
   async function finishWrapper({ pend, idToken, error }) {
     // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
@@ -639,6 +668,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     try {
       if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, ...googleFail(error) }); }
       const googleMs = Date.now() - t0;
+      if (req.type === 'mode3-zkl') return await finishZkl({ req, pend, idToken, googleMs, reply });
       let salt = null, envKey = null, keys = null;
       /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
        *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
@@ -743,7 +773,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // 모르는 종류(2026-12-08): 이 빌드에 귀로가 없는 /user 의 동작 — 예: 옛 빌드가 남긴 'mode3-end-session'(세션 끝내기가 Google 을 다녀오던 때, 10분 창).
     // 서비스 로그인의 귀로로 떨어뜨리지 않는다 — 아무것도 하지 않고(저장분은 takeWrapperReturn 이 이미 지웠다) /user 로 돌아간다.
     const finishUnknown = () => location.replace('/user');
-    (typeof wtype === 'string' && Object.hasOwn(WRAP_RETURN, wtype) ? WRAP_RETURN[wtype] : !wback.pend || wtype === 'mode3-authorize' ? finishWrapper : finishUnknown)(wback);
+    (typeof wtype === 'string' && Object.hasOwn(WRAP_RETURN, wtype) ? WRAP_RETURN[wtype] : !wback.pend || wtype === 'mode3-authorize' || wtype === 'mode3-zkl' ? finishWrapper : finishUnknown)(wback);
     return;
   }
   const gback = PK && !WRAP ? takeGoogleReturn({ hash: location.hash, storage: window.sessionStorage, now: Date.now() }) : null;
@@ -816,6 +846,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       }
       // 요약은 오리진 대조를 통과한 뒤에만 그린다 — 남이 보낸 서비스 이름을 승인 화면에 먼저 띄우지 않는다.
       renderAuthSummary(req);
+      // zkLogin 방식(스펙 2026-12-13 §6): 로그인과 같은 걸음(authorizeWrapper → Google → finishWrapper)이고, 확인은 그 안의 zklPrecheck 가 한다(팩토리·체인은 보지 않는다 — PPID 계정이 없다).
+      // 래퍼가 아닌 방식에는 이 요청이 없다(코어도 not_wrapper_mode).
+      if (req.type === 'mode3-zkl') return WRAP ? await authorizeWrapper(req, evOrigin, { reply }) : reply({ ok: false, reason: 'not_wrapper_mode' });
       const certOf = (extra = {}) => ({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, factoryAddress: req.factoryAddress ?? null, ...extra });
 
       if (req.type === 'mode3-precheck') {
@@ -1033,7 +1066,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   // passkey-web: 요청 하나 전체를 withSalt 로 감싼다 — 그 안에서 salt 는 처음 한 번만 얻는다(패스키 최대 한 번, R-8). 그 밖의 모드는 지금 그대로.
   // 로그인은 패스키를 새로 묻는다(스펙 2026-11-19 L4) — 비밀번호 창이 빠진 자리의 사람 손이다. 2026-11-20 부터 salt 를 저장하지 않으므로(10분 보관 제거) 어느 요청이든
   // 이 창에서 salt 가 처음 필요할 때 패스키를 묻는다 — fresh 는 코어가 호환으로 받는 표시일 뿐이다(서비스 로그인은 zkIdP 정책이 key 일 때, zkIdP 로그인은 언제나 — 리뷰 M4).
-  const isServiceLogin = (req) => req?.type === 'mode3-authorize' && req.reauth !== true;
+  const isServiceLogin = (req) => (req?.type === 'mode3-authorize' && req.reauth !== true) || req?.type === 'mode3-zkl';   // zkLogin 방식도 서비스 로그인과 같은 패스키 정책
   const run = async (req, evOrigin, back = null) => {
     if (!PK) return handle(req, evOrigin, back);
     const fresh = req?.type === 'mode3-idp-login' || (isServiceLogin(req) && (await issueAuthPolicy()) === 'key');
