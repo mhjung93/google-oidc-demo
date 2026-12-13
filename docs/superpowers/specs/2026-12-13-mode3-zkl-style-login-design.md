@@ -62,6 +62,7 @@
 - `core.zklLogin({ arid, origin, cert_s, r_s })`(래퍼만): 등록이 없으면 `409 zkl_no_account` → 서비스 확인(`checkService`) → 패스키(salt·연결 열쇠) → `POST /cia/wrapper/zkl_token` → 받은 토큰의 `aud`·`nonce`·`sub` 를 대조 → `ppid = zklPpid(…)` → `{ id_token, ppid, sub, timings }`.
 - 지갑의 `sessions`·`registration`·사본·증명 캐시를 쓰지 않는다(D13).
 - 2026-12-13(구현·검토 반영): 요청과 `core.zklLogin`·`core.zklPrecheck`(Google 가기 전의 같은 검사) 의 본문에 `pk_trace` 도 싣는다 — 서비스 인증서 `cert_s` 가 (arid, origin, pk_trace) 위의 서명이라 없으면 `checkService` 를 할 수 없다. 검사 순서는 형식(400 `zkl_bad_request`) → 요청 오리진 = 인증서 오리진·`checkService`(403 `bad_rp_cert`) → 계정(409 `zkl_no_account`) → 이 브라우저가 아는 폐기(403 `account_disabled`) → 패스키 연결(409 `passkey_setup_required`) — 인증서가 먼저라 계정 유무는 인증서를 가진 서비스에만 알린다. 받은 토큰이 요청과 다르면 502 `zkl_token_mismatch`. 토큰의 서명·만료는 서비스가 본다(지갑은 iss·aud·sub·nonce·zkl_style 을 아는 값과 대조할 뿐이다).
+- 2026-12-13(셀프 피드백 S3): 요청에 표시용 칸 하나 `session`(선택). 서비스가 세션을 만들지 않으면(`rp_info.zkl.session === false`) 서비스 화면이 `session: false` 를 싣고, 승인 창은 그때 이 요청을 "로그인" 이라 부르지 않는다 — 제목 "{서비스} — zkLogin 방식 비교", 요약 "방식: zkLogin 방식 비교 — 이 서비스는 조건 증명이 필요해 로그인하지 않고, 서비스 화면에 비교 카드만 보입니다. …", Google 로 가는 줄·패스키 취소 줄도 같은 뜻으로. 지갑은 이 칸을 문구에만 쓰고 검사·코어 요청에는 쓰지 않는다(없으면 예전 문구).
 
 ## 7. 서비스(`mode3_rp.js`, 새 `lib/mode3_rp_zkl.js`, `lib/mode3_rp_accounts.js`)
 
@@ -96,6 +97,13 @@
   2026-12-13(최종 검토 I-2): 둘째 사실 문장은 "이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다." 로 쓴다(두 방식의 노출을 견주지 않는다).
 - 로그인된 동안 카드는 `/api/rp/me` 의 `seen` 으로 다시 그린다.
 - D11(스펙 2026-12-11): 띠·만료 안내 없음. 실패는 결과 칸(사유 문장)만.
+- 2026-12-13(셀프 피드백 M2·M3·S1·S2·S3·S6·S8·S9 — 조정자의 Sui 문서 원문 대조 뒤):
+  - 첫 줄: 바꾼 것은 둘(aud 를 가리지 않음, PPID 를 zkLogin 주소와 같은 네 재료 iss·aud·sub·salt 로 계산 — 식은 줄였다)이고, "그래서 sub 는 로그인마다 바뀌지 않고 모든 서비스에서 같은 값"(PPID 가 sub 에 기댄다)이라고 밝힌다. 그전 "두 가지만 … PPID 를 Poseidon(H(iss), aud, sub, salt) 로" 는 sub 의 변화를 빠뜨렸다.
+  - 첫 사실 문장: 위의 "실제 zkLogin 은 이 계산을 회로로 증명한다" 는 거짓이었다 — 이 변형의 식은 실제 식이 아니다. 이제 "이 변형의 PPID 식 Poseidon(H(iss), aud, sub, salt) 는 실제 zkLogin 의 주소 식이 아니라 같은 네 재료에 기대는 줄인 식" 이고, 실제 식은 Sui 문서 그대로 addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)), zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed)(kc 는 키 클레임 sub) — 전체 플로우 그림의 "주소 = H(iss, H(sub, aud, H(salt)))" 가 그 줄인 그림이다. 회로 크기(논문 §5.1 약 110만)·재구현 측정(약 34초·5GB)은 그대로.
+  - 표의 aud 줄 왼쪽: "세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다"(이 줄은 토큰의 aud 를 말한다). 데모 전체의 "zkIdP 는 어느 서비스인지 모른다" 문장은 사용자 결정으로 남긴다.
+  - 세션을 만들지 않는 서비스: ETH 줄 오른쪽 "없음 — 이 서비스에서는 세션을 만들지 않습니다", 선택 창의 설명 줄 "비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. …", 승인 창은 §6 의 `session: false`.
+  - aud 의 arid 는 sub·PPID 와 같은 규칙(Demo.short)과 복사 버튼. 줄인 값은 한 줄(가운데에서 꺾이지 않는다) — 560px 이하에서는 줄 이름을 그 줄 위로 올리고 두 값 칸이 반씩 쓴다.
+  - 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤·세션을 만들지 않는 서비스) 열 머리 아래 "이 탭에서 마지막으로 zkLogin 방식으로 받은 값" 과 카드 아래 "닫기"(카드를 숨기고 이 탭의 표시 값 rp.zklSeen·rp.zkidLast 만 지운다). 로그인된 동안에는 둘 다 없다(그 카드는 지금 세션의 설명이다).
 
 ## 9. 시작 스크립트·문서
 
@@ -112,6 +120,8 @@
 - 이것은 zkLogin 이 아니다. 발급자는 Google 이 아니라 zkIdP 이고, 증명이 없다. 보이는 것은 "aud 를 못 가릴 때 발급자가 무엇을 아는가" 와 "PPID 식이 무엇에 기대는가" 둘이다.
 - 증명이 없어 서비스(서버)가 sub 를 본다(카드가 말한다). 2026-12-13(최종 검토 I-2): 처음에는 "실제 zkLogin 보다 서비스 쪽 노출이 크다" 고 적었으나 뺐다 — 출처(Sui 문서)는 체인에 드러나는 값만 말하고, 실제 zkLogin 에서도 JWT 는 앱 화면과 salt·증명 서비스가 받는다(전체 플로우의 zkLogin 그림 ③·④). 카드는 그 두 사실만 말한다.
 - 서비스는 PPID 를 검증하지 못한다(D4).
+- 2026-12-13(셀프 피드백 S5): sub 가 누구에게서 오는가가 다르다. 이 변형의 sub 는 zkIdP 계정에 고정된 가명에서 나오고(sub = Poseidon(T_ZKL_SUB, auid)), 그 가명은 패스키의 비밀에서 나온다(auid = Poseidon(T_AUID2, s_u)) — salt(= Poseidon(T_ZKL_SALT, s_u))와 같은 비밀에 매여, 정직한 지갑에서는 sub 하나에 salt 가 하나뿐이다(D4 의 거절은 지갑을 거치지 않은 PPID 에만 닿는다). 실제 zkLogin 은 Sui 문서에 따르면 주소가 `sub`(user identifier)·`iss`(provider)·`aud`(application)·`user_salt` 에서 나온다 — sub 는 토큰을 낸 곳의 사용자 식별자이고 salt 와 다른 재료다. §1 의 "sub 는 발급자가 정한 고정 식별자" 는 이 뜻(zkIdP 가 계정마다 정한 값)이다.
+- 2026-12-13(셀프 피드백 M1): 이 방식의 세션은 서비스의 쿠키라 계정 폐기·만료가 닿지 않는다(§7 — 로그아웃·서비스 재시작으로 끝난다). 그래서 "계정을 폐기하면 모든 서비스의 로그인이 끝난다" 류의 문장(사용자 페이지의 확인 창·결과 문장·잠금 카드, 시연 문서)을 "zkIdP 로 로그인" 한 세션으로 좁히고 이 절을 붙였다. 동작은 바꾸지 않았다.
 - 조건 서비스에서는 세션이 없다(D3).
 - zkIdP 의 기록은 재시작하면 사라진다(D12).
 
