@@ -772,7 +772,7 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.equal(ui.rp_zkl_no_session.ko, '이 서비스는 조건 증명이 필요해 zkLogin 방식으로는 세션을 만들지 않습니다.');
     assert.equal(ui.rp_zkl_v_proof_zkl.ko, '없음 — 서비스는 이 PPID 를 검증하지 못했습니다');
     assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정');
-    assert.match(ui.rp_zkl_fact_proof.ko, /논문 §5\.1 에 따르면 그 회로는 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
+    assert.match(ui.rp_zkl_fact_proof.ko, /회로는 논문 §5\.1 에 따르면 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
     // 최종 검토 I-2(조정자 결정): 두 사실만 — 두 방식의 노출을 견주지 않는다
     assert.equal(ui.rp_zkl_fact_sub.ko, '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.');
     assert.equal(/보다 서비스에 드러나는|more is revealed/.test(ui.rp_zkl_fact_sub.ko + ui.rp_zkl_fact_sub.en), false);
@@ -784,6 +784,43 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.equal(ui.rp_zkl_fact_admin.en.includes(`"${ui.admin_col_seen_zkl.en}"`), true, '관리자 화면의 열 이름(en)과 다르다');
     // 무거운 zkLogin 과 이름이 섞이지 않는다
     assert.notEqual(S.text(ui.rp_zkl_btn, 'ko'), S.text(ui.rp_zklogin_btn, 'ko')); assert.notEqual(S.text(ui.rp_zkl_btn, 'en'), S.text(ui.rp_zklogin_btn, 'en'));
+    // 2026-12-13 셀프 피드백 M2·S1: 첫 줄은 바꾼 둘 + 그래서 sub 가 고정된다, 식은 "같은 네 재료의 줄인 식" — 실제 식은 사실 문단에(전체 플로우 그림과 같은 꼴)
+    assert.ok(ui.rp_zkl_first.ko.includes('같은 네 재료(iss·aud·sub·salt)') && ui.rp_zkl_first.ko.includes('그래서 sub 는'), ui.rp_zkl_first.ko);
+    assert.ok(ui.rp_zkl_first.en.includes('same four inputs') && ui.rp_zkl_first.en.includes('So sub'), ui.rp_zkl_first.en);
+    assert.equal(/두 가지만|only two things|Poseidon\(H\(iss\)/.test(ui.rp_zkl_first.ko + ui.rp_zkl_first.en), false, '첫 줄에 옛 주장·긴 식이 남았다');
+    const flowHtml = fs.readFileSync(new URL('../mode3/common/flow.html', import.meta.url), 'utf8');
+    for (const l of ['ko', 'en']) {
+      const f = ui.rp_zkl_fact_proof[l];
+      for (const s of ['addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt))', 'zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed)', 'H(iss, H(sub, aud, H(salt)))', 'Poseidon(H(iss), aud, sub, salt)']) assert.ok(f.includes(s), `${l}: ${s} 없음 — ${f}`);
+      assert.equal(/이 계산을|proves this computation/.test(f), false, `${l}: 실제 zkLogin 이 이 변형의 식을 증명한다고 읽힌다`);
+    }
+    assert.ok(flowHtml.includes('주소 = H(iss, H(sub, aud, H(salt)))'), '전체 플로우 그림의 식이 카드와 다르다');
+    // S2: 왼쪽 aud 칸은 토큰에 대한 말로 좁힌다
+    assert.equal(ui.rp_zkl_v_aud_zk.ko, '세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다');
+    // M3·S3: 세션을 만들지 않는 서비스 — 카드의 ETH 칸, 선택 창의 설명 줄, 승인 창의 제목·요약(로그인이라 부르지 않는다)
+    assert.equal(ui.rp_zkl_v_eth_zkl_none.ko, '없음 — 이 서비스에서는 세션을 만들지 않습니다');
+    assert.equal(S.text(ui.rp_zkl_desc_nosession, 'ko'), '비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
+    S.page = 'wallet';
+    for (const l of ['ko', 'en']) for (const k of ['user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) {
+      const s = S.text(ui[k], l); assert.ok(typeof s === 'string' && s, `${k}.${l}`);
+      assert.equal(/로그인|\bsign[- ]?in\b|\blog[- ]?in\b/i.test(s.replace(/로그인하지 않|not signed in/g, '')), false, `${k}.${l}: 세션을 만들지 않는 요청을 로그인이라 부른다 — ${s}`);
+    }
+    assert.equal(S.text(ui.user_auth_zkl_cmp_title, 'ko').replace('{service}', 'zkTWO'), 'zkTWO — zkLogin 방식 비교');
+    S.page = 'rp';
+    // S9: 오른쪽 열의 출처, 카드 닫기
+    assert.equal(ui.rp_zkl_col_zkl_note.ko, '이 탭에서 마지막으로 zkLogin 방식으로 받은 값'); assert.equal(ui.rp_zkl_close_btn.ko, '닫기');
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  // M1: 계정 폐기의 문장은 "zkIdP 로 로그인" 한 세션으로 좁히고, zkLogin 방식의 세션(서비스의 쿠키)에는 닿지 않는다고 말한다
+  try {
+    S.wrapper = true; S.noSnap = true; S.page = 'wallet';
+    for (const k of ['confirm_wrap_revoke_account', 'wallet_wrap_account_revoked_summary', 'user_lock_lost_reg']) {
+      const ko = S.text(ui[k], 'ko'), en = S.text(ui[k], 'en');
+      assert.equal(/(^|[^"])모든 서비스의 로그인/.test(ko.replace(/"zkIdP 로 로그인" 한 모든 서비스의 로그인/g, '')), false, `${k}.ko: 범위 없는 "모든 서비스의 로그인" — ${ko}`);
+      assert.ok(ko.includes('"zkIdP 로 로그인" 한 모든 서비스의 로그인') && ko.includes('zkLogin 방식으로 만든 세션은 서비스의 쿠키라') && ko.includes('로그아웃하거나 서비스가 다시 시작할 때 끝납니다'), `${k}.ko: ${ko}`);
+      assert.ok(en.includes('Sign in with zkIdP') && en.includes('zkLogin-style') && en.includes('cookie') && en.includes('restarts'), `${k}.en: ${en}`);
+    }
+    const uiJs = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
+    assert.equal(/\|\| '모든 서비스의 로그인/.test(uiJs), false, 'ui.js 의 기본 글자에 범위 없는 문장이 남았다');
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   const rpHtml = fs.readFileSync(new URL('../mode3/rp.html', import.meta.url), 'utf8');
   for (const id of ['zklBtn', 'zklDesc', 'zklCard']) assert.ok(rpHtml.includes(`id="${id}"`), id);
