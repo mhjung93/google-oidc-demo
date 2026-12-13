@@ -209,6 +209,9 @@ try {
     const p = await A.ctx.newPage(); await p.setViewportSize({ width: 1280, height: 900 }); await p.goto(`${wallet.base}/admin`);
     await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
     await p.waitForFunction((u) => [...document.querySelectorAll('#auidMap tr')].some((tr) => [...tr.querySelectorAll('code')].some((x) => x.title === u) && tr.querySelector('td[data-seen="zkl"] code')), uid, { timeout: 20_000 });
+    // 관리자 화면은 표를 먼저 그리고, 개봉 목록의 답(disabled)을 받은 뒤에야 추적 기록 전용 배치로 다시 그린다(cia_admin.html 의 traceOnly) — 그 배치가 된 뒤에 잰다
+    // (2026-12-13: 기계가 바쁠 때 다시 그리기 전의 열 머리를 읽어 한 번 실패했다)
+    await p.waitForFunction(() => { const h = [...document.querySelectorAll('#auidMap th')].map((x) => x.textContent.trim()); return h.includes('zkLogin 방식에서 본 서비스') && !h.includes('최신 auid_s'); }, null, { timeout: 20_000 });
     const st = await p.evaluate((u) => {
       const tr = [...document.querySelectorAll('#auidMap tr')].find((r) => [...r.querySelectorAll('code')].some((x) => x.title === u));
       const c = tr.querySelector('td[data-seen="zkl"]'), box = (e) => ({ sw: e.scrollWidth, cw: e.clientWidth });
