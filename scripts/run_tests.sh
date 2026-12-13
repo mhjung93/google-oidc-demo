@@ -314,6 +314,8 @@ for f in "${FILES[@]}"; do
   else
     echo "FAIL"
     FAILED+=("$f")
+    # 2026-12-13: 사례가 많은 파일(화면 시험은 80건 가까이)은 실패한 사례가 마지막 15줄 밖에 있어 이름이 남지 않았다 — 실패 줄을 먼저 보인다
+    echo "$out" | grep -E '^(FAIL|not ok)' | head -20 | cut -c1-400 | sed 's/^/      /'
     echo "$out" | tail -15 | sed 's/^/      /'
   fi
 done
