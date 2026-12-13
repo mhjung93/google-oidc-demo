@@ -798,7 +798,9 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     // S2: 왼쪽 aud 칸은 토큰에 대한 말로 좁힌다
     assert.equal(ui.rp_zkl_v_aud_zk.ko, '세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다');
     // M3·S3: 세션을 만들지 않는 서비스 — 카드의 ETH 칸, 선택 창의 설명 줄, 승인 창의 제목·요약(로그인이라 부르지 않는다)
-    assert.equal(ui.rp_zkl_v_eth_zkl_none.ko, '없음 — 이 서비스에서는 세션을 만들지 않습니다');
+    assert.equal(ui.rp_zkl_v_eth_zkl_none.ko, '없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다');
+    // 검토 N-7: 세션을 만들지 않는 서비스의 버튼은 "로그인" 이라 부르지 않는다
+    assert.equal(S.text(ui.rp_zkl_btn_nosession, 'ko'), 'zkLogin 방식 비교 보기'); assert.equal(S.text(ui.rp_zkl_btn_nosession, 'en'), 'Show the zkLogin-style comparison');
     assert.equal(S.text(ui.rp_zkl_desc_nosession, 'ko'), '비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
     S.page = 'wallet';
     for (const l of ['ko', 'en']) for (const k of ['user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) {
@@ -816,8 +818,8 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     for (const k of ['confirm_wrap_revoke_account', 'wallet_wrap_account_revoked_summary', 'user_lock_lost_reg']) {
       const ko = S.text(ui[k], 'ko'), en = S.text(ui[k], 'en');
       assert.equal(/(^|[^"])모든 서비스의 로그인/.test(ko.replace(/"zkIdP 로 로그인" 한 모든 서비스의 로그인/g, '')), false, `${k}.ko: 범위 없는 "모든 서비스의 로그인" — ${ko}`);
-      assert.ok(ko.includes('"zkIdP 로 로그인" 한 모든 서비스의 로그인') && ko.includes('zkLogin 방식으로 만든 세션은 서비스의 쿠키라') && ko.includes('로그아웃하거나 서비스가 다시 시작할 때 끝납니다'), `${k}.ko: ${ko}`);
-      assert.ok(en.includes('Sign in with zkIdP') && en.includes('zkLogin-style') && en.includes('cookie') && en.includes('restarts'), `${k}.en: ${en}`);
+      assert.ok(ko.includes('"zkIdP 로 로그인" 한 모든 서비스의 로그인') && ko.includes('zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라') && ko.includes('로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다'), `${k}.ko: ${ko}`);
+      assert.ok(en.includes('Sign in with zkIdP') && en.includes('zkLogin-style') && en.includes('on its cookie alone') && en.includes('sign in to that service another way') && en.includes('restarts'), `${k}.en: ${en}`);
     }
     const uiJs = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
     assert.equal(/\|\| '모든 서비스의 로그인/.test(uiJs), false, 'ui.js 의 기본 글자에 범위 없는 문장이 남았다');

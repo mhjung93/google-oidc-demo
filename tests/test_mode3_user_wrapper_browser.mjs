@@ -2638,6 +2638,7 @@ try {
           const p2 = await openRp(Y.ctx, rp2);
           await p2.click('#loginBtn'); await p2.waitForSelector('#loginModal:not([hidden])');
           assert.equal((await text(p2, '#zklDesc')).trim(), DESC_NOSESSION);
+          assert.equal((await text(p2, '#zklBtn')).trim(), 'zkLogin 방식 비교 보기', '세션을 만들지 않는 서비스의 버튼이 "로그인" 이라 한다(검토 N-7)');
           await p2.keyboard.press('Escape'); await p2.waitForSelector('#loginModal', { state: 'hidden' });
           const trip2 = await zklTrip(Y.ctx, p2);
           try { await waitText(p2, '#verdict', 'zkIdP 계정이 없습니다', 60_000); } finally { trip2.stop(); }
@@ -2744,6 +2745,7 @@ try {
         const p2 = await openRp(Z.ctx, rp2), g0 = Z.hits.get;
         await p2.click('#loginBtn'); await p2.waitForSelector('#loginModal:not([hidden])');
         assert.equal((await text(p2, '#zklDesc')).trim(), DESC_NOSESSION, '선택 창이 세션을 만들지 않는다는 것을 미리 말하지 않는다');
+        assert.equal((await text(p2, '#zklBtn')).trim(), 'zkLogin 방식 비교 보기');
         await p2.keyboard.press('Escape'); await p2.waitForSelector('#loginModal', { state: 'hidden' });
         zGoogle();
         const trip = await zklTrip(Z.ctx, p2);
@@ -2756,12 +2758,15 @@ try {
         assert.equal(await cardVal(p2, 'sub'), zklSeen1.sub, 'sub 가 서비스마다 다르다'); assert.notEqual(await cardVal(p2, 'ppid'), zklSeen1.ppid, 'PPID 가 서비스마다 같다');
         assert.equal(await cardVal(p2, 'aud'), String(BigInt(info2.arid)));
         const rows = await zklRows(p2); assert.ok(rows[0][2].includes('zkTWO'), j(rows[0])); assert.ok(rows[2][1].includes('여기서 zkIdP 로 로그인하면 나옵니다'), j(rows[2])); assert.ok(rows[3][1].includes('약 1.2초'), j(rows[3]));
-        assert.equal(rows[4][2], '없음 — 이 서비스에서는 세션을 만들지 않습니다', j(rows[4]));
+        assert.equal(rows[4][2], '없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다', j(rows[4]));
         assert.deepEqual(await zklPast(p2), { note: true, noteText: NOTE_PAST, close: true });
         await shot(p2, 'zkl_condition_card');
         await p2.setViewportSize({ width: 390, height: 844 }); await p2.waitForTimeout(300);
         assert.ok(await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '좁은 화면에서 옆으로 넘친다');
         assert.deepEqual(await zklCodesOneLine(p2), [], '좁은 화면에서 줄인 값이 가운데에서 꺾인다');
+        // 검토 N-10: grid 로 바뀐 좁은 화면에서도 접근성 트리에 표로 남는다(행 머리 5·칸 10, 열 머리는 두 방식 — 빈 귀퉁이 머리는 좁은 화면에서 숨는다)
+        { const a = { rowheader: await p2.locator('#zklTable').getByRole('rowheader').count(), columnheader: await p2.locator('#zklTable').getByRole('columnheader').count(), cell: await p2.locator('#zklTable').getByRole('cell').count(), eth: await p2.locator('#zklTable').getByRole('rowheader', { name: 'ETH 계정' }).count() };
+          assert.ok(a.rowheader === 5 && a.columnheader === 2 && a.cell === 10 && a.eth === 1 && (await p2.locator('#zklTable').getAttribute('role')) === 'table', j(a)); }
         await shot(p2, 'zkl_condition_card_narrow');
         await p2.close();
       });
@@ -2847,6 +2852,7 @@ try {
         assert.ok(before.ss['rp.zklSeen'], '닫기 전 표시 값이 없다');
         await zPage.click('#zklCloseBtn');
         assert.equal(await zPage.$eval('#zklCard', (c) => c.checkVisibility()), false, '닫기를 눌러도 카드가 보인다');
+        assert.equal(await zPage.evaluate(() => document.activeElement?.id ?? null), 'loginBtn', '닫기 뒤 포커스가 머리의 "로그인" 으로 가지 않았다(검토 N-11)');
         const after = await zPage.evaluate(() => ({ ls: Object.fromEntries(Object.entries(localStorage)), ss: Object.fromEntries(Object.entries(sessionStorage)) }));
         const { 'rp.zklSeen': a1, 'rp.zkidLast': a2, ...restBefore } = before.ss;
         assert.deepEqual(after.ss, restBefore, '닫기가 표시 값 밖의 탭 저장소를 바꿨다'); assert.deepEqual(after.ls, before.ls, '닫기가 localStorage 를 바꿨다');

@@ -1030,6 +1030,8 @@
       { const zklOff = Boolean(info) && !info.zkl?.enabled; $('zklBtn').hidden = zklOff; $('zklDesc').hidden = zklOff; $('zklBtn').disabled = zkBusy; }
       // 2026-12-13 셀프 피드백 S3: 세션을 만들지 않는 서비스(rp_info.zkl.session === false)는 누르기 전에 그렇게 말한다 — Google·패스키를 다 거친 뒤에야 알지 않게
       { const d = $('zklDesc'), k = info?.zkl?.session === false ? 'rp_zkl_desc_nosession' : 'rp_zkl_desc'; if (d.dataset.i18n !== k) d.dataset.i18n = k; d.textContent = tt(k) || d.textContent; }
+      // 검토 N-7(조정자 판정): 그 서비스에서는 버튼도 "로그인" 이라 부르지 않는다
+      { const b = $('zklBtn').querySelector('span'), k = info?.zkl?.session === false ? 'rp_zkl_btn_nosession' : 'rp_zkl_btn'; if (b.dataset.i18n !== k) b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; }
       const note = $('loginModalNote');
       if (zkBusy && !$('loginModal').hidden) { showModalNote('rp_zklogin_busy', ''); note.dataset.zkBusy = '1'; }
       else if (note.dataset.zkBusy) { if (!zkBusy) note.hidden = true; delete note.dataset.zkBusy; }
@@ -1346,10 +1348,12 @@
       ];
       // 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤·세션을 만들지 않는 서비스) 그 출처를 열 머리에 밝히고 "닫기" 를 둔다
       const past = !(rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl');
-      const table = el('table', { id: 'zklTable', className: 'zkl-cmp' });
-      table.append(el('thead', {}, el('tr', {}, el('th', { scope: 'col' }), el('th', { scope: 'col', textContent: tt('rp_zkl_col_zkidp') }), el('th', { scope: 'col', className: 'zkl-col' }, tt('rp_zkl_col_zkl'), ...(past ? [el('br'), el('span', { id: 'zklColNote', className: 'muted zkl-col-note', textContent: tt('rp_zkl_col_zkl_note') })] : [])))));
-      const tb = el('tbody');
-      for (const [k, left, right] of rows) tb.append(el('tr', {}, el('th', { scope: 'row', textContent: tt(k) }), el('td', {}, ...left), el('td', { className: 'zkl-col' }, ...right)));
+      // 검토 N-10: 좁은 화면에서는 CSS 가 표를 grid 로 바꾼다 — 화면 읽기 프로그램에 표로 남도록 role 을 적어 둔다
+      const R = (e, role) => { e.setAttribute('role', role); return e; };
+      const table = R(el('table', { id: 'zklTable', className: 'zkl-cmp' }), 'table');
+      table.append(R(el('thead', {}, R(el('tr', {}, R(el('th', { scope: 'col' }), 'columnheader'), R(el('th', { scope: 'col', textContent: tt('rp_zkl_col_zkidp') }), 'columnheader'), R(el('th', { scope: 'col', className: 'zkl-col' }, tt('rp_zkl_col_zkl'), ...(past ? [el('br'), el('span', { id: 'zklColNote', className: 'muted zkl-col-note', textContent: tt('rp_zkl_col_zkl_note') })] : [])), 'columnheader')), 'row')), 'rowgroup'));
+      const tb = R(el('tbody'), 'rowgroup');
+      for (const [k, left, right] of rows) tb.append(R(el('tr', {}, R(el('th', { scope: 'row', textContent: tt(k) }), 'rowheader'), R(el('td', {}, ...left), 'cell'), R(el('td', { className: 'zkl-col' }, ...right), 'cell')), 'row'));
       table.append(tb);
       body.append(el('div', { className: 'zkl-table-wrap' }, table));
       const facts = el('div', { id: 'zklFacts', className: 'zkl-facts' });
@@ -1369,6 +1373,9 @@
       zklLive = null;
       try { sessionStorage.removeItem(ZKL_SEEN_KEY); sessionStorage.removeItem(ZKID_LAST_KEY); } catch { /* 저장소 없음 */ }
       renderZklCard();
+      // 검토 N-11: 버튼이 사라져 포커스가 body 로 떨어지지 않게 — 머리의 "로그인"(로그인된 화면이면 "로그아웃")으로
+      const next = [$('loginBtn'), $('logoutBtn')].find((b) => b && b.checkVisibility());
+      if (next) next.focus();
     }
     /** "zkLogin 방식으로 로그인": 챌린지 → 승인 창(mode3-zkl) → POST /api/rp/zkl/login. 세션이면 로그인된 화면(보관 계정 보기)과 카드, 조건 서비스면 카드만(세션 없음 — D3).
      *  실패는 로그인 카드의 결과 칸(#verdict)에 사유 문장으로(D11). 처리 중에는 "로그인" 이 열린 승인 창을 앞으로 가져온다(zkIdP 로그인과 같은 잠금). */
