@@ -62,11 +62,22 @@ body { background: var(--bg); }
 .zkl-panel .zkl-cmp tbody th { color: var(--navy-ink); font-size: 13px; }
 .zkl-panel .zkl-cmp .zkl-col { background: #fffaf2; }
 .zkl-panel .zkl-cmp code { font-size: 12.5px; overflow-wrap: anywhere; word-break: break-all; }
+/* 2026-12-13 셀프 피드백 S8: 줄인 값(Demo.short — 최대 19자)은 한 줄로 — 가운데에서 꺾이지 않게. 오른쪽 열 머리의 출처 줄, 카드의 "닫기"(무거운 zkLogin 카드와 같은 자리·모양) */
+.zkl-panel .zkl-cmp code[data-zkl] { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+.zkl-panel .zkl-cmp .zkl-col-note { font-weight: 400; }
+.zkl-panel .zk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .zkl-panel .zkl-cmp .copy-btn { padding: 0 4px; }
 .zkl-panel .zkl-facts { margin-top: 12px; padding-left: 10px; border-left: 3px solid var(--line, #d7dde8); }
 .zkl-panel .zkl-facts p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; }
 .zkl-panel details { margin-top: 12px; font-size: 13px; } .zkl-panel pre { max-height: 260px; overflow: auto; }
 @media (max-width: 560px) { .zkl-panel .zkl-cmp { font-size: 12.5px; } .zkl-panel .zkl-cmp th, .zkl-panel .zkl-cmp td { padding: 6px 4px; } .zkl-panel .zkl-cmp thead th:first-child { width: 20%; } }
+/* 좁은 화면(S8): 세 칸이면 값 칸이 줄인 값(약 140px)보다 좁다 — 줄 이름을 그 줄의 위로 올리고 두 값 칸이 너비를 반씩 쓴다 */
+@media (max-width: 560px) {
+  .zkl-panel .zkl-cmp, .zkl-panel .zkl-cmp thead, .zkl-panel .zkl-cmp tbody { display: block; }
+  .zkl-panel .zkl-cmp tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .zkl-panel .zkl-cmp thead th:first-child { display: none; }
+  .zkl-panel .zkl-cmp tbody th { grid-column: 1 / -1; border-bottom: 0; padding-bottom: 0; }
+}
 /* zkLogin 비교 카드(2026-12-10 스펙 zklogin-comparison-login §5) — "알려 준 것" 카드와 같은 넓은 칸. zk_addr(66자)·조건 문장은 좁은 화면에서 카드 안에서 줄을 바꾼다. */
 .zklogin-panel h3 { margin: 16px 0 6px; font-size: 15px; color: var(--navy-ink); }
 .zklogin-panel p { margin: 6px 0 0; font-size: 14px; line-height: 1.6; }

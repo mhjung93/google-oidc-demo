@@ -747,7 +747,8 @@
       const zklCell = (row, a) => {
         const c = cell(row, '', 'cell-lines'); c.dataset.seen = 'zkl';
         if (!a.lastZkl) { c.className = 'muted'; c.textContent = '-'; return; }
-        const v = document.createElement('code'); v.textContent = a.lastZkl.name ?? `arid ${String(a.lastZkl.arid).slice(0, 10)}…`; v.title = `arid ${a.lastZkl.arid}`; c.append(v);
+        // 이름이 없을 때의 arid 는 서비스 화면의 카드와 같은 규칙(Demo.short — 2026-12-13 셀프 피드백 S6)
+        const v = document.createElement('code'); v.textContent = a.lastZkl.name ?? `arid ${Demo.short(String(a.lastZkl.arid))}`; v.title = `arid ${a.lastZkl.arid}`; c.append(v);
         const when = document.createElement('small'); when.className = 'muted'; when.textContent = new Date(a.lastZkl.at).toLocaleString(); c.append(when);
       };
       for (const a of accounts) {
