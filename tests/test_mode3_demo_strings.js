@@ -748,7 +748,9 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
   assert.equal(/'zklogin_wrong_aud'/.test(fs.readFileSync(new URL('mode3_zklogin_prover.js', root), 'utf8')), false, '증명 서버가 서비스의 사유 zklogin_wrong_aud 를 낸다');
   // 2026-12-11 셀프 피드백 M8: 전체 플로우의 zkLogin 그림은 크기·시간을 서비스 화면의 카드로 가리킨다(옛 "측정 조건이 달라 싣지 않았습니다" 는 지금과 맞지 않는다)
   const flowHtml = fs.readFileSync(new URL('mode3/common/flow.html', root), 'utf8');
-  assert.ok(flowHtml.includes('크기·시간의 비교는 서비스 화면의 "zkLogin 으로 로그인" 결과 카드가 조건과 함께 보입니다.'), 'flow.html 의 zkLogin 비교 문장');
+  // 2026-12-13(zkLogin 방식 최종 검토 I-3): 무거운 증명 버튼은 ZKLOGIN_PROOF=1 일 때만 있다 — 문장은 늘 있는 "zkLogin 방식 비교" 카드를 가리키고 그 조건을 말한다
+  assert.ok(flowHtml.includes('크기·시간은 서비스 화면의 "zkLogin 방식 비교" 카드에 있습니다(브라우저에서 실제로 증명하는 "zkLogin 으로 로그인" 은 <code>ZKLOGIN_PROOF=1</code> 로 띄웠을 때만 보입니다).'), 'flow.html 의 zkLogin 비교 문장');
+  assert.equal(flowHtml.includes('결과 카드가 조건과 함께 보입니다'), false, '숨은 버튼의 카드를 가리킨다');
   assert.equal(flowHtml.includes('측정 조건이 달라 싣지 않았습니다'), false);
   // 다른 문구는 그대로 바뀐다(keepTerms 는 그 항목에만)
   try { S.wrapper = true; assert.equal(S.wrapperText('임시 키', 'ko'), '세션 키'); } finally { S.wrapper = save.w; }
@@ -771,7 +773,12 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.equal(ui.rp_zkl_v_proof_zkl.ko, '없음 — 서비스는 이 PPID 를 검증하지 못했습니다');
     assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정');
     assert.match(ui.rp_zkl_fact_proof.ko, /논문 §5\.1 에 따르면 그 회로는 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
-    assert.match(ui.rp_zkl_fact_sub.ko, /Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고, sub 는 증명의 비공개 입력입니다/);
+    // 최종 검토 I-2(조정자 결정): 두 사실만 — 두 방식의 노출을 견주지 않는다
+    assert.equal(ui.rp_zkl_fact_sub.ko, '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.');
+    assert.equal(/보다 서비스에 드러나는|more is revealed/.test(ui.rp_zkl_fact_sub.ko + ui.rp_zkl_fact_sub.en), false);
+    // 최종 검토 I-1: 홈 머리말은 수단을 밝힌다
+    assert.match(S.text(ui.home_desc, 'ko'), /^"zkIdP 로 로그인" 하면 /); assert.match(S.text(ui.home_desc, 'en'), /^With "Sign in with zkIdP", /);
+    assert.equal(S.text(ui.rp_zkl_jwt, 'ko'), 'zkLogin 방식으로 받은 세션 토큰(JWT) 본문 보기');
     assert.match(ui.rp_zkl_fact_admin.ko, /"zkLogin 방식에서 본 서비스"/); assert.equal(ui.rp_zkl_fact_admin.ko.includes(`"${ui.admin_col_seen_zkl.ko}"`), true, '관리자 화면의 열 이름과 다르다');
     assert.match(ui.rp_zkl_fact_admin.ko, /다시 시작하면 사라집니다/);
     assert.equal(ui.rp_zkl_fact_admin.en.includes(`"${ui.admin_col_seen_zkl.en}"`), true, '관리자 화면의 열 이름(en)과 다르다');

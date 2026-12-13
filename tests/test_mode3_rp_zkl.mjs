@@ -360,6 +360,8 @@ try {
   });
 } finally {
   await stack.stop();
+  provider.destroy?.();   // 2026-12-13(최종 회귀): 체인 공급자가 열려 있어 "모두 통과" 뒤에도 프로세스가 끝나지 않았다 — chain 그룹이 멈췄다
 }
 if (fails) { console.log(`\n${fails}건 실패`); process.exit(1); }
 console.log('\n모두 통과');
+process.exit(0);

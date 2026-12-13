@@ -2796,6 +2796,15 @@ try {
         assert.ok(over.doc <= 0 && over.card.every((d) => d <= 1), j(over));
         await shot(zPage, 'zkl_logged_in_narrow');
         await zPage.setViewportSize({ width: 1280, height: 720 });
+        // 카드 안의 토큰 본문 칸은 어느 토큰인지 이름에 밝힌다(최종 검토 m2)
+        assert.equal((await text(zPage, '#zklJwt summary')).trim(), 'zkLogin 방식으로 받은 세션 토큰(JWT) 본문 보기');
+        // 왼쪽 열은 이 서비스 등록(arid)의 값만(최종 검토 m1): 다른 arid(데모 초기화 전)·arid 없는 옛 값이면 안내 문장으로 돌아가고 그 값을 지운다
+        for (const stale of [{ PPID: '12345', proveMs: 1000, arid: '999' }, { PPID: '12345', proveMs: 1000 }]) {
+          await zPage.evaluate((v) => sessionStorage.setItem('rp.zkidLast', JSON.stringify(v)), stale);
+          await zPage.reload(); await zPage.waitForFunction(() => document.getElementById('zklCard')?.checkVisibility(), null, { timeout: 20_000 });
+          const r = await zklRows(zPage); assert.ok(r[2][1].includes('여기서 zkIdP 로 로그인하면 나옵니다') && r[3][1].includes('약 1.2초'), j({ stale, row: r[2] }));
+          assert.equal(await cardVal(zPage, 'ppid-zk'), null, j(stale)); assert.equal(await zPage.evaluate(() => sessionStorage.getItem('rp.zkidLast')), null, '옛 값을 지우지 않았다');
+        }
       });
     } finally { await Z.ctx.close().catch(() => {}); await cia.adminPost('/cia/account/delete', { uid: uidZ }).catch(() => {}); }
   }
