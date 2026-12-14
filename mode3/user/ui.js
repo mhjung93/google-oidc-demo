@@ -247,6 +247,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
       // retired(2026-12-11 스펙 attr-save-retires-credential): 임시 사본을 올리고 옛 자격증명을 등록부에서 내렸다 — stored 와 같이 다음 로그인이 반영한다("저장됨 — 다음 로그인부터 새 속성으로")
       : flag === 'applied' ? 'user_attr_state_applied' : flag === 'failed' ? 'user_attr_state_local' : flag === 'retired' || flag === 'stored' || flag === 'unknown' ? 'user_attr_state_pending'   // unknown(등록 없는 브라우저의 첫 저장 — 서버에 계정이 아직 없다)도 다음(첫) 로그인이 반영한다
+      // next(2026-12-14 셀프 피드백 3 F7): 마지막 로그인의 값과 같지만 그 자격증명은 앞 저장이 이미 내렸다(바꿨다가 되돌린 값) — "로그인에 반영됐습니다" 가 아니라 다음 로그인이 올린다
+      : flag === 'next' ? 'user_attr_state_next'
       : reg && sameProfile(attrRec.profile, reg) ? 'user_attr_state_applied' : 'user_attr_state_pending';   // 표시가 없는 옛 기록만 이 브라우저의 등록과 견준다
     $('attrState').textContent = tt(key) || '';
   }
@@ -276,7 +278,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다
       // V10: 이 값이 서버에도 있는가 — 'retired'(임시 사본을 올리고 옛 자격증명을 내렸다, 2026-12-11) | 'applied'(등록된 값과 같다) | 'stored'(임시 사본으로 올렸다) | 'failed'(못 올렸다 — 그렇다고 말한다) | 'unknown'(등록 없는 브라우저의 저장을 서버가 받지 않았다 — 첫 저장이면 정상이라 말하지 않는다)
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
-      writeAttrRecord(localStorage, r.body, r.body.at, copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
+      // 서버의 반영된 값과 같아도(applied) 살아 있는 자격증명이 없으면(credLive false — 앞 저장이 내렸다) 표시는 next(다음 로그인이 올린다, 2026-12-14 F7)
+      writeAttrRecord(localStorage, r.body, r.body.at, copy === 'applied' && r.body.credLive === false ? 'next' : copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
       attrCardDirty = false; await loadAttrRec();
       // 2026-12-04(사용자 지시)·2026-12-11(스펙 §7): 저장 뒤에는 "저장했습니다" 만 — 세션·다음 로그인 이야기를 붙이지 않는다. 덧붙이는 것은 사실이 그와 다를 때뿐이다:
       // 바뀐 것이 없을 때, 서버에 올리지 못했을 때, 응용 체인이 늦을 때, 등록부에 반영하지 못했을 때(attrSavedSummary)
@@ -1415,7 +1418,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 다시 패스키로 열면 돌아온다. 못 올렸거나('failed') 서버가 받지 않은('unknown' — 한 번도 로그인하지 않았다) 값, 표시가 없는 옛 기록만 여기서 사라진다.
     const unapplied = WRAP && attrRec && !(lastStatus?.registered && sameProfile(attrRec.profile, lastStatus.profile ?? {}));
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
-    const warn = unapplied && flag !== 'stored' && flag !== 'retired' && flag !== 'applied' ? (tt('confirm_wipe_attr_lost') || '저장만 하고 아직 로그인하지 않은 속성이 서버에 올라가 있지 않습니다 — 지우면 그 값은 되찾을 수 없습니다.') : '';
+    const warn = unapplied && flag !== 'stored' && flag !== 'retired' && flag !== 'applied' && flag !== 'next' ? (tt('confirm_wipe_attr_lost') || '저장만 하고 아직 로그인하지 않은 속성이 서버에 올라가 있지 않습니다 — 지우면 그 값은 되찾을 수 없습니다.') : '';
     if (!window.confirm([Demo.t('confirm_wipe'), warn].filter(Boolean).join('\n\n'))) return;
     pendingVerdict(storageVerdict(), 'working');
     try {

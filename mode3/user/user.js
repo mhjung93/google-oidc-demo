@@ -9,8 +9,9 @@ import { $, mountUi, publicMeta, textKit, setPresence } from './ui.js';
 import { runPopup, failPopup } from './popup.js';
 
 const IS_AUTHORIZE = new URLSearchParams(location.search).get('authorize') === '1';
-// 뷰 전환은 설정을 기다리지 않는다 — 쿼리만 보면 알 수 있다(팝업에 사용자 화면이 비치지 않게 가장 먼저).
-if (IS_AUTHORIZE) { $('mainView').hidden = true; $('authorizeView').hidden = false; }
+// 뷰 전환은 설정을 기다리지 않는다 — 쿼리만 보면 알 수 있다. 두 뷰 모두 HTML 에서 숨긴 채로 시작한다(2026-12-14 셀프 피드백 3 F8 — 그전에는 사용자 화면이 처음부터 보여
+// 승인 창이 뜨는 동안 그 글자가 잠깐 비쳤다). 여기서 하나만 보인다.
+if (IS_AUTHORIZE) $('authorizeView').hidden = false; else $('mainView').hidden = false;
 
 // /common 이 뜨지 않아도(404) 페이지는 HTML 의 한국어 기본 텍스트로 계속 돌아간다(설계 §5, wallet.html 과 같은 대체물).
 const Demo = window.Demo ?? {

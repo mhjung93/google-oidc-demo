@@ -871,11 +871,15 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // 래퍼(2026-12-12 후속 — 등록부가 바뀌어 서비스가 거절한 입금·구매를 다시 확인): 지금 하는 일을 보이는 줄로 말한다(세션이 끝났다·끝난다는 말은 없다 — D11). 패스키 확인이 곧 승인이다.
         // 술어는 요청에서 받지 않는다 — 지갑이 로그인 때 승인한 술어를 다시 싣는다(core.revalidate). 거울이 아직 따라오지 않았으면(503 registry_unpublished) 거래처럼 2초 간격으로
         // 최대 15번 다시 한다(한 withSalt 범위 — 패스키는 다시 묻지 않는다). 끝내 따라오지 않으면 사유 mirror_lag(아무것도 보내지 않았다 — 서비스 화면은 로그인 그대로).
-        if (WRAP) say('user_revalidating', '등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).');
+        // 2026-12-14(셀프 피드백 3 F4·F5): 지갑은 자격증명이 내려간 세션을 패스키 없이 알아 끝낸다 — 그래서 처음 줄은 패스키를 말하지 않고, 패스키를 묻기 직전에(코어의 onStep 'passkey')
+        // 패스키 줄로 바꾼다. 그 줄도 "증명을 다시 만듭니다" 라 하지 않는다 — 같은 root 의 증명이 이미 있으면(앞 출금이 새 root 로 만들었다) 그것을 그대로 쓴다
+        if (WRAP) say('user_revalidate_checking', '등록부가 바뀌어 다시 확인하는 중…');
         step('세션 재검증 중… (증명을 다시 만들어야 하면 수 초 걸린다)');
+        let passkeyLineShown = false;
+        const onRevalidateStep = (k) => { if (WRAP && k === 'passkey' && !passkeyLineShown) { passkeyLineShown = true; say('user_revalidating', '등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 서비스에 넘깁니다(증명을 새로 만들면 수 초 걸립니다).'); } };
         // skipSync(시연 — 동기화 없이 캐시 증명을 그대로)는 래퍼에서 받지 않는다(2026-12-12 fix round 1 M-1): 그 길은 등록부를 확인하지 않아, 은퇴 뒤 거울이 따라오기 전이면
         // 내려간 자격증명의 세션을 서비스가 다시 묶을 수 있었다. 래퍼에서 그것을 쓰는 화면은 없다(시험은 코어를 직접 부른다)
-        const revalidateOnce = () => withUnlock(() => core.revalidate({ r_s: req.r_s, skipSync: !WRAP && req.skipSync === true, arid: req.arid ?? null, origin: evOrigin }));
+        const revalidateOnce = () => withUnlock(() => core.revalidate({ r_s: req.r_s, skipSync: !WRAP && req.skipSync === true, arid: req.arid ?? null, origin: evOrigin, onStep: onRevalidateStep }));
         let r = await revalidateOnce();
         for (let i = 0; WRAP && i < 15 && r.status === 503 && r.body?.reason === 'registry_unpublished'; i++) {
           step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); say('user_tx_registry_wait', '등록부 반영을 기다리는 중…');
@@ -890,7 +894,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           return reply(fail(r, 'revalidate_failed'));
         }
         await postPresence(core);
-        step('재검증 증명 완료 — 서비스에 넘기고 창을 닫는다.'); if (WRAP) say('user_revalidate_done', '증명을 다시 만들었습니다 — 서비스에 넘기고 창을 닫습니다.');
+        // 캐시한 증명을 그대로 썼으면(cacheHit) "다시 만들었습니다" 가 거짓이다(재검토 N-1) — 그때는 이미 만든 증명을 넘긴다고 말한다
+        step('재검증 증명 완료 — 서비스에 넘기고 창을 닫는다.');
+        if (WRAP) { if (r.body?.cacheHit === true) say('user_revalidate_done_cached', '이미 만든 증명을 그대로 씁니다 — 서비스에 넘기고 창을 닫습니다.'); else say('user_revalidate_done', '증명을 다시 만들었습니다 — 서비스에 넘기고 창을 닫습니다.'); }
         return reply({ ok: true, ...r.body });
       }
 

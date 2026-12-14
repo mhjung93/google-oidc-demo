@@ -1677,6 +1677,8 @@
         if (c.blocked && fromFirst) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked_site') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.' })); return null; }
         if (c.blocked) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.' })); return null; }
         if (c.unreachable) { log(`다시 확인: 서비스가 답하지 않음 ${c.detail ?? ''}`); setVerdict(vEl, false, 'request_failed', () => ({ summary: tt('rp_recheck_unreachable') || '서비스 서버에 닿지 못했습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 잠시 뒤 다시 누르세요.' })); return null; }
+        // 승인 창을 닫음(2026-12-14 셀프 피드백 3 F5): popup_closed 의 사유 문장은 로그인 창의 것(Google 로그인·패스키)이라 이 길에서는 이 길의 문장으로 — 로그인 그대로
+        if (c.reason === 'popup_closed') { setVerdict(vEl, false, 'request_failed', () => ({ summary: tt('rp_recheck_closed') || '승인 창이 닫혔습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 다시 누르면 다시 확인합니다.' })); return null; }
         log(`다시 확인 실패: ${c.reason} ${JSON.stringify(c.detail ?? null)}`);
         const draw = (el) => setVerdict(el, false, 'request_failed', { reason: c.reason, detail: c.detail });
         draw(vEl);

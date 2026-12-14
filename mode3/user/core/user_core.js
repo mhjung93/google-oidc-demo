@@ -454,6 +454,13 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (isDec(String(mine ?? '')) && String(reg.auid) === auid.toString() && (await registryLeaf(auid, BigInt(mine))) === leaf) return { prev: BigInt(mine).toString(), slot, leaf, attrs: reg.attrs ?? [] };
     return { unknown: 'cred_unknown' };
   }
+  /** 이 브라우저의 자격증명(reg.userCred)이 캐노니컬 등록부의 내 슬롯에 살아 있는가(2026-12-14 셀프 피드백 3 F2 — 사본을 읽지 못한 저장이 "내리지 못했다" 고 말할지). 공개 값뿐이다.
+   *  자격증명·슬롯이 없으면 false, 체인을 못 읽으면 true(모른다 — 내리지 못했을 수 있다고 말하는 쪽). */
+  async function ownCredLive(reg) {
+    const cf = reg?.userCred?.Cf_u;
+    if (!isDec(String(cf ?? '')) || !Number.isInteger(reg?.slot) || !isDec(String(reg?.auid ?? ''))) return false;
+    try { return (await chain.canonicalRegistry()).leafAt(reg.slot) === await registryLeaf(BigInt(reg.auid), BigInt(cf)); } catch { return true; }
+  }
   /** 은퇴 뒤 응용 체인의 거울이 따라올 때까지 기다린다(스펙 D8 — 거울이 뒤처진 동안은 옛 증명이 응용 체인에서 통과한다): 거울 epoch ≥ 답의 epoch(모르면 보지 않는다)이고
    *  거울 뷰의 내 슬롯이 내린 리프가 아닐 때까지. 0.25초부터 두 배씩(최대 2초), 최대 MIRROR_WAIT_MS. 따라왔으면 true, 시간을 넘기면 false. 체인을 못 읽는 동안도 기다린다. */
   async function waitMirrorRetired({ slot, leaf, epoch }) {
@@ -474,7 +481,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     return attrs.some((v) => String(v) !== '0') ? { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u, attrs }) } : null;
   }
   /** 받은 사본(v — fetchVault 의 성공 결과)으로 이 브라우저의 등록을 맞춘다: uid(C_u 안의 값)·프로필·속성·슬롯·C_u·blind_u. 사본의 자격증명을 그대로 쓰므로 교체가 없다.
-   *  leaf: 이미 등록된 브라우저가 등록부와 어긋났을 때 — 사본의 C_u 가 등록부의 내 슬롯 리프일 때만 맞춘다(그리고 옛 C_u 의 세션을 지운다).
+   *  leaf: 이미 등록된 브라우저가 등록부와 어긋났을 때 — 사본의 C_u 가 등록부의 내 슬롯 리프일 때만 맞춘다. 옛 C_u 의 세션은 남긴다(2026-12-14 셀프 피드백 3 F1 — 다음 거래가 체인에서 거절된 뒤에 지운다).
    *  sameAttrsOnly: 방금 만든 로컬 등록이 다른 속성(이 브라우저의 기록·더 새 임시 사본)으로 만들어졌다 — 사본의 속성이 그 값과 같을 때만 맞춘다(다르면 새 C_u 를 받는다).
    *  맞췄으면 속성 기록의 본문 { record }, 아니면 null. 던지지 않는다. */
   async function applyVault(v, { s_u, vaultKey, leaf = null, sameAttrsOnly = false }) {
@@ -491,7 +498,6 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       });
       if (!reg) return null;
       await pv.putBlind(vaultKey, d.blind_u);
-      if (leaf !== null) await dropSessions();   // 옛 C_u 위의 세션은 그 교체 때 서버가 이미 폐기했다
       return { record: await attrRecordBody({ schema, auid, normalized, attrs, s_u }) };
     } catch { return null; }
   }
@@ -639,8 +645,18 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   }
   // 만료 정리(head > max_height 인 세션을 걷어내던 pruneSessions)는 2026-12-10(스펙 §15.2)에 없앴다 — 유효 블록이 지난 세션도 지갑이 스스로 지우지 않는다.
   // 그 세션의 거래가 체인에서 Expired 로 거절된 것을 recordTx 가 본 뒤에 지운다(끝낸 세션의 SessionBounded 와 같다).
-  /** 사용자 자격증명을 바꿔 앉힌다(null 이면 버린다). 옛 자격증명의 세션은 다음 게시에 죽으므로 지금 지우고 증명 캐시도 비운다. */
-  async function replaceUserCred(src, userCred) { await src.setUserCred(userCred); await dropSessions(); }
+  /** 사용자 자격증명을 바꿔 앉힌다(null 이면 버린다). 래퍼가 아닌 방식: 옛 자격증명의 세션은 다음 게시에 죽으므로 지금 지우고 증명 캐시도 비운다.
+   *  래퍼(2026-12-14 셀프 피드백 3 F1): 세션·세션 키·증명 캐시를 남긴다 — 옛 자격증명으로 만든 세션은 다음 거래가 옛 증명 길(staleSessionProof)로 가 체인에서 StaleRegistryRoot 로
+   *  거절되고, 그것을 본 recordTx 가 지운다. 여기서 지우면 다른 서비스의 열린 화면이 체인 거절 없이 "세션이 없다" 가 됐다(사용자에게는 만료처럼 보였다). */
+  async function replaceUserCred(src, userCred) { await src.setUserCred(userCred); if (!WRAP) await dropSessions(); }
+  /** 래퍼의 "서비스 하나에 세션 하나"(2026-12-03 사용자 결정): 같은 서비스(arid)의 다른 세션과 그 세션 키를 지운다 — 서비스는 브라우저 하나에 세션 하나만 쓰므로 옛 것은 이미 쓸 수 없고,
+   *  남겨 두면 /user 에 같은 이름의 상자가 로그인할 때마다 하나씩 늘었다. 2026-12-14(셀프 피드백 3 F1): 발급 때가 아니라 **로그인이 끝까지 된 뒤에** 부른다 — 발급 뒤 실패한 로그인
+   *  (증명·게시 대기·추적 기록 실패, 창을 닫음)이 그 서비스의 옛 세션을 지우지 않게. */
+  async function replaceServiceSessions(arid, keepRs) {
+    const replaced = [];
+    await updateSessions((all) => { for (const [k, e] of Object.entries(all)) if (k !== keepRs && String(e.arid) === String(arid)) { delete all[k]; replaced.push(k); } });
+    if (replaced.length) await delSessionKeys(replaced);
+  }
   /** lastSync(status 의 lastRegRoot)에 남길 거울 뷰. 트리는 남기지 않는다(쓰는 곳이 없다). skipSync 는 세션의 π 캐시(proofCaches)를 쓴다. */
   const syncSnapshot = (synced) => ({ regRoot: synced.regRoot.toString(), epoch: synced.epoch.toString(), head: synced.head.toString(), chainId: synced.chainId.toString(), lastPublishedBlock: synced.mirror.lastPublishedBlock.toString(), canonicalEpoch: synced.canonical.epoch.toString() });
   /** registryCheck 에 넘길 캐노니컬 최신 뷰(V10 — 내 슬롯 확인은 캐노니컬 최신으로). */
@@ -747,7 +763,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     return null;
   }
   /** 에이전트 issueSession 의 등가. 세션 발급(V11 §5.2): C_u(blind_u)·C_s·π_IdP 를 한 요청으로. 200 이면 세션을 저장하고, 새 C_u 였으면
-   *  사용자 자격증명도 바꿔 앉힌다(옛 세션은 함께 버린다). π_IdP 는 주입된 fullProve.idp 로 만든다(브라우저는 워커 프록시, 계획 R7).
+   *  사용자 자격증명도 바꿔 앉힌다(래퍼가 아닌 방식은 옛 세션을 함께 버린다 — replaceUserCred). π_IdP 는 주입된 fullProve.idp 로 만든다(브라우저는 워커 프록시, 계획 R7).
    *  세션 개인키는 금고(secrets.sessionKeys[r_s])에만, 공개 레코드에는 origin·account(PPID 계정 주소)·sessionAddress 를 함께 둔다. */
   async function issueSession({ arid, r_s, r_rp, pk_trace, allowAgent, factoryAddress, attrGateAddress, head, src, blind_u, n, origin, serviceName = null, policy = null, oidc = null, auth_code = null, wrapper = null, loginPredicate = null }) {
     const reg = src.registration();
@@ -795,11 +811,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const account = factoryAddress ? await chain.accountAddressOf(factoryAddress, PPID.toString()) : null;
     // 개인키를 먼저 금고에 넣고 공개 레코드를 쓴다 — 레코드가 있는데 키가 없는 순간을 만들지 않는다.
     await putSessionKey(rsKey, session.wallet.privateKey, src.keys);
-    // 래퍼(2026-12-03 사용자 결정): 같은 서비스에 새로 로그인하면 그 서비스의 옛 세션은 지갑에서 지운다 — 서비스는 브라우저 하나에 세션 하나만 쓰므로
-    // 옛 것은 이미 쓸 수 없고, 남겨 두면 /user 에 같은 이름의 상자가 로그인할 때마다 하나씩 늘었다(서비스가 지웠다고 답할 때까지). 세션 키도 함께 버린다.
-    const replaced = [];
+    // 래퍼의 "서비스 하나에 세션 하나"(같은 서비스의 옛 세션을 지운다)는 여기가 아니라 로그인이 끝까지 된 뒤에 한다(replaceServiceSessions — 2026-12-14 셀프 피드백 3 F1)
     await updateSessions((all) => {
-      if (wrapper) for (const [k, e] of Object.entries(all)) if (k !== rsKey && String(e.arid) === String(arid)) { delete all[k]; replaced.push(k); }
       all[rsKey] = {
         arid, PPID: PPID.toString(), pk_trace: { x: pk_trace.x.toString(), y: pk_trace.y.toString() }, factoryAddress, attrGateAddress, allowAgent,
         r_rp: r_rp.toString(), auid_s: req.auid_s.toString(), arid_s: req.arid_s.toString(),
@@ -815,7 +828,6 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         ...(loginPredicate ? { loginPredicate } : {}),
       };
     });
-    if (replaced.length) await delSessionKeys(replaced);
     return { r, demo: ov ? 'override:issue' : undefined };
   }
   // ---- 내려간 자격증명의 세션(2026-12-11 스펙 attr-save-retires-credential §5 — 원칙은 no-rcl §15: 세션이 끝난 것은 체인에서 거절된 거래로 안다) ----
@@ -823,10 +835,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  true = 없다(속성 저장·계정 폐기로 내려갔거나 다른 자격증명으로 바뀌었다), false = 그대로다(정직한 경합 — 남의 변경으로 root 만 바뀌었다), null = 슬롯·자격증명을 몰라 가리지 못한다.
    *  이 브라우저의 지금 userCred 가 아니라 **세션의 것**으로 본다 — 저장한 이 브라우저(userCred 를 바꾸지 않는다)와 같은 패스키의 다른 기기, 저장과 겹친 로그인의 세션이 모두 같은 식이다.
    *  거래 준비(staleSessionProof — 캐노니컬과 거울 둘 다)와 영수증(staleRejection — 캐노니컬)이 이 함수 하나를 쓴다. */
+  // 슬롯도 세션의 것(발급 응답의 slot)으로 본다(2026-12-14 셀프 피드백 3 F1) — 그 뒤의 로그인이 이 브라우저의 슬롯을 바꿨어도(은퇴된 슬롯 뒤의 새 슬롯) 이 세션의 리프가 있던 자리를 본다.
+  // 발급 응답에 slot 이 없는 옛 세션은 이 브라우저의 등록의 슬롯. auid 는 등록의 것(이 브라우저의 salt — 세션마다 같다). 모두 공개 값이라 패스키 없이 부를 수 있다.
   async function sessionLeafGone(registry, reg, s) {
-    const cf = s?.credential?.Cf_u;
-    if (!reg || !Number.isInteger(reg.slot) || !isDec(String(reg.auid ?? '')) || !isDec(String(cf ?? ''))) return null;
-    return registry.leafAt(reg.slot) !== await registryLeaf(BigInt(reg.auid), BigInt(cf));
+    const cf = s?.credential?.Cf_u, slot = Number.isInteger(s?.credential?.slot) && s.credential.slot >= 0 ? s.credential.slot : reg?.slot;
+    if (!reg || !Number.isInteger(slot) || !isDec(String(reg.auid ?? '')) || !isDec(String(cf ?? ''))) return null;
+    return registry.leafAt(slot) !== await registryLeaf(BigInt(reg.auid), BigInt(cf));
   }
   /** 그 등록부 root(10진)를 계정이 다음 블록부터 받지 않는가 — Mode3RootHistory.isAcceptableRegRoot(root, rootWindow) 의 반대를 블록 head + 1 에서 계산한다:
    *  거울의 지금 root 가 아니고, 이력 밖(대체 블록 0)이거나 대체된 지 rootWindow 블록이 지났다. 창은 팩토리의 rootWindow(계정과 같은 값). 못 읽으면 chain_unavailable. */
@@ -1141,7 +1155,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return r;
     },
     /** 에이전트 PUT /wallet/profile 의 등가. V11 §3.3 — 스키마 검증 → attrs 재인코딩 → 바뀌었으면 옛 C_u·세션·π 캐시를 버린다(다음 로그인이
-     *  새 C_u 를 발급받는다 — PPID 는 그대로). 바뀌면 금고의 blind_u·세션키도 지우므로 잠겨 있으면 423(아무것도 바꾸기 전에). */
+     *  새 C_u 를 발급받는다 — PPID 는 그대로). 바뀌면 금고의 blind_u·세션키도 지우므로 잠겨 있으면 423(아무것도 바꾸기 전에).
+     *  래퍼(2026-12-14 셀프 피드백 3 F1): 옛 C_u(blind_u)만 버리고 세션·세션 키·π 캐시는 남긴다(아래). */
     async saveProfile(profile) {
       const reg = await getReg();
       if (!reg) return R(409, { reason: 'not_registered' });
@@ -1154,7 +1169,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const normalized = normalizeProfile(schema, profile);
       const changed = JSON.stringify(attrs) !== JSON.stringify(reg.attrs ?? []);
       if (changed && !WRAP && !(await vault.key())) return LOCKED();
-      if (changed) { if (WRAP) { await pv.delBlind(); await clearSessionKeys(); } else await updateSecrets((s) => { s.blind_u = null; s.sessionKeys = {}; }); await putSessions({}); }
+      // 래퍼(2026-12-14 셀프 피드백 3 F1): blind_u 만 버리고 세션·세션 키는 남긴다 — 이 저장은 다음 로그인(syncProfileFromRecord)이 부르는데, 그 로그인이 실패해도(조건 거절 등)
+      // 다른 서비스의 세션까지 지워졌다. 남긴 세션은 옛 자격증명의 세션이라 다음 거래가 체인에서 거절된 뒤에 지워진다(recordTx)
+      if (changed) { if (WRAP) await pv.delBlind(); else { await updateSecrets((s) => { s.blind_u = null; s.sessionKeys = {}; }); await putSessions({}); } }
       await updateReg((r) => { r.profile = normalized; if (changed) { r.attrs = attrs; r.userCred = null; } });
       return R(200, { attrs, profile: normalized, changed });
     },
@@ -1392,6 +1409,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // id_token(2026-11-19 스펙 oidc-comparison): IdP 가 발급 때 준 zkIdP ID 토큰(sub = auid_s·aud = arid_s — 공개값뿐이다)을 서비스에 그대로 넘긴다. 에이전트 /wallet/login 과 같다 —
       // 서비스가 증명의 공개 신호와 맞춰 보고, 화면이 "서비스가 받은 토큰" 으로 보인다. 없으면 null(서비스는 토큰 없이도 로그인을 받는다).
       const zkToken = (await getSessions())[rs.toString()]?.credential?.id_token;
+      if (wrapper) await replaceServiceSessions(arid, rs.toString());   // 로그인이 끝까지 됐다 — 이제 같은 서비스의 옛 세션을 바꾼다
       return R(200, { ...out, issued: true, allowAgent, timings, disclosure: hasPredicate(disclosure) ? discStrings(disclosure) : null, id_token: typeof zkToken === 'string' ? zkToken : null, ...(tr.trace ? { trace: tr.trace } : {}) });
     },
     /** 래퍼 로그인 1단계(스펙 2026-11-20 zkwrapper §2.2) — Google 로 가기 전: 1회용 요청 키를 만들어(개인키는 꺼낼 수 없다 — CryptoKey 그대로 kv 에) Google 인가 요청의 nonce 를 낸다.
@@ -1644,12 +1662,22 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       }
     },
     /** 에이전트 POST /wallet/revalidate 의 등가(origin 은 Origin 헤더 자리 — 팝업이 event.origin 을 넘긴다). */
-    async revalidate({ r_s, skipSync = false, arid = null, origin = null } = {}) {
+    async revalidate({ r_s, skipSync = false, arid = null, origin = null, onStep = null } = {}) {
       if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey];
       if (!s || !sessionMatches(s, origin, arid)) return R(404, { reason: 'no_session' });
       if (chainMissing()) return R(503, { reason: 'chain_unavailable', detail: chainMissing() });
+      // 래퍼(2026-12-14 셀프 피드백 3 F4): 이 세션을 만든 자격증명이 캐노니컬 등록부에서 내려갔으면(속성 저장·계정 폐기) 패스키를 묻기 전에 revoked 로 끝낸다 — 판정은 공개 값뿐이고
+      // (등록의 auid·세션의 Cf_u·slot, 캐노니컬 트리), 세션을 지우는 데도 열쇠가 필요 없다(레코드 지우기). 결과는 그전과 같다(proveSession 이 같은 판정으로 revoked — 증명을 만들지 않는다).
+      // 리프가 그대로이거나(정직한 경합) 가리지 못하면(체인을 못 읽음·슬롯 모름) 아래 보통 길 — 패스키 한 번.
+      if (WRAP) {
+        let gone = null;
+        try { gone = await sessionLeafGone(await chain.canonicalRegistry(), await getReg(), s); } catch { gone = null; }
+        if (gone === true) { await deleteSession(rsKey); return R(403, { reason: 'revoked', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } }); }
+      }
+      // onStep(선택, 래퍼만): 'passkey' — 패스키를 묻기 직전(승인 창의 진행 줄). 던져도 동작은 계속한다.
+      if (WRAP && typeof onStep === 'function') { try { onStep('passkey'); } catch { /* 화면의 표시일 뿐이다 */ } }
       // 세션키·비밀이 필요하다 — 동기화(전체 재생) 전에 잠김을 본다.
       const src = await source();
       if (src === null) return R(409, { reason: 'not_registered' });
@@ -2264,7 +2292,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  prev = liveCredential) — 그 자격증명의 세션(이 브라우저·다른 기기)의 거래는 체인에서 거절된다. 내린 뒤 거울이 따라올 때까지 기다린다(D8). 409 cred_changed 는 "아무 일 없음" 이 아니다 —
      *  다시 읽고 다시 판단한다(최대 세 차례). 결과 copy: retired(+ 거울 대기가 시간을 넘기면 mirrorLag: true) | applied | stored | failed | unknown(뜻은 그대로).
      *  내리려 했는데 내리지 못했으면 notRetired 에 까닭(chain_unavailable·cred_unknown·publish_failed·cred_changed·cia_unavailable·서버 사유) — 그때 copy 는 지금 길의 값이다
-     *  (publish_failed 는 서버가 임시 사본까지 되돌렸으므로 다시 올리지 않고 failed — "이 브라우저에만"). */
+     *  (publish_failed 는 서버가 임시 사본까지 되돌렸으므로 다시 올리지 않고 failed — "이 브라우저에만"). 사본을 읽지 못해 내리지 못했을 때도 notRetired(그 까닭 — 2026-12-14 F2).
+     *  applied 인데 이 계정에 살아 있는 자격증명이 없으면 credLive: false(2026-12-14 F7 — 그 값은 다음 로그인이 올린다). */
     async wrapperAttrRecord({ profile } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return R(400, { reason: 'bad_attr', detail: 'profile_required' });
@@ -2288,7 +2317,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const atOf = (r) => { const ms = typeof r?.body?.at === 'string' ? Date.parse(r.body.at) : NaN; return Number.isFinite(ms) ? ms : null; };
         for (let round = 0; round < 3 && !up; round++) {
           if (round > 0) v = await fetchVault({ s_u: s, copyKey, link });
-          if (!v.ok || eq(v.attrs)) break;
+          // 사본을 읽지 못했다("모른다" — 닿지 못함·열리지 않음): 내릴 자격증명(prev)을 정할 수 없어 내리지 않는다. 이 브라우저에 등록이 있고 그 속성과 다른 값이면 내려야 했을 수 있으므로
+          // 까닭을 남긴다(2026-12-14 셀프 피드백 3 F2 — 그전에는 임시 사본만 올라가 "저장했습니다" 만 나왔고 옛 세션의 거래가 계속 됐다). 화면이 "등록부에는 아직 반영하지 못했습니다" 를 붙인다
+          // 이 브라우저의 자격증명이 캐노니컬 등록부에 아직 살아 있을 때만(체인을 못 읽으면 모른다 — 그때도 말한다) — 이미 내려갔으면 내릴 것을 못 내린 것이 아니다
+          if (!v.ok) { if (reg && !vaultKnown(v) && !eq(reg.attrs) && (await ownCredLive(reg))) notRetired = v.reason; break; }
+          if (eq(v.attrs)) break;
           const live = await liveCredential(v, { s_u: s, reg });
           if (live?.unknown) { notRetired = live.unknown; break; }
           if (live === null) {
@@ -2321,13 +2354,17 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           else if (v.ok && v.draft && eq(v.draft.attrs)) up = { result: 'stored', at: v.draft.at };
           else up = await saveDraft({ link, copyKey, auid, profile: normalized, attrs });
         }
+        // credLive(2026-12-14 셀프 피드백 3 F7): 서버의 반영된 값과 같은데(applied — 바꿨다가 되돌린 값 등) 이 계정에 살아 있는 자격증명이 없다(앞 저장이 내렸다) — false.
+        // 그 값은 다음 로그인이 새 자격증명으로 올린다. 화면이 상태 줄을 "로그인에 반영됐습니다" 대신 그렇게 말한다. 살아 있거나 가리지 못하면 싣지 않는다
+        let credLive = null;
+        if (up.result === 'cleared' && v.ok) { const live = await liveCredential(v, { s_u: s, reg }); if (live === null) credLive = false; }
         let mirrorLag = false;
         if (up.result === 'retired') { notRetired = null; mirrorLag = !(await waitMirrorRetired(up.wait)); }
         // publish_failed: 서버가 임시 사본까지 되돌렸다 — 이 브라우저에 등록이 없어도 "서버에 올리지 못했다"(failed)다(검토 M-3 — unknown 이면 화면이 경고 없이 넘어간다)
         const copy = up.result === 'retired' ? 'retired' : up.result === 'cleared' ? 'applied' : up.result === 'stored' ? 'stored' : reg || notRetired === 'publish_failed' ? 'failed' : 'unknown';
         // at: 그 값을 서버가 받은 시각(올렸을 때) — 화면이 기록의 시각으로 쓴다
         return R(200, { schema: { id: schema.id, version: schema.version }, auid, profile: normalized, attrs, commit: await attrCommit({ s_u: s, attrs }), registered: Boolean(reg), same, copy, at: up.at,
-          ...(mirrorLag ? { mirrorLag: true } : {}), ...(notRetired ? { notRetired } : {}) });
+          ...(mirrorLag ? { mirrorLag: true } : {}), ...(notRetired ? { notRetired } : {}), ...(credLive === false ? { credLive: false } : {}) });
       });
     },
     /** zkIdP 페이지의 증명 로그인(스펙 2026-11-19 passkey-proof-login L8): IdP 가 그 브라우저 세션에 내준 nonce 로 "이 계정 auid 의 s_u 를 안다" 는 π_IdP 를 만든다

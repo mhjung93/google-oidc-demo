@@ -82,7 +82,9 @@
     </section>
   </main>
 
-  <main class="cards" id="mainView">
+  <!-- 처음에는 숨긴 채로 연다(2026-12-14 셀프 피드백 3 F8): 승인 창(?authorize=1)도 같은 문서라, 번들이 돌기 전 첫 그리기에 이 카드들(옛 틀의 글자 — "uid pwd 출생연도 …")이 잠깐 보였다.
+       어느 쪽을 보일지는 번들의 첫 줄(user.js)이 쿼리로 정한다 — 승인 창이면 authorizeView, 아니면 이것. -->
+  <main class="cards" id="mainView" hidden>
     <!-- zkWrapper 홈(2026-11-20 스펙 zkwrapper §6): zk-Delegation 을 쓰려면 무엇을 하는지 — 사용자 세 단계·운영자 세 단계·전체 플로우. 래퍼 방식에서만 보인다(ui.js). -->
     <section class="card span2" id="homeGuide" hidden>
       <!-- 2026-11-26(사용자 요청): 관리자 화면은 운영자 안내와 떼어 카드 오른쪽 위 버튼으로 — 운영자 화면과 관리자 화면은 서로 링크하지 않는다 -->
