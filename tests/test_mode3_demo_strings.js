@@ -214,8 +214,13 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
   const want = {
     rp_recheck_in_popup: ['등록부가 바뀌어 승인 창에서 다시 확인하는 중입니다 — 패스키로 확인하면 이어서 처리합니다', 'The registry changed — confirming again in the approval window; confirm with your passkey and the request continues'],
     rp_recheck_blocked: ['등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 승인 창을 막았습니다. 버튼을 다시 누르면 승인 창부터 엽니다.', 'The registry changed, so one passkey confirmation is needed, but the browser blocked the approval window. Press the button again and the approval window opens first.'],
-    user_revalidating: ['등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 다시 만듭니다(수 초 걸립니다).', 'The registry changed — confirming again… Confirm with your passkey and the proof is made again (takes a few seconds).'],
+    // 2026-12-14(셀프 피드백 3 F4·F5): 처음 줄은 패스키를 말하지 않는다(내려간 자격증명은 패스키 없이 끝난다) — 패스키 줄은 묻기 직전에. 캐시한 증명을 쓰면 "다시 만들었습니다" 가 아니다
+    user_revalidate_checking: ['등록부가 바뀌어 다시 확인하는 중…', 'The registry changed — confirming again…'],
+    user_revalidating: ['등록부가 바뀌어 다시 확인하는 중… 패스키로 확인하면 증명을 서비스에 넘깁니다(증명을 새로 만들면 수 초 걸립니다).', 'The registry changed — confirming again… Confirm with your passkey and the proof goes to the service (making a new proof takes a few seconds).'],
     user_revalidate_done: ['증명을 다시 만들었습니다 — 서비스에 넘기고 창을 닫습니다.', 'The proof was made again — handing it to the service and closing this window.'],
+    user_revalidate_done_cached: ['이미 만든 증명을 그대로 씁니다 — 서비스에 넘기고 창을 닫습니다.', 'Reusing the proof already made — handing it to the service and closing this window.'],
+    // 다시 확인 길에서 승인 창을 닫았을 때(F5) — popup_closed 의 래퍼 문장은 Google 로그인을 말해 이 길에서는 거짓이었다
+    rp_recheck_closed: ['승인 창이 닫혔습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 다시 누르면 다시 확인합니다.', 'The approval window was closed — the confirmation did not finish, so the request was not sent. The balance is unchanged. Press again to confirm again.'],
     // fix round 1(M-4·M-3): 창부터 연 누름도 막혔을 때, 서비스가 다시 확인에 답하지 않을 때
     rp_recheck_blocked_site: ['등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.', 'The registry changed, so one passkey confirmation is needed, but the browser is blocking pop-ups for this site. Allow pop-ups for this site, then press the button again.'],
     rp_recheck_unreachable: ['서비스 서버에 닿지 못했습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 잠시 뒤 다시 누르세요.', 'Could not reach the service — the confirmation did not finish, so the request was not sent. The balance is unchanged. Press again in a moment.'],
@@ -909,6 +914,34 @@ t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그�
       assert.equal(S.reasonText(S.reasons[k], 'ko').cause, '이 데모에 증명 서버가 떠 있지 않거나 응답하지 않습니다 — 증명 서버가 죽었거나, 시작할 때 증명 자료(증명 키·wasm·검증 키) 중 하나가 없어 시작 스크립트가 띄우지 않았습니다.', k);
     }
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+});
+
+// 2026-12-14(셀프 피드백 3): 속성 저장 뒤의 로그인이 다른 서비스의 세션을 지우지 않게 됐다(F1) — 래퍼 화면의 no_session 원인은 지갑이 세션을 지우는 실제 경우만 말하고 만료를 말하지 않는다(F6),
+// 끝낸 세션이 목록에서 사라지는 때도 그렇다. 되돌려 저장한 값의 상태 줄(F7)은 "로그인에 반영됐습니다" 가 아니다. 다른 방식의 글자는 그대로다. 영어에 아포스트로피 없음
+t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸 세션의 사라지는 때·되돌린 값의 상태 줄이 글자 그대로 — 만료를 말하지 않는다; 다른 방식은 그대로', () => {
+  const ui = S.ui, R = S.reasons;
+  const noSession = { ko: ['그 세션이 이 브라우저에 없습니다', '이 브라우저에서 지워진 세션입니다 — 그 세션의 거래·요청이 거절됐거나, 그 서비스에서 로그아웃했거나 다시 로그인해 바뀌었거나, 이 브라우저의 저장소를 지웠거나("모두 지우기" 포함) 내 계정을 폐기했을 때 그렇습니다(다른 서비스의 세션일 때도 납니다).', '서비스 페이지에서 다시 로그인하세요.'],
+    en: ['This browser does not have that session', 'The session was removed from this browser — one of its transactions or requests was rejected, you signed out of that service or signed in to it again, the storage of this browser was cleared (including "Erase everything"), or you revoked your account (also happens when it belongs to another service).', 'Sign in again on the service page.'] };
+  const stays = { ko: '이 세션은 목록에 남아 있다가, 그 서비스에서 거래나 요청이 거절되거나 로그아웃하거나 다시 로그인하면 사라집니다.', en: 'This session stays in the list until a transaction or request of it is rejected at that service, or you sign out of that service or sign in to it again.' };
+  const next = { ko: '마지막으로 로그인한 값과 같습니다 — 다음 로그인부터 씁니다.', en: 'Same as your last sign-in — your next sign-in uses it.' };
+  const save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    for (const page of ['rp', 'wallet']) {
+      S.wrapper = true; S.page = page; S.noSnap = true;
+      for (const l of ['ko', 'en']) {
+        const r = S.reasonText(R.no_session, l); assert.deepEqual([r.title, r.cause, r.action], noSession[l], `no_session.${l} (래퍼 ${page})`);
+        assert.equal(/만료|xpir/.test(Object.values(r).join(' ')), false, `no_session.${l} 이 만료를 말한다`);
+        assert.equal(S.text(ui.wallet_session_end_stays, l), stays[l], `wallet_session_end_stays.${l} (래퍼 ${page})`);
+        assert.equal(S.text(ui.user_attr_state_next, l), next[l], `user_attr_state_next.${l} (래퍼 ${page})`);
+      }
+    }
+    // 다른 방식(스냅 화면)의 글자는 바꾸지 않는다
+    S.wrapper = false; S.page = null; S.noSnap = false;
+    assert.equal(S.reasonText(R.no_session, 'ko').cause, '이미 폐기했거나 만료돼 스냅에서 사라진 세션입니다(RP 가 지정한 RP 식별자와 다를 때도 납니다).');
+    assert.equal(S.text(ui.wallet_session_end_stays, 'ko'), '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.');
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const o of [{ en_wr: R.no_session.en_wr }, ui.wallet_session_end_stays, ui.user_attr_state_next]) for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
