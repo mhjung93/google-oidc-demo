@@ -10,8 +10,10 @@ import { runPopup, failPopup } from './popup.js';
 
 const IS_AUTHORIZE = new URLSearchParams(location.search).get('authorize') === '1';
 // 뷰 전환은 설정을 기다리지 않는다 — 쿼리만 보면 알 수 있다. 두 뷰 모두 HTML 에서 숨긴 채로 시작한다(2026-12-14 셀프 피드백 3 F8 — 그전에는 사용자 화면이 처음부터 보여
-// 승인 창이 뜨는 동안 그 글자가 잠깐 비쳤다). 여기서 하나만 보인다.
-if (IS_AUTHORIZE) $('authorizeView').hidden = false; else $('mainView').hidden = false;
+// 승인 창이 뜨는 동안 그 글자가 잠깐 비쳤다). 승인 창은 여기서 보인다. 사용자 화면은 ui.js 가 화면을 정한 뒤에 보인다(fix round 1 M3 — 그 사이 옛 틀이 비치지 않게).
+// "불러오지 못했습니다" 줄(index.html #bootFail — 10초 뒤 CSS 로 보인다)은 화면을 보일 때 지운다
+const shown = (id) => { $(id).hidden = false; document.getElementById('bootFail')?.remove(); };
+if (IS_AUTHORIZE) shown('authorizeView');
 
 // /common 이 뜨지 않아도(404) 페이지는 HTML 의 한국어 기본 텍스트로 계속 돌아간다(설계 §5, wallet.html 과 같은 대체물).
 const Demo = window.Demo ?? {
@@ -42,9 +44,10 @@ function fatal(reason, detail, wrapper = false) {
   // 카드를 모두 감추고 까닭만 한 장으로 보인다(저장소가 막힌 브라우저 등)
   if (wrapper) {
     const main = $('mainView'); for (const sec of main.querySelectorAll(':scope > section')) sec.hidden = true;
-    const card = document.createElement('section'); card.className = 'card span2'; card.id = 'fatalCard'; const v = document.createElement('div'); card.append(v); main.prepend(card); main.hidden = false;
+    const card = document.createElement('section'); card.className = 'card span2'; card.id = 'fatalCard'; const v = document.createElement('div'); card.append(v); main.prepend(card); shown('mainView');
     setVerdict(v, false, 'error_title', { reason, detail }); return;
   }
+  shown('mainView');   // 다른 방식: 결과 칸이 사용자 화면 안에 있다
   setVerdict($('registerResult'), false, 'error_title', { reason, detail });   // 버튼은 그대로 활성(2026-10-16) — 다시 눌러 재시도할 수 있다
 }
 

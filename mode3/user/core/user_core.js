@@ -454,12 +454,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (isDec(String(mine ?? '')) && String(reg.auid) === auid.toString() && (await registryLeaf(auid, BigInt(mine))) === leaf) return { prev: BigInt(mine).toString(), slot, leaf, attrs: reg.attrs ?? [] };
     return { unknown: 'cred_unknown' };
   }
-  /** 이 브라우저의 자격증명(reg.userCred)이 캐노니컬 등록부의 내 슬롯에 살아 있는가(2026-12-14 셀프 피드백 3 F2 — 사본을 읽지 못한 저장이 "내리지 못했다" 고 말할지). 공개 값뿐이다.
-   *  자격증명·슬롯이 없으면 false, 체인을 못 읽으면 true(모른다 — 내리지 못했을 수 있다고 말하는 쪽). */
-  async function ownCredLive(reg) {
-    const cf = reg?.userCred?.Cf_u;
-    if (!isDec(String(cf ?? '')) || !Number.isInteger(reg?.slot) || !isDec(String(reg?.auid ?? ''))) return false;
-    try { return (await chain.canonicalRegistry()).leafAt(reg.slot) === await registryLeaf(BigInt(reg.auid), BigInt(cf)); } catch { return true; }
+  /** 이 계정의 슬롯(reg.slot)에 캐노니컬 등록부의 리프가 있는가 — 살아 있는 자격증명이 있다(2026-12-14 셀프 피드백 3 F2, fix round 1 M6 — 사본을 읽지 못한 저장이 "내리지 못했다" 고 말할지).
+   *  누구의 C_u 인지는 보지 않는다(다른 기기가 올린 것도 이 계정의 것이다). 공개 값뿐이다. 슬롯을 모르면 false, 체인을 못 읽으면 true(모른다 — 내리지 못했을 수 있다고 말하는 쪽). */
+  async function slotLive(reg) {
+    if (!Number.isInteger(reg?.slot)) return false;
+    try { return (await chain.canonicalRegistry()).leafAt(reg.slot) !== 0n; } catch { return true; }
   }
   /** 은퇴 뒤 응용 체인의 거울이 따라올 때까지 기다린다(스펙 D8 — 거울이 뒤처진 동안은 옛 증명이 응용 체인에서 통과한다): 거울 epoch ≥ 답의 epoch(모르면 보지 않는다)이고
    *  거울 뷰의 내 슬롯이 내린 리프가 아닐 때까지. 0.25초부터 두 배씩(최대 2초), 최대 MIRROR_WAIT_MS. 따라왔으면 true, 시간을 넘기면 false. 체인을 못 읽는 동안도 기다린다. */
@@ -908,6 +907,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (credMoved || !chk.match) {
       const old = WRAP && purpose === 'tx' ? await staleSessionProof(rsKey, s, sessionWallet, reg, synced, discKey) : null;   // 래퍼 방식만(다른 방식은 지금 그대로 revoked — 검토 M-1)
       if (old) return old;
+      // 래퍼(2026-12-14 fix round 1 M1): 이 브라우저의 자격증명 기록은 바뀌었는데(로그인이 저장한 속성으로 맞춘 뒤 발급 전에 실패 — blind_u 를 버렸다) 이 세션의 리프는 캐노니컬에 그대로다.
+      // 자격증명이 내려간 것이 아니므로 revoked(지움, "등록부에 없습니다")가 아니다 — 이 브라우저가 지금 이 세션으로 증명하지 못할 뿐이다. 세션은 지우지 않는다(다음 성공한 로그인이 그 자격증명을 바꾸면 옛 증명 길로 간다)
+      if (WRAP && credMoved && (await sessionLeafGone(synced.canonical.registry, reg, s)) === false) throw tag('cred_pending');
       throw credMoved ? tag('revoked') : tag('revoked', { registry: chk });
     }
     // 2026-12-07(스펙 no-rcl §3.1·§8): 계정이 세션 키마다 둔 counter — 이 세션 키가 (어디서든) 끝났으면 서비스·계정이 어차피 거절한다. 계정이 없는 세션(팩토리 없음)은 끝낼 곳도 없다.
@@ -998,6 +1000,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (e.reason === 'revoked') { await deleteSession(rsKey); return R(403, { reason: 'revoked', registry: e.registry, timings }); }
     // 이 세션 하나만 끝났다(계정의 sessionBound — 스펙 no-rcl §8) — 지우는 범위는 같지만(그 세션) 사유가 다르다.
     if (e.reason === 'revoked_session') { await deleteSession(rsKey); return R(403, { reason: 'revoked_session', timings }); }
+    if (e.reason === 'cred_pending') return R(409, { reason: 'cred_pending', timings });   // 래퍼(fix round 1 M1) — 세션을 지우지 않는다
     if (e.reason === 'chain_unavailable') return R(503, { reason: 'chain_unavailable', timings });
     if (e.reason === 'demo_proof_failed') return R(409, { reason: e.reason, detail: e.detail, demo: 'override:prove', timings });
     if (e.reason === 'registry_slot_unknown') return R(403, { reason: 'registry_slot_unknown', timings });
@@ -1351,6 +1354,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         timings.userCredMs = retryMs;
         r = retried.r; demo = retried.demo;
       }
+      // 발급 뒤 실패(2026-12-14 셀프 피드백 3 fix round 1 M2): 발급이 200 이면 이 시도가 세션 레코드·세션 키를 방금 썼다(issueSession) — 서비스에 건넨 적이 없으므로 이 로그인이
+      // 200 으로 끝나지 않으면(게시 대기·추적 기록·증명 실패, 던짐) **그것만** 지운다. 이 서비스의 앞 세션·다른 서비스의 세션은 그대로다(F1). 창을 닫아 코드가 멈추면 남는다 — 그 서비스의 다음 성공한 로그인이 지운다
+      const wroteRs = wrapper && r.status === 200 ? rs.toString() : null;
+      let loginDone = false;
+      try {
       // 래퍼 방식의 거절(wrapper_*·auid_pinned·auid_taken·auid_s_taken·cf_u_taken·account_disabled …)은 사유·상태 그대로 — 창이 사유별로 안내한다.
       if (wrapper && r.status !== 200 && typeof r.body?.reason === 'string') {
         // salt 봉투 [m9]: auid_pinned 의 대조값·봉투(암호문)는 응답(cia 칸)에 싣지 않는다 — 부른 쪽(wrapperLogin)이 onPinned 로 받아 메모리에만 둔다.
@@ -1410,7 +1418,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 서비스가 증명의 공개 신호와 맞춰 보고, 화면이 "서비스가 받은 토큰" 으로 보인다. 없으면 null(서비스는 토큰 없이도 로그인을 받는다).
       const zkToken = (await getSessions())[rs.toString()]?.credential?.id_token;
       if (wrapper) await replaceServiceSessions(arid, rs.toString());   // 로그인이 끝까지 됐다 — 이제 같은 서비스의 옛 세션을 바꾼다
+      loginDone = true;
       return R(200, { ...out, issued: true, allowAgent, timings, disclosure: hasPredicate(disclosure) ? discStrings(disclosure) : null, id_token: typeof zkToken === 'string' ? zkToken : null, ...(tr.trace ? { trace: tr.trace } : {}) });
+      } finally { if (wroteRs && !loginDone) await deleteSession(wroteRs).catch(() => {}); }
     },
     /** 래퍼 로그인 1단계(스펙 2026-11-20 zkwrapper §2.2) — Google 로 가기 전: 1회용 요청 키를 만들어(개인키는 꺼낼 수 없다 — CryptoKey 그대로 kv 에) Google 인가 요청의 nonce 를 낸다.
      *  패스키를 묻지 않는다(salt 가 필요 없다). 부를 때마다 새 키로 덮는다 — 앞선 키로 받은 토큰은 쓸 수 없게 된다. */
@@ -2319,8 +2329,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           if (round > 0) v = await fetchVault({ s_u: s, copyKey, link });
           // 사본을 읽지 못했다("모른다" — 닿지 못함·열리지 않음): 내릴 자격증명(prev)을 정할 수 없어 내리지 않는다. 이 브라우저에 등록이 있고 그 속성과 다른 값이면 내려야 했을 수 있으므로
           // 까닭을 남긴다(2026-12-14 셀프 피드백 3 F2 — 그전에는 임시 사본만 올라가 "저장했습니다" 만 나왔고 옛 세션의 거래가 계속 됐다). 화면이 "등록부에는 아직 반영하지 못했습니다" 를 붙인다
-          // 이 브라우저의 자격증명이 캐노니컬 등록부에 아직 살아 있을 때만(체인을 못 읽으면 모른다 — 그때도 말한다) — 이미 내려갔으면 내릴 것을 못 내린 것이 아니다
-          if (!v.ok) { if (reg && !vaultKnown(v) && !eq(reg.attrs) && (await ownCredLive(reg))) notRetired = v.reason; break; }
+          // 이 계정의 슬롯에 자격증명이 아직 살아 있을 때만(이 브라우저의 것이든 다른 기기가 올린 것이든 — 체인을 못 읽으면 모른다, 그때도 말한다). 이미 내려갔으면 내릴 것을 못 내린 것이 아니다.
+          // vault_empty(사본 없이 발급된 계정)도 같다 — 살아 있는 자격증명이 있으면 prev 를 정할 수 없어 못 내렸다(fix round 1 M6). vault_refused(계정 없음·폐기)는 내릴 것이 없다
+          if (!v.ok) { if (reg && v.reason !== 'vault_refused' && !eq(reg.attrs) && (await slotLive(reg))) notRetired = v.reason; break; }
           if (eq(v.attrs)) break;
           const live = await liveCredential(v, { s_u: s, reg });
           if (live?.unknown) { notRetired = live.unknown; break; }

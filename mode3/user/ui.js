@@ -1626,6 +1626,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
 
   async function init() {
     setupWrapView();
+    // 화면을 정한 뒤에 보인다(2026-12-14 fix round 1 M3): 래퍼는 잠김·불러오는 중(body[data-wrap-view])을 정했다 — 그전에 보이면 옛 틀의 카드가 잠깐 비쳤다. "불러오지 못했습니다" 줄은 지운다
+    $('mainView').hidden = false; document.getElementById('bootFail')?.remove();
     // 체험 모드의 잠금(설계 §3.3). #registerBtn 은 지금까지 늘 활성이었다 — 그 규칙을 otherwise 로 그대로 옮긴다.
     Demo.tour?.lock({ id: 'registerBtn', cond: 'rp_approved', otherwise: () => true });
     Demo.tour?.onToggle(renderGuide);
