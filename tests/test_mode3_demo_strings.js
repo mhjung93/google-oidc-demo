@@ -920,8 +920,12 @@ t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그�
 // 끝낸 세션이 목록에서 사라지는 때도 그렇다. 되돌려 저장한 값의 상태 줄(F7)은 "로그인에 반영됐습니다" 가 아니다. 다른 방식의 글자는 그대로다. 영어에 아포스트로피 없음
 t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸 세션의 사라지는 때·되돌린 값의 상태 줄이 글자 그대로 — 만료를 말하지 않는다; 다른 방식은 그대로', () => {
   const ui = S.ui, R = S.reasons;
-  const noSession = { ko: ['그 세션이 이 브라우저에 없습니다', '이 브라우저에서 지워진 세션입니다 — 그 세션의 거래·요청이 거절됐거나, 그 서비스에서 로그아웃했거나 다시 로그인해 바뀌었거나, 이 브라우저의 저장소를 지웠거나("모두 지우기" 포함) 내 계정을 폐기했을 때 그렇습니다(다른 서비스의 세션일 때도 납니다).', '서비스 페이지에서 다시 로그인하세요.'],
-    en: ['This browser does not have that session', 'The session was removed from this browser — one of its transactions or requests was rejected, you signed out of that service or signed in to it again, the storage of this browser was cleared (including "Erase everything"), or you revoked your account (also happens when it belongs to another service).', 'Sign in again on the service page.'] };
+  // fix round 1 M4: 같은 패스키의 다른 기기에서 그 서비스에 로그인했거나 zkLogin 방식으로 로그인해 서비스가 그 세션을 잊은 경우도 말한다
+  const noSession = { ko: ['그 세션이 이 브라우저에 없습니다', '이 브라우저에서 지워진 세션입니다 — 그 세션의 거래·요청이 거절됐거나, 그 서비스에서 로그아웃했거나, 그 서비스에 (이 기기나 같은 패스키의 다른 기기에서) 다시 로그인하거나 zkLogin 방식으로 로그인해 바뀌었거나, 이 브라우저의 저장소를 지웠거나("모두 지우기" 포함) 내 계정을 폐기했을 때 그렇습니다(다른 서비스의 세션일 때도 납니다).', '서비스 페이지에서 다시 로그인하세요.'],
+    en: ['This browser does not have that session', 'The session was removed from this browser — one of its transactions or requests was rejected, you signed out of that service, it was replaced by signing in to that service again (on this or another device with the same passkey) or by signing in the zkLogin way, the storage of this browser was cleared (including "Erase everything"), or you revoked your account (also happens when it belongs to another service).', 'Sign in again on the service page.'] };
+  // fix round 1 M1: 자격증명 기록이 바뀌었는데 그 세션의 자격증명은 등록부에 살아 있다 — 지금은 이 세션으로 증명할 수 없다(세션은 남는다). "등록부에 없습니다" 라 하지 않는다
+  const credPending = { ko: ['지금은 이 세션으로 증명할 수 없습니다', '저장한 속성이 다음 로그인을 기다리는 동안 이 브라우저는 이 세션을 만든 자격증명으로 증명하지 못합니다 — 아무것도 보내지 않았고 잔액은 그대로입니다.', '서비스 페이지에서 다시 로그인하세요 — 지금의 속성으로 새 세션을 만듭니다.'],
+    en: ['This session cannot make a proof right now', 'While the saved attributes wait for your next sign-in, this browser cannot prove with the credential this session was made with — nothing was sent and the balance is unchanged.', 'Sign in again on the service page — that opens a new session with the current attributes.'] };
   const stays = { ko: '이 세션은 목록에 남아 있다가, 그 서비스에서 거래나 요청이 거절되거나 로그아웃하거나 다시 로그인하면 사라집니다.', en: 'This session stays in the list until a transaction or request of it is rejected at that service, or you sign out of that service or sign in to it again.' };
   const next = { ko: '마지막으로 로그인한 값과 같습니다 — 다음 로그인부터 씁니다.', en: 'Same as your last sign-in — your next sign-in uses it.' };
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };
@@ -930,6 +934,8 @@ t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸
       S.wrapper = true; S.page = page; S.noSnap = true;
       for (const l of ['ko', 'en']) {
         const r = S.reasonText(R.no_session, l); assert.deepEqual([r.title, r.cause, r.action], noSession[l], `no_session.${l} (래퍼 ${page})`);
+        const cp = S.reasonText(R.cred_pending, l); assert.deepEqual([cp.title, cp.cause, cp.action], credPending[l], `cred_pending.${l} (래퍼 ${page})`);
+        assert.equal(/등록부에 없|폐기|만료|no longer in the registry|revoked|expir/.test(Object.values(cp).join(' ')), false, `cred_pending.${l} 이 내려갔다·만료를 말한다`);
         assert.equal(/만료|xpir/.test(Object.values(r).join(' ')), false, `no_session.${l} 이 만료를 말한다`);
         assert.equal(S.text(ui.wallet_session_end_stays, l), stays[l], `wallet_session_end_stays.${l} (래퍼 ${page})`);
         assert.equal(S.text(ui.user_attr_state_next, l), next[l], `user_attr_state_next.${l} (래퍼 ${page})`);
@@ -941,7 +947,8 @@ t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸
     assert.equal(S.text(ui.wallet_session_end_stays, 'ko'), '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.');
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
-  for (const o of [{ en_wr: R.no_session.en_wr }, ui.wallet_session_end_stays, ui.user_attr_state_next]) for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
+  assert.equal(R.cred_pending?.where, 'wallet');
+  for (const o of [{ en_wr: R.no_session.en_wr }, R.cred_pending, ui.wallet_session_end_stays, ui.user_attr_state_next, ui.user_boot_failed, ui.user_noscript]) for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

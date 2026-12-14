@@ -1600,6 +1600,63 @@ try {
     assert.equal((await acctOf(uid)).registryLeaf, leaf0, '시험 전제: 자격증명이 그대로다');
     const tx = await newTx(D, a.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false, j(tx.body));
   });
+  // ---- 2026-12-14(셀프 피드백 3 fix round 1) ----
+  const sessKeys = async (b) => Object.keys((await b.kv.get('sessions')) ?? {}).sort();
+  const skKeys = async (b) => (await b.kv.keys()).filter((k) => String(k).startsWith('sk:')).map(String).sort();
+  const boxesPerService = async (b) => { const n = {}; for (const x of Object.values((await b.core.status()).body.sessions ?? {})) n[String(x.arid)] = (n[String(x.arid)] ?? 0) + 1; return n; };
+  await t('발급 뒤 실패한 로그인(fix round 1 M2): 저장 → 같은 서비스(zkONE) 다시 로그인이 ① 증명 중 던짐 ② 발급 뒤 체인 끊김으로 실패 — 이 시도가 쓴 레코드·세션 키만 지우고, 같은 서비스의 앞 세션·다른 서비스(C2)의 세션은 그대로, 서비스마다 상자 하나; 앞 세션은 옛 증명 길', async () => {
+    const Z = browser(undefined, 'Y2lkLVpGQUlM', Date.now, { chainProxy: true }); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
+    const c = await condLogin(Z, 'g-xfail', { birthYear: '1990', country: 'KR' });
+    const o = await wlogin(Z, 'g-xfail'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
+    const s0 = await sessKeys(Z), k0 = await skKeys(Z); assert.equal(s0.length, 2, j(s0)); assert.equal(k0.length, 2, j(k0));
+    assert.equal((await Z.core.wrapperAttrRecord({ profile: { birthYear: '1987', country: 'KR' } })).body.copy, 'retired');
+    for (const [arm, what] of [[() => { Z.armThrow = true; }, '① 증명 중 던짐'], [() => { Z.armChain = true; }, '② 발급 뒤 체인 끊김']]) {
+      const i0 = Z.issues().length; arm();
+      const f = await wlogin(Z, 'g-xfail'); Z.chainDown = false;
+      assert.notEqual(f.r.status, 200, `${what}: 시험 전제 — 로그인이 실패해야 한다 ${j(f.r.body)}`);
+      assert.ok(Z.issues().length > i0 && Z.recv.filter((x) => x.url.endsWith('/cia/issue')).at(-1)?.status === 200, `${what}: 시험 전제 — 발급은 됐다`);
+      assert.deepEqual(await sessKeys(Z), s0, `${what}: 세션 레코드가 바뀌었다(이 시도의 레코드가 남았거나 앞 세션이 지워졌다)`);
+      assert.deepEqual(await skKeys(Z), k0, `${what}: 세션 키 레코드가 바뀌었다`);
+      assert.deepEqual(Object.values(await boxesPerService(Z)), [1, 1], `${what}: 서비스마다 상자 하나가 아니다`);
+    }
+    await staleToChain(Z, o.ch, o.r.body.regRoot, '발급 뒤 실패한 로그인 뒤 zkONE 의 앞 세션');
+    assert.ok(await sessionOf(Z, c.ch), 'C2 의 세션이 사라졌다');
+  });
+  await t('내리지 못한 저장 뒤 발급 전에 실패한 로그인(fix round 1 M1): 자격증명 기록은 바뀌었지만 세션의 자격증명은 등록부에 살아 있다 — 거래 준비·다시 확인이 409 cred_pending(세션·세션 키 남음, 증명 0회), revoked 가 아니다', async () => {
+    const M = browser(undefined, 'Y2lkLU0xUEVO'); await M.core.passkeyConnect({ credentialId: M.cid, s_u: M.salt });
+    const o = await wlogin(M, 'g-pend'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
+    const uid = uidOf(stub.provider, 'g-pend'), leaf0 = (await acctOf(uid)).registryLeaf; assert.notEqual(leaf0, '0');
+    // 사본 읽기만 실패 — 내리지 못하고(notRetired) 임시 사본(1990·US)만 올라간다
+    M.beforeSend = async (u, body) => { if (u.endsWith('/cia/wrapper/vault') && body.op === 'get') throw new TypeError('fetch failed(테스트)'); };
+    let sv; try { sv = await M.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'US' } }); } finally { M.beforeSend = null; }
+    assert.equal(sv.body.notRetired, 'cia_unavailable', j(sv.body));
+    // C2(KR·JP) 로그인 — 임시 사본(US)을 반영한 뒤 조건 거절(발급 전)
+    const bg = await M.core.wrapperBegin(); const ch = (await rpC.post('/api/mode3/challenge')).body;
+    const f = await M.core.wrapperLogin(condBody(ch), { idToken: await mint('g-pend', bg.body.googleNonce), verifiedOrigin: ic.origin, googleMs: 1 });
+    assert.equal(f.status, 400, j(f.body)); assert.equal(f.body.reason, 'disclosure_unsatisfiable', j(f.body));
+    assert.equal((await M.kv.get('registration')).userCred, null, '시험 전제: 자격증명 기록이 바뀌었다');
+    assert.equal((await acctOf(uid)).registryLeaf, leaf0, '시험 전제: 세션의 자격증명이 등록부에 살아 있다');
+    const rs = BigInt(o.ch.r_s).toString(), p0 = M.proves;
+    const tx = await newTx(M, o.ch);
+    assert.equal(tx.status, 409, j(tx.body)); assert.equal(tx.body.reason, 'cred_pending', j(tx.body));
+    const rv = await revalidate(M, o.ch);
+    assert.equal(rv.status, 409, j(rv.body)); assert.equal(rv.body.reason, 'cred_pending', j(rv.body));
+    assert.equal(M.proves - p0, 0, '증명을 만들었다');
+    assert.ok(await sessionOf(M, o.ch), '세션을 지웠다'); assert.notEqual(await skOf(M, rs), undefined, '세션 키를 지웠다');
+  });
+  await t('사본을 못 읽은 저장의 표시(fix round 1 M5·M6): 이미 내려간 계정은 notRetired 없음 · 사본이 없는(vault_empty) 계정에 자격증명이 살아 있으면 notRetired vault_empty', async () => {
+    const Q = browser(undefined, 'Y2lkLU02UUE'); await Q.core.passkeyConnect({ credentialId: Q.cid, s_u: Q.salt });
+    const o = await wlogin(Q, 'g-m6'); assert.equal(o.r.status, 200, j(o.r.body));
+    // 사본 없음(vault_empty)으로 꾸미면 prev 를 정할 수 없다 — 자격증명이 살아 있으므로 내리지 못했다
+    Q.rewrite = (u, body) => (u.endsWith('/cia/wrapper/vault') && typeof body.ct === 'string' ? { ...body, ct: null } : null);
+    let a; try { a = await Q.core.wrapperAttrRecord({ profile: { birthYear: '1980', country: 'KR' } }); } finally { Q.rewrite = null; }
+    assert.equal(a.body.notRetired, 'vault_empty', j(a.body));
+    // 내리고 나서(살아 있는 자격증명이 없다) 사본을 못 읽으면 — 내릴 것이 없었으므로 표시가 없다
+    assert.equal((await Q.core.wrapperAttrRecord({ profile: { birthYear: '1981', country: 'KR' } })).body.copy, 'retired');
+    Q.beforeSend = async (u, body) => { if (u.endsWith('/cia/wrapper/vault') && body.op === 'get') throw new TypeError('fetch failed(테스트)'); };
+    let b; try { b = await Q.core.wrapperAttrRecord({ profile: { birthYear: '1982', country: 'KR' } }); } finally { Q.beforeSend = null; }
+    assert.equal('notRetired' in b.body, false, `내릴 것이 없었는데 notRetired: ${j(b.body)}`);
+  });
   await t('계정 폐기는 패스키 없이(derive 0회) 남은 세션 키 암호문을 모두 지운다', async () => {
     const Z = browser(undefined, 'Y2lkLVpF'); await Z.core.passkeyConnect({ credentialId: Z.cid, s_u: Z.salt });
     const a = await wlogin(Z, 'g-vend'); assert.equal(a.r.status, 200, j(a.r.body));

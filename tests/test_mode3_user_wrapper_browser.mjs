@@ -2287,7 +2287,7 @@ try {
   });
   // 2026-12-14(셀프 피드백 3 F8): 승인 창은 /user 와 같은 문서다 — 번들이 돌기 전 첫 그리기에 사용자 화면의 카드(옛 틀의 글자 "uid pwd 출생연도 … 예비 1 …")가 잠깐 보였다.
   // 이제 두 뷰 모두 HTML 에서 숨긴 채로 시작한다. 번들을 붙잡아 둔 채(스크립트가 돌기 전) 그린 화면을 본다
-  await t('승인 창의 첫 그리기(셀프 피드백 3 F8): 번들이 돌기 전에는 사용자 화면의 카드가 보이지 않는다(승인 창·/user 둘 다) — 번들이 돈 뒤 승인 창은 승인 화면만', async () => {
+  await t('승인 창의 첫 그리기(셀프 피드백 3 F8·fix round 1 M3): 번들이 돌기 전·/user 가 화면을 정하기 전에는 사용자 화면의 카드가 보이지 않는다 — 번들이 돈 뒤 승인 창은 승인 화면만; 번들을 못 읽으면 10초 뒤 안내 한 줄, JavaScript 가 꺼졌으면 noscript 한 줄', async () => {
     const ctx = await browser.newContext();
     try {
       let release = null; const gate = new Promise((r) => { release = r; });
@@ -2308,8 +2308,47 @@ try {
       assert.equal(await pp.evaluate(() => document.getElementById('mainView').checkVisibility()), false, '승인 창에 사용자 화면이 보인다');
       await up.waitForSelector('#mainView:not([hidden])', { timeout: 30_000 });
       assert.equal(await up.evaluate(() => document.getElementById('authorizeView').checkVisibility()), false, '/user 에 승인 화면이 보인다');
+      assert.equal(await up.evaluate(() => document.getElementById('bootFail')), null, '화면을 보인 뒤에도 "불러오지 못했습니다" 줄이 남았다');
       await pp.close(); await up.close();
     } finally { await ctx.close(); }
+    // fix round 1 M3: ① 번들이 돈 뒤 화면을 정하기 전(설정을 붙잡아 둔다) /user 에도 옛 틀이 비치지 않는다 — 화면을 정한 뒤 잠금 카드가 보인다
+    const c2 = await browser.newContext();
+    try {
+      let release = null, asked = null; const gate = new Promise((r) => { release = r; }), askedP = new Promise((r) => { asked = r; });
+      await c2.route('**/user/config', async (route) => { asked(); await gate; await route.continue(); });
+      const up = await c2.newPage(); await up.goto(`${wallet.base}/user`, { waitUntil: 'commit' });
+      await askedP;   // 번들이 돌기 시작했다(설정을 묻는다) — 화면은 아직 정하지 못했다
+      await up.waitForTimeout(800); await shot(up, 'user_before_mount');
+      assert.equal(await up.evaluate(() => document.getElementById('bootFail')?.checkVisibility({ visibilityProperty: true }) ?? false), false, '10초 전에 "불러오지 못했습니다" 가 보인다');
+      const st = await up.evaluate(() => ({ main: document.getElementById('mainView').checkVisibility(), text: document.body.innerText }));
+      assert.equal(st.main, false, '화면을 정하기 전에 사용자 화면이 보인다');
+      for (const w of ['uid', '출생연도', '사용자 속성 등록', '연결된 서비스']) assert.ok(!st.text.includes(w), `화면을 정하기 전에 "${w}" 가 보인다`);
+      release();
+      await up.waitForFunction(() => ['locked', 'open', 'loading'].includes(document.body.dataset.wrapView) && document.getElementById('mainView').checkVisibility(), null, { timeout: 30_000 });
+      await up.close();
+    } finally { await c2.close(); }
+    // ② 번들을 읽지 못하면 10초 뒤 "화면을 불러오지 못했습니다" 한 줄(승인 창·/user) ③ JavaScript 가 꺼졌으면 처음부터 noscript 한 줄
+    const c3 = await browser.newContext();
+    try {
+      await c3.route('**/dist/user.js', (route) => route.abort('failed'));
+      const pp = await c3.newPage(); await pp.goto(`${wallet.base}/?authorize=1`, { waitUntil: 'commit' });
+      const up = await c3.newPage(); await up.goto(`${wallet.base}/user`, { waitUntil: 'commit' });
+      for (const [p, what] of [[pp, '승인 창'], [up, '/user']]) {
+        await p.waitForFunction(() => document.getElementById('bootFail')?.checkVisibility({ visibilityProperty: true }) === true, null, { timeout: 20_000 }).catch(() => {});
+        const st = await p.evaluate(() => ({ fail: document.getElementById('bootFail')?.checkVisibility({ visibilityProperty: true }) ?? false, text: document.body.innerText.trim() }));
+        assert.equal(st.fail, true, `${what}: 번들을 못 읽었는데 안내가 없다 ${j(st)}`); assert.ok(st.text.includes('화면을 불러오지 못했습니다 — 새로 고치세요.'), st.text);
+        assert.equal(/세션|만료/.test(st.text), false, `${what}: 안내가 세션을 말한다`);
+      }
+      await shot(pp, 'popup_bundle_failed'); await shot(up, 'user_bundle_failed');
+    } finally { await c3.close(); }
+    const c4 = await browser.newContext({ javaScriptEnabled: false });
+    try {
+      const up = await c4.newPage(); await up.goto(`${wallet.base}/user`, { waitUntil: 'load' });
+      const st = await up.locator('body').innerText();
+      assert.ok(st.includes('이 화면은 JavaScript 가 필요합니다'), `JavaScript 가 꺼졌는데 안내가 없다: ${st.slice(0, 200)}`);
+      assert.ok(!st.includes('사용자 속성 등록'), '옛 틀이 보인다');
+      await shot(up, 'user_noscript');
+    } finally { await c4.close(); }
   });
   // 2026-12-12(최종 검토 M-4·M-8(c)): /user "트랜잭션 보내기" 도 승인 창과 같은 준비·전송 한 벌(mode3/user/tx_relay.js)이다 — 거울이 따라올 때까지 기다리고(패스키 한 번),
   // 내려간 자격증명의 세션 거래는 체인에서 거절돼 "보낸 트랜잭션" 에 사유가 남는다. 앞부분은 내리지 못한 저장의 두 문장(notRetired — 화면 시험이 없던 것):
