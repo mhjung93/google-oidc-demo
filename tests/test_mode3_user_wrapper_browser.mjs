@@ -2327,7 +2327,7 @@ try {
       await up.waitForFunction(() => ['locked', 'open', 'loading'].includes(document.body.dataset.wrapView) && document.getElementById('mainView').checkVisibility(), null, { timeout: 30_000 });
       await up.close();
     } finally { await c2.close(); }
-    // ② 번들을 읽지 못하면 10초 뒤 "화면을 불러오지 못했습니다" 한 줄(승인 창·/user) ③ JavaScript 가 꺼졌으면 처음부터 noscript 한 줄
+    // ② 번들을 읽지 못하면 10초 뒤 "화면이 아직 뜨지 않았습니다 …" 한 줄(승인 창·/user) ③ JavaScript 가 꺼졌으면 처음부터 noscript 한 줄
     const c3 = await browser.newContext();
     try {
       await c3.route('**/dist/user.js', (route) => route.abort('failed'));
@@ -2336,7 +2336,7 @@ try {
       for (const [p, what] of [[pp, '승인 창'], [up, '/user']]) {
         await p.waitForFunction(() => document.getElementById('bootFail')?.checkVisibility({ visibilityProperty: true }) === true, null, { timeout: 20_000 }).catch(() => {});
         const st = await p.evaluate(() => ({ fail: document.getElementById('bootFail')?.checkVisibility({ visibilityProperty: true }) ?? false, text: document.body.innerText.trim() }));
-        assert.equal(st.fail, true, `${what}: 번들을 못 읽었는데 안내가 없다 ${j(st)}`); assert.ok(st.text.includes('화면을 불러오지 못했습니다 — 새로 고치세요.'), st.text);
+        assert.equal(st.fail, true, `${what}: 번들을 못 읽었는데 안내가 없다 ${j(st)}`); assert.ok(st.text.includes('화면이 아직 뜨지 않았습니다 — 잠시 기다려도 비어 있으면 새로 고치세요.'), st.text);
         assert.equal(/세션|만료/.test(st.text), false, `${what}: 안내가 세션을 말한다`);
       }
       await shot(pp, 'popup_bundle_failed'); await shot(up, 'user_bundle_failed');
