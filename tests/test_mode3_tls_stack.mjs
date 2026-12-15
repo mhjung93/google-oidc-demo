@@ -17,8 +17,10 @@ if (!process.env.T_TLS_CERT) {
   const gen = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', k, '-out', c], { stdio: 'pipe' });
   if (gen.status !== 0) { console.error('BLOCKED: openssl 로 시험용 인증서를 만들 수 없다'); process.exit(1); }
-  const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    env: { ...process.env, NODE_EXTRA_CA_CERTS: c, T_TLS_CERT: c, T_TLS_KEY: k }, stdio: 'inherit' });
+  // 다시 실행한 시험을 이 프로세스에 묶는다(2026-12-15 후속 G4) — 이 프로세스가 SIGKILL 로 끝나도 안쪽 시험(과 그것이 묶어 띄운 서버들)이 끝까지 돌지 않게
+  const { EXIT_WITH_PARENT } = await import('./helpers/spawn_tied.mjs');
+  const r = spawnSync(process.execPath, ['-r', EXIT_WITH_PARENT, fileURLToPath(import.meta.url)], {
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: c, T_TLS_CERT: c, T_TLS_KEY: k, MODE3_TEST_PARENT_FD: '3' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
   fs.rmSync(dir, { recursive: true, force: true });
   process.exit(r.status ?? 1);
 }

@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { spawnTied } from './helpers/spawn_tied.mjs';
 import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
@@ -24,7 +25,8 @@ const AUD_TOKEN = 'test-auditor-token-fedcba9876543210fedcba9876543210';   // �
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud-b-'));
 const setup = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
 const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
-const auditors = spawn('node', ['mode3_auditors.js'], { env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN }, stdio: 'ignore' });
+// 시험 프로세스에 묶는다(2026-12-15 후속 G4) — 시험이 끝에 닿지 못하고 죽어도(SIGKILL 등) 감사자가 남지 않게
+const auditors = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN }, out: 'ignore' });
 const TRACE_ENV = { MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}`, MODE3_AUDITOR_TOKEN: AUD_TOKEN };
 let browser = null, stack = null;
 try {

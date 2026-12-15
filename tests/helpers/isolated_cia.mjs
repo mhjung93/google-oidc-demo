@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawnTied } from './spawn_tied.mjs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
@@ -14,17 +14,8 @@ import { createRegistration } from '../../lib/mode3_wallet.js';
 import { regBody } from './mode3_flow.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const EXIT_WITH_PARENT = fileURLToPath(new URL('./exit_with_parent.cjs', import.meta.url));
-
-/** 시험 서버를 띄운다 — 시험 프로세스가 어떻게 끝나든 함께 끝나게(2026-12-15 미뤄 둔 Minor C1). 그전에는 stop() 을 건너뛴 끝(처리되지 않은 오류·process.exit·
- *  감시자의 SIGKILL)에서 자식이 고아로 남았다 — 체인을 쓰는 서버는 hardhat 을 내리면 따라 죽지만 정적 서버(mode3_user_static.js)는 남았다.
- *  자식에게 fd 3 파이프를 주고 exit_with_parent.cjs 를 미리 읽혀, 파이프가 닫히면(부모가 끝남) 자식이 끝난다. 부모 쪽 끝은 unref — 시험의 끝을 붙잡지 않는다. */
-export function spawnTied(script, { cwd = REPO_ROOT, env, out }) {
-  const child = spawn('node', ['-r', EXIT_WITH_PARENT, script], { cwd, env: { ...env, MODE3_TEST_PARENT_FD: '3' }, stdio: ['ignore', out, out, 'pipe'] });
-  const tie = child.stdio[3];
-  if (tie) { tie.on('error', () => {}); tie.unref?.(); }
-  return child;
-}
+// spawnTied(시험 서버를 시험 프로세스와 함께 끝낸다 — 2026-12-15 C1)는 tests/helpers/spawn_tied.mjs 로 옮겼다(후속 G4). 여기서 쓰던 이름을 그대로 내보낸다
+export { spawnTied } from './spawn_tied.mjs';
 
 export function freePort() {
   return new Promise((resolve, reject) => {

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { spawnTied } from './spawn_tied.mjs';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
 import { createRevocationTree } from '../../lib/mode3_revocation.js';
@@ -171,10 +172,12 @@ export async function ensureRevChainNode({ port = 8546, chainId = 31338, readyTi
   const logFile = path.join(dir, 'hardhat_node.log');
   const out = fs.openSync(logFile, 'a');
   // npx 를 거치지 않고 hardhat CLI 를 node 로 직접 띄운다 — 프로세스 하나라 stop() 이 확실히 끈다.
+  // 시험 프로세스에 묶는다(2026-12-15 후속 G4): 아래 exit·신호 훅은 SIGKILL 에는 돌지 않는다 — 그때도 노드가 남지 않게 spawnTied(fd 3 파이프 + 미리 읽기).
+  // 프로세스 하나라(bootstrap.js 는 자식을 띄우지 않는다) 미리 읽기가 노드 자신에 붙는다 — npx 를 거치면 npm·sh 뒤의 손자라 묶이지 않는다.
   // ETHERNAL_*: hardhat.config.cjs 의 hardhat-ethernal 플러그인이 .env 의 토큰으로 원격 작업공간을 초기화하지 않게 비운다
   // (dotenv 는 이미 있는 키를 — 빈 문자열이어도 — 덮지 않는다).
-  const child = spawn(process.execPath, [path.join(ROOT_DIR, 'node_modules', 'hardhat', 'internal', 'cli', 'bootstrap.js'), 'node', '--port', String(port)], {
-    cwd: ROOT_DIR, env: { ...process.env, HARDHAT_CHAIN_ID: String(chainId), ETHERNAL_API_TOKEN: '', ETHERNAL_WORKSPACE: '' }, stdio: ['ignore', out, out],
+  const child = spawnTied(path.join(ROOT_DIR, 'node_modules', 'hardhat', 'internal', 'cli', 'bootstrap.js'), {
+    cwd: ROOT_DIR, env: { ...process.env, HARDHAT_CHAIN_ID: String(chainId), ETHERNAL_API_TOKEN: '', ETHERNAL_WORKSPACE: '' }, out, args: ['node', '--port', String(port)],
   });
   fs.writeFileSync(pidFileFor(port), JSON.stringify({ pid: child.pid, port, chainId, dir, startedAt: new Date().toISOString() }));
   let exited = false;

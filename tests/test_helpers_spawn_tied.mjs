@@ -29,10 +29,26 @@ else if (mode === 'throw') throw new Error('처리되지 않은 오류(시험)')
 else if (mode === 'reject') Promise.reject(new Error('처리되지 않은 거절(시험)'));
 else setInterval(() => {}, 1000);
 `);
+// 시험 프로세스 흉내 둘째(2026-12-15 후속 G4): 등록부 체인 노드 도우미(ensureRevChainNode — hardhat CLI 를 node 로 직접 띄운다)로 빈 포트에 노드를 띄우고 그 PID 를 알린 뒤 멈춰 있는다(밖에서 SIGKILL)
+const fakeChain = path.join(tmp, 'fake_chain_test.mjs');
+fs.writeFileSync(fakeChain, `
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { ensureRevChainNode } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'tests/helpers/mode3_chain.mjs')).href)};
+import { freePort } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'tests/helpers/isolated_cia.mjs')).href)};
+const port = await freePort();
+const node = await ensureRevChainNode({ port, chainId: 31377 });
+if (!node.started) throw new Error('시험 전제: 이 도우미가 띄운 노드여야 한다');
+const pidFile = path.join(os.tmpdir(), 'mode3-revchain-' + port + '.pid');
+console.log('CLEANUP ' + JSON.stringify({ pidFile, dir: JSON.parse(fs.readFileSync(pidFile, 'utf8')).dir }));
+console.log('SERVER_PID ' + JSON.parse(fs.readFileSync(pidFile, 'utf8')).pid);
+setInterval(() => {}, 1000);
+`);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** 가짜 시험을 돌려 서버 PID 를 받고, 그 시험이 끝난 뒤(hang 이면 SIGKILL 로 끝낸 뒤) 서버가 5초 안에 끝나는지 본다. 남았으면 내리고 실패로 적는다. */
-async function serverOutlives(mode) {
-  const c = spawn('node', [fake, mode], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+/** 가짜 시험을 돌려 서버 PID 를 받고, 그 시험이 끝난 뒤(hang 이면 SIGKILL 로 끝낸 뒤) 서버가 5초 안에 끝나는지 본다. 남았으면 내리고 실패로 적는다.
+ *  가짜 시험도 이 시험에 묶어 띄운다(2026-12-15 후속 G4) — 이 시험이 도중에 죽어도 멈춰 있는 가짜 시험(hang)이 남지 않게. */
+async function serverOutlives(mode, script = fake, waitMs = 5_000) {
+  const { spawnTied } = await import('./helpers/spawn_tied.mjs');
+  const c = spawnTied(script, { cwd: ROOT, env: process.env, out: 'pipe', args: [mode] });
   let out = '', err = '';
   c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
   const pid = await new Promise((resolve, reject) => {
@@ -42,10 +58,12 @@ async function serverOutlives(mode) {
   });
   if (mode === 'hang') c.kill('SIGKILL');
   await new Promise((r) => (c.exitCode !== null || c.signalCode !== null ? r() : c.once('exit', r)));
-  const end = Date.now() + 5_000;
+  const end = Date.now() + waitMs;
   while (Date.now() < end && alive(pid)) await new Promise((r) => setTimeout(r, 100));
   const left = alive(pid);
   if (left) { try { process.kill(pid, 'SIGKILL'); } catch { /* */ } }
+  // 등록부 체인 노드의 pid 파일·로그 디렉터리(그 도우미가 만든 것) — 남았으면 치운다
+  const cl = /CLEANUP (\{.*\})/.exec(out); if (cl) { const { pidFile, dir } = JSON.parse(cl[1]); fs.rmSync(pidFile, { force: true }); if (path.basename(dir).startsWith('mode3-revchain-')) fs.rmSync(dir, { recursive: true, force: true }); }
   return left;
 }
 
@@ -76,6 +94,9 @@ try {
       assert.equal(await serverOutlives(mode), false, `${what}: 정적 서버(mode3_user_static.js)가 남았다`);
     });
   }
+  await t('등록부 체인 노드 도우미(ensureRevChainNode — hardhat)가 띄운 노드도 시험이 밖에서 SIGKILL 로 끝나면 함께 끝난다(후속 G4)', async () => {
+    assert.equal(await serverOutlives('hang', fakeChain, 8_000), false, 'hardhat 노드가 남았다');
+  });
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 console.log(fails ? `\n${fails} 실패` : '\n모두 통과');
 process.exit(fails ? 1 : 0);

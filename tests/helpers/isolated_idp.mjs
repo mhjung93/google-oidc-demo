@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawnTied } from './spawn_tied.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
@@ -65,7 +65,8 @@ export async function startIsolatedIdP(opts = {}) {
   };
 
   const out = fs.openSync(logFile, 'a');
-  const child = spawn('node', ['custom_idp.js'], { cwd: REPO_ROOT, env, stdio: ['ignore', out, out] });
+  // 시험 프로세스에 묶는다(2026-12-15 후속 G4) — 시험이 stop() 없이 끝나도(오류·SIGKILL) 격리 IdP 가 남지 않게
+  const child = spawnTied('custom_idp.js', { cwd: REPO_ROOT, env, out });
   // 'error'(spawn 자체 실패: node 없음, cwd 없음 등) 리스너가 없으면 처리되지 않은
   // 예외로 테스트 프로세스가 죽어, 아래의 진단 메시지에 도달하지 못한다.
   let spawnError = null;

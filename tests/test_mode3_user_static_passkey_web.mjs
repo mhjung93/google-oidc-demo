@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { spawnTied } from './helpers/spawn_tied.mjs';
 import { freePort } from './helpers/isolated_cia.mjs';
 import { spawnServer, stopChild, PINNED_ENV } from './helpers/isolated_mode3_stack.mjs';
 
@@ -27,7 +28,7 @@ const start = async (name, env) => { const port = await freePort(); const child 
 // 그래서 각 경우의 stderr 도 그 경우의 사유 문구와 대조한다). spawn 실패('error')도 reject 로 — 멈추지 않는다.
 const refuses = (env) => new Promise((resolve, reject) => {
   freePort().then((port) => {
-    const c = spawn('node', ['mode3_user_static.js'], { env: { ...process.env, ...PINNED_ENV, ...base(port), ...env.set }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawnTied('mode3_user_static.js', { cwd: process.cwd(), env: { ...process.env, ...PINNED_ENV, ...base(port), ...env.set }, out: 'pipe' });   // 시험에 묶는다(2026-12-15 후속 G4) — 거부하지 않고 뜬 채로 시험이 죽어도 남지 않게
     let err = ''; c.stderr.on('data', (d) => { err += d; }); c.stdout.on('data', () => {});
     const tm = setTimeout(() => { c.kill('SIGKILL'); reject(new Error('10초 안에 종료하지 않았다')); }, 10_000);
     c.on('error', (e) => { clearTimeout(tm); reject(e); });

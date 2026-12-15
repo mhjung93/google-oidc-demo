@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { spawnTied } from './helpers/spawn_tied.mjs';
 import { ethers } from 'ethers';
 import * as snarkjs from 'snarkjs';
 import { traceWitness, openFromParts, partFromJson, ptFromJson } from '../lib/mode3_trace_record.js';
@@ -23,7 +24,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud-'));
 const procs = [];
 const TOKEN = 'test-auditor-token-0123456789abcdef0123456789abcdef';   // 테스트 고정값 — 감사자와 조합자가 나눠 갖는 토큰
 const startAuditors = (env) => new Promise((resolve, reject) => {
-  const p = spawn('node', ['mode3_auditors.js'], { env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_AUDITOR_POLL_MS: '300', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_AUDITOR_POLL_MS: '300', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, out: 'pipe' });   // 시험에 묶는다(2026-12-15 후속 G4)
   procs.push(p); let out = '';
   const on = (d) => { out += d; if (/up :\d+/.test(out)) resolve({ p, out: () => out }); };
   p.stdout.on('data', on); p.stderr.on('data', on); p.on('exit', (c) => reject(new Error(`감사자 프로세스가 끝났다(${c}): ${out}`)));
@@ -125,7 +126,7 @@ try {
   });
   await t('기동 검사: 등록부의 키가 디렉터리의 키와 다르면 뜨지 않는다 — 토큰이 없거나 짧아도, 조각 파일이 공개 기록과 짝이 아니어도 뜨지 않는다; 키 파일이 일부만 있으면 배포가 멈춘다', async () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud2-'));
-    const boot = (env) => new Promise((resolve) => { const p = spawn('node', ['mode3_auditors.js'], { env: { ...process.env, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: '5392', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; p.stderr.on('data', (d) => { o += d; }); const k = setTimeout(() => p.kill(), 15_000); p.on('exit', (c) => { clearTimeout(k); resolve({ c, o }); }); });
+    const boot = (env) => new Promise((resolve) => { const p = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: '5392', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, out: 'pipe' }); let o = ''; p.stderr.on('data', (d) => { o += d; }); const k = setTimeout(() => p.kill(), 15_000); p.on('exit', (c) => { clearTimeout(k); resolve({ c, o }); }); });
     try {
       for (const tok of ['', 'short']) { const r = await boot({ MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_TOKEN: tok }); assert.equal(r.c, 2, `token "${tok}"`); assert.ok(r.o.includes('MODE3_AUDITOR_TOKEN'), r.o); }
       execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: other }, encoding: 'utf8' });
