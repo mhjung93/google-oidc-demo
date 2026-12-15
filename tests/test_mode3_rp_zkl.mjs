@@ -80,6 +80,22 @@ await t('tokenKind: zkl_style:true 만 zkl, zkid_plain:true 만 plain, 둘 다 �
     const r2 = await noKeys(await mint(), { nonce: '777' });
     assert.deepEqual([r2.ok, r2.reason, r2.status], [false, 'zkl_keys_unavailable', 503]);
   });
+  // 2026-12-15(미뤄 둔 Minor — Task 2 검토 M-1): 오류 분류를 좁힌다 — zkIdP 가 망가진 키 목록을 낸 것(ERR_JWKS_INVALID)·시간 초과는 키를 받지 못한 것(503),
+  // 코드 없는 오류 가운데 네트워크(fetch 실패·시간 초과)만 503 이고 그 밖(코드 결함)은 500 internal — "zkIdP 가 꺼져 있다" 나 "이 로그인의 토큰이 아니다" 로 말하지 않는다
+  await t('검증기: 키 목록을 받는 쪽의 오류 분류 — 망가진 키 목록·네트워크·시간 초과는 503 zkl_keys_unavailable, 코드 없는 그 밖의 오류는 500 internal, 토큰 탓(jose 의 다른 ERR_)은 401', async () => {
+    const withJwks = (fn) => createZklTokenVerifier({ jwks: fn, issuer: async () => ISS, arid: () => ARID });
+    const tok = await mint();
+    const cases = [
+      [() => { throw Object.assign(new Error('JSON Web Key Set malformed'), { code: 'ERR_JWKS_INVALID' }); }, 'zkl_keys_unavailable', 503],
+      [() => { throw Object.assign(new Error('timed out'), { code: 'ERR_JWKS_TIMEOUT' }); }, 'zkl_keys_unavailable', 503],
+      [() => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }, 'zkl_keys_unavailable', 503],
+      [() => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }); }, 'zkl_keys_unavailable', 503],
+      [() => { throw new TypeError("Cannot read properties of undefined (reading 'x')"); }, 'internal', 500],
+      [() => { throw new Error('bug'); }, 'internal', 500],
+      [() => { throw Object.assign(new Error('no applicable key found in the JSON Web Key Set'), { code: 'ERR_JWKS_NO_MATCHING_KEY' }); }, 'zkl_bad_token', 401],
+    ];
+    for (const [fn, reason, status] of cases) { const r = await withJwks(async () => fn())(tok, { nonce: '777' }); assert.deepEqual([r.ok, r.reason, r.status], [false, reason, status], `${j(r)}`); }
+  });
 }
 await t('⑩ loadZkLogin: proof 가 없으면 { enabled:false, reason:"not_shown" }·verifier 없음(다른 조건이 다 맞아도), proof:true 면 종전대로(검증 키가 있으면 켜짐·없으면 no_vkey)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zkl-zklogin-'));
@@ -344,7 +360,9 @@ try {
       assert.equal((await B.get(C2, '/api/rp/me')).status, 401);
     }
     assert.equal((await C2.get('/api/mode3/logins', C2.adminHeaders)).body.logins.length, loginsBefore);
-    const st = fs.existsSync(path.join(stack.dir, 'mode3_rp2_accounts.json')) ? accountsFile('rp2') : { accounts: {}, byZkl: {} };
+    // 2026-12-15(미뤄 둔 Minor — Task 2 검토 M-6): 파일이 없을 때의 빈 대체값으로 헛돌지 않게 — C2 의 계정 파일은 기동 때(보관 키) 생긴다
+    assert.ok(fs.existsSync(path.join(stack.dir, 'mode3_rp2_accounts.json')), '시험 전제: C2 의 계정 파일(mode3_rp2_accounts.json)이 없다 — 다른 파일을 보고 있다');
+    const st = accountsFile('rp2');
     assert.equal(Object.keys(st.byZkl ?? {}).length, 0); assert.equal(Object.values(st.accounts).some((a) => a.zkl), false);
     const ch = await challenge(C2);
     const wrong = await zklToken(zoe, A.arid, ch.r_s);

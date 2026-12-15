@@ -951,4 +951,30 @@ t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸
   for (const o of [{ en_wr: R.no_session.en_wr }, R.cred_pending, ui.wallet_session_end_stays, ui.user_attr_state_next, ui.user_boot_failed, ui.user_noscript]) for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
 });
 
+
+// 2026-12-15(미뤄 둔 Minor 정리): B1 세션을 만들지 않는 서비스의 "zkLogin 방식 비교 보기" 가 실패한 결과 칸의 머리말(그 동작의 실패 — "로그인 실패" 가 아니다),
+// B3 zkl_bad_request 가 zkIdP 의 토큰 요청 형식 오류에도 참(Google 을 다녀온 뒤라 "Google 로 가지 않았습니다" 가 없다), A2 사본이 없는 계정(vault_empty)의 저장 덧붙임(다시 저장해도 같다).
+// 래퍼 화면(서비스·/user)에서도 같은 글자, 영어에 아포스트로피 없음
+t('미뤄 둔 Minor(B1·B3·A2): 비교 보기 실패 머리말·zkl_bad_request 의 넓힌 문장·사본 없는 계정의 저장 덧붙임이 글자 그대로(래퍼 화면에서도)', () => {
+  const save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  const cmp = { ko: 'zkLogin 방식 비교를 보이지 못했습니다', en: 'Could not show the zkLogin-style comparison' };
+  const bad = {
+    ko: { title: 'zkLogin 방식 요청의 형식이 잘못됐습니다', cause: '서비스 페이지가 승인 창에 보낸 요청, 또는 승인 창이 zkIdP 에 보낸 세션 토큰 요청에 형식이 맞지 않는 값(서비스 주소·서비스 식별자(arid)·1회용 값(r_s)·인증서·Google 토큰·요청 키·계정 식별자)이 있습니다. 세션 토큰을 받지 않았고 서비스에 넘기지 않았습니다.', action: '서비스 페이지를 새로고침하고 다시 누르세요. 되풀이되면 관리자에게 알리세요.' },
+    en: { title: 'The zkLogin-style request is malformed', cause: 'The request the service page sent to the approval window, or the session-token request the approval window sent to zkIdP, has a malformed value (service address, service identifier (arid), one-time value (r_s), certificate, Google token, request key or account identifier). No session token was received, so none was passed to the service.', action: 'Reload the service page and try again. If it repeats, tell the administrator.' },
+  };
+  const noCopy = { ko: '등록부에는 아직 반영하지 못했습니다 — 이 계정은 서버에 사본이 없어 다시 저장해도 같고, 이 브라우저에서 다음에 로그인할 때 반영됩니다.', en: 'It could not be applied to the registry yet — this account has no copy on the server, so saving again gives the same result; your next sign-in in this browser applies it.' };
+  try {
+    for (const [w, page] of [[false, null], [true, 'rp'], [true, 'user']]) {
+      S.wrapper = w; S.page = page; S.noSnap = w;
+      for (const l of ['ko', 'en']) {
+        assert.equal(S.text(S.verdicts.zkl_cmp_failed, l), cmp[l], `verdicts.zkl_cmp_failed.${l}(${page})`);
+        assert.deepEqual(S.reasonText(S.reasons.zkl_bad_request, l), bad[l], `reasons.zkl_bad_request.${l}(${page})`);
+        assert.equal(S.text(S.ui.user_attr_saved_not_applied_no_copy, l), noCopy[l], `ui.user_attr_saved_not_applied_no_copy.${l}(${page})`);
+      }
+    }
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  assert.equal(/Google 로 가지 않았/.test(S.reasons.zkl_bad_request.ko.cause), false, 'zkIdP 의 거절에도 쓰는 문장인데 Google 로 가지 않았다고 한다');
+  for (const v of [cmp.en, ...Object.values(bad.en), noCopy.en]) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

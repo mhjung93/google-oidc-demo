@@ -8,10 +8,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ethers } from 'ethers';
-import { startIsolatedCia, freePort } from './isolated_cia.mjs';
+import { startIsolatedCia, freePort, spawnTied } from './isolated_cia.mjs';
 import { MODE3_ROOTS_ABI } from '../../lib/mode3_log.js';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -38,7 +37,7 @@ export const PINNED_ENV = {
 /** node <script> 를 env 로 띄우고 readyUrl 이 200 을 줄 때까지 기다린다. */
 export async function spawnServer(script, { env, readyUrl, logFile, readyTimeoutMs = 60_000 }) {
   const out = fs.openSync(logFile, 'a');
-  const child = spawn('node', [script], { cwd: REPO_ROOT, env: { ...process.env, ...PINNED_ENV, ...env }, stdio: ['ignore', out, out] });
+  const child = spawnTied(script, { cwd: REPO_ROOT, env: { ...process.env, ...PINNED_ENV, ...env }, out });   // 시험이 어떻게 끝나든 함께 끝난다(2026-12-15 C1)
   let spawnError = null;
   child.on('error', (e) => { spawnError = e; });
   const deadline = Date.now() + readyTimeoutMs;
