@@ -79,6 +79,9 @@ const tokenView = (t) => {
 const PROOF_LOG_MAX = 30;
 // 래퍼 로그인의 1회용 요청 키 수명 — Google 왕복과 패스키 확인에 넉넉하고, 버려 둔 창의 키가 오래 남지 않을 만큼(2026-11-21, 최종 검토 M-8).
 const WRAPPER_KEY_MAX_MS = 10 * 60_000;
+// 래퍼 발급 요청의 상한(2026-12-15) — zkIdP 의 게시 거래 기다림 상한(cia.js PUBLISH_TX_WAIT_MS 30초)과 게시 잠금 앞의 기다림을 넘기는 값. 사유 문장(cia_timeout)이 이 값을 말한다.
+// config.issueTimeoutMs 는 시험만 쓴다(서버는 내지 않는다)
+export const ISSUE_TIMEOUT_MS = 60_000;
 export function createUserCore({ kv, config, provider, canonProvider = provider, fetch = globalThis.fetch, fullProve, now = Date.now, log = () => {}, passkey = null }) {
   if (!fullProve?.idp || !fullProve?.cred) throw new Error('createUserCore: fullProve.idp·fullProve.cred 가 필요하다');
   // 증명 기록(2026-11-18 사용자 요청 "각 zkp 를 확인할 수 있게"): 만든 증명과 공개 입력을 kv `proofs` 에 최근 PROOF_LOG_MAX 개 남긴다 — 화면의 "영지식 증명"
@@ -797,7 +800,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (auth_code) req.body.auth_code = auth_code;
     const ti = tick();
     // 서버에 닿지 못한 것(연결 끊김)은 사유를 붙여 돌려준다 — 그전에는 던져져 "예상치 못한 오류" 로 보였다(2026-12-02)
-    let r; try { r = await idp.post('/cia/issue', req.body); } catch (e) { r = { status: 502, body: { reason: 'cia_unavailable', detail: e?.message ?? null } }; }
+    // 래퍼 방식(2026-12-15 간헐 실패 조사): 발급 요청에 상한을 둔다 — 그전에는 zkIdP 가 답하지 않으면(게시 잠금 안의 거래가 실리지 않음 등) 승인 창이 "로그인하는 중" 에 끝없이 머물렀다.
+    // 넘기면 504 cia_timeout. 이 시도는 세션 레코드·세션 키·자격증명을 아직 쓰지 않았다(아래는 200 일 때만). zkIdP 가 그 뒤에 발급을 마쳐 자격증명을 바꿨어도,
+    // 이 브라우저는 그 C_u 를 모르므로 다음 로그인이 새 C_u 로 그것을 바꾼다(다른 방식은 예전처럼 상한 없음)
+    let r;
+    try { r = await idp.post('/cia/issue', req.body, wrapper ? { limitMs: config.issueTimeoutMs ?? ISSUE_TIMEOUT_MS } : {}); }
+    catch (e) { r = e?.reason === 'cia_timeout' ? { status: 504, body: { reason: 'cia_timeout', detail: e.message } } : { status: 502, body: { reason: 'cia_unavailable', detail: e?.message ?? null } }; }
     flowStep('issue', tick() - ti);
     if (r.status !== 200) return { r, demo: ov ? 'override:issue' : undefined };
     if (oidc?.registration || wrapper) await updateReg((x) => { x.pendingIdp = false; delete x.accountRevokedAt; const l = wrapper ? cleanLogins(r.body?.logins) : null; if (l) x.logins = l; });   // IdP 가 등록을 받았다(래퍼 방식은 첫 발급이 곧 등록이다). logins: 이 신원의 Google 계정 목록(2026-11-26)

@@ -1240,7 +1240,15 @@ try {
       const acct = async () => (await accounts()).find((x) => String(x.uid) === uidE);
       // 2026-12-07(스펙 no-rcl): zkIdP 는 세션을 기록·폐기하지 않는다(/cia/admin/sessions 없음) — 다른 기기의 세션이 사는지는 C_u(등록부 칸)가 그대로인지로 본다
       const login = async (B, svc, { first = false } = {}) => { asE(); const { rpPage, popup } = await startLogin(B.ctx, svc); if (first) { const b = first === 'existing' ? '#authWrapExistingBtn' : '#authWrapPasskeyBtn'; await popup.waitForSelector(b, { timeout: 30_000 }); await popup.click(b); } await waitText(rpPage, '#verdict', '로그인 성공', 120_000); const p = await ppidAt(rpPage); await rpPage.close(); return p; };
-      const saveAttrs = async (B, year, country) => { const p = await openUser(await B.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.fill('#wa_birthYear', year); await p.selectOption('#wa_country', country); await p.click('#attrSaveBtn'); await p.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 }); await p.close(); };
+      // 저장의 결과 문장까지 본다(2026-12-15 간헐 실패 조사): 그전에는 기록(localStorage)만 기다려, 저장이 "응용 체인 반영이 늦습니다"(mirrorLag)로 끝나도 조용히 지나가고 실패가 다음 로그인에서 늦게 드러났다
+      const saveAttrs = async (B, year, country) => {
+        const p = await openUser(await B.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.fill('#wa_birthYear', year); await p.selectOption('#wa_country', country); await p.click('#attrSaveBtn');
+        await p.waitForFunction((c) => JSON.parse(localStorage.getItem('mode3_attr_tool_v1') ?? 'null')?.profile?.country === c, country, { timeout: 20_000 });
+        await waitText(p, '#attrCardVerdict', '저장했습니다', 10_000);
+        const v = (await p.evaluate(() => document.getElementById('attrCardVerdict').innerText)).replace(/\s+/g, ' ').trim();
+        assert.equal(v.replace(/^✓\s*/, ''), '저장했습니다', `저장이 덧붙임과 함께 끝났다(응용 체인 반영 늦음·등록부 미반영 등): ${v}`);
+        await p.close();
+      };
       const attrsOn = async (B) => { const p = await openUser(await B.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.waitForFunction(() => document.getElementById('wa_birthYear')?.value !== '', null, { timeout: 15_000 }).catch(() => {}); const v = { year: await p.inputValue('#wa_birthYear'), country: await p.inputValue('#wa_country'), reg: (await idbDump(p)).registration.profile, all: `${j(await idbDump(p))}${j(await p.evaluate(() => [Object.entries(localStorage), Object.entries(sessionStorage)]))}` }; await p.close(); return v; };
       // 기기 1: 첫 로그인(zkONE) → 속성 저장 → zkTWO(속성이 반영된 새 C_u) → zkONE 다시(살아 있는 세션 하나)
       const ppid1 = await login(E, rp, { first: true });
@@ -1270,6 +1278,44 @@ try {
       assert.equal((await acct()).activeCf_u, cf1, '기기 2 가 C_u 를 다시 바꿨다');
       { const v = await attrsOn(E2); assert.deepEqual([v.year, v.country], ['1991', 'JP'], '기기 2 의 속성이 맞춰지지 않았다'); }
     } finally { await E.ctx.close(); await E2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidE }).catch(() => {}); }
+  });
+  // 2026-12-15(간헐 실패 조사 — 위 "보관 사본" 사례의 zkTWO 로그인이 "승인 창에서 진행 중" 에 120초 넘게 머묾): 지갑의 발급 요청에는 상한이 없었다 — zkIdP 가 답하지 않으면
+  // (게시 잠금 안의 거래가 실리지 않음 등) 승인 창이 끝없이 "로그인하는 중" 이었다. 이제 60초 뒤 그만두고 서비스 결과 칸이 그 까닭(cia_timeout)을 말한다.
+  // 여기서는 zkIdP 에 발급을 끝까지 보내고 답만 붙잡는다 — zkIdP 는 자격증명을 바꿨는데 지갑은 모르는 상태다. 다음 로그인은 손대지 않아도 된다.
+  await t('발급의 답이 60초 안에 오지 않으면: 서비스 결과 칸이 "zkIdP 서버가 제한 시간 안에 답하지 않았습니다"(세션을 만들지 않음)를 말하고 승인 창이 닫힌다 — 그 사이 zkIdP 가 자격증명을 바꿨어도 다음 로그인이 손대지 않고 된다', async () => {
+    const T = await newBrowserWith('f2'.repeat(32)), uidT = uidOf(google.provider, 'google-user-T');
+    const asT = () => { google.setNextSub('google-user-T'); google.setNextClaims({ email: 'tara@example.com', email_verified: true }); };
+    const activeOf = async () => (await accounts()).find((x) => String(x.uid) === uidT)?.activeCf_u ?? null;
+    const verdictOf = async (pg) => (await text(pg, '#verdict')).replace(/\s+/g, ' ').trim();
+    try {
+      asT(); let { rpPage, popup } = await startLogin(T.ctx, rp);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
+      await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close();
+      // 속성을 저장해 자격증명을 내린다 — 다음 로그인의 발급이 새 자격증명을 올리고 게시한다(게시 잠금을 지나는 길)
+      { const p = await openUser(await T.ctx.newPage()); await p.waitForSelector('#wa_country'); await p.fill('#wa_birthYear', '1992'); await p.selectOption('#wa_country', 'KR'); await p.click('#attrSaveBtn');
+        await waitText(p, '#attrCardVerdict', '저장했습니다', 40_000); await p.close(); }
+      assert.equal(await activeOf(), null, '전제: 저장이 자격증명을 내렸다');
+      let late = null;
+      const hold = async (route) => { const res = await route.fetch(); late = { status: res.status(), body: await res.json().catch(() => null) }; };   // 답을 넘기지 않는다 — 지갑의 상한이 요청을 끊는다
+      await T.ctx.route('**/cia/issue', hold);
+      try {
+        asT(); ({ rpPage, popup } = await startLogin(T.ctx, rp));
+        const t0 = Date.now();
+        await waitText(rpPage, '#verdict', '로그인 실패', 100_000);
+        const took = Date.now() - t0, v = await verdictOf(rpPage);
+        assert.ok(took >= 55_000 && took < 85_000, `상한(60초)대로 끝나지 않았다: ${took}ms`);
+        for (const w of ['zkIdP 서버가 제한 시간 안에 답하지 않았습니다', '60초 안에 답하지 않아', '이 로그인은 세션을 만들지 않았습니다', '다음 로그인이 이어서 맞춥니다']) assert.ok(v.includes(w), `결과 칸에 "${w}" 가 없다: ${v}`);
+        assert.ok(!v.includes('닿지 못했습니다'), `닿지 못한 것으로 말한다: ${v}`);
+        await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {}); assert.ok(popup.isClosed(), '승인 창이 닫히지 않았다');
+        assert.equal(late?.status, 200, `전제: zkIdP 가 발급을 마쳤다: ${j(late)}`);
+        assert.equal(await activeOf(), late.body.Cf_u, 'zkIdP 의 자격증명이 늦은 발급의 것이 아니다');
+        await shot(rpPage, 'rp_login_cia_timeout'); await rpPage.close();
+      } finally { await T.ctx.unroute('**/cia/issue', hold); }
+      // 다음 로그인: 지갑은 늦은 발급의 C_u 를 모른다 — 새 C_u 로 바꿔 로그인된다(사람이 손댈 것이 없다)
+      asT(); ({ rpPage, popup } = await startLogin(T.ctx, rp));
+      await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close();
+      const now1 = await activeOf(); assert.ok(now1 && now1 !== late.body.Cf_u, `다음 로그인이 늦은 발급의 자격증명을 바꾸지 않았다: ${now1}`);
+    } finally { await T.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidT }).catch(() => {}); }
   });
   // 스펙 profile-vault(2026-11-28 다시 씀) — 속성의 열쇠는 패스키다:
   //  ② 저장은 이 브라우저의 기록과 서버의 임시 사본에 함께 쓴다 ③ /user 를 패스키로 열면 서버의 저장값이 보인다(Google 에 가지 않는다) ④ 로그인은 가장 최근에 저장한 속성을 반영한다.

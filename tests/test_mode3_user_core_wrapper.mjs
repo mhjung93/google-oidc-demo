@@ -108,6 +108,15 @@ try {
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
+      // 늦은 답(2026-12-15 간헐 실패 조사): 발급을 zkIdP 에 끝까지 보내 답을 받아 두고(zkIdP 는 발급을 마친다) 지갑의 상한이 요청을 끊을 때까지 넘기지 않는다 — b.late 에 그 답
+      if (mine && b.lateIssue && u.endsWith('/cia/issue')) {
+        b.lateIssue = false;
+        const { signal, ...rest } = init;
+        if (!signal) throw new Error('발급 요청에 상한(signal)이 없다(테스트)');
+        const res = await globalThis.fetch(url, rest); b.late = { status: res.status, body: await res.json().catch(() => null) };
+        await new Promise((ok) => { if (signal.aborted) ok(); else signal.addEventListener('abort', ok, { once: true }); });
+        throw signal.reason ?? new DOMException('aborted', 'AbortError');
+      }
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
       const res = await globalThis.fetch(url, init);
       if (!mine) return res;
@@ -1869,6 +1878,38 @@ try {
     const np = await ZR.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
     assert.equal(np.status, 409, j(np.body)); assert.equal(np.body.reason, 'passkey_setup_required');
     zklQuiet(ZR, u0, n0); assert.equal(ZR.calls - c0, 0); assert.deepEqual(ZR.creates, []);
+  });
+  // 2026-12-15(간헐 실패 조사 — 승인 창이 "로그인하는 중" 에 120초 넘게 머묾): 래퍼 발급 요청의 상한. zkIdP 가 상한 안에 답하지 않으면 504 cia_timeout 으로 끝내고 세션을 만들지 않는다.
+  // 답만 늦고 zkIdP 는 발급을 마쳤으면(계정·자격증명이 바뀜) 이 브라우저는 그 C_u 를 모른다 — 다음 로그인이 손대지 않아도 이어서 맞춘다(첫 로그인·속성 저장 뒤 둘 다)
+  await t('발급 상한(cia_timeout): zkIdP 의 답이 상한 뒤에 오면 504 cia_timeout — 세션·세션 키를 쓰지 않고, 그 사이 zkIdP 가 마친 발급(첫 등록·바뀐 자격증명)은 다음 로그인이 이어서 맞춘다', async () => {
+    const L = browser(undefined, 'Y2lkLWxhdGU', Date.now, { cfg: { issueTimeoutMs: 1500 } }), UID_L = uidOf(stub.provider, 'g-late');
+    const acctL = async () => (await accounts()).find((x) => x.uid === UID_L) ?? null;
+    const sessionsOf = async () => Object.values((await L.kv.get('sessions')) ?? {});
+    assert.equal((await L.core.passkeyConnect({ credentialId: L.cid, s_u: L.salt })).status, 200);
+    // ① 첫 로그인의 답이 늦다: zkIdP 에는 계정·자격증명이 생겼다
+    L.lateIssue = true;
+    let t0 = Date.now(); const a = await wlogin(L, 'g-late');
+    assert.equal(a.r.status, 504, j(a.r.body)); assert.equal(a.r.body.reason, 'cia_timeout', j(a.r.body)); assert.ok(Date.now() - t0 < 15_000, `${Date.now() - t0}ms`);
+    assert.equal(L.late?.status, 200, `zkIdP 가 발급을 마치지 않았다: ${j(L.late)}`);
+    const x0 = (await acctL())?.activeCf_u; assert.ok(x0, 'zkIdP 에 자격증명이 없다');
+    assert.deepEqual(await sessionsOf(), [], '실패한 시도가 세션 레코드를 남겼다');
+    assert.equal(await L.kv.get('registration'), undefined, '거절된 첫 로그인의 로컬 등록이 남았다');
+    const b1 = await wlogin(L, 'g-late');
+    assert.equal(b1.r.status, 200, j(b1.r.body)); assert.equal(b1.v.status, 200, j(b1.v.body));
+    { const s = await sessionsOf(); assert.equal(s.length, 1, j(s)); assert.equal(s[0].credential.Cf_u, (await acctL()).activeCf_u, '세션의 자격증명이 zkIdP 의 지금 자격증명이 아니다'); }
+    // ② 속성 저장(자격증명을 내림) 뒤의 로그인 답이 늦다: zkIdP 는 새 자격증명 X 를 올렸지만 이 브라우저는 X 를 모른다 → 다음 로그인이 새 C_u 로 X 를 바꾼다
+    const sv = await L.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'KR' } }); assert.equal(sv.status, 200, j(sv.body)); assert.equal(sv.body.copy, 'retired', j(sv.body));
+    assert.equal((await acctL()).activeCf_u, null, '저장이 자격증명을 내리지 않았다');
+    L.lateIssue = true; t0 = Date.now();
+    const c = await wlogin(L, 'g-late');
+    assert.equal(c.r.status, 504, j(c.r.body)); assert.equal(c.r.body.reason, 'cia_timeout'); assert.ok(Date.now() - t0 < 15_000, `${Date.now() - t0}ms`);
+    const X = (await acctL()).activeCf_u; assert.ok(X, 'zkIdP 가 늦은 발급의 자격증명을 올리지 않았다'); assert.equal(L.late?.body?.Cf_u, X);
+    assert.equal((await sessionsOf()).filter((s) => s.credential?.Cf_u === X).length, 0, '실패한 시도의 세션 레코드가 남았다');
+    const d = await wlogin(L, 'g-late');
+    assert.equal(d.r.status, 200, j(d.r.body)); assert.equal(d.v.status, 200, j(d.v.body));
+    const now1 = (await acctL()).activeCf_u; assert.notEqual(now1, X, '다음 로그인이 늦은 발급의 자격증명을 그대로 썼다(이 브라우저는 그 blind_u 를 모른다)');
+    assert.ok((await sessionsOf()).some((s) => s.credential?.Cf_u === now1), '새 세션이 zkIdP 의 지금 자격증명 위에 있지 않다');
+    assert.deepEqual((await L.kv.get('registration')).profile, { birthYear: '1990', country: 'KR' }, '저장한 속성이 로그인에 반영되지 않았다(늦은 발급이 임시 사본을 지웠다)');
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();

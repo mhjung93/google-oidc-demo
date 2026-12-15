@@ -184,6 +184,10 @@ const DEMO_SEED = process.env.CIA_DEMO_ACCOUNTS === '1';
 // zkWrapper(스펙 2026-11-20 zkwrapper): 별도 IdP 없이 Google ID 토큰으로 발급한다 — 계정·비밀번호·인증 창·π_IdP 가 없고, 토큰은 1회용 요청 키에 묶인다(lib/mode3_wrapper_auth.js).
 // 깃발이 꺼져 있으면(기본) 이 파일의 모든 경로가 지금까지와 같다 — 스냅·에이전트·web·passkey-web 의 기존 방식이 그대로 쓴다.
 const WRAPPER = process.env.CIA_WRAPPER === '1';
+// 게시·거울 거래가 블록에 실리기를 기다리는 상한(zkIdP 만, 2026-12-15 간헐 실패 조사). 그 기다림은 게시 잠금 안이다 — 실리지 않는 거래 하나(풀에서 사라진 거래 등)가
+// 잠금을 영영 쥐어 그 뒤의 발급·저장·릴레이가 모두 멈췄다(승인 창이 "로그인하는 중" 에 끝없이 머물렀다). 넘기면 그 게시·릴레이는 실패로 끝나 잠금을 푼다 —
+// 백로그는 남아 다음 게시가 싣고, 늦게라도 실렸으면 다음 게시의 대조(reconcileWithChain)가 체인 epoch 를 따라잡는다. 0 이면 상한 없음(다른 방식은 그대로).
+const PUBLISH_TX_WAIT_MS = WRAPPER ? (Number(process.env.CIA_PUBLISH_TX_WAIT_MS) || 30_000) : 0;
 const WRAPPER_OIDC = WRAPPER ? { authorizeUrl: envStr('MODE3_OIDC_AUTHORIZE_URL', 'https://accounts.google.com/o/oauth2/v2/auth'), redirectUri: envStr('MODE3_OIDC_REDIRECT_URI', null) } : null;
 // 서비스들이 쓰는 Google 클라이언트 ID 목록(쉼표) — 래퍼와 패스키 가입은 이 ID 들과 같은 ID 로는 열지 않는다(스펙 zkwrapper §10 C2).
 const RP_GOOGLE_DENY = String(process.env.MODE3_RP_GOOGLE_CLIENT_ID_DENY ?? '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -2208,7 +2212,7 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     persist();
     const sig = await signPublicationV3(ethWallet, { ...(await canonicalParams()), regRoot, epoch, slotIdx, slotLeaves });
     const tx = await log.publish(regRoot, epoch, slotIdx, slotLeaves, sig);
-    await tx.wait();
+    await tx.wait(1, PUBLISH_TX_WAIT_MS);   // 상한(zkIdP): 넘기면 TIMEOUT 으로 던져 잠금을 푼다 — 위 PUBLISH_TX_WAIT_MS
     state.epoch = epoch;
     // V10: 거울 릴레이(Task 6)가 같은 서명을 그대로 올린다 — 거울은 배열 대신 해시 둘(hIdx·hSlots)을 받는다.
     state.lastPublication = { regRoot, epoch: String(epoch), ...entryHashes({ slotIdx, slotLeaves }), sig, txHash: tx.hash };
@@ -2276,7 +2280,7 @@ function isEpochNotIncreasing(m, e) {
 async function sendMirrorTx(m, lp) {
   const send = async () => {
     const tx = await m.contract.publish(lp.regRoot, lp.epoch, lp.hIdx, lp.hSlots, lp.sig);
-    await tx.wait();
+    await tx.wait(1, PUBLISH_TX_WAIT_MS);   // 게시와 같은 상한(zkIdP) — 같은 체인이면 게시 잠금 안이다
     return tx.hash;
   };
   if (!m.sameChain) return send();

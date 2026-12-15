@@ -39,12 +39,23 @@ const provider = getProvider();
 // 이 IdP 와 체인 사이의 RPC 중계(2026-12-11 retire 리뷰 I-1) — 평소에는 그대로 넘기고, dropNextSend 를 켜 두면 다음 eth_sendRawTransaction 을
 // 체인에 넘긴 뒤(자동 채굴로 블록에 실린다) 그 답만 오류로 바꾼다: "게시 tx 는 실렸는데 서버는 실패로 안다" 를 서버의 스위치 없이 만든다.
 const UPSTREAM_RPC = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
-const rpcRelay = { dropNextSend: false, dropped: 0 };
+// neverMineTo(2026-12-15 간헐 실패 조사): 그 주소로 가는 다음 거래 하나를 자동 채굴을 잠깐 끄고 풀에 넣었다가 버린다(hardhat_dropTransaction) — 서버는 해시를 받지만
+// 그 거래는 영영 블록에 실리지 않는다(풀에서 사라진 거래). 게시 잠금 안의 tx.wait() 상한을 시험한다.
+const rpcRelay = { dropNextSend: false, dropped: 0, neverMineTo: null, neverMined: [] };
+const upRpc = (method, params = []) => fetch(UPSTREAM_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((r) => r.json());
+const sendTo = (q) => { if (q?.method !== 'eth_sendRawTransaction') return null; try { return ethers.Transaction.from(q.params[0]).to?.toLowerCase() ?? null; } catch { return null; } };
 const relaySrv = http.createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   try {
+    const lost = rpcRelay.neverMineTo ? [JSON.parse(body)].flat().find((q) => sendTo(q) === rpcRelay.neverMineTo) : null;
+    if (lost) { rpcRelay.neverMineTo = null; await upRpc('evm_setAutomine', [false]); }
     const up = await fetch(UPSTREAM_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
     let out = await up.text();
+    if (lost) {
+      const ans = [JSON.parse(out)].flat().find((a) => a.id === lost.id);
+      if (ans?.result) { await upRpc('hardhat_dropTransaction', [ans.result]); rpcRelay.neverMined.push(ans.result); }
+      await upRpc('evm_setAutomine', [true]);
+    }
     const asked = [JSON.parse(body)].flat(), hit = rpcRelay.dropNextSend && asked.find((q) => q.method === 'eth_sendRawTransaction');
     if (hit) {
       rpcRelay.dropNextSend = false; rpcRelay.dropped++;
@@ -55,7 +66,8 @@ const relaySrv = http.createServer(async (req, res) => {
   } catch (e) { res.writeHead(502).end(String(e.message)); }
 });
 await new Promise((r) => relaySrv.listen(0, '127.0.0.1', r));
-const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: `http://127.0.0.1:${relaySrv.address().port}` } });
+// CIA_PUBLISH_TX_WAIT_MS(2026-12-15): 게시·거울 거래를 기다리는 상한을 4초로 — 자동 채굴이라 정상 거래는 바로 실린다(실리지 않는 거래 사례만 이 값을 넘긴다)
+const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: `http://127.0.0.1:${relaySrv.address().port}`, CIA_PUBLISH_TX_WAIT_MS: '4000' } });
 const stub = cia.oidc, AUD = cia.base;
 const accounts = async () => { const a = (await cia.adminGet('/cia/accounts')).body; return a.accounts ?? a; };
 const acctOf = async (uid) => (await accounts()).find((a) => String(a.uid) === String(uid)) ?? null;
@@ -854,6 +866,38 @@ try {
     assert.deepEqual(await regNow(), { epoch: c1.epoch, regRoot: c1.root, pendingSlots: 0 });
     { const a = await acctOf(yuri.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); }
     assert.equal((await vget(yuri)).body.draft.ct, req.ct);
+  });
+  // 2026-12-15(간헐 실패 조사 — 승인 창이 "로그인하는 중" 에 120초 넘게 머묾): 게시 잠금 안의 거래가 블록에 실리지 않으면 그전에는 tx.wait() 가 돌아오지 않아 잠금이 영영 풀리지 않았고,
+  // 그 뒤의 발급(새 자격증명의 게시)이 모두 그 잠금 뒤에서 멈췄다. 이제 상한(CIA_PUBLISH_TX_WAIT_MS — 여기서는 4초) 뒤 그 릴레이·게시만 실패로 끝나고 잠금을 푼다.
+  await t('게시 잠금 안의 거래가 실리지 않으면(풀에서 사라짐) 상한 뒤 그 릴레이·게시만 실패하고 잠금을 푼다 — 뒤에 줄 선 발급은 답하고, 실리지 않은 게시의 백로그는 다음 게시가 싣는다', async () => {
+    const guard = (p, what, ms = 20_000) => { let tm; return Promise.race([p, new Promise((_, x) => { tm = setTimeout(() => x(new Error(`${what} 가 ${ms}ms 안에 끝나지 않았다 — 게시 잠금이 풀리지 않았다`)), ms); tm.unref?.(); })]).finally(() => clearTimeout(tm)); };
+    const sam = await person('g-stuck-sam');
+    const i0 = await wrapIssue(sam, S1); assert.equal(i0.r.status, 200, j(i0.r.body));
+    // ① 거울 릴레이의 거래가 실리지 않는다 — 그 릴레이가 잠금을 쥔 동안 온 새 자격증명의 발급(게시가 잠금을 기다린다)
+    const n0 = rpcRelay.neverMined.length;
+    rpcRelay.neverMineTo = cia.mirrorAddress.toLowerCase();
+    const t0 = Date.now();
+    const relayP = guard(cia.adminPost('/cia/admin/relay', {}), '거울 릴레이');
+    for (let i = 0; i < 200 && rpcRelay.neverMined.length === n0; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(rpcRelay.neverMined.length, n0 + 1, '전제: 거울 거래 하나를 풀에서 버렸다');
+    const i1P = guard(wrapIssue(sam, S1, { blind_u: randomScalar() }), '잠금 뒤의 발급');
+    const [rl, i1] = await Promise.all([relayP, i1P]);
+    assert.equal(rl.status, 502, j(rl.body)); assert.match(String(rl.body.mirrors?.[0]?.error), /timeout/i, j(rl.body));
+    assert.equal(i1.r.status, 200, j(i1.r.body)); assert.equal(i1.r.body.published, true, '잠금이 풀린 뒤 발급의 게시가 실리지 않았다');
+    assert.ok(Date.now() - t0 < 15_000, `${Date.now() - t0}ms`);
+    assert.deepEqual(await chainNow(), { root: (await regNow()).regRoot, epoch: (await regNow()).epoch });
+    assert.equal((await cia.adminPost('/cia/admin/relay', {})).status, 200, '거울이 다시 따라오지 못한다');
+    // ② 발급 자신의 게시 거래가 실리지 않는다 — 그 발급은 상한 뒤 published:false 로 답하고(토큰은 낸다 — 지갑은 거울을 기다려 registry_unpublished 로 말한다) 백로그가 남는다
+    rpcRelay.neverMineTo = cia.logAddress.toLowerCase();
+    const t1 = Date.now();
+    const i2 = await guard(wrapIssue(sam, S1, { blind_u: randomScalar() }), '자기 게시가 실리지 않은 발급');
+    assert.equal(rpcRelay.neverMined.length, n0 + 2, '전제: 게시 거래 하나를 풀에서 버렸다');
+    assert.equal(i2.r.status, 200, j(i2.r.body)); assert.equal(i2.r.body.published, false, j(i2.r.body)); assert.ok(Date.now() - t1 < 15_000, `${Date.now() - t1}ms`);
+    assert.ok((await regNow()).pendingSlots >= 1, '실리지 않은 게시의 백로그가 없다');
+    const p = await cia.adminPost('/cia/publish'); assert.equal(p.status, 200, j(p.body)); assert.equal(p.body.published, true, j(p.body));
+    const s2 = await regNow(); assert.equal(s2.pendingSlots, 0); assert.deepEqual(await chainNow(), { root: s2.regRoot, epoch: s2.epoch });
+    assert.equal((await acctOf(sam.uid)).registryLeaf !== '0', true);
+    assert.equal((await cia.adminPost('/cia/admin/relay', {})).status, 200);
   });
   // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5) ----
   // POST /cia/wrapper/zkl_token { id_token, pk_e, sig, auid, link_sig, arid, nonce } — 본인 확인은 발급과 같은 부품(Google 토큰 + 요청 키 서명 + 연결 열쇠 서명),

@@ -977,4 +977,20 @@ t('미뤄 둔 Minor(B1·B3·A2): 비교 보기 실패 머리말·zkl_bad_request
   for (const v of [cmp.en, ...Object.values(bad.en), noCopy.en]) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
 });
 
+// 2026-12-15(간헐 실패 조사): 래퍼 지갑의 발급 상한(60초)을 넘긴 사유 cia_timeout — 닿지 못함(cia_unavailable)과 다른 문장, 서비스 결과 칸(래퍼 화면)에 글자 그대로, 영어에 아포스트로피 없음
+t('cia_timeout: 래퍼 화면은 "zkIdP 서버가 제한 시간 안에 답하지 않았습니다"·60초·세션을 만들지 않음·다음 로그인이 맞춤 — 닿지 못했다고 하지 않는다', () => {
+  const R = S.reasons.cia_timeout; assert.ok(R, 'reasons.cia_timeout'); assert.equal(R.where, 'wallet');
+  const want = {
+    ko: { title: 'zkIdP 서버가 제한 시간 안에 답하지 않았습니다', cause: '세션 토큰을 요청했지만 zkIdP 서버가 60초 안에 답하지 않아 기다리기를 그만뒀습니다 — 이 로그인은 세션을 만들지 않았습니다.', action: '서비스에서 다시 로그인하세요 — 그 사이 zkIdP 가 발급을 마쳤어도 다음 로그인이 이어서 맞춥니다. 되풀이되면 데모 서버와 체인이 떠 있는지 확인하세요.' },
+    en: { title: 'The zkIdP server did not answer in time', cause: 'The session token request got no answer from the zkIdP server within 60 s, so the wait was stopped — this login created no session.', action: 'Log in again from the service — even if the zkIdP finished the issuance meanwhile, the next login sets things right. If it repeats, check that the demo server and the chain are running.' },
+  };
+  const save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    S.wrapper = true; S.page = 'rp'; S.noSnap = true;
+    for (const l of ['ko', 'en']) assert.deepEqual(S.reasonText(R, l), want[l], `reasons.cia_timeout.${l}(래퍼 서비스 화면)`);
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  for (const k of ['ko', 'ko_wr']) { assert.match(R[k].cause, /60초/); assert.ok(!/닿지 못/.test(R[k].title + R[k].cause), `${k}: 닿지 못했다고 한다`); }
+  for (const o of [R.en, R.en_wr]) for (const v of Object.values(o)) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

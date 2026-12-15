@@ -28,7 +28,19 @@ export function createIdp({ ciaUrl, fetch = globalThis.fetch, pinnedPk = null, t
     return schemaCache;
   })().finally(() => { schemaP = null; }));
   return {
-    post: (p, body) => fetch(`${ciaUrl}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(json),
+    /** limitMs(2026-12-15, 래퍼 발급): 그 시간 안에 답(본문까지)이 없으면 요청을 끊고 reason 'cia_timeout' 으로 던진다. 0(기본)이면 예전처럼 끝까지 기다린다. */
+    async post(p, body, { limitMs = 0 } = {}) {
+      const c = limitMs > 0 ? new AbortController() : null;
+      const tm = c ? setTimeout(() => c.abort(), limitMs) : null;
+      try {
+        const r = await fetch(`${ciaUrl}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(c ? { signal: c.signal } : {}) });
+        const b = await r.json().catch((e) => { if (c?.signal.aborted) throw e; return null; });
+        return { status: r.status, body: b };
+      } catch (e) {
+        if (c?.signal.aborted) throw Object.assign(new Error(`zkIdP 가 ${limitMs / 1000}초 안에 답하지 않았다(${p})`), { reason: 'cia_timeout' });
+        throw e;
+      } finally { if (tm) clearTimeout(tm); }
+    },
     publicKeys: () => fetch(`${ciaUrl}/cia/public_keys`).then(json),
     pkCia() {
       return (pkP ??= (async () => {
