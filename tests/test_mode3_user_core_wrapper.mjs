@@ -1664,6 +1664,46 @@ try {
     assert.equal(M.proves - p0, 0, '증명을 만들었다');
     assert.ok(await sessionOf(M, o.ch), '세션을 지웠다'); assert.notEqual(await skOf(M, rs), undefined, '세션 키를 지웠다');
   });
+  // ---- 2026-12-15(후속 G3 — 공개 값으로 정해지는 결과는 패스키를 묻지 않는다) ----
+  await t('끝낸 세션이 cred_pending 일 때의 다시 확인(후속 G3 b): 내리지 못한 저장 + 발급 전에 실패한 로그인 뒤 그 세션을 체인에서 끝내면 다시 확인은 403 revoked_session(세션·세션 키 지움, 패스키 0번) — cred_pending 이 아니다; 거래 준비는 그대로 cred_pending(§15.2)', async () => {
+    const M = browser(undefined, 'Y2lkLUczQkU'); await M.core.passkeyConnect({ credentialId: M.cid, s_u: M.salt });
+    const o = await wlogin(M, 'g-g3b'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
+    M.beforeSend = async (u, body) => { if (u.endsWith('/cia/wrapper/vault') && body.op === 'get') throw new TypeError('fetch failed(테스트)'); };
+    let sv; try { sv = await M.core.wrapperAttrRecord({ profile: { birthYear: '1990', country: 'US' } }); } finally { M.beforeSend = null; }
+    assert.equal(sv.body.notRetired, 'cia_unavailable', j(sv.body));
+    const bg = await M.core.wrapperBegin(); const ch = (await rpC.post('/api/mode3/challenge')).body;
+    const f = await M.core.wrapperLogin(condBody(ch), { idToken: await mint('g-g3b', bg.body.googleNonce), verifiedOrigin: ic.origin, googleMs: 1 });
+    assert.equal(f.body.reason, 'disclosure_unsatisfiable', j(f.body));
+    const rs = BigInt(o.ch.r_s).toString(), s = await sessionOf(M, o.ch);
+    // 그 세션을 체인에서 끝낸다(세션 키 서명 — 시험이 금고에서 직접 꺼내 패스키 횟수에 들지 않는다)
+    const priv = await createPrfVault(M.kv).sessionKey((await M.keys2()).vaultKey, rs);
+    if ((await provider.getCode(s.account)) === '0x') await (await factoryAt(info.factoryAddress, outsider).deploy(BigInt(s.PPID))).wait();
+    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i) }))).wait();
+    assert.notEqual(await boundOf(s.account, s.pk_i), 0n, '시험 전제: 세션이 끝났다');
+    const c0 = M.calls, p0 = M.proves;
+    const tx = await newTx(M, o.ch);
+    assert.equal(tx.status, 409, j(tx.body)); assert.equal(tx.body.reason, 'cred_pending', '거래 준비는 미리 보지 않는다(§15.2) — 그대로 cred_pending');
+    const rv = await revalidate(M, o.ch);
+    assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked_session', j(rv.body));
+    assert.equal(M.calls - c0, 0, '끝낸 세션의 다시 확인이 패스키를 물었다'); assert.equal(M.proves - p0, 0, '증명을 만들었다');
+    assert.equal(await sessionOf(M, o.ch), undefined, '끝낸 세션이 남았다'); assert.equal(await skOf(M, rs), undefined, '세션 키가 남았다');
+  });
+  await t('내려간 자격증명의 세션인데 증명 캐시가 없음(후속 G3 a): 거래 준비가 패스키를 묻지 않고(0번) 403 revoked — 세션·세션 키를 지운다; 정직한 세션은 그대로 한 번', async () => {
+    const N = browser(undefined, 'Y2lkLUczQUE'); await N.core.passkeyConnect({ credentialId: N.cid, s_u: N.salt });
+    const o = await wlogin(N, 'g-g3a'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
+    const h = await wlogin(N, 'g-g3a'); assert.equal(h.v.status, 200, j(h.v.body));   // 같은 서비스에 다시 — o 의 세션은 서비스 하나에 세션 하나로 바뀐다
+    const rs = BigInt(h.ch.r_s).toString();
+    const c1 = N.calls; const honest = await newTx(N, h.ch);
+    assert.equal(honest.status, 200, j(honest.body)); assert.equal(N.calls - c1, 1, '정직한 세션의 거래 준비는 패스키 한 번이어야 한다');
+    assert.equal((await N.core.wrapperAttrRecord({ profile: { birthYear: '1984', country: 'KR' } })).body.copy, 'retired');
+    // 캐시를 잃은 레코드(옛 레코드 등) — 보낼 옛 증명이 없다
+    const all = await N.kv.get('sessions'); all[rs].proofCaches = {}; delete all[rs].proofCache; await N.kv.set('sessions', all);
+    const c0 = N.calls, p0 = N.proves;
+    const tx = await newTx(N, h.ch);
+    assert.equal(tx.status, 403, j(tx.body)); assert.equal(tx.body.reason, 'revoked', j(tx.body));
+    assert.equal(N.calls - c0, 0, '결과가 공개 값으로 정해지는데 거래 준비가 패스키를 물었다'); assert.equal(N.proves - p0, 0, '증명을 만들었다');
+    assert.equal(await sessionOf(N, h.ch), undefined, '세션이 남았다'); assert.equal(await skOf(N, rs), undefined, '세션 키가 남았다');
+  });
   await t('사본을 못 읽은 저장의 표시(fix round 1 M5·M6): 이미 내려간 계정은 notRetired 없음 · 사본이 없는(vault_empty) 계정에 자격증명이 살아 있으면 notRetired vault_empty', async () => {
     const Q = browser(undefined, 'Y2lkLU02UUE'); await Q.core.passkeyConnect({ credentialId: Q.cid, s_u: Q.salt });
     const o = await wlogin(Q, 'g-m6'); assert.equal(o.r.status, 200, j(o.r.body));

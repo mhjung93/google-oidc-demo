@@ -853,6 +853,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  그 세션의 리프가 캐노니컬 등록부에 그대로다(gone === false). 공개 기록이 다르면 proveSession 의 userCred()(기록 + 금고의 blind_u)도 다르거나 없으므로 거기서도 credMoved 다 —
    *  같은 판정이라 결과가 바뀌지 않는다. 공개 기록이 같은데 금고의 blind_u 가 없는 드문 경우는 여기서 가리지 않는다(지금처럼 패스키 뒤에 안다). */
   const credPendingPublic = (pubReg, s, gone) => gone === false && (pubReg?.userCred?.Cf_u ?? null) !== (s?.credential?.Cf_u ?? null);
+  /** 이 세션이 체인에서 끝났는가(계정의 sessionBound — 공개 값, 패스키 없이): true = 끝났다, false = 아니다(계정이 아직 없으면 끝낼 곳도 없다), null = 못 읽음·계정을 모름.
+   *  2026-12-15(후속 G3 b): 다시 확인의 cred_pending 사전 판정이 끝낸 세션을 가리지 않게 그 앞에서 본다 — proveSession 의 재검증 확인과 같은 값이다. */
+  async function sessionEndedPublic(s) {
+    const account = s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
+    if (!account) return null;
+    const bound = await chain.sessionBound(account, s.pk_i);
+    return bound === null ? null : bound !== 0n;
+  }
   /** 그 등록부 root(10진)를 계정이 다음 블록부터 받지 않는가 — Mode3RootHistory.isAcceptableRegRoot(root, rootWindow) 의 반대를 블록 head + 1 에서 계산한다:
    *  거울의 지금 root 가 아니고, 이력 밖(대체 블록 0)이거나 대체된 지 rootWindow 블록이 지났다. 창은 팩토리의 rootWindow(계정과 같은 값). 못 읽으면 chain_unavailable. */
   async function rootRejectedNext(factoryAddress, root, synced) {
@@ -921,7 +929,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (old) return old;
       // 래퍼(2026-12-14 fix round 1 M1): 이 브라우저의 자격증명 기록은 바뀌었는데(로그인이 저장한 속성으로 맞춘 뒤 발급 전에 실패 — blind_u 를 버렸다) 이 세션의 리프는 캐노니컬에 그대로다.
       // 자격증명이 내려간 것이 아니므로 revoked(지움, "등록부에 없습니다")가 아니다 — 이 브라우저가 지금 이 세션으로 증명하지 못할 뿐이다. 세션은 지우지 않는다(다음 성공한 로그인이 그 자격증명을 바꾸면 옛 증명 길로 간다)
-      if (WRAP && credMoved && (await sessionLeafGone(synced.canonical.registry, reg, s)) === false) throw tag('cred_pending');
+      if (WRAP && credMoved && (await sessionLeafGone(synced.canonical.registry, reg, s)) === false) {
+        // 2026-12-15(후속 G3 b): 다시 확인(입금·구매)은 끝낸 세션이면 cred_pending 이 아니라 revoked_session 이다 — 아래 끝낸 세션 확인과 같은 값을 먼저 본다. 거래는 미리 보지 않는다(§15.2)
+        if (purpose !== 'tx' && (await sessionEndedPublic(s)) === true) throw tag('revoked_session');
+        throw tag('cred_pending');
+      }
       throw credMoved ? tag('revoked') : tag('revoked', { registry: chk });
     }
     // 2026-12-07(스펙 no-rcl §3.1·§8): 계정이 세션 키마다 둔 counter — 이 세션 키가 (어디서든) 끝났으면 서비스·계정이 어차피 거절한다. 계정이 없는 세션(팩토리 없음)은 끝낼 곳도 없다.
@@ -1700,7 +1712,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (gone === true) { await deleteSession(rsKey); return R(403, { reason: 'revoked', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } }); }
         // 2026-12-15(재검토 N2): cred_pending 도 공개 값으로 패스키 전에 안다 — 아래 login_predicate_missing 이 먼저인 옛 레코드와 skipSync 는 그 길 그대로 둔다(결과를 바꾸지 않는다)
         const predMissing = s.loginPredicate === undefined && Object.keys(proofCachesOf(s)).some((k) => k !== '0');
-        if (!skipSync && !predMissing && credPendingPublic(pubReg, s, gone)) return R(409, { reason: 'cred_pending', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } });
+        if (!skipSync && !predMissing && credPendingPublic(pubReg, s, gone)) {
+          // 2026-12-15(후속 G3 b): 끝낸 세션이면 cred_pending 이 아니라 끝낸 세션의 다시 확인이 하는 그대로(revoked_session, 세션 지움) — 계정의 sessionBound 는 공개 값이라 패스키가 필요 없다.
+          // 못 읽으면 지금처럼 cred_pending(새 실패를 만들지 않는다)
+          if ((await sessionEndedPublic(s)) === true) { await deleteSession(rsKey); return R(403, { reason: 'revoked_session', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } }); }
+          return R(409, { reason: 'cred_pending', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } });
+        }
       }
       // onStep(선택, 래퍼만): 'passkey' — 패스키를 묻기 직전(승인 창의 진행 줄). 던져도 동작은 계속한다.
       if (WRAP && typeof onStep === 'function') { try { onStep('passkey'); } catch { /* 화면의 표시일 뿐이다 */ } }
@@ -1801,6 +1818,18 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         let gone = null;
         try { gone = await sessionLeafGone(await chain.canonicalRegistry(), pubReg, s); } catch { gone = null; }
         if (credPendingPublic(pubReg, s, gone)) return R(409, { reason: 'cred_pending', timings: { syncMs: 0, issueMs: 0, proveMs: 0, txMs: 0 } });
+      }
+      // 2026-12-15(후속 G3 a): 이 세션의 자격증명이 캐노니컬 등록부에서 내려갔는데 보낼 옛 증명(캐시)이 하나도 없으면 proveSession 은 staleSessionProof(캐시 없음 → null)를 거쳐
+      // revoked 로 지운다 — 그것도 공개 값(등록의 기록·세션의 Cf_u·slot, 캐노니컬 트리)으로 패스키 전에 끝낸다. 등록부는 캐시가 없을 때만 읽는다(정직한 세션은 로그인 때의 캐시가 있다).
+      // 기록이 세션의 것과 같은데 세션의 슬롯이 등록의 슬롯과 다르면 proveSession 은 등록의 슬롯을 보므로 그 길에 둔다(같은 판정이 아닐 수 있다)
+      if (WRAP && !latestProofCache(s)) {
+        const sameRec = (pubReg.userCred?.Cf_u ?? null) === (s.credential?.Cf_u ?? null);
+        const sSlot = Number.isInteger(s.credential?.slot) && s.credential.slot >= 0 ? s.credential.slot : pubReg.slot;
+        if (!sameRec || sSlot === pubReg.slot) {
+          let gone = null;
+          try { gone = await sessionLeafGone(await chain.canonicalRegistry(), pubReg, s); } catch { gone = null; }
+          if (gone === true) { await deleteSession(rsKey); return R(403, { reason: 'revoked', timings: { syncMs: 0, issueMs: 0, proveMs: 0, txMs: 0 } }); }
+        }
       }
       // 세션키·비밀이 필요하다 — 동기화(전체 재생) 전에 잠김을 본다.
       const src = await source();
