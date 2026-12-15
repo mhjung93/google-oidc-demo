@@ -780,13 +780,16 @@
     const POPUP_HINT = { popup_blocked: 'rp_popup_blocked_hint', timeout: 'rp_popup_timeout', popup_closed: 'rp_popup_closed' };
     let activePopup = null;   // 지금 열려 있는 승인 창(없으면 null)
     const focusPopup = () => { try { if (activePopup && !activePopup.closed) activePopup.focus(); } catch { /* 다른 오리진으로 가 있는 동안에는 못 건드릴 수 있다 */ } };
-    // 승인 창은 한 번에 하나(2026-12-15 후속 G2, zkIdP 방식만): 승인 창을 쓰는 동작(로그인·zkLogin 방식·출금·다시 확인)이 진행 중이면 그 동작이 끝날 때까지 — 결과·취소·창 닫힘·시간 초과·오류,
-    // 모두 그 동작의 finally — 입금·구매·출금·로그인을 잠근다. 잠긴 동안 누르면 새 창을 열지 않고 열린 창을 앞으로 가져오고, 누른 동작의 결과 칸에 "승인 창에서 진행 중입니다 — 그 창의 안내를 따르세요."
-    // 를 보인다. 그 문장은 잠금이 풀릴 때 지운다(누른 동작은 하지 않았다) — 그사이 다른 결과로 바뀐 칸은 그대로 둔다. 진행 중인 동작 자신의 결과 칸은 건드리지 않는다(그 칸이 이미 진행을 말한다)
-    let windowRun = null;   // { kind: 'login' | 'tx' | 'recheck', card } — 진행 중인 승인 창 동작
-    const lockNotes = new Map();   // 결과 칸 → { mark: 그 칸에 그린 문장, after: 풀릴 때 할 일(없으면 지운다) }
-    const windowLocked = () => info?.walletKind === 'zkwrapper' && windowRun !== null;
-    const beginWindowRun = (kind, card) => (windowRun = { kind, card });
+    // 승인 창은 한 번에 하나(2026-12-15 후속 G2, zkIdP 방식만): 승인 창을 쓰는 동작(로그인·zkLogin 방식·출금·다시 확인)을 누른 때부터 그 창이 끝날 때까지 — 결과·취소·창 닫힘·시간 초과·
+    // 오류 — 입금·구매·출금·로그인을 잠근다(다시 확인은 서비스에 다시 묶는 요청까지 — 그전의 화면 잠금과 같다). 잠긴 동안 누르면 새 창을 열지 않고 열린 창을 앞으로 가져오고, 누른 동작의 결과 칸에
+    // "승인 창에서 진행 중입니다 — 그 창의 안내를 따르세요." 를 보인다. 그 문장은 그 동작이 끝날 때(finally) 지운다(누른 동작은 하지 않았다) — 그사이 다른 결과로 바뀐 칸은 그대로 둔다.
+    // 진행 중인 동작 자신의 결과 칸은 건드리지 않는다(그 칸이 이미 진행을 말한다). 잠금은 창이 끝나면 바로 풀린다 — "로그인 성공" 을 보고 곧바로 누른 구매가 막히지 않게
+    let windowRun = null;   // { kind: 'login' | 'tx' | 'recheck', card, open } — 진행 중인 승인 창 동작(open: 창이 아직 끝나지 않았다)
+    const lockNotes = new Map();   // 결과 칸 → { mark: 그 칸에 그린 문장, after: 끝날 때 할 일(없으면 지운다) }
+    const windowLocked = () => info?.walletKind === 'zkwrapper' && windowRun !== null && windowRun.open;
+    const beginWindowRun = (kind, card) => (windowRun = { kind, card, open: true });
+    /** 그 동작의 창이 끝났다 — 잠금을 푼다(진행 중 문장은 동작이 끝날 때 endWindowRun 이 정리한다). */
+    const viaWindow = (run, p) => p.finally(() => { run.open = false; });
     function endWindowRun(run) {
       if (windowRun !== run) return;
       windowRun = null;
@@ -1422,7 +1425,7 @@
         pendingVerdict($('verdict'), 'rp_login_in_popup');
         let res;
         // session: false 는 표시용(셀프 피드백 S3) — 승인 창이 이 요청을 "로그인" 이라 부르지 않게. 지갑은 검사에 쓰지 않는다
-        try { res = await popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s, ...(info?.zkl?.session === false ? { session: false } : {}) }); }
+        try { res = await viaWindow(run, popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s, ...(info?.zkl?.session === false ? { session: false } : {}) })); }
         catch (e) {
           setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : zklFailHead(), () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
           return;
@@ -1503,7 +1506,7 @@
           log(WEB() ? '2. 사용자 승인 팝업 — 사용자 창에서 승인하세요.' : '2. 스냅 승인 팝업 — 스냅 창에서 MetaMask·스냅 동의를 확인하세요.');
           let result;
           try {
-            result = await authorizeViaPopup(authorizeRequest({ r_s, r_rp, allowAgent, factoryAddress, attrGateAddress, disclose: pred?.disclose ?? null, set: pred?.set ?? null, provider: opts.provider ?? null }));
+            result = await viaWindow(run, authorizeViaPopup(authorizeRequest({ r_s, r_rp, allowAgent, factoryAddress, attrGateAddress, disclose: pred?.disclose ?? null, set: pred?.set ?? null, provider: opts.provider ?? null })));
           } catch (e) {
             log(`2. 팝업 ${ms(t0)}: ${e.reason ?? ''} ${e.message}`);
             setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'login_failed',
@@ -1874,7 +1877,7 @@
         let result;
         const hold = raceHoldOn();
         if (hold) log('   시연 Race (2): 스냅 창이 증명·서명 뒤 멈춥니다 — 2블록 뒤·5블록 뒤 보내기 중에서 고르세요.');
-        try { result = await popupCall('mode3-tx', authorizeRequest({ r_s: currentSession, to, value, data: '0x', ...(hold ? { hold: true } : {}) })); }
+        try { result = await viaWindow(run, popupCall('mode3-tx', authorizeRequest({ r_s: currentSession, to, value, data: '0x', ...(hold ? { hold: true } : {}) }))); }
         catch (e) {
           log(`팝업 ${ms(t0)}: ${e.reason ?? ''} ${e.message}`);
           setVerdict($('txVerdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'tx_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
