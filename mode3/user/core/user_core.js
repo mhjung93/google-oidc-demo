@@ -841,6 +841,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (!reg || !Number.isInteger(slot) || !isDec(String(reg.auid ?? '')) || !isDec(String(cf ?? ''))) return null;
     return registry.leafAt(slot) !== await registryLeaf(BigInt(reg.auid), BigInt(cf));
   }
+  /** cred_pending 을 공개 값만으로 가린다(2026-12-15 재검토 N2 — 패스키를 묻기 전에): 이 브라우저의 자격증명 기록(공개 registration.userCred 의 Cf_u)이 세션의 것과 다르고,
+   *  그 세션의 리프가 캐노니컬 등록부에 그대로다(gone === false). 공개 기록이 다르면 proveSession 의 userCred()(기록 + 금고의 blind_u)도 다르거나 없으므로 거기서도 credMoved 다 —
+   *  같은 판정이라 결과가 바뀌지 않는다. 공개 기록이 같은데 금고의 blind_u 가 없는 드문 경우는 여기서 가리지 않는다(지금처럼 패스키 뒤에 안다). */
+  const credPendingPublic = (pubReg, s, gone) => gone === false && (pubReg?.userCred?.Cf_u ?? null) !== (s?.credential?.Cf_u ?? null);
   /** 그 등록부 root(10진)를 계정이 다음 블록부터 받지 않는가 — Mode3RootHistory.isAcceptableRegRoot(root, rootWindow) 의 반대를 블록 head + 1 에서 계산한다:
    *  거울의 지금 root 가 아니고, 이력 밖(대체 블록 0)이거나 대체된 지 rootWindow 블록이 지났다. 창은 팩토리의 rootWindow(계정과 같은 값). 못 읽으면 chain_unavailable. */
   async function rootRejectedNext(factoryAddress, root, synced) {
@@ -1683,8 +1687,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 리프가 그대로이거나(정직한 경합) 가리지 못하면(체인을 못 읽음·슬롯 모름) 아래 보통 길 — 패스키 한 번.
       if (WRAP) {
         let gone = null;
-        try { gone = await sessionLeafGone(await chain.canonicalRegistry(), await getReg(), s); } catch { gone = null; }
+        const pubReg = await getReg();
+        try { gone = await sessionLeafGone(await chain.canonicalRegistry(), pubReg, s); } catch { gone = null; }
         if (gone === true) { await deleteSession(rsKey); return R(403, { reason: 'revoked', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } }); }
+        // 2026-12-15(재검토 N2): cred_pending 도 공개 값으로 패스키 전에 안다 — 아래 login_predicate_missing 이 먼저인 옛 레코드와 skipSync 는 그 길 그대로 둔다(결과를 바꾸지 않는다)
+        const predMissing = s.loginPredicate === undefined && Object.keys(proofCachesOf(s)).some((k) => k !== '0');
+        if (!skipSync && !predMissing && credPendingPublic(pubReg, s, gone)) return R(409, { reason: 'cred_pending', timings: { syncMs: 0, issueMs: 0, proveMs: 0 } });
       }
       // onStep(선택, 래퍼만): 'passkey' — 패스키를 묻기 직전(승인 창의 진행 줄). 던져도 동작은 계속한다.
       if (WRAP && typeof onStep === 'function') { try { onStep('passkey'); } catch { /* 화면의 표시일 뿐이다 */ } }
@@ -1779,6 +1787,13 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const attrs = (pubReg.attrs ?? []).map(BigInt);
         disclosure = { ...normalizeDisclosure(disclose, attrs), ...(await normalizeSet(set, attrs)) };   // V7: 범위 + 집합
       } catch (e) { if (e.reason) return R(400, { reason: e.reason, detail: e.message }); throw e; }
+      // 2026-12-15(재검토 N2): 자격증명 기록만 바뀌고 이 세션의 리프가 캐노니컬에 그대로면(cred_pending) 패스키를 묻기 전에 끝낸다 — proveSession 이 같은 판정으로 같은 409 를 낸다.
+      // 등록부는 기록이 세션의 것과 다를 때만 읽는다 — 정직한 세션의 거래 준비는 읽기가 늘지 않는다
+      if (WRAP && credPendingPublic(pubReg, s, false)) {
+        let gone = null;
+        try { gone = await sessionLeafGone(await chain.canonicalRegistry(), pubReg, s); } catch { gone = null; }
+        if (credPendingPublic(pubReg, s, gone)) return R(409, { reason: 'cred_pending', timings: { syncMs: 0, issueMs: 0, proveMs: 0, txMs: 0 } });
+      }
       // 세션키·비밀이 필요하다 — 동기화(전체 재생) 전에 잠김을 본다.
       const src = await source();
       if (src === null) return R(409, { reason: 'not_registered' });

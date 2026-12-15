@@ -437,6 +437,8 @@
       }
       return tt('rp_login_proof_cond', { what }) || `zkIdP 로 로그인했습니다 — 증명한 조건: ${what}. 값은 받지 않았습니다.`;
     }
+    // 마지막으로 그린 화면이 서비스가 보관하는 계정 보기였는가 — 결과 문장의 ETH 칸(ethOf)이 같은 값을 쓴다(2026-12-15 미뤄 둔 Minor — 최종 검토 m8: 전에는 DOM 의 숨김 여부로 갈랐다)
+    let shownCustodyView = false;
     function renderAccountView() {
       const loggedIn = isLoggedIn();   // 2026-11-10: 쿠키 세션(소셜)도 로그인이다
       renderTitle();
@@ -456,6 +458,7 @@
       $('accountAddr').hidden = !hasAddr; $('copyPpidNavBtn').hidden = !hasAddr;
       // 2026-11-25(zkWrapper 만): 주소가 없는 쿠키 세션(Google·네이버)은 서비스가 보관하는 계정 — 계정 번호·보관 잔액 한 줄·안내를 보인다. 다른 방식은 전과 같다.
       const custodyView = info?.walletKind === 'zkwrapper' && loggedIn && !hasAddr && typeof rpMe?.account === 'string';
+      shownCustodyView = custodyView;
       $('accountKv').hidden = !hasAddr && !custodyView;
       $('ppidAddrLabel').hidden = !hasAddr; $('ppidAddrRow').hidden = !hasAddr;
       $('custodyIdLabel').hidden = !custodyView; $('custodyIdRow').hidden = !custodyView;
@@ -1380,6 +1383,8 @@
     /** "zkLogin 방식으로 로그인": 챌린지 → 승인 창(mode3-zkl) → POST /api/rp/zkl/login. 세션이면 로그인된 화면(보관 계정 보기)과 카드, 조건 서비스면 카드만(세션 없음 — D3).
      *  실패는 로그인 카드의 결과 칸(#verdict)에 사유 문장으로(D11). 처리 중에는 "로그인" 이 열린 승인 창을 앞으로 가져온다(zkIdP 로그인과 같은 잠금). */
     async function startZklLogin() {
+      // 결과 칸의 실패 머리말: 세션을 만들지 않는 서비스(zkTWO)에서는 이 동작이 "zkLogin 방식 비교 보기" 다 — 로그인이 아니다(2026-12-15 미뤄 둔 Minor B1). 아래 사유 문장은 그대로
+      const zklFailHead = () => (info?.zkl?.session === false ? 'zkl_cmp_failed' : 'login_failed');
       if ($('loginBtn').dataset.tourBusy === '1') { focusPopup(); return; }
       $('loginBtn').dataset.tourBusy = '1';
       $('log').textContent = '';
@@ -1387,19 +1392,19 @@
       try {
         if (!info) await loadInfo();
         const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
-        if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, 'login_failed', { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
+        if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, zklFailHead(), { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
         const r_s = String(ch.r_s);
         pendingVerdict($('verdict'), 'rp_login_in_popup');
         let res;
         // session: false 는 표시용(셀프 피드백 S3) — 승인 창이 이 요청을 "로그인" 이라 부르지 않게. 지갑은 검사에 쓰지 않는다
         try { res = await popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s, ...(info?.zkl?.session === false ? { session: false } : {}) }); }
         catch (e) {
-          setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'login_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
+          setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : zklFailHead(), () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
           return;
         }
-        if (!res?.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: res?.reason ?? 'internal', detail: res }); return; }
+        if (!res?.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: res?.reason ?? 'internal', detail: res }); return; }
         const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
-        if (!rb.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: rb.reason ?? 'internal', detail: rb }); return; }
+        if (!rb.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: rb.reason ?? 'internal', detail: rb }); return; }
         keepZklSeen(rb.seen);
         if (rb.session) {
           // 쿠키 세션이 이 zkLogin 방식 계정으로 바뀌었다 — 이 탭에 남은 zkIdP 세션(저장분·PPID)은 Google 로그인처럼 지운다(되살아나 두 계정이 섞이지 않게)
@@ -1414,7 +1419,7 @@
           $('zklCard').scrollIntoView({ block: 'start' });
         }
       } catch (e) {
-        setVerdict($('verdict'), false, 'login_failed', () => ({ summary: e.message, detail: e.message }));
+        setVerdict($('verdict'), false, zklFailHead(), () => ({ summary: e.message, detail: e.message }));
       } finally { delete $('loginBtn').dataset.tourBusy; Demo.tour?.applyLocks(); }
     }
     $('zklBtn').addEventListener('click', () => { closeLoginModal(); startZklLogin(); });
@@ -1728,7 +1733,7 @@
     // 원화는 어디서나 천 단위 쉼표로(2026-11-30 — 입금액만 쉼표가 있고 잔액·구매액은 숫자 그대로였다)
     const won = (v) => (/^[0-9]+(\.[0-9]+)?$/.test(String(v ?? '')) ? Number(v).toLocaleString('ko-KR') : String(v ?? '-'));
     // 결과 문장의 ETH 잔액(2026-12-13): 서비스가 보관하는 계정 보기(래퍼 방식의 쿠키 세션 — zkLogin 방식)면 보관 잔액(ETH_CUSTODY) — 그 계정에는 PPID 계정이 없어 ETH 가 '-' 라 "잔액 - ETH" 로 나왔다
-    const ethOf = (rb) => { const l = rb.balance?.ledger ?? {}; return (!$('custodyIdRow').hidden ? l.ETH_CUSTODY : l.ETH) ?? '-'; };
+    const ethOf = (rb) => { const l = rb.balance?.ledger ?? {}; return (shownCustodyView ? l.ETH_CUSTODY : l.ETH) ?? '-'; };
     const ledgerLine = (rb) => tt('rp_balance_ok', { krw: won(rb.balance?.ledger?.KRW), eth: ethOf(rb) }) || `KRW ${rb.balance?.ledger?.KRW ?? '-'} · ETH ${ethOf(rb)}`;
     const LV = () => $('ledgerVerdict');
     /** 장부 요청(2026-11-10): zkIdP r_s 세션이면 지금처럼 세션키 서명 요청, 아니고 쿠키 세션(소셜)이면 /api/rp/ledger — 본문 문법은 같다. */

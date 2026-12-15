@@ -260,7 +260,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (copy === 'applied' || (body.registered && body.same)) parts.push(tt('user_attr_saved_same'));
     if (copy === 'failed') parts.push(tt('user_attr_saved_no_copy') || '서버에 임시 사본을 올리지 못했습니다 — 로그인하기 전에 이 브라우저를 지우면 이 값은 되찾을 수 없습니다.');
     if (copy === 'retired' && body.mirrorLag === true) parts.push(tt('user_attr_saved_mirror_lag') || '응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다.');
-    if (typeof body.notRetired === 'string' && body.notRetired) parts.push(tt(copy === 'failed' ? 'user_attr_saved_not_applied_local' : 'user_attr_saved_not_applied') || '등록부에는 아직 반영하지 못했습니다.');
+    // vault_empty(재검토 N4): 사본이 없는 계정은 다시 저장해도 같다 — "다시 저장하면 다시 시도" 를 말하지 않는다(서버에 임시 사본도 둘 수 없어 copy 는 대개 failed 다)
+    if (typeof body.notRetired === 'string' && body.notRetired) parts.push(tt(body.notRetired === 'vault_empty' ? 'user_attr_saved_not_applied_no_copy' : copy === 'failed' ? 'user_attr_saved_not_applied_local' : 'user_attr_saved_not_applied') || '등록부에는 아직 반영하지 못했습니다.');
     return parts.filter(Boolean).join(' ');
   }
   $('attrSaveBtn').addEventListener('click', async () => {
