@@ -1781,9 +1781,10 @@ const ZKL_DEC = /^[0-9]{1,80}$/;
  *  토큰은 검사를 다 지난 뒤 동기 구간에서 소비한다 — 거절된 요청의 토큰은 남는다(봉투·연결 경로와 같다).
  *  세션 토큰: sub = zklSub(auid)(실제 auid 는 서비스에 가지 않는다 — D1), aud = arid(10진), nonce = 서비스의 챌린지 그대로, zkl_style: true(D10). */
 async function zklTokenWrapper(req, res) {
-  const { auid, arid, nonce, link_sig } = req.body ?? {};
+  const { id_token, pk_e, auid, arid, nonce, link_sig } = req.body ?? {};
   const bad = (status, reason, error) => res.status(status).json({ error, reason });
-  if (![auid, arid, nonce].every((v) => typeof v === 'string' && ZKL_DEC.test(v))) return bad(400, 'wrapper_bad_request', 'id_token, pk_e, sig, link_sig and auid, arid, nonce (decimal, at most 80 digits) required');
+  // 형식 오류는 이 길의 사유 zkl_bad_request(2026-12-15 미뤄 둔 Minor B3) — 토큰·요청 키가 없는 것도 여기서 본다(wrapperAuth 의 wrapper_bad_request 는 발급·폐기 요청의 문장이다)
+  if (typeof id_token !== 'string' || !pk_e || typeof pk_e !== 'object' || ![auid, arid, nonce].every((v) => typeof v === 'string' && ZKL_DEC.test(v))) return bad(400, 'zkl_bad_request', 'id_token, pk_e, sig, link_sig and auid, arid, nonce (decimal, at most 80 digits) required');
   const au = await wrapperAuth(req.body, (b) => zklTokenDigest({ aud: PUBLIC_URL, auid: b.auid, arid: b.arid, nonce: b.nonce }), { consume: false });
   if (au.error) return res.status(au.error.status).json(au.error.body);
   // 이 아래 소비까지는 동기다 — 검사와 소비 사이에 다른 요청이 끼지 못한다
@@ -1798,9 +1799,10 @@ async function zklTokenWrapper(req, res) {
   if (!rp || rp.status !== 'approved') return bad(400, 'zkl_unknown_service', 'arid is not an approved service');
   if (!consumeWrapperNonce(au.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);
   const sub = (await zklSub(acct.auid)).toString();
-  const id_token = await signIdToken({ sub, aud: aridStr, claims: { nonce, [ZKL_CLAIM]: true } });
-  zklSeen.set(au.uid, { arid: aridStr, name: typeof rp.name === 'string' ? rp.name : null, at: new Date().toISOString() });
-  return res.json({ ok: true, id_token, sub });
+  const idToken = await signIdToken({ sub, aud: aridStr, claims: { nonce, [ZKL_CLAIM]: true } });
+  // 위의 await 동안 관리자가 이 계정을 지웠으면(또는 같은 uid 로 새로 만들었으면) 기록하지 않는다 — 지운 계정의 기록이 되살아나지 않게(2026-12-15 미뤄 둔 Minor B2)
+  if (state.accounts[au.uid] === acct) zklSeen.set(au.uid, { arid: aridStr, name: typeof rp.name === 'string' ? rp.name : null, at: new Date().toISOString() });
+  return res.json({ ok: true, id_token: idToken, sub });
 }
 /** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear' | 'retire', auid, ts, link_sig, ct(put·retire), prev(retire) }.
  *  **읽기·쓰기 모두 연결 열쇠(패스키의 재료에서 유도 — 등록 때 고정한 주소. 2026-12-04 부터 salt 에서 만들지 않는다: 스펙 zkwrapper-session-key-vault §11)의 서명으로 한다. Google 토큰이 없다** — 패스키가 속성의 열쇠다(/user 를 패스키로 열면 속성이 보이고, 저장도 패스키만).
