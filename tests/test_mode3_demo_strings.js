@@ -183,7 +183,7 @@ t('속성 저장·셋째 거절 사유 문구(§7)가 글자 그대로이고 래
   const ui = S.ui, R = S.reasons;
   const want = {
     tx_rejected_stale_title: ['계정이 거래를 받지 않았습니다', 'The account did not accept the transaction'],
-    tx_rejected_stale: ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, or the account was revoked.'],
+    tx_rejected_stale: ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.'],
     tx_rejected_stale_action: ['다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', 'Signing in again opens a new session with the current attributes.'],
     user_tx_registry_wait: ['등록부 반영을 기다리는 중…', 'Waiting for the registry update to arrive…'],
     user_attr_saving: ['저장하는 중… 등록부에 반영하는 중…', 'Saving… updating the registry…'],
@@ -230,8 +230,8 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
     registry_changed_again: { ko: ['등록부가 그사이 다시 바뀌었습니다', '다시 확인하는 사이에 등록부가 또 바뀌어 요청을 처리하지 못했습니다 — 잔액은 그대로입니다.', '다시 누르세요.'], en: ['The registry changed again in the meantime', 'The registry changed again while confirming, so the request was not processed — the balance is unchanged.', 'Press again.'] },
     login_predicate_missing: { ko: ['다시 로그인해야 합니다', '이 세션은 로그인 때 증명한 조건을 기억하지 않는 예전 방식으로 만들어져, 같은 조건으로 다시 확인할 수 없습니다.', '다시 로그인하세요.'], en: ['Sign in again', 'This session was made the old way and does not keep the conditions proven at sign-in, so it cannot be confirmed again with the same conditions.', 'Sign in again.'] },
   };
-  const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
-    en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, or the account was revoked.', 'Signing in again opens a new session with the current attributes.'] };
+  const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
+    en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.', 'Signing in again opens a new session with the current attributes.'] };
   assert.equal(R.registry_changed_again?.where, 'rp'); assert.equal(R.login_predicate_missing?.where, 'wallet');
   assert.equal(JSON.stringify(ui).includes('다시 확인했습니다 — 창을 닫습니다'), false, '서비스가 판정하기 전에 "다시 확인했습니다" 라고 말하던 줄이 남았다(fix round 1 M-7)');
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };

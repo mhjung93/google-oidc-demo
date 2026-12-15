@@ -2177,7 +2177,7 @@ try {
       const rj = await withdrawRejected(two, H.ctx, STALE);
       await shot(two, 'rp_tx_rejected_stale'); await two.setViewportSize({ width: 390, height: 800 }); await shot(two, 'narrow_rp_tx_rejected_stale'); await two.setViewportSize({ width: 1280, height: 720 });
       assert.deepEqual(rj.order, ['verdict', 'loggedOut'], `거절 문장보다 로그아웃이 먼저였다: ${j(rj.order)}`);
-      for (const want of [STALE, '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', '잔액은 그대로입니다']) assert.ok(rj.text.includes(want), `"${want}" 가 없다: ${rj.text}`);
+      for (const want of [STALE, '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', '잔액은 그대로입니다']) assert.ok(rj.text.includes(want), `"${want}" 가 없다: ${rj.text}`);
       assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
       assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
       assert.equal(await revertNameOf(rj.link.title), 'StaleRegistryRoot', '체인의 되돌림 이름이 StaleRegistryRoot 가 아니다');   // 2026-12-15(셀프 피드백 3 감사 §6): 화면 문장만이 아니라 체인에서
@@ -2261,7 +2261,7 @@ try {
     /** 열어 둔 zkONE 화면의 출금 → 셋째 사유의 거절 — 체인에서 영수증·되돌림 이름을 읽고, /user 의 "보낸 트랜잭션" 에 거절됨이 남고 지갑에서 그 세션이 사라졌는지 본다. */
     const staleWithdraw = async (one, what) => {
       const rj = await withdrawRejected(one, S9.ctx, STALE);
-      for (const want of [STALE, '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(rj.text.includes(want), `${what}: "${want}" 가 없다: ${rj.text}`);
+      for (const want of [STALE, '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(rj.text.includes(want), `${what}: "${want}" 가 없다: ${rj.text}`);
       assert.ok(!/이 브라우저에 없습니다|만료/.test(rj.text), `${what}: 세션이 사라졌다고 말한다: ${rj.text}`);
       assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, `${what}: 거래 링크가 없다 ${j(rj)}`); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
       const [rc, tx] = await Promise.all([chainRead.getTransactionReceipt(rj.link.title), chainRead.getTransaction(rj.link.title)]);
@@ -2429,7 +2429,7 @@ try {
       release();   // 거울을 따라오게 한다(자동 중계)
       await waitText(up, '#txVerdict', '계정이 거래를 받지 않았습니다', 120_000);
       { const tv = await flat(up, '#txVerdict');
-        for (const want of ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(tv.includes(want), `"${want}" 가 없다: ${tv}`);
+        for (const want of ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(tv.includes(want), `"${want}" 가 없다: ${tv}`);
         const a = await up.$eval('#txVerdict a', (x) => ({ href: x.href, title: x.title })); assert.equal(a.href, `${EXPLORER}/tx/${a.title}`);
         assert.equal((await chainRead.getTransactionReceipt(a.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
         await up.waitForFunction((h) => [...document.querySelectorAll('#txsList tr')].some((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h) && tr.textContent.includes('거절됨(StaleRegistryRoot)')), a.title, { timeout: 20_000 }); }
@@ -2620,7 +2620,7 @@ try {
       await rpPage.waitForFunction(() => document.getElementById('loginBtn').checkVisibility() && document.getElementById('verdict').classList.contains('bad'), null, { timeout: 60_000 });
       assert.equal(await popupSaw, true, '승인 창이 다시 확인하지 못했다고 말하지 않았다');
       const v = (await text(rpPage, '#verdict')).replace(/\s+/g, ' ');
-      for (const want of ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나 계정이 폐기됐습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(v.includes(want), `"${want}" 가 없다: ${v}`);
+      for (const want of ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.']) assert.ok(v.includes(want), `"${want}" 가 없다: ${v}`);
       assert.equal(/스냅|MetaMask/.test(v), false, v);
       assert.equal(R.hits.get - g0, 0, `내려간 자격증명인데 패스키를 물었다(셀프 피드백 3 F4): ${j(R.hits)}`);
       assert.equal(revalPosts(R).length, rv0, '내려간 자격증명인데 서비스에 다시 확인을 보냈다');
