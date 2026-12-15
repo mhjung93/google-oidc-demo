@@ -88,6 +88,7 @@ await t('tokenKind: zkl_style:true 만 zkl, zkid_plain:true 만 plain, 둘 다 �
     const cases = [
       [() => { throw Object.assign(new Error('JSON Web Key Set malformed'), { code: 'ERR_JWKS_INVALID' }); }, 'zkl_keys_unavailable', 503],
       [() => { throw Object.assign(new Error('timed out'), { code: 'ERR_JWKS_TIMEOUT' }); }, 'zkl_keys_unavailable', 503],
+      [() => { throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }); }, 'zkl_keys_unavailable', 503],
       [() => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }, 'zkl_keys_unavailable', 503],
       [() => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }); }, 'zkl_keys_unavailable', 503],
       [() => { throw new TypeError("Cannot read properties of undefined (reading 'x')"); }, 'internal', 500],
