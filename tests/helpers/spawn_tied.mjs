@@ -11,7 +11,8 @@ export const EXIT_WITH_PARENT = fileURLToPath(new URL('./exit_with_parent.cjs', 
  *  자식에게 fd 3 파이프를 주고 exit_with_parent.cjs 를 미리 읽혀, 파이프가 닫히면(부모가 끝남) 자식이 끝난다. 부모 쪽 끝은 unref — 시험의 끝을 붙잡지 않는다.
  *  args: 스크립트 뒤의 인자(hardhat CLI 의 'node --port …' 등). 자식은 한 프로세스여야 한다 — 손자를 띄우는 명령(npx 등)은 손자까지 묶이지 않는다. */
 export function spawnTied(script, { cwd = REPO_ROOT, env, out, args = [] }) {
-  const child = spawn('node', ['-r', EXIT_WITH_PARENT, script, ...args], { cwd, env: { ...env, MODE3_TEST_PARENT_FD: '3' }, stdio: ['ignore', out, out, 'pipe'] });
+  // process.execPath(2026-12-15 후속 검토 M-6): PATH 의 node 가 시험을 돌리는 node 와 다른 머신(nvm 등)에서도 같은 Node 로 띄운다
+  const child = spawn(process.execPath, ['-r', EXIT_WITH_PARENT, script, ...args], { cwd, env: { ...env, MODE3_TEST_PARENT_FD: '3' }, stdio: ['ignore', out, out, 'pipe'] });
   const tie = child.stdio[3];
   if (tie) { tie.on('error', () => {}); tie.unref?.(); }
   return child;

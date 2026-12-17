@@ -186,7 +186,8 @@ const DEMO_SEED = process.env.CIA_DEMO_ACCOUNTS === '1';
 const WRAPPER = process.env.CIA_WRAPPER === '1';
 // 게시·거울 거래가 블록에 실리기를 기다리는 상한(zkIdP 만, 2026-12-15 간헐 실패 조사). 그 기다림은 게시 잠금 안이다 — 실리지 않는 거래 하나(풀에서 사라진 거래 등)가
 // 잠금을 영영 쥐어 그 뒤의 발급·저장·릴레이가 모두 멈췄다(승인 창이 "로그인하는 중" 에 끝없이 머물렀다). 넘기면 그 게시·릴레이는 실패로 끝나 잠금을 푼다 —
-// 백로그는 남아 다음 게시가 싣고, 늦게라도 실렸으면 다음 게시의 대조(reconcileWithChain)가 체인 epoch 를 따라잡는다. 0 이면 상한 없음(다른 방식은 그대로).
+// 백로그는 남아 다음 게시가 싣고, 늦게라도 실렸으면 다음 게시의 대조(reconcileWithChain)가 체인 epoch 를 따라잡는다. 다른 방식은 0(상한 없음 — 예전 그대로).
+// 래퍼에서 CIA_PUBLISH_TX_WAIT_MS 의 0·빈 값·숫자 아님은 기본값 30초로 본다 — 상한을 끌 수 없다(후속 검토 M-2).
 const PUBLISH_TX_WAIT_MS = WRAPPER ? (Number(process.env.CIA_PUBLISH_TX_WAIT_MS) || 30_000) : 0;
 const WRAPPER_OIDC = WRAPPER ? { authorizeUrl: envStr('MODE3_OIDC_AUTHORIZE_URL', 'https://accounts.google.com/o/oauth2/v2/auth'), redirectUri: envStr('MODE3_OIDC_REDIRECT_URI', null) } : null;
 // 서비스들이 쓰는 Google 클라이언트 ID 목록(쉼표) — 래퍼와 패스키 가입은 이 ID 들과 같은 ID 로는 열지 않는다(스펙 zkwrapper §10 C2).
@@ -573,7 +574,12 @@ function setSlot(uid, leaf) {
  *  그대로 집어간다. */
 async function publishSafely() {
   try { return await publishNow({ wait: true }); }
-  catch (e) { console.warn(`[cia] 즉시 게시 실패(다음 하트비트가 재시도): ${e.message}`); return { published: false, error: e.message }; }
+  catch (e) {
+    // 상한을 넘긴 게시(후속 검토 I-1·M-1): 그 거래는 풀에 남아 나중에 실릴 수 있다 — 해시·nonce 를 남기고(그 nonce 뒤에 다음 거래들이 줄 선다) pendingTx 로 알린다
+    const pend = e?.pendingTx ? ` — 거래 ${e.pendingTx}(nonce ${e.pendingNonce}, epoch ${e.pendingEpoch})는 아직 실리지 않았다(나중에 실릴 수 있다)` : '';
+    console.warn(`[cia] 즉시 게시 실패(다음 하트비트가 재시도): ${e.message}${pend}`);
+    return { published: false, error: e.message, ...(e?.pendingTx ? { pendingTx: e.pendingTx, pendingEpoch: e.pendingEpoch } : {}) };
+  }
 }
 /** 활성 자격증명을 revoked 로 돌린다(V9: 폐기 트리에 넣지 않는다 — 슬롯을 0 으로 두는 것이 호출자의 몫). 돌려주는 값은 물린 개수. */
 function retireActiveCred(uid) {
@@ -1861,6 +1867,7 @@ function oneRetireAtATime(key, fn) {
  *  · 살아 있는 자격증명이 prev 가 아니면 409 cred_changed(아무것도 바꾸지 않는다). 없으면(발급 전·이미 내려감) 임시 사본만 두고 retired:false.
  *  · 은퇴가 체인에 실린 뒤 { ok, at, retired: true, epoch, regRoot }(10진 글자열 — 은퇴가 반영된, 답하는 순간의 마지막 게시의 값: 은퇴를 실은 게시와 같거나 그 뒤). 거울 중계는 게시 뒤의 중계(scheduleRelayAfterPublish)가 건다.
  *  · 게시가 실패했고 체인에도 실리지 않았으면 이 요청이 바꾼 것(자격증명의 revoked·슬롯·백로그·임시 사본·draftTs)만 되돌리고 503 publish_failed — "저장했는데 반영 안 됨" 을 만들지 않는다.
+ *    다만 게시 거래가 상한 안에 실리지 않고 풀에 남았으면(pendingTx) 실패가 아니다 — 되돌리지 않고 은퇴로 답한다(2026-12-15 후속 검토 I-1, 아래).
  *    게시가 오류를 냈어도 체인에 이미 실렸으면(tx 는 실렸는데 답·기다림만 실패, 또는 앞의 그런 실패 뒤 다시 보낸 요청) 성공이다 — 판정은 체인을 따른다(리뷰 I-1).
  *  · 게시 await 사이에 이 계정이 바뀌었으면(다른 기기의 로그인이 새 자격증명을 올림·관리자의 은퇴·계정 폐기) 그 변경이 이긴다 — 등록부를 되돌리지 않고 409 cred_changed(폐기면 vault_refused).
  *  죽는 자리마다 남는 것: persist 전 = 아무것도 바뀌지 않음. persist 뒤(게시 전·게시 실패 뒤 되돌리기 전) = 은퇴·빈 슬롯·백로그·임시 사본이 파일에 있어
@@ -1888,18 +1895,23 @@ async function retireDraft(res, uid, acct, { ct, ts, prev }) {
   //  · 오류(tx 는 실렸는데 답·기다림만 실패 등): 체인을 읽어 s0 보다 큰 epoch 가 있으면 실린 것이다. 못 읽으면 실리지 않은 것으로 보고 되돌린다.
   let chain = null, onChain = state.epoch > s0 || !pub.error;
   if (!onChain) { try { chain = await readChain(); onChain = chain.onchainEpoch > s0; } catch { /* 되돌린다 */ } }
+  // 2026-12-15(후속 검토 I-1): 게시 거래가 상한 안에 실리지 않았지만 풀에 남아 있다(pendingTx) — 나중에 실릴 수 있으므로 되돌리지 않는다. 되돌리면 "아무것도 바뀌지 않았다" 고 답한 뒤
+  // 그 거래가 실려 체인에서는 은퇴가 이뤄지고 zkIdP 는 자격증명이 살아 있다고 안다(정직한 세션을 잃는다). 백로그를 그대로 두면 그 거래가 실리든 버려지든 다음 게시가 같은 값을 싣는다 —
+  // 은퇴한 것으로 답한다(그 거래의 epoch·로컬 root). 지갑은 거울을 기다리고, 시간 안에 따라오지 않으면 "응용 체인 반영이 늦습니다" 를 말한다(참)
+  const pending = !onChain && Boolean(pub.pendingTx);
   const idx = state.registry.pendingSlots.indexOf(mine);
   const overtaken = acct.disabled || acct.slot !== slot || acct.creds.length !== nCreds || (idx >= 0 && state.registry.pendingSlots.slice(idx + 1).some((e) => e.index === slot));
-  if (onChain && !overtaken) {
+  if ((onChain || pending) && !overtaken) {
     // 이 요청이 게시하지 않았으면(다른 게시가 실었음·대조로 걷음·답을 잃음) 게시 뒤 중계가 걸리지 않았다 — 거울이 이 은퇴를 따라오게 건다(뒤처진 거울만)
     if (!pub.published) scheduleRelayAfterPublish();
     // 답의 epoch·regRoot = 은퇴가 반영된, 답하는 순간의 마지막 게시(리뷰 M-3) — 은퇴를 실은 게시와 같거나 그 뒤다. 지갑은 "거울 epoch ≥ 이 값이고 내 슬롯의 리프가 없음" 을 기다린다.
     // 이 서버의 기록이 체인보다 뒤처졌으면(답을 잃은 게시는 다음 게시의 대조가 따라잡는다) 체인 값을 낸다. 체인을 못 읽어도 은퇴는 끝났으므로 로컬 값으로 답한다(리뷰 M-4).
     const lp = state.lastPublication;
-    const v = chain ? { epoch: chain.onchainEpoch, regRoot: chain.onchainRegRoot }
+    const v = pending ? { epoch: pub.pendingEpoch, regRoot: registry.root() }
+      : chain ? { epoch: chain.onchainEpoch, regRoot: chain.onchainRegRoot }
       : lp && Number(lp.epoch) === state.epoch ? { epoch: state.epoch, regRoot: BigInt(lp.regRoot) }
         : await readChain().then((c) => ({ epoch: c.onchainEpoch, regRoot: c.onchainRegRoot }), () => ({ epoch: state.epoch, regRoot: registry.root() }));
-    return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: true, epoch: String(v.epoch), regRoot: v.regRoot.toString() });
+    return res.set('Cache-Control', 'no-store').json({ ok: true, at: draft.at, retired: true, epoch: String(v.epoch), regRoot: v.regRoot.toString(), ...(pending ? { pending: true } : {}) });   // pending: 게시 거래가 아직 실리지 않았다(진단용 — 지갑은 거울로 판단한다)
   }
   if (!overtaken) {
     cur.revoked = false;
@@ -2212,7 +2224,12 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     persist();
     const sig = await signPublicationV3(ethWallet, { ...(await canonicalParams()), regRoot, epoch, slotIdx, slotLeaves });
     const tx = await log.publish(regRoot, epoch, slotIdx, slotLeaves, sig);
-    await tx.wait(1, PUBLISH_TX_WAIT_MS);   // 상한(zkIdP): 넘기면 TIMEOUT 으로 던져 잠금을 푼다 — 위 PUBLISH_TX_WAIT_MS
+    try { await tx.wait(1, PUBLISH_TX_WAIT_MS); }   // 상한(zkIdP): 넘기면 TIMEOUT 으로 던져 잠금을 푼다 — 위 PUBLISH_TX_WAIT_MS
+    catch (e) {
+      // 2026-12-15(후속 검토 I-1): 상한을 넘긴 거래는 아직 풀에 있어 나중에 실릴 수 있다 — 해시·nonce·epoch 를 붙여, 호출자가 "실리지 않았다" 로 보고 되돌리지 않게 한다
+      if (e?.code === 'TIMEOUT') throw Object.assign(e, { pendingTx: tx.hash, pendingNonce: tx.nonce, pendingEpoch: epoch });
+      throw e;
+    }
     state.epoch = epoch;
     // V10: 거울 릴레이(Task 6)가 같은 서명을 그대로 올린다 — 거울은 배열 대신 해시 둘(hIdx·hSlots)을 받는다.
     state.lastPublication = { regRoot, epoch: String(epoch), ...entryHashes({ slotIdx, slotLeaves }), sig, txHash: tx.hash };

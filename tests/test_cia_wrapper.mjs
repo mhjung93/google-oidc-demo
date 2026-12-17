@@ -41,7 +41,8 @@ const provider = getProvider();
 const UPSTREAM_RPC = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
 // neverMineTo(2026-12-15 간헐 실패 조사): 그 주소로 가는 다음 거래 하나를 자동 채굴을 잠깐 끄고 풀에 넣었다가 버린다(hardhat_dropTransaction) — 서버는 해시를 받지만
 // 그 거래는 영영 블록에 실리지 않는다(풀에서 사라진 거래). 게시 잠금 안의 tx.wait() 상한을 시험한다.
-const rpcRelay = { dropNextSend: false, dropped: 0, neverMineTo: null, neverMined: [] };
+// lateMineTo(2026-12-15 후속 검토 I-1): 그 주소로 가는 다음 거래 하나를 자동 채굴을 끈 채 풀에 넣고, lateMineMs 뒤에 자동 채굴을 켜고 한 블록 만든다 — 상한(4초)을 넘겼다가 늦게 실리는 거래.
+const rpcRelay = { dropNextSend: false, dropped: 0, neverMineTo: null, neverMined: [], lateMineTo: null, lateMineMs: 0, lateMined: [] };
 const upRpc = (method, params = []) => fetch(UPSTREAM_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((r) => r.json());
 const sendTo = (q) => { if (q?.method !== 'eth_sendRawTransaction') return null; try { return ethers.Transaction.from(q.params[0]).to?.toLowerCase() ?? null; } catch { return null; } };
 const relaySrv = http.createServer(async (req, res) => {
@@ -49,6 +50,11 @@ const relaySrv = http.createServer(async (req, res) => {
   try {
     const lost = rpcRelay.neverMineTo ? [JSON.parse(body)].flat().find((q) => sendTo(q) === rpcRelay.neverMineTo) : null;
     if (lost) { rpcRelay.neverMineTo = null; await upRpc('evm_setAutomine', [false]); }
+    const later = rpcRelay.lateMineTo ? [JSON.parse(body)].flat().find((q) => sendTo(q) === rpcRelay.lateMineTo) : null;
+    if (later) {
+      rpcRelay.lateMineTo = null; await upRpc('evm_setAutomine', [false]);
+      const tm = setTimeout(async () => { await upRpc('evm_setAutomine', [true]); await upRpc('evm_mine'); rpcRelay.lateMined.push(Date.now()); }, rpcRelay.lateMineMs); tm.unref?.();
+    }
     const up = await fetch(UPSTREAM_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
     let out = await up.text();
     if (lost) {
@@ -812,6 +818,29 @@ try {
     assert.equal(r2.status, 200, j(r2.body)); assert.equal(r2.body.retired, true);
     assert.ok(Number(r2.body.epoch) > s0.epoch, j(r2.body)); assert.deepEqual(await chainNow(), { root: r2.body.regRoot, epoch: Number(r2.body.epoch) });
     assert.equal((await acctOf(vera.uid)).activeCf_u, null); assert.equal((await vget(vera)).body.draft.ct, req.ct);
+  });
+  // 2026-12-15(후속 검토 I-1): 게시 거래가 상한(여기서는 4초) 안에 실리지 않았지만 풀에 남아 나중에 실린다 — 그전에는 "실리지 않았다" 로 보고 은퇴를 되돌려 503 publish_failed("아무것도 바뀌지 않았다")를
+  // 답한 뒤 그 거래가 실려, 체인의 슬롯은 0 인데 zkIdP 는 자격증명이 살아 있다고 알았다. 이제 되돌리지 않고 은퇴로 답한다(그 거래의 epoch) — 실리면 체인 = zkIdP
+  await t('속성 저장의 은퇴 — 게시 거래가 상한을 넘겨 풀에 있다가 늦게 실리면: 되돌리지 않고 200 retired:true(pending, 그 거래의 epoch) — 실린 뒤 체인의 슬롯 0 = zkIdP 의 계정(자격증명 없음·리프 0), 다음 게시가 맞춘다', async () => {
+    const { who: lia, cf, slot } = await vaultUser('g-retire-late');
+    const s0 = await regNow(), c0 = await chainNow();
+    const req = await vretire(lia, { prev: cf });
+    const m0 = rpcRelay.lateMined.length;
+    rpcRelay.lateMineTo = cia.logAddress.toLowerCase(); rpcRelay.lateMineMs = 7000;
+    const r = await cia.post(VAULT, req.body);
+    assert.equal(rpcRelay.lateMineTo, null, '전제: 게시 거래를 늦게 실리게 했다'); assert.equal(rpcRelay.lateMined.length, m0, '전제: 답할 때 그 거래는 아직 실리지 않았다');
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.retired, true, j(r.body)); assert.equal(r.body.pending, true, j(r.body));
+    assert.ok(Number(r.body.epoch) > Math.max(c0.epoch, s0.epoch), j(r.body));
+    { const a = await acctOf(lia.uid); assert.equal(a.activeCf_u, null, '아직 실리지 않은 게시의 은퇴를 되돌렸다'); assert.equal(a.registryLeaf, '0'); }
+    for (let i = 0; i < 100 && rpcRelay.lateMined.length === m0; i++) await new Promise((ok) => setTimeout(ok, 100));
+    assert.equal(rpcRelay.lateMined.length, m0 + 1, '전제: 그 거래가 늦게 실렸다');
+    const c1 = await chainNow(); assert.equal(c1.epoch, Number(r.body.epoch), '늦게 실린 거래의 epoch 가 답과 다르다'); assert.equal(c1.root, r.body.regRoot, '늦게 실린 root 가 답과 다르다');
+    assert.deepEqual((await logC.queryFilter(logC.filters.SlotUpdated(BigInt(c1.epoch)), 0, 'latest')).map((e) => [Number(e.args.index), BigInt(e.args.leaf)]), [[slot, 0n]]);
+    { const a = await acctOf(lia.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0', '체인의 슬롯은 0 인데 zkIdP 는 리프가 있다고 안다'); }
+    // 다음 게시의 대조가 epoch 를 따라잡는다 — 체인 = zkIdP, 백로그 없음
+    const p = await cia.adminPost('/cia/publish'); assert.equal(p.status, 200, j(p.body));
+    const n = await regNow(); assert.equal(n.pendingSlots, 0); assert.deepEqual(await chainNow(), { root: n.regRoot, epoch: n.epoch });
+    assert.equal((await vget(lia)).body.draft.ct, req.ct);
   });
   // 리뷰 I-1: 성공 판정은 서버의 기록(state.epoch)이 아니라 체인이다 — 체인에 이미 실린 은퇴를 503 으로 되돌리지 않는다
   const b32 = (n) => ethers.zeroPadValue(ethers.toBeHex(BigInt(n)), 32);
