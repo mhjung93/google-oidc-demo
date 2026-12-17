@@ -993,21 +993,29 @@ t('cia_timeout: 래퍼 화면은 "zkIdP 서버가 제한 시간 안에 답하지
   for (const o of [R.en, R.en_wr]) for (const v of Object.values(o)) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
 });
 
-// 2026-12-17(스펙 ppid-account-trace §12): 개봉 결과를 요청한 서비스에 전달 — 새 문구·사유가 ko·en 에 있고 영어에 아포스트로피가 없다.
+// 2026-12-17(스펙 ppid-account-trace §12): 개봉 결과를 계정의 서비스에 전달 — 새 문구·사유가 ko·en 에 있고 영어에 아포스트로피가 없다.
 // "전달된다" 는 래퍼 방식(추적 기록 전용)에서만 참이다 — 확인 창·/user 설명은 래퍼 변형에만 그 문장을 더하고, 기본 문장은 그대로다.
-t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명의 래퍼 변형만 "요청한 서비스에 전달" 을 말한다', () => {
+// 2026-12-18(검토 I-1·M-5·M-6): 결과는 개봉을 "요청한" 서비스가 아니라 **그 계정의 서비스가 물으면** 간다(체인 콘솔 등이 낸 요청은 서비스가 묻지 않는다) — 그렇게 말한다.
+// 전달되는 것은 그 신원에 연결된 Google 계정들이다(복수). 찾지 못한 개봉에는 이메일이 간다고 말하지 않는다. 받아 간 시각은 "보냈습니다"(응답을 보낸 뒤 남긴다).
+t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명의 래퍼 변형만 전달을 말한다 — 계정의 서비스가 물으면, 연결된 계정들', () => {
   const ui = S.ui, R = S.reasons;
   const keys = ['rp_trace_list_title', 'rp_trace_list_desc', 'rp_trace_list_none', 'rp_col_trace_id', 'rp_col_trace_block', 'rp_col_trace_progress', 'rp_col_trace_result',
     'rp_trace_state_requested', 'rp_trace_state_ready', 'rp_trace_state_opened', 'rp_trace_state_chain', 'rp_trace_result_user', 'rp_trace_result_unresolved',
-    'admin_trace_delivered', 'admin_trace_not_delivered', 'admin_trace_open_delivery', 'confirm_trace_open', 'user_trace_desc'];
+    'admin_trace_delivered', 'admin_trace_not_delivered', 'admin_trace_open_delivery', 'admin_trace_open_delivery_none', 'confirm_trace_open', 'user_trace_desc'];
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
   for (const k of keys) { assert.ok(ui[k]?.ko && ui[k]?.en, k); if (!['confirm_trace_open', 'user_trace_desc'].includes(k)) for (const [w, v] of en(ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${w} 에 아포스트로피: ${v}`); }
+  const delivery = [['confirm_trace_open.ko_wr', ui.confirm_trace_open.ko_wr], ['user_trace_desc.ko_wr', ui.user_trace_desc.ko_wr], ['admin_trace_open_delivery.ko', ui.admin_trace_open_delivery.ko], ['admin_trace_open_delivery_none.ko', ui.admin_trace_open_delivery_none.ko], ['admin_trace_not_delivered.ko', ui.admin_trace_not_delivered.ko]];
+  for (const [k, v] of delivery) { assert.ok(v?.includes('서비스'), k); assert.equal(/요청한 서비스/.test(v), false, `${k}: 요청한 서비스라고 한다 — ${v}`); }
+  for (const k of ['confirm_trace_open', 'user_trace_desc', 'admin_trace_open_delivery']) { const ko = k.endsWith('delivery') ? ui[k].ko : ui[k].ko_wr; assert.match(ko, /서비스가 물으면 그 서비스에 전달됩니다/, k); assert.match(ko, /Google 계정들/, `${k}: 연결된 계정들(복수)`); }
   for (const k of ['confirm_trace_open', 'user_trace_desc']) {
-    assert.ok(ui[k].ko_wr?.includes('요청한 서비스에 전달됩니다'), `${k}.ko_wr: ${ui[k].ko_wr}`); assert.ok(/to the service that requested/.test(ui[k].en_wr ?? ''), `${k}.en_wr: ${ui[k].en_wr}`);
-    assert.equal(/apostrophe|['’]/.test(ui[k].en_wr), false, `${k}.en_wr 에 아포스트로피`);
+    const e = ui[k].en_wr; assert.match(e ?? '', /when that service asks/, `${k}.en_wr`); assert.match(e, /each linked Google account/, `${k}.en_wr 복수`);
+    assert.equal(/service that requested|requesting service|['’]/.test(e), false, `${k}.en_wr: ${e}`);
     assert.equal(ui[k].ko.includes('전달'), false, `${k}.ko(래퍼가 아닌 방식)가 전달을 말한다`);
   }
-  assert.match(ui.confirm_trace_open.ko_wr, /되돌릴 수 없습니다/); assert.match(ui.admin_trace_open_delivery.ko, /요청한 서비스/);
+  for (const k of ['admin_trace_open_delivery', 'admin_trace_not_delivered', 'admin_trace_open_delivery_none']) assert.equal(/requesting service|service that requested/.test(ui[k].en), false, `${k}.en`);
+  assert.equal(/이메일/.test(ui.admin_trace_open_delivery_none.ko) || /email/.test(ui.admin_trace_open_delivery_none.en), false, '찾지 못한 개봉에 이메일이 간다고 한다');
+  assert.match(ui.admin_trace_not_delivered.ko, /그 서비스가 체인에 낸 요청/, '서비스 화면은 자기가 낸 요청만 묻는다는 것');
+  assert.match(ui.admin_trace_delivered.ko, /보냈습니다/); assert.match(ui.confirm_trace_open.ko_wr, /되돌릴 수 없습니다/);
   for (const k of ['trace_stale', 'trace_bad_signature', 'trace_result_not_mine', 'trace_cia_unreachable']) {
     assert.ok(R[k], `reasons.${k}`);
     for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[k][l]?.[f], `${k}.${l}.${f}`);

@@ -179,6 +179,8 @@ export async function startIsolatedCia(opts = {}) {
       await kill();
       if (!(await launch())) throw new Error(`격리 CIA 재기동 실패(${port}).\n${fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-2000) : ''}`);
     },
+    /** 내리기만 한다(상태 디렉터리는 남긴다) — restart() 로 다시 띄운다. zkIdP 에 닿지 못하는 동안의 동작을 보는 시험용(2026-12-18). */
+    async halt() { await kill(); },
     async stop() {
       await kill();
       provider.destroy();   // fundAddress/deployMode3Log/ciaEthWallet 가 같이 쓰던 provider

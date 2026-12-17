@@ -497,14 +497,16 @@
       // 열리지 않은 요청이 있는 동안은 스스로 다시 읽는다(traceWaiting — 감사자 응답이 모이는 것이 "모두 새로고침" 없이 보인다). 바뀐 것이 없으면 다시 그리지 않는다(누르려는 버튼이 바뀌지 않게)
       // 2026-12-17: 열렸지만 서비스가 아직 결과를 받아 가지 않은 요청이 있는 동안에도 다시 읽는다 — "서비스가 결과를 받아 갔습니다" 가 스스로 보이게
       traceDelivery = r.body.delivery === true;
-      traceWaiting = r.body.requests.some((q) => !q.opened || (traceDelivery && !q.opened.deliveredAt));
+      // 받아 가기를 기다리는 것은 연 뒤 10분까지만(검토 I-1) — 서비스 관리자 화면은 그 서비스가 낸 요청만 물으므로, 콘솔 등이 낸 요청은 아무도 받아 가지 않을 수 있다. 그 뒤에는 줄만 남고 다시 읽지 않는다(탭 복귀·"모두 새로고침" 은 그대로)
+      const deliveryWait = (o) => traceDelivery && !o.deliveredAt && Date.now() - Date.parse(o.openedAt) < 10 * 60_000;
+      traceWaiting = r.body.requests.some((q) => !q.opened || deliveryWait(q.opened));
       const sig = JSON.stringify(r.body.requests.map((q) => [q.id, q.shares.length, q.ready.length, q.opened ? 1 : 0, q.opened?.resolved ? 1 : 0, q.opened?.deliveredAt ?? null]));
       const ul = $('traceReqs');
       if (sig === traceSig && ul.childElementCount) return;
       traceSig = sig; ul.replaceChildren();
       if (!r.body.requests.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = Demo.t('admin_trace_none') || '체인에 개봉 요청이 없습니다.'; ul.append(li); return; }
       for (const q of r.body.requests) {
-        const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account ?? ''} · PPID ${q.ppid ?? '-'}`;   // 2026-12-04: 요청은 계정 주소로 온다(PPID 는 그 기록 안의 값)
+        const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account ?? ''} · PPID ${q.ppid ?? '-'} · ${Demo.t('admin_trace_requester')} ${q.requester ?? '-'}`;   // 요청자(체인의 주소 — 서비스의 릴레이어일 수도, 콘솔 등일 수도 있다, 검토 I-1)   // 2026-12-04: 요청은 계정 주소로 온다(PPID 는 그 기록 안의 값)
         li.append(document.createTextNode(`${Demo.t('admin_trace_row', { id: String(q.id), service: q.service ?? `arid ${String(q.arid ?? '').slice(0, 10)}…`, n: String(Math.max(q.shares.length, q.ready.length)) }) || `요청 #${q.id}`} `));
         if (q.opened) {
           const s = document.createElement('span'); s.className = 'badge ok';
@@ -523,7 +525,7 @@
             run('admin_open_failed', () => call('POST', `/cia/admin/trace/${q.id}/open`), async ({ body }) => {
               await loadTrace(); refreshBadges();
               const who = body.resolved ? body.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') : null;
-              const delivery = traceDelivery ? ` ${Demo.t('admin_trace_open_delivery')}` : '';   // 2026-12-17: 결과가 요청한 서비스에 전달된다(래퍼 방식의 추적 기록 전용에서만)
+              const delivery = traceDelivery ? ` ${Demo.t(body.resolved ? 'admin_trace_open_delivery' : 'admin_trace_open_delivery_none')}` : '';   // 찾지 못한 개봉에는 이메일이 간다고 하지 않는다(검토 M-5)   // 2026-12-17: 결과가 요청한 서비스에 전달된다(래퍼 방식의 추적 기록 전용에서만)
               setVerdict($('adminVerdict'), true, 'admin_trace_open_done', () => ({ summary: `${who ? (Demo.t('admin_trace_opened', { who }) || `열림 — ${who}`) : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원')}${delivery}` }));
             });
           });

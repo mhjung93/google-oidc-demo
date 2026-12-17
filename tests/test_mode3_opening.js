@@ -2,7 +2,7 @@
 //   node tests/test_mode3_opening.js
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
-import { openRequestMessage, openResultMessage, signOpenRequest, signOpenResult, recoverSigner, isFreshTs, traceResultMessage, signTraceResult } from '../lib/mode3_opening.js';
+import { openRequestMessage, openResultMessage, signOpenRequest, signOpenResult, recoverSigner, isFreshTs, traceResultMessage, signTraceResult, traceOpeningFor, keepDelivered } from '../lib/mode3_opening.js';
 
 let failed = 0;
 async function t(name, fn) {
@@ -39,6 +39,24 @@ await t('추적 기록 결과 조회 메시지: mode3-trace-result:chainId:등�
   assert.notEqual(recoverSigner(openResultMessage('3', '1789000000'), sig), svc.address, '옛 결과 조회 메시지로 복원된다');
   const old = await signOpenResult(svc, '3', '1789000000');
   assert.notEqual(recoverSigner(traceResultMessage(f), old), svc.address, '옛 결과 조회 서명이 추적 기록 조회에 통한다');
+});
+
+// 2026-12-18(검토 M-1·M-2): 번호로 남긴 열림 기록은 계정 주소까지 같아야 그 요청의 것이다; 같은 결과로 다시 열면 처음 보낸 시각을 잇는다
+await t('traceOpeningFor: 번호와 계정 주소(대소문자 무관)가 모두 맞을 때만 — 등록부를 다시 올려 번호가 겹친 다른 계정의 기록은 없다고 본다', () => {
+  const A = '0x' + 'aB'.repeat(20), B = '0x' + 'cd'.repeat(20), openings = { 0: { account: A, resolved: true } };
+  assert.equal(traceOpeningFor(openings, 0, A.toLowerCase()), openings[0]);
+  assert.equal(traceOpeningFor(openings, 0, B), null, '다른 계정');
+  assert.equal(traceOpeningFor(openings, 1, A), null, '없는 번호');
+  assert.equal(traceOpeningFor(undefined, 0, A), null);
+  assert.equal(traceOpeningFor({ __proto__: { 0: { account: A } } }, 0, A), null, '자기 칸이 아닌 값');
+});
+await t('keepDelivered: 같은 결과(resolved·계정의 uid·email)로 다시 열면 deliveredAt 을 잇고, 결과가 다르면 잇지 않는다', () => {
+  const prev = { resolved: true, logins: [{ uid: 'u1', email: 'a@x' }], openedAt: 't0', deliveredAt: 't1' };
+  assert.equal(keepDelivered(prev, { resolved: true, logins: [{ uid: 'u1', email: 'a@x', primary: true }], openedAt: 't2' }).deliveredAt, 't1');
+  assert.equal(keepDelivered(prev, { resolved: true, logins: [{ uid: 'u1', email: 'a@x' }, { uid: 'u2', email: 'b@x' }], openedAt: 't2' }).deliveredAt, undefined, '계정이 늘었다');
+  assert.equal(keepDelivered(prev, { resolved: false, logins: [], openedAt: 't2' }).deliveredAt, undefined);
+  assert.equal(keepDelivered(null, { resolved: false, logins: [] }).deliveredAt, undefined);
+  assert.equal(keepDelivered({ ...prev, deliveredAt: undefined }, { ...prev, deliveredAt: undefined }).deliveredAt, undefined);
 });
 
 await t('깨진 서명은 throw 없이 null', () => {

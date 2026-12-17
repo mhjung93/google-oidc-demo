@@ -45,7 +45,7 @@ import { MODE3_LOG_ABI, MODE3_MIRROR_ABI, rootToBytes32, signPublicationV3, entr
 import { createRegistryTree, registryLeaf } from './lib/mode3_registry.js';
 import { signRpCert } from './lib/mode3_rp_cert.js';
 import { isTracePoint, createShare, combinePublicKey, proveShare } from './lib/mode3_trace.js';   // 2026-11-19: 태그 복호(partialDecrypt·combineDecrypt·resolveTagPlaintext)는 쓰지 않는다 — 조합 키는 등록에만 남아 있다
-import { openRequestMessage, openResultMessage, traceResultMessage, recoverSigner, isFreshTs } from './lib/mode3_opening.js';
+import { openRequestMessage, openResultMessage, traceResultMessage, traceOpeningFor, keepDelivered, recoverSigner, isFreshTs } from './lib/mode3_opening.js';
 import { CIA_STATE_VERSION, defaultCiaState, migrateCiaState, rpKeyTag, findRpSlotByKey } from './lib/mode3_cia_state.js';
 import { buildAaHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { createOidcVerifier, GOOGLE_DEFAULTS } from './lib/mode3_oidc.js';
@@ -1942,7 +1942,7 @@ app.get('/cia/admin/trace/requests', requireAdmin, async (req, res) => {
     for (const q of await listOpenRequests(registry)) {
       // 2026-12-04: 요청은 계정 주소로 온다 — PPID·arid 는 그 계정의 기록에 있다(화면은 둘 다 보인다)
       let arid = null, ppid = null; try { const rec = await registry.recordOf(q.account); arid = rec.arid.toString(); ppid = rec.ppid.toString(); } catch { arid = null; ppid = null; }
-      out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: state.traceOpenings?.[q.id] ?? null });
+      out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: traceOpeningFor(state.traceOpenings, q.id, q.account) });   // 번호 + 계정 주소(검토 M-1)
     }
     // delivery(2026-12-17): 열린 결과를 요청한 서비스가 받아 가는 길(/cia/trace/result)이 있는 구성인가 — 화면이 "받아 갔습니다/아직" 을 보일지 정한다
     res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, delivery: TRACE_ONLY, requests: out });
@@ -1973,9 +1973,11 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     const hit = Object.entries(state.accounts).find(([, a]) => a.auid === auid);
     const out = { id, account: q.account, ppid: rec.ppid.toString(), arid: rec.arid.toString(), requester: q.requester, used: opened.used, resolved: Boolean(hit), uid: hit ? hit[0] : null,
       logins: hit ? loginsPublic(hit[0]) : [], disabled: hit ? Boolean(hit[1].disabled) : null, openedAt: new Date().toISOString() };
-    (state.traceOpenings ??= {})[id] = out;
+    // 같은 요청을 다시 열어 결과가 같으면 처음 보낸 시각을 잇는다(검토 M-2) — 번호가 같아도 다른 계정의 옛 기록은 잇지 않는다(M-1)
+    const kept = keepDelivered(traceOpeningFor(state.traceOpenings, id, q.account), out);
+    (state.traceOpenings ??= {})[id] = kept;
     persist();
-    res.json(out);
+    res.json(kept);
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 // 2026-12-17(스펙 ppid-account-trace §12, 사용자 승인 "추천대로 해줘"): 서비스가 자기 계정에 대한 개봉 요청의 상태·결과를 묻는다 — 래퍼 방식의 추적 기록 전용 구성(TRACE_ONLY)에서만.
@@ -2002,12 +2004,16 @@ app.get('/cia/trace/result/:id', async (req, res) => {
     if (!owner || owner.status !== 'approved' || owner.pk_service !== signer) return res.status(403).json({ error: 'not this service', reason: 'trace_result_not_mine' });
     const shares = [1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1);
     // 열림 기록은 번호로 찾는다 — 계정 주소까지 같아야 이 요청의 것이다(등록부를 다시 올리면 번호가 0 부터 다시 시작한다)
-    const o = state.traceOpenings?.[id];
-    const opened = o && String(o.account).toLowerCase() === String(q.account).toLowerCase() ? o : null;
+    const opened = traceOpeningFor(state.traceOpenings, id, q.account);
     const out = { id, account: q.account, status: opened ? 'opened' : shares.length >= 2 ? 'ready' : 'requested', shares };
     if (opened) {
       out.result = { resolved: Boolean(opened.resolved), logins: (opened.logins ?? []).map((l) => ({ email: l.email ?? null, uid: l.uid })), openedAt: opened.openedAt };
-      if (!opened.deliveredAt) { opened.deliveredAt = new Date().toISOString(); persist(); }
+      // 보낸 시각은 응답을 다 내보낸 뒤에 남긴다(검토 M-4) — 그사이 다시 열렸으면(기록이 바뀌었으면) 남기지 않는다
+      if (!opened.deliveredAt) res.once('finish', () => {
+        if (traceOpeningFor(state.traceOpenings, id, q.account) !== opened || opened.deliveredAt) return;
+        opened.deliveredAt = new Date().toISOString();
+        try { persist(); } catch (e) { console.warn(`[cia] 추적 기록 결과를 보낸 시각을 저장하지 못했다: ${e.message}`); }
+      });
     }
     res.json(out);
   } catch (err) { console.warn(`[cia] 추적 기록 결과 조회 실패: ${err.message}`); res.status(500).json({ error: 'internal', reason: 'internal' }); }

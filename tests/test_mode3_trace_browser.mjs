@@ -223,9 +223,12 @@ try {
     await rp.get('/api/mode3/trace/requests', rp.adminHeaders);
     assert.equal((await cia.adminGet('/cia/admin/trace/requests')).body.requests[0].opened.deliveredAt, at, '처음 받아 간 시각이 바뀌었다');
     assert.ok(adminPage, 'zkIdP 관리자 창이 없다(앞 시험 실패)');
-    await adminPage.waitForFunction(() => (document.querySelector('#traceReqs li')?.textContent ?? '').includes('서비스가 결과를 받아 갔습니다'), null, { timeout: 20_000 })
+    await adminPage.waitForFunction(() => (document.querySelector('#traceReqs li')?.textContent ?? '').includes('이 계정의 서비스에 결과를 보냈습니다'), null, { timeout: 20_000 })
       .catch(async () => { throw new Error(`받아 간 표시가 없다: ${(await text(adminPage, '#traceReqs li')).slice(0, 300)}`); });
     await shot(adminPage, 'trace-4b-admin-delivered'); await adminPage.close(); adminPage = null;
+    // 검토 M-2(2026-12-18): 관리자 API 로 같은 번호를 다시 열어도 결과가 같으면 보낸 시각은 그대로다
+    const again = await cia.adminPost('/cia/admin/trace/0/open'); assert.equal(again.status, 200, j(again.body)); assert.equal(again.body.deliveredAt, at, j(again.body));
+    assert.equal((await cia.adminGet('/cia/admin/trace/requests')).body.requests[0].opened.deliveredAt, at, '다시 열었더니 보낸 시각이 지워졌다');
     const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);
     await p.fill('#adminGate .gate-pwd', rp.adminHeaders['X-RP-Admin-Secret']); await p.click('#adminGate .gate-form button[type=submit]');
     await p.waitForFunction(() => (document.querySelector('#traceReqs tr[data-id="0"]')?.textContent ?? '').includes('tee@example.com'), null, { timeout: 20_000 })
@@ -272,8 +275,8 @@ try {
     assert.equal((await other.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' }, other.adminHeaders)).body.reason, 'trace_not_registered');
     assert.equal(Number(await registry.requestCount()), n0, '남의 계정의 요청이 체인에 나갔다');
   });
-  // 2026-12-17(결과 전달): zkIdP 관리자 화면의 "열기" — 확인 창과 연 뒤의 문장이 결과가 요청한 서비스에 전달된다고 말한다
-  await t('zkIdP 관리자 화면에서 "열기": 확인 창이 결과(Google 계정)가 요청한 서비스에 전달된다고 말하고, 연 뒤의 결과 문장도 그렇다', async () => {
+  // 2026-12-17(결과 전달): zkIdP 관리자 화면의 "열기" — 확인 창과 연 뒤의 문장이 결과가 그 계정의 서비스에 전달된다고 말한다(2026-12-18 검토 I-1: "요청한 서비스" 가 아니다)
+  await t('zkIdP 관리자 화면에서 "열기": 확인 창이 결과(연결된 Google 계정들)가 이 계정의 서비스가 물으면 전달된다고 말하고, 연 뒤의 결과 문장도 그렇다', async () => {
     const r = await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason: '두 번째 요청' }, rp.adminHeaders); assert.equal(r.status, 200, j(r.body));
     const id = r.body.id; await respond(id);
     const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/admin`);
@@ -281,12 +284,43 @@ try {
     await p.click('#openingsBtn');
     const btn = await p.waitForSelector(`#traceReqs li[data-id="${id}"] button.danger`, { timeout: 30_000 });
     lastConfirm = ''; await btn.click();
-    await waitText(p, '#adminVerdict', '요청한 서비스');
-    assert.ok(lastConfirm.includes('되돌릴 수 없습니다') && lastConfirm.includes('요청한 서비스에 전달됩니다'), `확인 창: ${lastConfirm}`);
+    await waitText(p, '#adminVerdict', '이 계정의 서비스가 물으면');
+    assert.ok(lastConfirm.includes('되돌릴 수 없습니다') && lastConfirm.includes('이 계정의 서비스가 물으면 그 서비스에 전달됩니다') && !lastConfirm.includes('요청한 서비스'), `확인 창: ${lastConfirm}`);
     console.log(`     (참고) 확인 창: ${lastConfirm.replace(/\n/g, ' / ')}`);
     await shot(p, 'trace-5-admin-open-confirmed'); await p.close();
     const q = (await rp.get('/api/mode3/trace/requests', rp.adminHeaders)).body.requests.find((x) => x.id === id);
     assert.equal(q?.status, 'opened', j(q)); assert.equal(q.result.logins[0].email, 'tee@example.com');
+  });
+  // 2026-12-18(검토 I-1·M-8): 서비스가 아닌 주체(체인 콘솔 등)가 그 서비스의 계정에 낸 요청 — 서비스 목록에는 없고(자기 릴레이어가 낸 것만 묻는다),
+  // 열어도 zkIdP 관리자 줄은 "아직 받아 가지 않았습니다 — 서비스 화면은 그 서비스가 낸 요청만 묻습니다" 로 참을 말한다
+  await t('서비스가 아닌 주체가 낸 요청: 서비스 목록에 없고, 열린 뒤 zkIdP 관리자 줄은 아직 받아 가지 않았다(서비스 화면은 그 서비스가 낸 요청만 묻는다)고 말하며 요청자 주소를 보인다', async () => {
+    const con = await registry.runner.getSigner(19);
+    const rc = await (await registry.connect(con).requestOpen(acctA, ethers.id('콘솔 요청'))).wait();
+    const id = Number(registry.interface.parseLog(rc.logs.find((l) => { try { return registry.interface.parseLog(l)?.name === 'OpenRequested'; } catch { return false; } })).args.id);
+    await respond(id);
+    assert.equal((await cia.adminPost(`/cia/admin/trace/${id}/open`)).status, 200);
+    const l = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.equal(l.status, 200, j(l.body));
+    assert.equal(l.body.requests.some((x) => x.id === id), false, `서비스 목록에 콘솔의 요청이 있다: ${j(l.body)}`);
+    assert.equal((await cia.adminGet('/cia/admin/trace/requests')).body.requests.find((x) => x.id === id).opened.deliveredAt ?? null, null);
+    const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.click('#openingsBtn');
+    const li = await p.waitForSelector(`#traceReqs li[data-id="${id}"]`, { timeout: 20_000 });
+    const line = await li.textContent(), title = await li.getAttribute('title');
+    assert.ok(line.includes('아직 결과를 받아 가지 않았습니다') && line.includes('그 서비스가 체인에 낸 요청'), line);
+    assert.ok(title.toLowerCase().includes((await con.getAddress()).toLowerCase()), `요청자 주소가 없다: ${title}`);
+    await p.close();
+  });
+  // 2026-12-18(검토 M-8): zkIdP 에 닿지 못하면 서비스 목록은 체인에서 읽은 것만 내고 trace_cia_unreachable 을 싣는다(목록 전체가 실패하지 않는다)
+  await t('zkIdP 가 내려가 있으면 서비스 목록은 체인의 줄(번호·계정·감사자 응답)만 내고 trace_cia_unreachable — 다시 뜨면 상태가 돌아온다', async () => {
+    await cia.halt();
+    try {
+      const l = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.equal(l.status, 200, j(l.body));
+      assert.equal(l.body.reason, 'trace_cia_unreachable', j(l.body)); assert.ok(l.body.requests.length >= 2, j(l.body));
+      for (const q of l.body.requests) { assert.equal(q.reason, 'trace_cia_unreachable', j(q)); assert.equal('status' in q || 'result' in q, false, j(q)); assert.deepEqual(q.shares, [1, 2]); assert.match(q.account, /^0x/); }
+    } finally { await cia.restart(); }
+    const back = await rp.get('/api/mode3/trace/requests', rp.adminHeaders);
+    assert.equal(back.body.reason, undefined, j(back.body)); assert.ok(back.body.requests.every((q) => q.status === 'opened'), j(back.body));
   });
   // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면의 "zkLogin 방식에서 본 서비스" 열 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px)
   await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "zkLogin 방식에서 본 서비스" 열에 서비스 이름·시각이 잘리지 않고 보인다(1280px)', async () => {

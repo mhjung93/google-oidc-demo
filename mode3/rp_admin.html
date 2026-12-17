@@ -83,6 +83,7 @@
       <div id="traceReqBox" class="compliance-block" hidden>
         <h3 data-i18n="rp_trace_list_title">개봉 요청 목록</h3>
         <p class="desc" data-i18n="rp_trace_list_desc">이 RP 가 체인에 낸 개봉 요청입니다. 진행은 체인에서 읽고, 열렸는지와 결과(zkIdP 가 알아낸 사용자)는 볼 때마다 zkIdP 에서 받아 옵니다 — 이 RP 는 결과를 저장하지 않습니다.</p>
+        <p><button id="refreshTraceReqs" class="btn-ghost" data-i18n="refresh">새로고침</button></p>
         <p class="muted" id="traceReqNote" hidden></p>
         <div id="traceReqs"></div>
       </div>
@@ -260,6 +261,8 @@
     }
     // ---- 개봉 요청 목록(2026-12-17, 스펙 ppid-account-trace §12) — GET /api/mode3/trace/requests: 체인의 요청 + zkIdP 가 답한 상태·결과(열린 뒤에만) ----
     let traceReqs = null, traceReqsReason = null, traceReqsKey = '', traceReqsWaiting = false;
+    // 스스로 다시 읽는 것은 마지막으로 직접 읽은 때(비밀번호·요청·탭 복귀·새로고침)부터 10분까지만(검토 M-3) — 열리지 않을 요청이 있어도 끝없이 돌지 않는다. 한 번에 하나만 읽는다.
+    let traceReqsPollUntil = 0, traceReqsBusy = null;
     const reasonLine = (code) => { const r = Demo.reason(code); return r ? `${r.title} — ${r.cause}` : code; };
     function renderTraceReqs() {
       const note = $('traceReqNote'); note.hidden = !traceReqsReason; note.textContent = traceReqsReason ? reasonLine(traceReqsReason) : '';
@@ -290,15 +293,24 @@
       }
       host.appendChild(table);
     }
-    /** 다시 읽는다 — 바뀐 것이 없으면 다시 그리지 않는다. 열리지 않은 요청이 있는 동안은 아래 주기가 스스로 다시 읽는다(감사자 응답·열림이 새로고침 없이 보인다). */
-    async function refreshTraceReqs({ force = false } = {}) {
-      if (!info?.trace?.registry || !adminSecret) return;
+    /** 다시 읽는다 — 바뀐 것이 없으면 다시 그리지 않는다. 열리지 않은(요청됨·열 수 있음) 요청이 있는 동안은 아래 주기가 스스로 다시 읽는다(감사자 응답·열림이 새로고침 없이 보인다).
+     *  읽는 중이면 겹쳐 읽지 않는다 — 직접 부른 것(force)은 지금 것이 끝난 뒤 한 번 더 읽는다. */
+    function refreshTraceReqs({ force = false } = {}) {
+      if (!info?.trace?.registry || !adminSecret) return Promise.resolve();
+      if (force) traceReqsPollUntil = Date.now() + 10 * 60_000;
+      if (traceReqsBusy) return force ? traceReqsBusy.then(() => refreshTraceReqs({ force: true })) : traceReqsBusy;
+      traceReqsBusy = loadTraceReqs({ force }).finally(() => { traceReqsBusy = null; });
+      return traceReqsBusy;
+    }
+    async function loadTraceReqs({ force }) {
+      const secret = adminSecret;
       let next = traceReqs, reason = null;
       try {
         const r = await fetch('/api/mode3/trace/requests', { headers: adminHeaders() }), b = await r.json().catch(() => ({}));
         if (r.ok) { next = b.requests ?? []; reason = b.reason ?? null; } else reason = b.reason ?? 'trace_unavailable';
       } catch { if (!force) return; reason = 'trace_unavailable'; }   // 스스로 다시 읽다가 서버에 닿지 못하면 보이던 목록을 그대로 둔다
-      traceReqsWaiting = (next ?? []).some((q) => q.status !== 'opened');
+      if (adminSecret !== secret) return;   // 읽는 사이 잠갔으면(검토 M-7) 받아 온 결과(이메일)를 다시 그리지 않는다
+      traceReqsWaiting = (next ?? []).some((q) => q.status === 'requested' || q.status === 'ready');   // zkIdP 가 사유로 답한 줄은 주기로 다시 묻지 않는다
       const key = JSON.stringify([next, reason]);
       if (!force && key === traceReqsKey) return;
       traceReqs = next; traceReqsReason = reason; traceReqsKey = key; renderTraceReqs();
@@ -373,9 +385,10 @@
     // 로그인 기록도 같다(2026-11-30) — 창 둘을 나란히 둔 시연에서 방금 한 로그인의 줄이 "새로고침" 없이 보인다
     setInterval(() => { if (!document.hidden && adminSecret) refreshLogins({ force: false }).catch(() => {}); }, 3000);
     // 로그인 기록은 탭으로 돌아올 때 다시 읽는다(2026-11-29) — 방금 한 로그인의 줄이 있어야 그 줄의 "개봉 요청" 을 누를 수 있다
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && adminSecret) { refreshLogins(); refreshTraceReqs(); } });
-    // 개봉 요청 목록(2026-12-17): 열리지 않은 요청이 있는 동안만 3초마다(다른 목록과 같은 간격) — 요청마다 zkIdP 에 묻는다
-    setInterval(() => { if (!document.hidden && adminSecret && traceReqsWaiting) refreshTraceReqs().catch(() => {}); }, 3000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && adminSecret) { refreshLogins(); refreshTraceReqs({ force: true }).catch(() => {}); } });
+    // 개봉 요청 목록(2026-12-17): 열리지 않은 요청이 있는 동안 3초마다(다른 목록과 같은 간격) — 요청마다 zkIdP 에 묻는다. 직접 읽은 뒤 10분이 지나면 멈춘다(검토 M-3)
+    setInterval(() => { if (!document.hidden && adminSecret && traceReqsWaiting && Date.now() < traceReqsPollUntil) refreshTraceReqs().catch(() => {}); }, 3000);
+    $('refreshTraceReqs').addEventListener('click', () => refreshTraceReqs({ force: true }).catch(() => {}));
     async function renderBrand() {
       try {
         info = await (await fetch('/api/mode3/rp_info')).json();
