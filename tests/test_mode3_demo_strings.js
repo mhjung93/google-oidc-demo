@@ -1016,6 +1016,9 @@ t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명�
   assert.equal(/이메일/.test(ui.admin_trace_open_delivery_none.ko) || /email/.test(ui.admin_trace_open_delivery_none.en), false, '찾지 못한 개봉에 이메일이 간다고 한다');
   assert.match(ui.admin_trace_not_delivered.ko, /그 서비스가 체인에 낸 요청/, '서비스 화면은 자기가 낸 요청만 묻는다는 것');
   assert.match(ui.admin_trace_delivered.ko, /보냈습니다/); assert.match(ui.confirm_trace_open.ko_wr, /되돌릴 수 없습니다/);
+  // 2026-12-18(재검토 N1·N4): zkIdP 관리자 목록은 체인의 모든 요청(누구나 낸다) — "서비스가 낸" 이라 하지 않는다; /user 설명의 "그" 는 기록을 가리킨다
+  assert.match(ui.admin_trace_desc.ko, /누구나 낼 수 있/); assert.equal(/서비스가 체인에 낸/.test(ui.admin_trace_desc.ko), false); assert.match(ui.admin_trace_desc.en, /anyone can send one/); assert.equal(/services sent|['’]/.test(ui.admin_trace_desc.en), false);
+  assert.match(ui.user_trace_desc.ko_wr, /그 기록을 남긴 서비스가 물으면/); assert.match(ui.user_trace_desc.en_wr, /the service the record belongs to/);
   for (const k of ['trace_stale', 'trace_bad_signature', 'trace_result_not_mine', 'trace_cia_unreachable']) {
     assert.ok(R[k], `reasons.${k}`);
     for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[k][l]?.[f], `${k}.${l}.${f}`);
