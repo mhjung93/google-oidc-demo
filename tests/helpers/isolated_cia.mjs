@@ -173,8 +173,9 @@ export async function startIsolatedCia(opts = {}) {
       if (r.status !== 200) throw new Error('register_rp 실패: ' + JSON.stringify(r.body));
       return { arid: r.body.arid, origin: r.body.origin, cert_s: r.body.cert_s, pk_trace: { x: BigInt(r.body.pk_trace.x), y: BigInt(r.body.pk_trace.y) }, serviceWallet, share };
     },
-    /** 같은 env·포트·상태 파일로 다시 띄운다(재기동을 넘어 남는 상태의 시험). 뜨지 않으면 던진다. */
-    async restart() {
+    /** 같은 env·포트·상태 파일로 다시 띄운다(재기동을 넘어 남는 상태의 시험). 뜨지 않으면 던진다. extraEnv(2026-12-15)는 그 env 에 더해 남는다(뒤의 재기동에도). */
+    async restart(extraEnv = {}) {
+      Object.assign(env, extraEnv);
       await kill();
       if (!(await launch())) throw new Error(`격리 CIA 재기동 실패(${port}).\n${fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-2000) : ''}`);
     },

@@ -1970,7 +1970,8 @@ try {
     const ledger = (body) => svc.post('/api/mode3/ledger', { body }, { Cookie: cookie });
     const krw = async () => { const x = await ledger('balance'); assert.equal(x.status, 200, j(x.body)); return Number(String(x.body.balance?.ledger?.KRW ?? '0').replace(/[^0-9]/g, '')); };
     const PPID = r.body.publicSignals[PUB_INDEX.PPID], account = await factoryAt(inf.factoryAddress, provider).computeAddress(BigInt(PPID));
-    return { ch, cookie, ledger, krw, PPID, account, me: () => svc.get('/api/rp/me', { Cookie: cookie }), svc, inf };
+    const rpLedger = (body) => svc.post('/api/rp/ledger', { body }, { Cookie: cookie });   // 같은 쿠키의 쿠키 장부(재검토 I-A — 화면은 zk 세션에 쓰지 않지만 콘솔·curl 로 닿는다)
+    return { ch, cookie, ledger, rpLedger, krw, PPID, account, me: () => svc.get('/api/rp/me', { Cookie: cookie }), svc, inf };
   };
   const dep = (L) => L.ledger(`deposit:${Date.now()}`), buy = (L) => L.ledger(`buy:0.001:${Date.now()}`);
   const txsToSince = async (b0, addr) => { const out = []; for (let n = b0 + 1; n <= await provider.getBlockNumber(); n++) { const blk = await provider.getBlock(n, true); for (const tx of blk?.prefetchedTransactions ?? []) if (String(tx.to ?? '').toLowerCase() === addr.toLowerCase()) out.push(tx.hash); } return out; };
@@ -1987,6 +1988,12 @@ try {
       const t0 = Date.now(); const a = await dep(L), ms = Date.now() - t0;
       assert.equal(a.status, 503, j(a.body)); assert.equal(a.body.reason, 'registry_mirror_lag', j(a.body)); assert.ok(ms >= 3500, `기다리지 않았다: ${ms}ms`);
       const b = await buy(L); assert.equal(b.status, 503, j(b.body)); assert.equal(b.body.reason, 'registry_mirror_lag', j(b.body));
+      // 재검토 I-A: 같은 쿠키의 /api/rp/ledger(입금·구매·보관 출금)도 같은 기다림·사유 — 아무것도 반영되지 않는다
+      const cw0 = (await L.ledger('balance')).body.balance?.custodyWei ?? null;
+      for (const body of [`deposit:${Date.now()}`, `buy:0.001:${Date.now()}`, `withdraw:${ethers.Wallet.createRandom().address}:1:${Date.now()}`]) {
+        const x = await L.rpLedger(body); assert.equal(x.status, 503, `${body}: ${j(x.body)}`); assert.equal(x.body.reason, 'registry_mirror_lag', `${body}: ${j(x.body)}`);
+      }
+      assert.equal((await L.ledger('balance')).body.balance?.custodyWei ?? null, cw0, '쿠키 장부의 구매·출금이 보관 잔액을 바꿨다');
       assert.equal(await L.krw(), k0, '거울이 뒤처진 동안 내려간 자격증명의 입금·구매가 장부를 바꿨다');
       assert.equal(await provider.getBalance(L.account), e0, '구매가 ETH 를 보냈다'); assert.deepEqual(await txsToSince(b0, L.account), [], '그 계정으로 간 거래가 있다');
       assert.equal((await L.me()).status, 200, '로그인이 풀렸다(상한을 넘긴 요청은 세션을 잊지 않는다)');
@@ -1994,6 +2001,7 @@ try {
     const sv = await saveP; assert.equal(sv.body.copy, 'retired', j(sv.body));
     assert.equal(await lagging(), false, '시험 전제: 거울이 따라왔다');
     const c = await dep(L); assert.equal(c.status, 401, j(c.body)); assert.equal(c.body.reason, 'revalidate_required', j(c.body));
+    { const x = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(x.status, 401, j(x.body)); }   // 쿠키 장부도 거울 root ≠ 세션 root 로 막힌다(지금 그대로)
     assert.equal(await L.krw(), k0, '거울이 따라온 뒤 내려간 자격증명의 입금이 반영됐다');
     const rv = await R.core.revalidate({ r_s: L.ch.r_s, arid: infoG.arid, origin: infoG.origin }); assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked');
     assert.equal(await provider.getBalance(L.account), e0); assert.deepEqual(await txsToSince(b0, L.account), []);
@@ -2003,6 +2011,7 @@ try {
     await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt }); await P.core.passkeyConnect({ credentialId: P.cid, s_u: P.salt });
     await cookieLogin(P, 'g-g1-other'); const L = await cookieLogin(H, 'g-g1-hon');   // P 의 첫 로그인이 등록부를 바꾸므로 먼저
     { const t0 = Date.now(); const a = await dep(L); assert.equal(a.status, 200, j(a.body)); assert.ok(Date.now() - t0 < 3000, `거울과 같은데 기다렸다: ${Date.now() - t0}ms`); }
+    { const t0 = Date.now(); const a = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(a.status, 200, j(a.body)); assert.ok(Date.now() - t0 < 3000, `쿠키 장부: 거울과 같은데 기다렸다: ${Date.now() - t0}ms`); }   // 재검토 I-A — 정직한 사용자는 그대로
     const k0 = await L.krw();
     await stack.relayIfBehind(); stack.pauseAutoRelay(true);
     let saveP = null, late = null;

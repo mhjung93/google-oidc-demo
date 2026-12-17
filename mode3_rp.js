@@ -50,7 +50,7 @@ const WALLET_KIND = process.env.MODE3_WALLET_KIND || '';
 // 추적 기록 등록부(스펙 2026-11-26 ppid-account-trace): 주소가 있으면 로그인에 "그 PPID 의 기록이 있다" 를 요구하고, 사용자의 증명을 대신 올려 주며(중계), 개봉을 체인의 거래로 요청한다.
 // 없으면 꺼진 것이다 — 아무 경로도 바뀌지 않는다.
 const TRACE_REGISTRY = /^0x[0-9a-fA-F]{40}$/.test(process.env.MODE3_TRACE_REGISTRY || '') ? process.env.MODE3_TRACE_REGISTRY : null;
-const LOG_ADDRESS = process.env.CIA_LOG_ADDRESS || null;   // 캐노니컬 표시용(/api/mode3/rp_info) — 검증기는 이 주소를 읽지 않는다(V10). MODE3_REV_CHAIN_RPC 가 있으면 움직이는 요청의 판정 전에 이 로그의 root 를 읽는다(후속 G1, 아래 canonLog)
+const LOG_ADDRESS = process.env.CIA_LOG_ADDRESS || null;   // 캐노니컬 표시용(/api/mode3/rp_info) — 검증기는 이 주소를 읽지 않는다(V10). MODE3_REV_CHAIN_RPC 가 있으면 움직이는 요청의 판정 전에 이 로그의 root 를 읽는다(후속 G1, 아래 canonicalRegRoot)
 const MIRROR_ADDRESS = process.env.MODE3_MIRROR_ADDRESS || null;
 const RPC_URL = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
 // 2026-11-18(전체 리뷰 1): 120초 → 360초. 챌린지는 승인 창을 열기 전에 발급되고 창이 끝난 뒤 /login 에서 소비된다 — 창 대기 시간(mode3/rp.html POPUP_TIMEOUT_MS 300초)보다
@@ -230,7 +230,15 @@ const chainId = (await provider.getNetwork()).chainId;
 // 세션이 입금·구매를 하던 틈(점검 D1)을 닫는다. 서비스는 세션의 리프(auid·Cf_u — 증명의 비공개 입력)를 모르므로 root 로 본다. 없으면(다른 방식·옛 설정) 지금 그대로다.
 const REV_CHAIN_RPC = process.env.MODE3_REV_CHAIN_RPC || null;
 const MIRROR_WAIT_MS = (() => { const n = Number(process.env.MODE3_MIRROR_WAIT_MS); return Number.isFinite(n) && n > 0 ? n : 15_000; })();
-const canonLog = REV_CHAIN_RPC ? new ethers.Contract(LOG_ADDRESS, MODE3_ROOTS_ABI, new ethers.JsonRpcProvider(REV_CHAIN_RPC, undefined, { cacheTimeout: -1 })) : null;
+// 읽기는 JSON-RPC eth_call 을 직접(3초에 끊는다 — 재검토 M-d·M-f): ethers provider 는 등록부 체인이 꺼져 있으면 네트워크 감지를 1초마다 다시 하며 로그를 채우고, 상한을 넘긴 호출이 매달려 남는다
+const CANON_ON = Boolean(REV_CHAIN_RPC);
+const rootsIface = new ethers.Interface(MODE3_ROOTS_ABI);
+if (CANON_ON) {
+  // 기동 때 한 번 닿는지 본다(재검토 M-f) — 닿지 않아도 뜬다(움직이는 요청은 chain_unavailable 로 닫힌다). 원인이 로그에 한 줄로 남게. CIA_LOG_ADDRESS 가 없으면 위에서 이미 기동을 거부했다
+  fetch(REV_CHAIN_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }), signal: AbortSignal.timeout(3000) })
+    .then((r) => r.json()).then((j) => console.log(`[rp] 등록부 체인 ${REV_CHAIN_RPC}(chainId ${BigInt(j.result)})의 캐노니컬 로그 ${LOG_ADDRESS} 를 입금·구매 전에 읽는다(거울 기다림 상한 ${MIRROR_WAIT_MS}ms)`))
+    .catch((e) => console.warn(`[rp] 경고: MODE3_REV_CHAIN_RPC(${REV_CHAIN_RPC})에 닿지 못했다(${e?.message ?? e}) — 닿을 때까지 입금·구매는 chain_unavailable 로 거절된다`));
+}
 let verifier = null;   // 승인 뒤에만 만든다 — arid 와 pk_trace 가 있어야 한다
 
 // ---- 팩토리(설계 2026-09-18 §6.1): 승인 뒤 한 번 배포. env 가 있으면 그것. 배포자·가스는 hardhat 언락 계정(개인키 없음). ----
@@ -505,13 +513,18 @@ async function zkidCookieAlive(req, { read = false } = {}) {
   const rs = typeof req.session.rs === 'string' ? req.session.rs : null;
   const s = rs ? sessions.get(rs) : null;
   if (!s || !verifier) return false;
-  const view = await verifier.refreshChainView().catch(() => null);
+  let view = await verifier.refreshChainView().catch(() => null);
   if (!view) return false;
   if (read) return true;
+  // 재검토 I-A(2026-12-15 후속 G1): 같은 zkIdP 쿠키의 /api/rp/ledger(입금·구매·보관 출금)도 /api/mode3/ledger 와 같이 거울이 캐노니컬을 따라온 뒤에 판정한다 — 그러지 않으면
+  // 거울이 늦는 동안 내려간 자격증명의 세션이 이 길로 입금·구매(실제 ETH)를 할 수 있었다. 거절의 까닭은 req.rpRefusal 로 넘긴다(쿠키 장부가 그 사유로 답한다)
+  if (CANON_ON) { const w = await mirrorCaughtUp(view); if (!w.view) { req.rpRefusal = { status: 503, reason: w.reason }; return false; } view = w.view; }
   if (view.head > BigInt(s.max_height)) { forgetSession(rs); return false; }
   const ended = await sessionEnded(s.PPID, s.pk_i);
   if (ended !== false) { if (ended) forgetSession(rs); return false; }
-  return view.regRoot.toString() === s.regRoot;
+  if (view.regRoot.toString() !== s.regRoot) return false;
+  req.rpGuard = canonGuard(s);   // 계정 잠금 안에서 반영 직전에 한 번 더(재검토 M-a)
+  return true;
 }
 // zkIdP 일반 OIDC — 비교용(스펙 2026-11-19 oidc-comparison C7). MODE3_RP_ZKOIDC=1 일 때만. 클라이언트 ID 는 이 RP 의 arid(zkIdP 가 승인한 뒤에 생긴다), 브라우저는
 // MODE3_CIA_BROWSER_URL 의 인가 화면으로 가고 코드 교환은 서버끼리(MODE3_CIA_URL) 한다. 토큰은 zk-Delegation 토큰과 같은 발급자·같은 키(ES256)다 — aud 를 자기 arid 와,
@@ -787,10 +800,12 @@ function ledgerOp(args) { return typeof args.body === 'string' && LEDGER_CMD.tes
  * 구매: RP 릴레이어가 실제 ETH 를 보낸다 — signed 면 PPID 계정으로, cookie 면 서비스가 보관하는 이 계정의 주소로(2026-11-25). KRW 는 먼저 빼고, 나가지 않은 것이 확실할 때만 돌려준다.
  * 출금(cookie 만): 보관 주소의 키로 서명해 보낸다(from = 그 주소, 가스도 그 잔고에서). 결과 { status?, body }.
  */
-async function ledgerOpNow({ account, body, channel, PPID = null }) {
+async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }) {
   const bad = (reason, extra = {}) => ({ status: 400, body: { ok: false, reason, ...extra } });
   if (typeof body !== 'string' || body.length > 200) return bad('malformed');
   if (body === 'balance') return { body: { ok: true, echo: body, balance: await ledgerView(account) } };
+  // 재검토 M-a: 반영 직전(계정 잠금 안)에 등록부를 한 번 더 — 본문을 쓰기 전이라 거절된 요청은 다시 보낼 수 있다
+  if (guard) { const g = await guard(); if (g) return { status: g.status, body: { ok: false, reason: g.reason } }; }
   const dep = /^deposit:([0-9]{10,16})$/.exec(body);
   if (dep) {
     if (!freshLedgerBody(account, body, Number(dep[1]))) return { status: 409, body: { ok: false, reason: 'request_replayed' } };
@@ -865,10 +880,22 @@ const isLedgerRead = (body) => body === 'balance';
  * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
  * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
  */
-/** 캐노니컬 등록부 root(등록부 체인) — 3초 안에 못 읽으면 null. */
+/** 캐노니컬 등록부 root(등록부 체인의 CIA_LOG_ADDRESS) — 3초 안에 못 읽으면 null(요청을 끊는다). */
 async function canonicalRegRoot() {
-  try { return BigInt(await bounded(canonLog.regRoot(), 3000)); } catch { return null; }
+  try {
+    const r = await fetch(REV_CHAIN_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(3000),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: LOG_ADDRESS, data: rootsIface.encodeFunctionData('regRoot') }, 'latest'] }) });
+    const j = await r.json();
+    return typeof j?.result === 'string' ? BigInt(rootsIface.decodeFunctionResult('regRoot', j.result)[0]) : null;
+  } catch { return null; }
 }
+/** 계정 잠금 안에서 반영 직전에 한 번 더(재검토 M-a — 게이트는 잠금 밖이라 같은 계정의 앞선 구매가 잠금을 쥐는 동안 등록부가 바뀔 수 있다): 캐노니컬 root 가 세션의 root 와
+ *  다르면 반영하지 않고 revalidate_required(기다리지 않는다 — 다시 확인이 이어 간다), 못 읽으면 chain_unavailable. 설정이 없으면 null(검사 없음). */
+const canonGuard = (s) => (CANON_ON ? async () => {
+  const c = await canonicalRegRoot();
+  if (c === null) return { status: 503, reason: 'chain_unavailable' };
+  return c.toString() === s.regRoot ? null : { status: 401, reason: 'revalidate_required' };
+} : null);
 /** 거울(이 체인)의 root 가 캐노니컬과 같아질 때까지 0.5초마다 다시 읽는다(상한 MIRROR_WAIT_MS). { view } | { reason: 'chain_unavailable' | 'registry_mirror_lag' }. */
 async function mirrorCaughtUp(view) {
   const deadline = Date.now() + MIRROR_WAIT_MS;
@@ -878,7 +905,7 @@ async function mirrorCaughtUp(view) {
     if (canon === view.regRoot) return { view };
     if (Date.now() >= deadline) return { reason: 'registry_mirror_lag' };
     await new Promise((r) => setTimeout(r, 500));
-    view = await verifier.refreshChainView().catch(() => null);
+    view = await bounded(verifier.refreshChainView(), 3000).catch(() => null);   // 재검토 M-d: 거울 읽기도 3초 상한
     if (!view) return { reason: 'chain_unavailable' };
   }
 }
@@ -886,18 +913,19 @@ async function sessionGate(rsKey, s, { read = false } = {}) {
   let view = await verifier.refreshChainView().catch(() => null);
   if (view) lastRootAge = Number(view.head - view.lastPublishedBlock);   // health 표시용(§1.1)
   if (!view) return { status: 503, reason: 'chain_unavailable' };
+  // 후속 G1: 움직이는 요청은 거울이 캐노니컬을 따라온 뒤에 판정한다(MODE3_REV_CHAIN_RPC 가 있을 때만). 못 읽으면 닫힌 쪽(chain_unavailable), 상한을 넘기면 registry_mirror_lag
+  // (요청은 처리하지 않았다 — 세션은 그대로, 로그인 그대로). 같으면 기다리지 않는다 — 정직한 사용자의 요청은 읽기 하나만 는다.
+  // 만료·세션 끝남보다 먼저 기다린다(재검토 M-b) — 기다리는 사이 만료되거나 끝낸 세션도 아래에서 그대로 거절된다.
+  if (!read && CANON_ON) {
+    const w = await mirrorCaughtUp(view);
+    if (!w.view) return { status: 503, reason: w.reason };
+    view = w.view;
+  }
   if (!read) {
     if (view.head > BigInt(s.max_height)) { forgetSession(rsKey); return { status: 401, reason: 'expired' }; }
     const ended = await sessionEnded(s.PPID, s.pk_i);
     if (ended === null) return { status: 503, reason: 'chain_unavailable' };
     if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
-  }
-  // 후속 G1: 움직이는 요청은 거울이 캐노니컬을 따라온 뒤에 판정한다(MODE3_REV_CHAIN_RPC 가 있을 때만). 못 읽으면 닫힌 쪽(chain_unavailable), 상한을 넘기면 registry_mirror_lag
-  // (요청은 처리하지 않았다 — 세션은 그대로, 로그인 그대로). 같으면 기다리지 않는다 — 정직한 사용자의 요청은 읽기 하나만 는다.
-  if (!read && canonLog) {
-    const w = await mirrorCaughtUp(view);
-    if (!w.view) return { status: 503, reason: w.reason };
-    view = w.view;
   }
   if (!read && view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).
@@ -919,7 +947,7 @@ app.post('/api/mode3/request', async (req, res) => {
     if (!verifySessionRequest({ pk_i: s.pk_i, r_s: rsKey, body, sig })) return res.status(401).json({ ok: false, reason: 'bad_signature' });
     requestCount++;
     const acctId = s.rpAccount ?? accountStore.loginOrCreate('zkid', { PPID: s.PPID }).id;   // 2026-11-10 전에 만든 세션(rpAccount 없음)도 받는다
-    const r = await ledgerOp({ account: acctId, body, channel: 'signed', PPID: s.PPID });
+    const r = await ledgerOp({ account: acctId, body, channel: 'signed', PPID: s.PPID, guard: canonGuard(s) });   // 재검토 M-a — 읽기(balance)는 guard 앞에서 답한다
     return res.status(r.status ?? 200).json({ ...r.body, PPID: s.PPID });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
@@ -944,7 +972,7 @@ app.post('/api/mode3/ledger', async (req, res) => {
     if (g) return res.status(g.status).json({ ok: false, reason: g.reason });
     requestCount++;
     const acctId = s.rpAccount ?? accountStore.loginOrCreate('zkid', { PPID: s.PPID }).id;
-    const r = await ledgerOp({ account: acctId, body, channel: 'signed', PPID: s.PPID });
+    const r = await ledgerOp({ account: acctId, body, channel: 'signed', PPID: s.PPID, guard: canonGuard(s) });   // 재검토 M-a — 읽기(balance)는 guard 앞에서 답한다
     return res.status(r.status ?? 200).json({ ...r.body, PPID: s.PPID });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });

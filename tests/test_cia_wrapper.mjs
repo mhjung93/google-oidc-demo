@@ -1052,6 +1052,25 @@ try {
       const r = await cia[m](p, body); assert.equal(r.status, 403, `${p}: ${r.status} ${j(r.body).slice(0, 120)}`); assert.equal(r.body.reason, 'wrapper_mode', p);
     }
   });
+  // 2026-12-15(재검토 M-c): 상한을 넘겨 늦게 실린 게시는 실린 뒤 곧바로 거울로 옮긴다 — 그전에는 주기 틱(50블록)까지 거울이 뒤처져, 서비스(후속 G1)가 모든 입금·구매를 기다린 뒤 거절했다.
+  // 게시 뒤 중계를 켠 채(거울 주기는 아주 길게 — 틱이 끼어들지 않게) 다시 띄운다. 관리자 게시·릴레이 없이 본다. 이 파일의 마지막 사례다(설정이 남는다)
+  await t('늦게 실린 게시(재검토 M-c): 상한을 넘겨 늦게 실린 은퇴 게시는 관리자 게시·릴레이 없이 몇 초 안에 거울로 옮겨진다 — 거울 root = 캐노니컬 root', async () => {
+    await cia.restart({ CIA_MIRROR_HEARTBEAT_BLOCKS: '100000' });
+    const mirC = new ethers.Contract(cia.mirrorAddress, MODE3_LOG_ABI, provider);
+    const caught = async () => BigInt(await mirC.regRoot()) === BigInt(await logC.regRoot());
+    const { who: mia, cf } = await vaultUser('g-retire-late-relay');
+    for (let i = 0; i < 50 && !(await caught()); i++) await new Promise((ok) => setTimeout(ok, 200));
+    assert.equal(await caught(), true, '전제: 첫 발급 뒤 거울이 따라왔다(게시 뒤 중계가 켜져 있다)');
+    const m0 = rpcRelay.lateMined.length;
+    rpcRelay.lateMineTo = cia.logAddress.toLowerCase(); rpcRelay.lateMineMs = 7000;
+    const r = await cia.post(VAULT, (await vretire(mia, { prev: cf })).body);
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.pending, true, j(r.body));
+    for (let i = 0; i < 100 && rpcRelay.lateMined.length === m0; i++) await new Promise((ok) => setTimeout(ok, 100));
+    assert.equal(rpcRelay.lateMined.length, m0 + 1, '전제: 그 거래가 늦게 실렸다');
+    for (let i = 0; i < 75 && !(await caught()); i++) await new Promise((ok) => setTimeout(ok, 200));
+    assert.equal(await caught(), true, '늦게 실린 게시가 15초 안에 거울로 옮겨지지 않았다');
+    { const a = await acctOf(mia.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); }
+  });
 } finally { await cia.stop(); relaySrv.closeAllConnections(); relaySrv.close(); }
 await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token 이 없다(404)', async () => {
   const plain = await startIsolatedCia();
