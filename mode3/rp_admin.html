@@ -79,6 +79,13 @@
       <p class="muted expert" data-i18n="rp_open_tx_note">트랜잭션은 사용자 페이지에서 보냅니다(설계 2026-09-16 §6).</p>
       <div id="openVerdict"></div>
       <pre id="openLog" class="expert">-</pre>
+      <!-- 2026-12-17(스펙 ppid-account-trace §12): 이 RP 가 낸 추적 기록 개봉 요청 — 진행은 체인에서, 열렸는지와 결과는 볼 때마다 zkIdP 에서 받아 온다(저장하지 않는다). 등록부가 켜져 있을 때만 보인다(renderBrand). -->
+      <div id="traceReqBox" class="compliance-block" hidden>
+        <h3 data-i18n="rp_trace_list_title">개봉 요청 목록</h3>
+        <p class="desc" data-i18n="rp_trace_list_desc">이 RP 가 체인에 낸 개봉 요청입니다. 진행은 체인에서 읽고, 열렸는지와 결과(zkIdP 가 알아낸 사용자)는 볼 때마다 zkIdP 에서 받아 옵니다 — 이 RP 는 결과를 저장하지 않습니다.</p>
+        <p class="muted" id="traceReqNote" hidden></p>
+        <div id="traceReqs"></div>
+      </div>
     </section>
   </main>
 
@@ -251,6 +258,51 @@
       if (!force && key === lastTxsKey) return;
       lastTxs = next; lastTxsKey = key; renderTxs();
     }
+    // ---- 개봉 요청 목록(2026-12-17, 스펙 ppid-account-trace §12) — GET /api/mode3/trace/requests: 체인의 요청 + zkIdP 가 답한 상태·결과(열린 뒤에만) ----
+    let traceReqs = null, traceReqsReason = null, traceReqsKey = '', traceReqsWaiting = false;
+    const reasonLine = (code) => { const r = Demo.reason(code); return r ? `${r.title} — ${r.cause}` : code; };
+    function renderTraceReqs() {
+      const note = $('traceReqNote'); note.hidden = !traceReqsReason; note.textContent = traceReqsReason ? reasonLine(traceReqsReason) : '';
+      const host = $('traceReqs');
+      host.textContent = '';
+      if (traceReqs === null) return;
+      if (!traceReqs.length) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'rp_trace_list_none'); host.appendChild(p); return; }
+      const table = document.createElement('table');
+      table.className = 'list';
+      const head = table.createTHead().insertRow();
+      for (const k of ['rp_col_trace_id', 'rp_col_account', 'rp_col_trace_block', 'rp_col_trace_progress', 'rp_col_trace_result']) { const th = document.createElement('th'); tte(th, k); head.appendChild(th); }
+      const body = table.createTBody();
+      for (const q of [...traceReqs].reverse()) {   // 최근 것이 위
+        const row = body.insertRow(); row.dataset.id = String(q.id);
+        row.insertCell().textContent = `#${q.id}`;
+        const ac = row.insertCell(); const code = document.createElement('code'); code.textContent = shortAddr(q.account); code.title = `${q.account}\nPPID ${q.PPID}`; ac.appendChild(code);
+        row.insertCell().textContent = String(q.block);
+        const n = String((q.shares ?? []).length), st = row.insertCell();
+        if (q.status === 'opened') { const b = document.createElement('span'); b.className = 'badge ok'; tte(b, 'rp_trace_state_opened'); st.appendChild(b); }
+        else st.textContent = tt(q.status === 'ready' ? 'rp_trace_state_ready' : q.status === 'requested' ? 'rp_trace_state_requested' : 'rp_trace_state_chain', { n });   // 상태가 없으면 zkIdP 에 묻지 못한 줄 — 체인의 응답 수만
+        const rc = row.insertCell(); rc.style.overflowWrap = 'anywhere';   // 긴 이메일이 칸 밖으로 넘치지 않게
+        if (q.status === 'opened' && q.result?.resolved) {
+          const who = (q.result.logins ?? []).map((l) => `${l.email ?? '-'} (uid ${Demo.short(l.uid ?? '-')})`).join(' · ');
+          rc.textContent = tt('rp_trace_result_user', { who }); rc.title = (q.result.logins ?? []).map((l) => `${l.email ?? '-'} · uid ${l.uid ?? '-'}`).join('\n');
+        } else if (q.status === 'opened') tte(rc, 'rp_trace_result_unresolved');
+        else if (q.reason) { rc.className = 'muted'; rc.textContent = Demo.reason(q.reason)?.title ?? q.reason; }
+        else rc.textContent = '-';
+      }
+      host.appendChild(table);
+    }
+    /** 다시 읽는다 — 바뀐 것이 없으면 다시 그리지 않는다. 열리지 않은 요청이 있는 동안은 아래 주기가 스스로 다시 읽는다(감사자 응답·열림이 새로고침 없이 보인다). */
+    async function refreshTraceReqs({ force = false } = {}) {
+      if (!info?.trace?.registry || !adminSecret) return;
+      let next = traceReqs, reason = null;
+      try {
+        const r = await fetch('/api/mode3/trace/requests', { headers: adminHeaders() }), b = await r.json().catch(() => ({}));
+        if (r.ok) { next = b.requests ?? []; reason = b.reason ?? null; } else reason = b.reason ?? 'trace_unavailable';
+      } catch { if (!force) return; reason = 'trace_unavailable'; }   // 스스로 다시 읽다가 서버에 닿지 못하면 보이던 목록을 그대로 둔다
+      traceReqsWaiting = (next ?? []).some((q) => q.status !== 'opened');
+      const key = JSON.stringify([next, reason]);
+      if (!force && key === traceReqsKey) return;
+      traceReqs = next; traceReqsReason = reason; traceReqsKey = key; renderTraceReqs();
+    }
     let openingId = null;
     /** 개봉 요청(PPID 또는 tx hash). 원문 로그는 지금처럼 #openLog 에 그대로 남긴다. */
     async function requestOpening(body) {
@@ -285,7 +337,7 @@
       pendingVerdict($('openVerdict'), 'working');
       try {
         const r = await post('/api/mode3/trace/open', { PPID: String(PPID), reason: reason.slice(0, 200) }), b = await r.json().catch(() => ({}));
-        if (r.ok && b.ok) setVerdict($('openVerdict'), true, 'rp_trace_open_ok_title', () => ({ summary: tt('rp_trace_open_ok', { id: String(b.id ?? '?') }) || `요청 #${b.id ?? '?'}`, detail: b }));
+        if (r.ok && b.ok) { setVerdict($('openVerdict'), true, 'rp_trace_open_ok_title', () => ({ summary: tt('rp_trace_open_ok', { id: String(b.id ?? '?') }) || `요청 #${b.id ?? '?'}`, detail: b })); refreshTraceReqs({ force: true }); }   // 방금 낸 요청이 목록에 바로 보이게
         else setVerdict($('openVerdict'), false, 'rp_open_failed', { reason: b.reason ?? `HTTP ${r.status}`, detail: b });
       } catch (e) { setVerdict($('openVerdict'), false, 'rp_open_failed', { summary: e.message, detail: e.message }); }
     });
@@ -321,7 +373,9 @@
     // 로그인 기록도 같다(2026-11-30) — 창 둘을 나란히 둔 시연에서 방금 한 로그인의 줄이 "새로고침" 없이 보인다
     setInterval(() => { if (!document.hidden && adminSecret) refreshLogins({ force: false }).catch(() => {}); }, 3000);
     // 로그인 기록은 탭으로 돌아올 때 다시 읽는다(2026-11-29) — 방금 한 로그인의 줄이 있어야 그 줄의 "개봉 요청" 을 누를 수 있다
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && adminSecret) refreshLogins(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && adminSecret) { refreshLogins(); refreshTraceReqs(); } });
+    // 개봉 요청 목록(2026-12-17): 열리지 않은 요청이 있는 동안만 3초마다(다른 목록과 같은 간격) — 요청마다 zkIdP 에 묻는다
+    setInterval(() => { if (!document.hidden && adminSecret && traceReqsWaiting) refreshTraceReqs().catch(() => {}); }, 3000);
     async function renderBrand() {
       try {
         info = await (await fetch('/api/mode3/rp_info')).json();
@@ -334,6 +388,7 @@
         if (traceOnly) { const h = $('openCardTitle'); h.dataset.i18n = 'rp_open_title_trace'; h.textContent = tt('rp_open_title_trace') || '추적 기록 개봉 요청';
           const d = document.querySelector('[data-i18n="rp_admin_desc"]'); if (d) { d.dataset.i18n = 'rp_admin_desc_trace'; d.textContent = tt('rp_admin_desc_trace') || d.textContent; } }   // 머리 설명의 "승인 개봉" 도 함께
         $('openTx').closest('p').hidden = traceOnly;
+        $('traceReqBox').hidden = !traceOnly; if (traceOnly) refreshTraceReqs({ force: true });   // 비밀번호를 먼저 받았으면 여기서 처음 읽는다
         if (traceOnly) {
           const d = document.querySelector('#openCompliance .desc'); d.dataset.i18n = 'rp_open_desc_trace'; d.textContent = tt('rp_open_desc_trace') || d.textContent;
           const n = document.querySelector('#openCompliance [data-i18n="rp_open_tag_note"]'); if (n) n.closest('p').hidden = true;
@@ -347,7 +402,7 @@
     }
     // ?ppid= 로 열렸으면(고객 페이지 로그인 기록 → 개봉) 칸을 채운다. 요청은 운영자가 버튼으로 낸다.
     const pre = new URLSearchParams(location.search).get('ppid'); if (pre && /^[0-9]+$/.test(pre)) $('openPpid').value = pre;
-    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderLogins(); renderAuids(); renderTxs(); }; }
+    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderLogins(); renderAuids(); renderTxs(); renderTraceReqs(); }; }
     Demo.init({ page: 'rp_admin' });   // 체험 모드 스위치·?tour=1 도 고객 페이지와 같게 동작한다(2026-10-16)
     Demo.tour?.onToggle(renderGuide);
     renderBrand();
@@ -355,8 +410,8 @@
     const gate = Demo.gate({
       el: $('adminGate'), key: ADMIN_KEY,
       verify: async (pwd) => { const r = await fetch('/api/mode3/logins', { headers: { 'X-RP-Admin-Secret': pwd } }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
-      onUnlock: (pwd) => { adminSecret = pwd; refreshLogins(); refreshTxs({ force: true }); },
-      onLock: () => { adminSecret = ''; },
+      onUnlock: (pwd) => { adminSecret = pwd; refreshLogins(); refreshTxs({ force: true }); refreshTraceReqs({ force: true }); },
+      onLock: () => { adminSecret = ''; traceReqs = null; traceReqsReason = null; traceReqsKey = ''; traceReqsWaiting = false; renderTraceReqs(); },   // 잠그면 받아 온 결과(사용자 이메일)를 화면에서 지운다
     });
     $('gateLogoutBtn').addEventListener('click', () => gate.lock());
   </script>

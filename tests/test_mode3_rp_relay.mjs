@@ -145,6 +145,11 @@ try {
       assert.equal(r.status, 400, `#${i} ${JSON.stringify(r.body)}`); assert.equal(r.body.reason, 'malformed', `#${i}`);
     }
   });
+  // 2026-12-17(스펙 ppid-account-trace §12): 추적 기록 등록부가 없으면 개봉 요청 목록은 지금처럼 닫혀 있다(관리자 비밀번호는 그대로 먼저 본다)
+  await t('등록부 없는 서비스: 개봉 요청 목록은 비밀번호 없이 401, 있으면 404 trace_disabled', async () => {
+    assert.equal((await rp.get('/api/mode3/trace/requests')).status, 401);
+    const r = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.deepEqual([r.status, r.body?.reason], [404, 'trace_disabled'], JSON.stringify(r.body));
+  });
   await t('음성: 검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 케이스(env 누적)', async () => {
     await stack.restartRp({ MODE3_RELAY_RATE: '', MODE3_RP_FACTORY_ADDRESS: cia.logAddress }, { waitActive: false });
     await sleep(1500);

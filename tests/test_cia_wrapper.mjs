@@ -10,7 +10,7 @@ import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { randomScalar } from '../lib/mode3_credential.js';
 import { createRpVerifier } from '../lib/mode3_rp.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
-import { signOpenRequest } from '../lib/mode3_opening.js';
+import { signOpenRequest, signTraceResult } from '../lib/mode3_opening.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest, zklTokenDigest } from '../lib/mode3_wrapper_auth.js';
 import { zklSub } from '../lib/mode3_zkl.js';
 import { jwtVerify, createLocalJWKSet } from 'jose';
@@ -193,6 +193,13 @@ try {
     const ap = await cia.adminPost(`/cia/openings/${rq.body.id}/approve`); assert.equal(ap.status, 200, j(ap.body)); assert.equal(ap.body.resolved, true, j(ap.body));
     const o = (await cia.adminGet('/cia/openings')).body.openings.find((x) => x.id === rq.body.id);
     assert.equal(String(o.uid), alice.uid.toString(), j(o));
+  });
+  // 2026-12-17(스펙 ppid-account-trace §12): 추적 기록 등록부가 없으면 서비스의 결과 조회 길은 닫혀 있다(404 trace_disabled) — 옛 발급 기록 방식의 결과 조회는 위처럼 그대로다
+  await t('등록부 없는 구성: 추적 기록 결과 조회(/cia/trace/result)는 서비스의 서명이 맞아도 404 trace_disabled', async () => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await signTraceResult(S1.serviceWallet, { chainId: 31337n, registry: '0x' + '1'.repeat(40), id: 0, ts });
+    const r = await cia.get(`/cia/trace/result/0?ts=${ts}&sig=${encodeURIComponent(sig)}`);
+    assert.deepEqual([r.status, r.body?.reason], [404, 'trace_disabled'], j(r.body));
   });
   await t('한 패스키는 한 계정에만(R11 유지): 다른 Google 계정이 같은 auid 를 내면 409 auid_taken', async () => {
     const twin = await person('g-alice-second', alice.seed);

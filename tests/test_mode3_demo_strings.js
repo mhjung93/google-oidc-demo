@@ -993,4 +993,26 @@ t('cia_timeout: 래퍼 화면은 "zkIdP 서버가 제한 시간 안에 답하지
   for (const o of [R.en, R.en_wr]) for (const v of Object.values(o)) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
 });
 
+// 2026-12-17(스펙 ppid-account-trace §12): 개봉 결과를 요청한 서비스에 전달 — 새 문구·사유가 ko·en 에 있고 영어에 아포스트로피가 없다.
+// "전달된다" 는 래퍼 방식(추적 기록 전용)에서만 참이다 — 확인 창·/user 설명은 래퍼 변형에만 그 문장을 더하고, 기본 문장은 그대로다.
+t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명의 래퍼 변형만 "요청한 서비스에 전달" 을 말한다', () => {
+  const ui = S.ui, R = S.reasons;
+  const keys = ['rp_trace_list_title', 'rp_trace_list_desc', 'rp_trace_list_none', 'rp_col_trace_id', 'rp_col_trace_block', 'rp_col_trace_progress', 'rp_col_trace_result',
+    'rp_trace_state_requested', 'rp_trace_state_ready', 'rp_trace_state_opened', 'rp_trace_state_chain', 'rp_trace_result_user', 'rp_trace_result_unresolved',
+    'admin_trace_delivered', 'admin_trace_not_delivered', 'admin_trace_open_delivery', 'confirm_trace_open', 'user_trace_desc'];
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const k of keys) { assert.ok(ui[k]?.ko && ui[k]?.en, k); if (!['confirm_trace_open', 'user_trace_desc'].includes(k)) for (const [w, v] of en(ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${w} 에 아포스트로피: ${v}`); }
+  for (const k of ['confirm_trace_open', 'user_trace_desc']) {
+    assert.ok(ui[k].ko_wr?.includes('요청한 서비스에 전달됩니다'), `${k}.ko_wr: ${ui[k].ko_wr}`); assert.ok(/to the service that requested/.test(ui[k].en_wr ?? ''), `${k}.en_wr: ${ui[k].en_wr}`);
+    assert.equal(/apostrophe|['’]/.test(ui[k].en_wr), false, `${k}.en_wr 에 아포스트로피`);
+    assert.equal(ui[k].ko.includes('전달'), false, `${k}.ko(래퍼가 아닌 방식)가 전달을 말한다`);
+  }
+  assert.match(ui.confirm_trace_open.ko_wr, /되돌릴 수 없습니다/); assert.match(ui.admin_trace_open_delivery.ko, /요청한 서비스/);
+  for (const k of ['trace_stale', 'trace_bad_signature', 'trace_result_not_mine', 'trace_cia_unreachable']) {
+    assert.ok(R[k], `reasons.${k}`);
+    for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[k][l]?.[f], `${k}.${l}.${f}`);
+    for (const [w, v] of en(R[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${w} 에 아포스트로피: ${v}`);
+  }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

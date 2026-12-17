@@ -45,7 +45,7 @@ import { MODE3_LOG_ABI, MODE3_MIRROR_ABI, rootToBytes32, signPublicationV3, entr
 import { createRegistryTree, registryLeaf } from './lib/mode3_registry.js';
 import { signRpCert } from './lib/mode3_rp_cert.js';
 import { isTracePoint, createShare, combinePublicKey, proveShare } from './lib/mode3_trace.js';   // 2026-11-19: 태그 복호(partialDecrypt·combineDecrypt·resolveTagPlaintext)는 쓰지 않는다 — 조합 키는 등록에만 남아 있다
-import { openRequestMessage, openResultMessage, recoverSigner, isFreshTs } from './lib/mode3_opening.js';
+import { openRequestMessage, openResultMessage, traceResultMessage, recoverSigner, isFreshTs } from './lib/mode3_opening.js';
 import { CIA_STATE_VERSION, defaultCiaState, migrateCiaState, rpKeyTag, findRpSlotByKey } from './lib/mode3_cia_state.js';
 import { buildAaHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { createOidcVerifier, GOOGLE_DEFAULTS } from './lib/mode3_oidc.js';
@@ -1944,7 +1944,8 @@ app.get('/cia/admin/trace/requests', requireAdmin, async (req, res) => {
       let arid = null, ppid = null; try { const rec = await registry.recordOf(q.account); arid = rec.arid.toString(); ppid = rec.ppid.toString(); } catch { arid = null; ppid = null; }
       out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: state.traceOpenings?.[q.id] ?? null });
     }
-    res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, requests: out });
+    // delivery(2026-12-17): 열린 결과를 요청한 서비스가 받아 가는 길(/cia/trace/result)이 있는 구성인가 — 화면이 "받아 갔습니다/아직" 을 보일지 정한다
+    res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, delivery: TRACE_ONLY, requests: out });
   } catch (err) { res.status(502).json({ error: err.message, reason: 'trace_unavailable' }); }
 });
 app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
@@ -1976,6 +1977,40 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     persist();
     res.json(out);
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// 2026-12-17(스펙 ppid-account-trace §12, 사용자 승인 "추천대로 해줘"): 서비스가 자기 계정에 대한 개봉 요청의 상태·결과를 묻는다 — 래퍼 방식의 추적 기록 전용 구성(TRACE_ONLY)에서만.
+// 인증: 서비스 지갑(pk_service)의 서명. 메시지(traceResultMessage)는 체인·등록부·요청 번호·ts 에 묶이고 옛 결과 조회(mode3-open-result)와 접두어가 다르다.
+// 권한: 요청의 계정 기록이 가리키는 서비스(기록의 arid)의 pk_service 만 — 다른 등록 서비스의 서명에는 상태도 싣지 않는다(403). 체인의 요청자는 서비스의 릴레이어(노드의 개발 계정)라 서비스 키와 대조할 수 없다.
+// 결과(로그인 계정의 email·uid)는 zkIdP 관리자가 연 뒤에만 싣고, 그 서비스가 처음 받아 간 시각을 deliveredAt 에 남긴다(관리자 목록에 보인다).
+app.get('/cia/trace/result/:id', async (req, res) => {
+  try {
+    if (!TRACE_ONLY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
+    const { ts, sig } = req.query ?? {};
+    if (!/^[0-9]{1,9}$/.test(req.params.id) || !isDec(ts) || ts.length > 12 || typeof sig !== 'string' || sig.length > 200) return res.status(400).json({ error: 'id, ts, sig required', reason: 'trace_bad_request' });
+    if (!isFreshTs(ts)) return res.status(401).json({ error: 'stale', reason: 'trace_stale' });
+    const id = Number(req.params.id);
+    const signer = recoverSigner(traceResultMessage({ chainId: TRACE_CHAIN, registry: TRACE_REGISTRY, id, ts }), sig);
+    // 체인을 읽기 전에 서명부터 본다 — 등록·승인된 서비스가 아니면 아무것도 읽지 않고 답한다
+    if (!signer || !Object.values(state.rps).some((e) => e.status === 'approved' && e.pk_service === signer)) return res.status(401).json({ error: 'bad_signature', reason: 'trace_bad_signature' });
+    const registry = traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN));
+    let q, rec;
+    try {
+      if (id >= Number(await registry.requestCount())) return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' });
+      q = await registry.requestOf(id); rec = await registry.recordOf(q.account);
+    } catch { return res.status(502).json({ error: 'could not read the trace registry', reason: 'trace_unavailable' }); }
+    const owner = state.rps[rec.arid.toString()];
+    if (!owner || owner.status !== 'approved' || owner.pk_service !== signer) return res.status(403).json({ error: 'not this service', reason: 'trace_result_not_mine' });
+    const shares = [1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1);
+    // 열림 기록은 번호로 찾는다 — 계정 주소까지 같아야 이 요청의 것이다(등록부를 다시 올리면 번호가 0 부터 다시 시작한다)
+    const o = state.traceOpenings?.[id];
+    const opened = o && String(o.account).toLowerCase() === String(q.account).toLowerCase() ? o : null;
+    const out = { id, account: q.account, status: opened ? 'opened' : shares.length >= 2 ? 'ready' : 'requested', shares };
+    if (opened) {
+      out.result = { resolved: Boolean(opened.resolved), logins: (opened.logins ?? []).map((l) => ({ email: l.email ?? null, uid: l.uid })), openedAt: opened.openedAt };
+      if (!opened.deliveredAt) { opened.deliveredAt = new Date().toISOString(); persist(); }
+    }
+    res.json(out);
+  } catch (err) { console.warn(`[cia] 추적 기록 결과 조회 실패: ${err.message}`); res.status(500).json({ error: 'internal', reason: 'internal' }); }
 });
 if (WRAPPER) app.post('/cia/wrapper/vault', async (req, res) => {
   try { return await vaultWrapper(req, res); } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }

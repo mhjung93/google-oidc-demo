@@ -2,7 +2,7 @@
 //   node tests/test_mode3_opening.js
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
-import { openRequestMessage, openResultMessage, signOpenRequest, signOpenResult, recoverSigner, isFreshTs } from '../lib/mode3_opening.js';
+import { openRequestMessage, openResultMessage, signOpenRequest, signOpenResult, recoverSigner, isFreshTs, traceResultMessage, signTraceResult } from '../lib/mode3_opening.js';
 
 let failed = 0;
 async function t(name, fn) {
@@ -26,6 +26,19 @@ await t('서명한 요청은 RP 주소로 복원되고, 필드 하나가 바뀌�
   assert.notEqual(recoverSigner(openRequestMessage({ ...fields, auid_s: '778' }), sig), svc.address, 'auid_s 가 서명에 든다');
   const rsig = await signOpenResult(svc, 'abcd', '1789000001');
   assert.equal(recoverSigner(openResultMessage('abcd', '1789000001'), rsig), svc.address);
+});
+
+// 2026-12-17(스펙 ppid-account-trace §12): 추적 기록 개봉의 상태·결과 조회 — 옛 결과 조회(mode3-open-result)와 영역이 나뉘고, 체인·등록부·요청 번호·ts 에 묶인다.
+await t('추적 기록 결과 조회 메시지: mode3-trace-result:chainId:등록부(소문자):id:ts — 옛 결과 조회 서명으로는 통과하지 않고, 체인·등록부·번호·ts 하나만 바뀌어도 다른 주소가 나온다', async () => {
+  const reg = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01', f = { chainId: '31337', registry: reg, id: 3, ts: '1789000000' };
+  assert.equal(traceResultMessage(f), `mode3-trace-result:31337:${reg.toLowerCase()}:3:1789000000`);
+  assert.equal(traceResultMessage({ ...f, chainId: 31337n, registry: reg.toLowerCase(), id: '3' }), traceResultMessage(f), '체인 ID 가 bigint 여도·주소 대소문자가 달라도 같은 메시지');
+  const sig = await signTraceResult(svc, f);
+  assert.equal(recoverSigner(traceResultMessage(f), sig), svc.address);
+  for (const g of [{ chainId: '1' }, { registry: '0x' + '1'.repeat(40) }, { id: 4 }, { ts: '1789000001' }]) assert.notEqual(recoverSigner(traceResultMessage({ ...f, ...g }), sig), svc.address, JSON.stringify(g));
+  assert.notEqual(recoverSigner(openResultMessage('3', '1789000000'), sig), svc.address, '옛 결과 조회 메시지로 복원된다');
+  const old = await signOpenResult(svc, '3', '1789000000');
+  assert.notEqual(recoverSigner(traceResultMessage(f), old), svc.address, '옛 결과 조회 서명이 추적 기록 조회에 통한다');
 });
 
 await t('깨진 서명은 throw 없이 null', () => {

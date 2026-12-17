@@ -15,6 +15,8 @@ import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { traceRegistryAt, registryPk } from '../lib/mode3_trace_chain.js';
 import { FACTORY_ABI } from '../lib/mode3_onchain.js';
+import { signTraceResult } from '../lib/mode3_opening.js';
+import { createShare } from '../lib/mode3_trace.js';
 
 const j = (o) => JSON.stringify(o);
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
@@ -26,7 +28,9 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud-b-'));
 const setup = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
 const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
 // 시험 프로세스에 묶는다(2026-12-15 후속 G4) — 시험이 끝에 닿지 못하고 죽어도(SIGKILL 등) 감사자가 남지 않게
-const auditors = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN }, out: 'ignore' });
+// 2026-12-17(결과 전달): 감사자는 수동(MODE3_AUDITOR_AUTO=0) — 시험이 respond() 로 응답시킨다. 그래야 "요청됨(응답 0/3)" 상태를 화면·서버에서 볼 수 있다.
+const auditors = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN, MODE3_AUDITOR_AUTO: '0' }, out: 'ignore' });
+const respond = async (id) => { const r = await fetch(`http://127.0.0.1:${AUD_PORT}/respond/${id}`, { method: 'POST', headers: { 'X-Auditor-Token': AUD_TOKEN } }); const b = await r.json(); assert.deepEqual(b.ready?.sort(), [1, 2], `감사자 응답 #${id}: ${JSON.stringify(b)}`); };
 const TRACE_ENV = { MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}`, MODE3_AUDITOR_TOKEN: AUD_TOKEN };
 let browser = null, stack = null;
 try {
@@ -41,13 +45,14 @@ try {
   const text = (page, sel) => page.$eval(sel, (el) => el.textContent ?? '');
   const waitText = async (page, sel, needle, timeout = 30_000) => page.waitForFunction(([s, n]) => (document.querySelector(s)?.textContent ?? '').includes(n), [sel, needle], { timeout }).catch(async () => { throw new Error(`${sel} 에 "${needle}" 없음: ${(await text(page, sel).catch(() => '?')).slice(0, 300)}`); });
   let promptText = '';   // 사유 입력 창(window.prompt)에 넣을 글자
+  let lastConfirm = '';   // 마지막 확인 창(window.confirm)의 문장
   const shot = async (page, name) => { if (process.env.MODE3_SHOT_DIR) await page.screenshot({ path: `${process.env.MODE3_SHOT_DIR}/${name}.png`, fullPage: true }); };   // 눈으로 볼 때만
   async function newBrowser(secretHex) {
     const ctx = await browser.newContext(), reqs = [];
     await ctx.route('**/attr/dist/reset.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"epoch":"test-epoch","walletKind":"zkwrapper"}' }));
     await ctx.exposeFunction('__webauthnHit', () => {});
     await ctx.addInitScript({ content: buildWebAuthnStub({ secretHex }) });
-    ctx.on('dialog', (d) => (d.type() === 'prompt' ? d.accept(promptText) : d.accept()));
+    ctx.on('dialog', (d) => { if (d.type() === 'confirm') lastConfirm = d.message(); return d.type() === 'prompt' ? d.accept(promptText) : d.accept(); });
     ctx.on('request', (r) => reqs.push({ url: r.url(), method: r.method(), body: r.method() === 'POST' && r.url().endsWith('/api/mode3/login') ? r.postData() : null }));
     return { ctx, reqs };
   }
@@ -107,7 +112,7 @@ try {
     assert.equal(logins().length, 3); assert.equal(logins()[2].trace, undefined, '체인에서 기록을 확인한 뒤에도 다시 실었다');
     const rec = await registry.recordOf(acctA); assert.equal(rec.arid.toString(), String((await rp.get('/api/mode3/rp_info')).body.arid)); assert.equal(rec.ppid.toString(), ppidA, '기록 안의 PPID');
   });
-  let userPage = null;
+  let userPage = null, rpAdminPage = null, adminPage = null;
   await t('/user "개봉 알림": 요청이 없을 때는 없다고 말하고 지켜보는 계정 수를 보인다', async () => {
     userPage = await openUser(A);
     await userPage.waitForSelector('#traceCard:not([hidden])', { timeout: 20_000 });
@@ -130,15 +135,64 @@ try {
     assert.equal(Number(await registry.requestCount()), 0, '사유 없이 요청이 나갔다');
     // 로그인 기록 줄의 "개봉 요청" 버튼도 체인의 요청으로 간다
     promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child button');
-    await waitText(p, '#openVerdict', '요청 #0'); await shot(p, 'trace-2-rp-admin'); await p.close();
+    await waitText(p, '#openVerdict', '요청 #0'); await shot(p, 'trace-2-rp-admin');
     const q0 = await registry.requestOf(0); assert.equal(q0.account, acctA, '요청은 계정 주소로 나간다'); assert.equal(q0.reasonHash, ethers.id('테스트 사유'));
+    // 2026-12-17(결과 전달): 요청한 직후 화면의 "개봉 요청 목록" 에 그 요청이 요청됨(감사자 응답 0/3)으로 보인다 — 이 창은 다음 시험까지 열어 둔다(목록이 바뀌는 것을 본다)
+    await p.waitForFunction(() => (document.querySelector('#traceReqs tr[data-id="0"]')?.textContent ?? '').includes('0/3'), null, { timeout: 20_000 })
+      .catch(async () => { throw new Error(`개봉 요청 목록에 #0(0/3)이 없다: ${(await text(p, '#traceReqBox').catch(() => '?')).slice(0, 300)}`); });
+    const row0 = await text(p, '#traceReqs tr[data-id="0"]'); assert.ok(row0.includes('요청됨') && row0.includes(acctA.slice(0, 6)), row0);
+    rpAdminPage = p;
+  });
+  // 2026-12-17(결과 전달, 스펙 ppid-account-trace §12): 서비스는 자기 계정에 대한 요청의 상태·결과만 zkIdP 에서 받는다 — 서비스 지갑의 서명(체인·등록부·번호·ts 에 묶인 메시지)으로 묻는다.
+  // 이 시험은 zkIdP 에 등록·승인된 셋째 서비스의 키를 쥔다(남의 서비스의 서명을 흉내 낸다).
+  const other = ethers.Wallet.createRandom(), chainId = (await registry.runner.getNetwork()).chainId;
+  const ask = async (w, id, { ts = Math.floor(Date.now() / 1000).toString(), msg } = {}) => {
+    const sig = msg ? await w.signMessage(msg) : await signTraceResult(w, { chainId, registry: REG, id, ts });
+    const r = await fetch(`${cia.base}/cia/trace/result/${id}?ts=${ts}&sig=${encodeURIComponent(sig)}`); return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  await t('zkIdP 의 결과 조회는 그 계정의 서비스에게만 답한다 — 서명 없음 400, 틀린·등록 안 된 서명 401, 옛 결과 조회의 서명 401, 오래된 ts 401, 남의 서비스의 서명 403(상태도 싣지 않는다), 없는 요청 404', async () => {
+    const share = await createShare(), X = { x: share.X.x.toString(), y: share.X.y.toString() };
+    const reg = await cia.post('/cia/register_rp', { name: 'zkTEST', origin: 'http://127.0.0.1:9', pk_service: other.address, X_svc: X }); assert.equal(reg.status, 202, j(reg.body));
+    assert.equal((await cia.adminPost(`/cia/rps/${reg.body.arid}/approve`)).status, 200);
+    const now = Math.floor(Date.now() / 1000);
+    assert.equal((await fetch(`${cia.base}/cia/trace/result/0`).then((r) => r.json())).reason, 'trace_bad_request');
+    assert.equal((await fetch(`${cia.base}/cia/trace/result/x?ts=${now}&sig=0x00`).then((r) => r.json())).reason, 'trace_bad_request');
+    for (const [name, got] of [['깨진 서명', await fetch(`${cia.base}/cia/trace/result/0?ts=${now}&sig=0x00`).then(async (r) => ({ status: r.status, body: await r.json() }))],
+      ['등록 안 된 키', await ask(ethers.Wallet.createRandom(), 0)],
+      ['옛 결과 조회 메시지', await ask(other, 0, { ts: String(now), msg: `mode3-open-result:0:${now}` })],
+      ['다른 등록부 주소', await ask(other, 0, { ts: String(now), msg: `mode3-trace-result:${chainId}:${'0x' + '1'.repeat(40)}:0:${now}` })]]) {
+      assert.deepEqual([got.status, got.body?.reason], [401, 'trace_bad_signature'], `${name}: ${j(got.body)}`);
+    }
+    assert.deepEqual(Object.values(await ask(other, 0, { ts: String(now - 600) })).map((v) => v?.reason ?? v), [401, 'trace_stale']);
+    const not = await ask(other, 0); assert.equal(not.status, 403, j(not.body)); assert.equal(not.body.reason, 'trace_result_not_mine');
+    assert.deepEqual(Object.keys(not.body).sort(), ['error', 'reason'], `남의 서비스에게 상태가 나갔다: ${j(not.body)}`);
+    assert.deepEqual([(await ask(other, 99)).status, (await ask(other, 99)).body.reason], [404, 'trace_unknown_request']);
+  });
+  await t('서비스의 개봉 요청 목록(관리자): 비밀번호 없이 401, 감사자 응답 전에는 요청됨 — 상태만 있고 결과는 없다; 다른 서비스의 목록에는 이 요청이 없다', async () => {
+    assert.equal((await rp.get('/api/mode3/trace/requests')).status, 401);
+    const l = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.equal(l.status, 200, j(l.body));
+    assert.equal(l.body.requests.length, 1); const q = l.body.requests[0];
+    assert.equal(q.id, 0); assert.equal(q.account, acctA); assert.equal(q.PPID, ppidA); assert.equal(q.status, 'requested'); assert.deepEqual(q.shares, []); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
+    assert.equal('result' in q, false, `열리기 전에 결과가 있다: ${j(q)}`); assert.equal(l.body.reason, undefined, j(l.body));
+    const o = await stack.rps[1].get('/api/mode3/trace/requests', stack.rps[1].adminHeaders); assert.equal(o.status, 200, j(o.body)); assert.deepEqual(o.body.requests, [], '남의 서비스 목록에 요청이 있다');
   });
   await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호, 감사자 둘이 응답하면 2/3', async () => {
     await userPage.waitForFunction(() => document.querySelectorAll('#traceList li').length === 1, null, { timeout: 30_000 });
     const li = await text(userPage, '#traceList li'); assert.ok(li.includes('zkONE') && li.includes('#0'), li);
+    await respond(0);
     await userPage.waitForFunction(() => (document.querySelector('#traceList li')?.textContent ?? '').includes('2/3'), null, { timeout: 40_000 });
     assert.equal(await userPage.$eval('#traceEmpty', (e) => e.hidden), true);
     await userPage.$eval('#traceCard', (e) => e.scrollIntoView()); await shot(userPage, 'trace-3-user-alert');
+  });
+  await t('감사자 둘이 응답하면 서비스의 목록이 스스로 "감사자 응답 2/3" 으로 바뀌고(열 수 있음), 서버의 답도 ready 다 — 결과는 아직 없다', async () => {
+    assert.ok(rpAdminPage, '서비스 관리자 창이 없다(앞 시험 실패)');
+    await rpAdminPage.waitForFunction(() => (document.querySelector('#traceReqs tr[data-id="0"]')?.textContent ?? '').includes('2/3'), null, { timeout: 30_000 })
+      .catch(async () => { throw new Error(`목록이 2/3 으로 바뀌지 않았다: ${(await text(rpAdminPage, '#traceReqBox').catch(() => '?')).slice(0, 300)}`); });
+    assert.ok(!(await text(rpAdminPage, '#traceReqs tr[data-id="0"]')).includes('요청됨'), await text(rpAdminPage, '#traceReqs tr[data-id="0"]'));
+    await rpAdminPage.$eval('#traceReqBox', (e) => e.scrollIntoView()); await shot(rpAdminPage, 'trace-3b-rp-admin-ready');
+    const q = (await rp.get('/api/mode3/trace/requests', rp.adminHeaders)).body.requests[0];
+    assert.equal(q.status, 'ready'); assert.deepEqual(q.shares, [1, 2]); assert.equal('result' in q, false, j(q));
+    await rpAdminPage.close(); rpAdminPage = null;   // 열린 뒤 "아직 받아 가지 않음" 을 보려고 닫는다(열려 있으면 스스로 다시 읽어 바로 받아 간다)
   });
   await t('zkWrapper 관리자가 연다: 감사자 둘의 부분 복호를 합쳐 그 Google 계정이 나온다 — 화면의 목록에도 열림으로 보인다', async () => {
     const list = await cia.adminGet('/cia/admin/trace/requests'); assert.equal(list.status, 200, j(list.body));
@@ -149,11 +203,35 @@ try {
     const o = await cia.adminPost('/cia/admin/trace/0/open'); assert.equal(o.status, 200, j(o.body));
     assert.equal(o.body.resolved, true); assert.equal(o.body.uid, uidOf(google.provider, 'google-user-T')); assert.equal(o.body.logins[0].email, 'tee@example.com'); assert.deepEqual(o.body.used.sort(), [1, 2]);
     assert.equal((await cia.adminPost('/cia/admin/trace/7/open')).body.reason, 'trace_unknown_request');
+    // 2026-12-17(결과 전달): 남의 서비스가 열린 요청을 물어도 403 이고 결과가 없다 — 받아 간 시각도 남지 않는다
+    const not = await ask(other, 0); assert.equal(not.status, 403); assert.equal(JSON.stringify(not.body).includes('tee@example.com'), false, j(not.body));
+    assert.equal((await cia.adminGet('/cia/admin/trace/requests')).body.requests[0].opened.deliveredAt ?? null, null, '서비스가 묻기 전에(남의 서비스가 물은 뒤에) 받아 간 시각이 있다');
     const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/admin`);
     await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
     await p.click('#openingsBtn');
     await p.waitForFunction(() => (document.querySelector('#traceReqs li')?.textContent ?? '').includes('tee@example.com'), null, { timeout: 20_000 });
-    assert.ok((await text(p, '#traceReqs li')).includes(svcName), await text(p, '#traceReqs li')); await p.$eval('#traceBox', (e) => e.scrollIntoView()); await shot(p, 'trace-4-admin-open'); await p.close();
+    assert.ok((await text(p, '#traceReqs li')).includes(svcName), await text(p, '#traceReqs li')); await p.$eval('#traceBox', (e) => e.scrollIntoView()); await shot(p, 'trace-4-admin-open');
+    assert.ok((await text(p, '#traceReqs li')).includes('아직 결과를 받아 가지 않았습니다'), await text(p, '#traceReqs li'));
+    adminPage = p;
+  });
+  await t('열린 뒤 서비스의 목록에 zkIdP 가 알아낸 사용자(이메일·uid)가 실리고, 처음 받아 간 시각이 zkIdP 관리자 목록·화면에 남는다(다시 물어도 그 시각 그대로)', async () => {
+    const uid = uidOf(google.provider, 'google-user-T');
+    const l = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.equal(l.status, 200, j(l.body));
+    const q = l.body.requests[0]; assert.equal(q.status, 'opened', j(q)); assert.equal(q.result?.resolved, true, j(q));
+    assert.deepEqual(q.result.logins.map((x) => [x.email, x.uid]), [['tee@example.com', uid]]); assert.match(q.result.openedAt ?? '', /^\d{4}-\d\d-\d\dT/);
+    const at = (await cia.adminGet('/cia/admin/trace/requests')).body.requests[0].opened.deliveredAt; assert.match(at ?? '', /^\d{4}-\d\d-\d\dT/, '받아 간 시각이 없다');
+    await rp.get('/api/mode3/trace/requests', rp.adminHeaders);
+    assert.equal((await cia.adminGet('/cia/admin/trace/requests')).body.requests[0].opened.deliveredAt, at, '처음 받아 간 시각이 바뀌었다');
+    assert.ok(adminPage, 'zkIdP 관리자 창이 없다(앞 시험 실패)');
+    await adminPage.waitForFunction(() => (document.querySelector('#traceReqs li')?.textContent ?? '').includes('서비스가 결과를 받아 갔습니다'), null, { timeout: 20_000 })
+      .catch(async () => { throw new Error(`받아 간 표시가 없다: ${(await text(adminPage, '#traceReqs li')).slice(0, 300)}`); });
+    await shot(adminPage, 'trace-4b-admin-delivered'); await adminPage.close(); adminPage = null;
+    const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', rp.adminHeaders['X-RP-Admin-Secret']); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForFunction(() => (document.querySelector('#traceReqs tr[data-id="0"]')?.textContent ?? '').includes('tee@example.com'), null, { timeout: 20_000 })
+      .catch(async () => { throw new Error(`서비스 목록에 사용자가 없다: ${(await text(p, '#traceReqBox').catch(() => '?')).slice(0, 300)}`); });
+    const row = await text(p, '#traceReqs tr[data-id="0"]'); assert.ok(row.includes('열림') && row.includes('zkIdP 가 알아낸 사용자') && row.includes(uid.slice(0, 6)), row);
+    await p.$eval('#traceReqBox', (e) => e.scrollIntoView()); await shot(p, 'trace-4c-rp-admin-opened'); await p.close();
   });
   await t('기록 없이는 로그인되지 않는다 — 로그인 요청에서 기록을 떼면 trace_required, 기록을 바꾸면 컨트랙트가 거절(trace_bad_proof), 그대로 보내면 로그인된다', async () => {
     const B = await newBrowser('b2'.repeat(32));
@@ -193,6 +271,22 @@ try {
     assert.notEqual((await accountOf(other, ppidA)).toLowerCase(), acctA.toLowerCase());
     assert.equal((await other.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' }, other.adminHeaders)).body.reason, 'trace_not_registered');
     assert.equal(Number(await registry.requestCount()), n0, '남의 계정의 요청이 체인에 나갔다');
+  });
+  // 2026-12-17(결과 전달): zkIdP 관리자 화면의 "열기" — 확인 창과 연 뒤의 문장이 결과가 요청한 서비스에 전달된다고 말한다
+  await t('zkIdP 관리자 화면에서 "열기": 확인 창이 결과(Google 계정)가 요청한 서비스에 전달된다고 말하고, 연 뒤의 결과 문장도 그렇다', async () => {
+    const r = await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason: '두 번째 요청' }, rp.adminHeaders); assert.equal(r.status, 200, j(r.body));
+    const id = r.body.id; await respond(id);
+    const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.click('#openingsBtn');
+    const btn = await p.waitForSelector(`#traceReqs li[data-id="${id}"] button.danger`, { timeout: 30_000 });
+    lastConfirm = ''; await btn.click();
+    await waitText(p, '#adminVerdict', '요청한 서비스');
+    assert.ok(lastConfirm.includes('되돌릴 수 없습니다') && lastConfirm.includes('요청한 서비스에 전달됩니다'), `확인 창: ${lastConfirm}`);
+    console.log(`     (참고) 확인 창: ${lastConfirm.replace(/\n/g, ' / ')}`);
+    await shot(p, 'trace-5-admin-open-confirmed'); await p.close();
+    const q = (await rp.get('/api/mode3/trace/requests', rp.adminHeaders)).body.requests.find((x) => x.id === id);
+    assert.equal(q?.status, 'opened', j(q)); assert.equal(q.result.logins[0].email, 'tee@example.com');
   });
   // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면의 "zkLogin 방식에서 본 서비스" 열 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px)
   await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "zkLogin 방식에서 본 서비스" 열에 서비스 이름·시각이 잘리지 않고 보인다(1280px)', async () => {

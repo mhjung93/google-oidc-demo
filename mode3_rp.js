@@ -18,8 +18,8 @@ import { readJson, writeJsonAtomic } from './lib/mode3_state.js';
 import { verifyRpCert } from './lib/mode3_rp_cert.js';
 import { randomScalar } from './lib/mode3_credential.js';
 import { createShare, combinePublicKey, verifyShare } from './lib/mode3_trace.js';
-import { traceRegistryAt } from './lib/mode3_trace_chain.js';
-import { signOpenRequest, signOpenResult } from './lib/mode3_opening.js';
+import { traceRegistryAt, listOpenRequests } from './lib/mode3_trace_chain.js';
+import { signOpenRequest, signOpenResult, signTraceResult } from './lib/mode3_opening.js';
 import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX, executeSigOk } from './lib/mode3_onchain.js';
 import { setRoot } from './lib/mode3_set_tree.js';
 import { buildRpHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
@@ -1019,6 +1019,53 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
     const ev = r.rc.logs.map((l) => { try { return registry.interface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'OpenRequested');
     console.log(`[trace] 개봉 요청 #${ev ? Number(ev.args.id) : '?'} · 계정 ${account} · PPID ${PPID} · 사유: ${JSON.stringify(reason)}`);
     res.json({ ok: true, txHash: r.tx.hash, id: ev ? Number(ev.args.id) : null, account, requester: await relayer.getAddress() });
+  } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
+});
+// 2026-12-17(스펙 ppid-account-trace §12): 이 서비스가 낸 개봉 요청의 목록(관리자). 체인에서 읽고(번호·계정 주소·블록·감사자 응답), 요청마다 상태와 — 열린 뒤에만 — 결과(로그인 계정의 email·uid)를
+// 서비스 지갑의 서명으로 zkIdP 에 물어 붙인다. 결과는 저장하지 않는다(물을 때마다 받아 온다). zkIdP 에 닿지 못하면 체인에서 읽은 것만 보이고 그 사유를 싣는다.
+const TRACE_STATUSES = ['requested', 'ready', 'opened'];
+/** zkIdP 의 답에서 쓰는 칸만 옮긴다 — { status, result? } 또는 { reason }. */
+async function traceResultFromCia(id) {
+  const ts = Math.floor(Date.now() / 1000).toString();
+  const sig = await signTraceResult(serviceWallet, { chainId, registry: TRACE_REGISTRY, id, ts });
+  let r;
+  try { r = await fetch(`${CIA_URL}/cia/trace/result/${id}?ts=${ts}&sig=${encodeURIComponent(sig)}`, { signal: AbortSignal.timeout(4000) }); }
+  catch { return { reason: 'trace_cia_unreachable' }; }
+  const b = await r.json().catch(() => null);
+  const code = typeof b?.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(b.reason) ? b.reason : null;   // zkIdP 가 거절한 사유(예: trace_stale) — 알아볼 수 없는 답이면 닿지 못한 것으로 본다
+  if (!r.ok || !b || !TRACE_STATUSES.includes(b.status)) return { reason: code ?? 'trace_cia_unreachable' };
+  const out = { status: b.status };
+  if (b.status === 'opened' && b.result && typeof b.result === 'object') {
+    out.result = { resolved: b.result.resolved === true, openedAt: typeof b.result.openedAt === 'string' ? b.result.openedAt : null,
+      logins: (Array.isArray(b.result.logins) ? b.result.logins : []).map((l) => ({ email: typeof l?.email === 'string' ? l.email : null, uid: typeof l?.uid === 'string' ? l.uid : null })) };
+  }
+  return out;
+}
+app.get('/api/mode3/trace/requests', requireRpAdmin, async (req, res) => {
+  try {
+    if (!TRACE_REGISTRY) return res.status(404).json({ ok: false, reason: 'trace_disabled' });
+    // 다른 관리자 경로와 같이 fail-closed — 검증기가 없는 서비스(승인 전·팩토리 없음)는 zkIdP 에 서명한 조회를 내지 않는다
+    if (!verifier) return res.status(503).json({ ok: false, reason: inactiveReason() });
+    const registry = traceRegistryAt(TRACE_REGISTRY, provider);
+    const rows = [];
+    try {
+      const me = (await (await provider.getSigner(RELAYER_INDEX)).getAddress()).toLowerCase();
+      for (const q of await listOpenRequests(registry)) {
+        if (q.requester.toLowerCase() !== me) continue;   // 이 서비스(의 릴레이어)가 낸 요청만
+        // 이 서비스의 계정만 — 기록의 arid 가 내 것이고, 내 팩토리가 기록의 PPID 로 계산한 주소가 요청의 계정 주소다
+        const rec = await registry.recordOf(q.account), PPID = rec.ppid.toString();
+        if (rec.arid.toString() !== String(reg.arid) || (await accountOfCached(PPID))?.toLowerCase() !== q.account.toLowerCase()) continue;
+        rows.push({ id: q.id, account: q.account, PPID, block: q.requestedAt, shares: q.shares });
+      }
+    } catch { return res.status(502).json({ ok: false, reason: 'trace_unavailable' }); }
+    let reason = null;
+    for (const row of rows) {
+      // 한 번 닿지 못하면 나머지는 묻지 않는다(요청마다 4초씩 기다리지 않게)
+      const got = reason === 'trace_cia_unreachable' ? { reason } : await traceResultFromCia(row.id);
+      Object.assign(row, got);
+      if (got.reason && !reason) reason = got.reason;
+    }
+    res.json({ ok: true, requests: rows, ...(reason ? { reason } : {}) });
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 
