@@ -111,6 +111,9 @@ export async function startIsolatedMode3Stack(opts = {}) {
   // 두 체인이면 세 자식 모두 응용 체인 RPC 를 CIA_RPC_URL 로 받는다(PINNED_ENV 의 기본값을 덮는다). 지갑만 캐노니컬 RPC 를 더 받는다.
   const chainEnv = twoChains ? { CIA_RPC_URL: appRpcUrl } : {};
   const walletChainEnv = twoChains ? { ...chainEnv, MODE3_REV_CHAIN_RPC: revRpcUrl } : {};
+  // 래퍼 방식의 서비스(2026-12-15 후속 G1 — 분리 데모의 서비스 VM 과 같게): 등록부 체인 RPC 를 받아 움직이는 요청 전에 거울이 캐노니컬을 따라오기를 기다린다.
+  // 한 체인이면 같은 노드다. 호출자의 rpEnv·extraRps[].env 가 덮는다(빈 값이면 그 서비스는 지금처럼 거울만 본다)
+  const rpRevEnv = wrapper || ZW ? { MODE3_REV_CHAIN_RPC: twoChains ? revRpcUrl : appRpcUrl } : {};
   const children = [];
   try {
     const walletLog = path.join(dir, 'wallet.log');
@@ -139,6 +142,7 @@ export async function startIsolatedMode3Stack(opts = {}) {
         MODE3_RP_ACCOUNTS_FILE: path.join(dir, `mode3_${tag}_accounts.json`),   // 2026-11-10: 없으면 저장소 루트의 mode3_rp_accounts.json 에 썼다(테스트 누수)
         MODE3_RP_ADMIN_SECRET: RP_ADMIN_SECRET,
         ...chainEnv,
+        ...rpRevEnv,
         ...e,
       },
       readyUrl: `${origin}/api/mode3/rp_info`, logFile: path.join(dir, `${tag}.log`),
@@ -205,10 +209,10 @@ export async function startIsolatedMode3Stack(opts = {}) {
     };
     // 브라우저 각본(tour·browser)은 로그인이 페이지 안에서 일어나 withRelay 로 감쌀 수 없다 — 운영의 거울 하트비트 자리를 대신해
     // 거울이 뒤처지면 0.5초 안에 릴레이한다. 뒤처졌을 때만 누르므로 블록을 스스로 계속 만들지는 않는다.
-    let autoTimer = null, autoBusy = false;
+    let autoTimer = null, autoBusy = false, autoPaused = false;
     if (autoRelay) {
       autoTimer = setInterval(async () => {
-        if (autoBusy) return;
+        if (autoBusy || autoPaused) return;
         autoBusy = true;
         try { await relayIfBehind(); } catch { /* 다음 틱 */ } finally { autoBusy = false; }
       }, 500);
@@ -216,6 +220,8 @@ export async function startIsolatedMode3Stack(opts = {}) {
 
     return {
       cia, wallet, rp, rps, dir, walletStateFile, userMode, relay, relayIfBehind, withRelay,
+      /** 자동 릴레이를 멈추거나(true) 다시 돌린다(false) — 거울이 뒤처진 동안을 만든다(2026-12-15 후속 G1). */
+      pauseAutoRelay(paused) { autoPaused = Boolean(paused); },
       oidc: cia.oidc,   // oidc 옵션으로 띄웠으면 발급자 스텁(mint·stop), 아니면 null
       ciaUiBase,   // 지갑이 쓰는 IdP 주소(ciaHost)
       rpOriginForWallet: rpOrigin,   // rp:false 여도 지갑에는 이 값을 CORS 오리진으로 넘겼다

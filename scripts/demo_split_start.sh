@@ -440,12 +440,14 @@ fi
 # root 유효 창(2026-12-04 사용자 지시 — "옛 root 는 아예 받지 않는다"): zkwrapper 방식의 서비스는 계정 팩토리를 rootWindow 0 으로 배포한다 — 가장 최근에 게시된 root 로 만든 증명만 받는다
 # (등록부가 바뀌면 그전 root 의 증명은 StaleRegistryRoot 로 막힌다 — 2026-12-07 폐기 목록 root 는 없다). 코드 기본값(20블록)으로 띄우려면 ROOT_WINDOW=20. 다른 방식은 기본값 그대로다.
 RW_LINE=""; [ "$ZW" = 1 ] && RW_LINE="MODE3_ROOT_WINDOW=${ROOT_WINDOW:-0}"
+# 2026-12-15(후속 G1, 사용자 승인): zkwrapper 방식의 서비스는 등록부 체인(이 PC 의 :$REV_PORT)도 읽는다 — 입금·구매 전에 응용 체인의 거울이 등록부를 따라오기를 기다린 뒤 판정한다(mode3_rp.js MODE3_REV_CHAIN_RPC)
+REV_LINE=""; [ "$ZW" = 1 ] && REV_LINE="MODE3_REV_CHAIN_RPC=http://$HOST:$REV_PORT"
 # 2026-12-13(스펙 zkl-style-login D7): 서비스의 무거운 zkLogin 버튼은 이 표시가 있을 때만 보인다 — ZKLOGIN_PROOF=1 일 때만 준다
 ZKLOGIN_PROOF_LINE=""; [ "$ZW" = 1 ] && [ "${ZKLOGIN_PROOF:-0}" = 1 ] && ZKLOGIN_PROOF_LINE="MODE3_RP_ZKLOGIN_PROOF=1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP1_PORT" "MODE3_RP_NAME=zkONE" "MODE3_RP_PUBLIC_ORIGIN=$RP1_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP2_PORT" "MODE3_RP_NAME=zkTWO" "MODE3_RP_PUBLIC_ORIGIN=$RP2_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
 unset NAVER_ID NAVER_SECRET
 start_remote() { # $1 호스트 $2 스크립트 $3 포트
   on "$1" "cd ~/zkd-demo && set -a && . ./role.env && set +a && { setsid nohup \$HOME/zkd-demo/bin/node $2 > logs/${2%.js}.log 2>&1 < /dev/null & }"

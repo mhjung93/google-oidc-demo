@@ -32,6 +32,7 @@ import { socialConfigFromEnv, mountRpSocial, setRpSession, jwtPublicView } from 
 import { listenMaybeTls } from './lib/mode3_tls.js';
 import { loadZkLogin, mountZkLogin } from './lib/mode3_rp_zklogin.js';
 import { mountRpZkl, createZklTokenVerifier, tokenKind } from './lib/mode3_rp_zkl.js';
+import { MODE3_ROOTS_ABI } from './lib/mode3_log.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MODE3_RP_PORT) || 3100;
@@ -49,7 +50,7 @@ const WALLET_KIND = process.env.MODE3_WALLET_KIND || '';
 // 추적 기록 등록부(스펙 2026-11-26 ppid-account-trace): 주소가 있으면 로그인에 "그 PPID 의 기록이 있다" 를 요구하고, 사용자의 증명을 대신 올려 주며(중계), 개봉을 체인의 거래로 요청한다.
 // 없으면 꺼진 것이다 — 아무 경로도 바뀌지 않는다.
 const TRACE_REGISTRY = /^0x[0-9a-fA-F]{40}$/.test(process.env.MODE3_TRACE_REGISTRY || '') ? process.env.MODE3_TRACE_REGISTRY : null;
-const LOG_ADDRESS = process.env.CIA_LOG_ADDRESS || null;   // 캐노니컬 표시용(/api/mode3/rp_info) — 검증기는 이 주소를 읽지 않는다(V10)
+const LOG_ADDRESS = process.env.CIA_LOG_ADDRESS || null;   // 캐노니컬 표시용(/api/mode3/rp_info) — 검증기는 이 주소를 읽지 않는다(V10). MODE3_REV_CHAIN_RPC 가 있으면 움직이는 요청의 판정 전에 이 로그의 root 를 읽는다(후속 G1, 아래 canonLog)
 const MIRROR_ADDRESS = process.env.MODE3_MIRROR_ADDRESS || null;
 const RPC_URL = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
 // 2026-11-18(전체 리뷰 1): 120초 → 360초. 챌린지는 승인 창을 열기 전에 발급되고 창이 끝난 뒤 /login 에서 소비된다 — 창 대기 시간(mode3/rp.html POPUP_TIMEOUT_MS 300초)보다
@@ -224,6 +225,12 @@ async function registerOnce({ quiet = false } = {}) {   // quiet: 활성 중 재
 const vkey = JSON.parse(fs.readFileSync(VKEY_PATH, 'utf8'));
 const provider = new ethers.JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
 const chainId = (await provider.getNetwork()).chainId;
+// 캐노니컬 등록부 읽기(2026-12-15 후속 G1, 사용자 결정 "스크립트 바꾸고, 반영을 기다렸다 판정"): MODE3_REV_CHAIN_RPC(등록부 체인)가 있으면 움직이는 요청(입금·구매)은
+// 캐노니컬 root 가 이 체인의 거울 root 와 같아질 때까지(상한 MIRROR_WAIT_MS) 기다린 뒤 지금처럼 판정한다 — 속성 저장 직후 거울이 따라오기 전 몇 초 동안 내려간 자격증명의
+// 세션이 입금·구매를 하던 틈(점검 D1)을 닫는다. 서비스는 세션의 리프(auid·Cf_u — 증명의 비공개 입력)를 모르므로 root 로 본다. 없으면(다른 방식·옛 설정) 지금 그대로다.
+const REV_CHAIN_RPC = process.env.MODE3_REV_CHAIN_RPC || null;
+const MIRROR_WAIT_MS = (() => { const n = Number(process.env.MODE3_MIRROR_WAIT_MS); return Number.isFinite(n) && n > 0 ? n : 15_000; })();
+const canonLog = REV_CHAIN_RPC ? new ethers.Contract(LOG_ADDRESS, MODE3_ROOTS_ABI, new ethers.JsonRpcProvider(REV_CHAIN_RPC, undefined, { cacheTimeout: -1 })) : null;
 let verifier = null;   // 승인 뒤에만 만든다 — arid 와 pk_trace 가 있어야 한다
 
 // ---- 팩토리(설계 2026-09-18 §6.1): 승인 뒤 한 번 배포. env 가 있으면 그것. 배포자·가스는 hardhat 언락 계정(개인키 없음). ----
@@ -858,8 +865,25 @@ const isLedgerRead = (body) => body === 'balance';
  * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
  * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
  */
+/** 캐노니컬 등록부 root(등록부 체인) — 3초 안에 못 읽으면 null. */
+async function canonicalRegRoot() {
+  try { return BigInt(await bounded(canonLog.regRoot(), 3000)); } catch { return null; }
+}
+/** 거울(이 체인)의 root 가 캐노니컬과 같아질 때까지 0.5초마다 다시 읽는다(상한 MIRROR_WAIT_MS). { view } | { reason: 'chain_unavailable' | 'registry_mirror_lag' }. */
+async function mirrorCaughtUp(view) {
+  const deadline = Date.now() + MIRROR_WAIT_MS;
+  for (;;) {
+    const canon = await canonicalRegRoot();
+    if (canon === null) return { reason: 'chain_unavailable' };
+    if (canon === view.regRoot) return { view };
+    if (Date.now() >= deadline) return { reason: 'registry_mirror_lag' };
+    await new Promise((r) => setTimeout(r, 500));
+    view = await verifier.refreshChainView().catch(() => null);
+    if (!view) return { reason: 'chain_unavailable' };
+  }
+}
 async function sessionGate(rsKey, s, { read = false } = {}) {
-  const view = await verifier.refreshChainView().catch(() => null);
+  let view = await verifier.refreshChainView().catch(() => null);
   if (view) lastRootAge = Number(view.head - view.lastPublishedBlock);   // health 표시용(§1.1)
   if (!view) return { status: 503, reason: 'chain_unavailable' };
   if (!read) {
@@ -867,6 +891,13 @@ async function sessionGate(rsKey, s, { read = false } = {}) {
     const ended = await sessionEnded(s.PPID, s.pk_i);
     if (ended === null) return { status: 503, reason: 'chain_unavailable' };
     if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
+  }
+  // 후속 G1: 움직이는 요청은 거울이 캐노니컬을 따라온 뒤에 판정한다(MODE3_REV_CHAIN_RPC 가 있을 때만). 못 읽으면 닫힌 쪽(chain_unavailable), 상한을 넘기면 registry_mirror_lag
+  // (요청은 처리하지 않았다 — 세션은 그대로, 로그인 그대로). 같으면 기다리지 않는다 — 정직한 사용자의 요청은 읽기 하나만 는다.
+  if (!read && canonLog) {
+    const w = await mirrorCaughtUp(view);
+    if (!w.view) return { status: 503, reason: w.reason };
+    view = w.view;
   }
   if (!read && view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).

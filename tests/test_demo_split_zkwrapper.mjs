@@ -402,6 +402,14 @@ t('zkLogin: 서비스의 MODE3_RP_ZKLOGIN_PROOF=1 은 zkwrapper·ZKLOGIN_PROOF=1
   for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{ZKLOGIN_PROOF_LINE:\\+"\\$ZKLOGIN_PROOF_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
   const p = idx(/^if \[ "\$ZW" = 1 \] && \[ "\$\{ZKLOGIN_PROOF:-0\}" = 1 \]; then$/), u = idx(/^ZKLOGIN_PROVER_URL=""$/); assert.ok(u >= 0 && p === u + 2, `증명 서버 블록이 ZKLOGIN_PROOF 를 보지 않는다: ${u} ${p}`);
 });
+// 2026-12-15(후속 G1, 사용자 승인): zkwrapper 방식의 두 서비스는 등록부 체인 RPC(이 PC 의 REV_PORT)를 받는다 — 입금·구매 전에 거울을 기다리고 판정한다. 다른 방식에는 주지 않는다
+t('후속 G1: 서비스의 MODE3_REV_CHAIN_RPC=http://$HOST:$REV_PORT 는 zkwrapper 일 때만, 두 서비스에 같이', () => {
+  const i = idx(/^REV_LINE=""; /); assert.ok(i >= 0, '줄 없음');
+  const run = (env) => spawnSync('bash', ['-c', `${lines[i]}\necho "@@$REV_LINE"`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOST: '10.0.0.5', REV_PORT: '8548', ...env } }).stdout.trim();
+  assert.equal(run({ ZW: '1' }), '@@MODE3_REV_CHAIN_RPC=http://10.0.0.5:8548');
+  assert.equal(run({ ZW: '0' }), '@@');
+  for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{REV_LINE:\\+"\\$REV_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
+});
 // 최종 검토 m-8: 증명 키를 다시 만든 뒤 SYNC 없이 띄우면 서비스 VM 이 옛 검증 키를 쓴다 — 머리말에 한 줄
 t('zkLogin: 머리말에 "증명 키를 다시 만들었으면 SYNC=1" 한 줄(아니면 모든 zkLogin 이 zklogin_bad_proof)', () => {
   assert.ok(lines.slice(0, 60).some((l) => /^#.*증명 키를 다시 만들었으면.*SYNC=1.*zklogin_bad_proof/.test(l)), '그 줄이 없다');

@@ -25,9 +25,9 @@ import { hashAsciiStrToField } from '../lib/mode3_zklogin.js';
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });   // 정적 서버는 dist 가 없으면 기동을 거부한다
 // rootWindow 0(2026-12-11 스펙 attr-save-retires-credential — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 내려간 자격증명의 옛 증명이 체인에서 StaleRegistryRoot 로 거절된다
 // 둘째 서비스 W20(2026-12-12 최종 검토 M-8(d)): 팩토리 rootWindow 20 — 자격증명이 내려가도 옛 root 를 계정이 20블록 동안 받는 구성. 그 창 안에서는 지갑이 옛 증명 거래를 내지 않는다(가드 사례 하나만 쓴다)
-const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0' },
+const stack = await startIsolatedMode3Stack({ userMode: 'web', walletHost: 'localhost', walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web' }, wrapper: true, autoRelay: true, rpEnv: { MODE3_ROOT_WINDOW: '0', MODE3_MIRROR_WAIT_MS: '4000' },
   // W20 은 래퍼 방식의 서비스로 띄운다(MODE3_WALLET_KIND — 라이브의 서비스와 같다): zkLogin 방식의 받기(POST /api/rp/zkl/login)가 그 표시가 있을 때만 열린다(2026-12-13 zkl-style-login)
-  extraRps: [{ name: 'W20', env: { MODE3_ROOT_WINDOW: '20', MODE3_WALLET_KIND: 'zkwrapper' } },
+  extraRps: [{ name: 'W20', env: { MODE3_ROOT_WINDOW: '20', MODE3_WALLET_KIND: 'zkwrapper', MODE3_MIRROR_WAIT_MS: '4000' } },
     // 셋째 서비스 C2(2026-12-12 후속): 조건 서비스(zkTWO 와 같다 — 국가 집합·나이 술어를 로그인·재검증 모두에서 요구). 래퍼의 재검증이 로그인 때의 술어를 다시 싣는지 본다
     { name: 'C2', env: { MODE3_ALLOWED_COUNTRIES: 'KR,JP', MODE3_REQUIRE_DISCLOSURE: '1', MODE3_ROOT_WINDOW: '0' } }] });
 const { wallet, rp, cia } = stack;
@@ -1950,6 +1950,102 @@ try {
     const now1 = (await acctL()).activeCf_u; assert.notEqual(now1, X, '다음 로그인이 늦은 발급의 자격증명을 그대로 썼다(이 브라우저는 그 blind_u 를 모른다)');
     assert.ok((await sessionsOf()).some((s) => s.credential?.Cf_u === now1), '새 세션이 zkIdP 의 지금 자격증명 위에 있지 않다');
     assert.deepEqual((await L.kv.get('registration')).profile, { birthYear: '1990', country: 'KR' }, '저장한 속성이 로그인에 반영되지 않았다(늦은 발급이 임시 사본을 지웠다)');
+  });
+  // ---- 2026-12-15(후속 G1, 사용자 결정 "스크립트 바꾸고, 반영을 기다렸다 판정"): 래퍼 방식의 서비스는 움직이는 요청(입금·구매) 전에 응용 체인의 거울이 등록부(캐노니컬)를
+  //      따라오기를 기다린다(여기서는 상한 4초 — MODE3_MIRROR_WAIT_MS). 거울이 뒤처진 동안 내려간 자격증명의 세션이 입금·구매를 하던 틈(점검 D1)을 닫는다 ----
+  const svcG = stack.rps[1], infoG = (await svcG.get('/api/mode3/rp_info')).body;   // W20 — 래퍼 방식의 서비스(쿠키 장부가 열린다)
+  const canonG = new ethers.Contract(cia.logAddress, MODE3_ROOTS_ABI, provider), mirG = new ethers.Contract(cia.mirrorAddress, MODE3_ROOTS_ABI, provider);
+  const lagging = async () => (await canonG.regRoot()) !== (await mirG.regRoot());
+  const untilLag = async (what) => { for (let i = 0; i < 100 && !(await lagging()); i++) await sleep(200); assert.equal(await lagging(), true, `시험 전제(${what}): 거울이 캐노니컬보다 뒤처져 있다`); };
+  /** 서비스(기본 W20)에 zkIdP 로그인 → 쿠키 세션. ledger(body) 는 그 쿠키로 /api/mode3/ledger. */
+  const cookieLogin = async (b, sub, { svc = svcG, inf = infoG } = {}) => {
+    const bg = await b.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+    const ch = (await svc.post('/api/mode3/challenge')).body;
+    const r = await b.core.wrapperLogin({ arid: inf.arid, origin: inf.origin, cert_s: inf.cert_s, pk_trace: inf.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: inf.factoryAddress, attrGateAddress: inf.attrGateAddress },
+      { idToken: await mint(sub, bg.body.googleNonce), verifiedOrigin: inf.origin, googleMs: 1 });
+    assert.equal(r.status, 200, j(r.body));
+    const v = await svc.raw('/api/mode3/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof: r.body.proof, publicSignals: r.body.publicSignals, sig: r.body.sig, r_s: ch.r_s }) });
+    assert.equal(v.status, 200, await v.text());
+    const cookie = v.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie);
+    const ledger = (body) => svc.post('/api/mode3/ledger', { body }, { Cookie: cookie });
+    const krw = async () => { const x = await ledger('balance'); assert.equal(x.status, 200, j(x.body)); return Number(String(x.body.balance?.ledger?.KRW ?? '0').replace(/[^0-9]/g, '')); };
+    const PPID = r.body.publicSignals[PUB_INDEX.PPID], account = await factoryAt(inf.factoryAddress, provider).computeAddress(BigInt(PPID));
+    return { ch, cookie, ledger, krw, PPID, account, me: () => svc.get('/api/rp/me', { Cookie: cookie }), svc, inf };
+  };
+  const dep = (L) => L.ledger(`deposit:${Date.now()}`), buy = (L) => L.ledger(`buy:0.001:${Date.now()}`);
+  const txsToSince = async (b0, addr) => { const out = []; for (let n = b0 + 1; n <= await provider.getBlockNumber(); n++) { const blk = await provider.getBlock(n, true); for (const tx of blk?.prefetchedTransactions ?? []) if (String(tx.to ?? '').toLowerCase() === addr.toLowerCase()) out.push(tx.hash); } return out; };
+  await t('반영 지연 중 입금·구매(후속 G1): 거울을 멈춘 채 속성을 저장(자격증명이 내려감) → 그 세션의 입금·구매는 4초 기다린 뒤 503 registry_mirror_lag(장부·ETH 그대로, 그 계정으로 간 거래 없음) → 거울이 따라온 뒤에도 입금은 revalidate_required(처리되지 않음), 다시 확인은 revoked', async () => {
+    const R = browser(undefined, 'Y2lkLUcxUkU'); await R.core.passkeyConnect({ credentialId: R.cid, s_u: R.salt });
+    const L = await cookieLogin(R, 'g-g1-ret');
+    const d0 = await dep(L); assert.equal(d0.status, 200, j(d0.body));
+    const k0 = await L.krw(), e0 = await provider.getBalance(L.account), b0 = await provider.getBlockNumber();
+    await stack.relayIfBehind(); stack.pauseAutoRelay(true);
+    let saveP = null;
+    try {
+      saveP = R.core.wrapperAttrRecord({ profile: { birthYear: '1984', country: 'KR' } });   // 거울을 기다린다(30초) — 아래에서 거울을 풀면 끝난다
+      await untilLag('내려간 자격증명');
+      const t0 = Date.now(); const a = await dep(L), ms = Date.now() - t0;
+      assert.equal(a.status, 503, j(a.body)); assert.equal(a.body.reason, 'registry_mirror_lag', j(a.body)); assert.ok(ms >= 3500, `기다리지 않았다: ${ms}ms`);
+      const b = await buy(L); assert.equal(b.status, 503, j(b.body)); assert.equal(b.body.reason, 'registry_mirror_lag', j(b.body));
+      assert.equal(await L.krw(), k0, '거울이 뒤처진 동안 내려간 자격증명의 입금·구매가 장부를 바꿨다');
+      assert.equal(await provider.getBalance(L.account), e0, '구매가 ETH 를 보냈다'); assert.deepEqual(await txsToSince(b0, L.account), [], '그 계정으로 간 거래가 있다');
+      assert.equal((await L.me()).status, 200, '로그인이 풀렸다(상한을 넘긴 요청은 세션을 잊지 않는다)');
+    } finally { stack.pauseAutoRelay(false); }
+    const sv = await saveP; assert.equal(sv.body.copy, 'retired', j(sv.body));
+    assert.equal(await lagging(), false, '시험 전제: 거울이 따라왔다');
+    const c = await dep(L); assert.equal(c.status, 401, j(c.body)); assert.equal(c.body.reason, 'revalidate_required', j(c.body));
+    assert.equal(await L.krw(), k0, '거울이 따라온 뒤 내려간 자격증명의 입금이 반영됐다');
+    const rv = await R.core.revalidate({ r_s: L.ch.r_s, arid: infoG.arid, origin: infoG.origin }); assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked');
+    assert.equal(await provider.getBalance(L.account), e0); assert.deepEqual(await txsToSince(b0, L.account), []);
+  });
+  await t('반영 지연 중 정직한 사용자(후속 G1): 다른 사용자의 저장으로 거울이 뒤처진 동안 — 거울이 4초 안에 따라오면 기다렸다 지금처럼 revalidate_required → 다시 확인(패스키 한 번) → 입금이 정확히 한 번; 끝내 따라오지 않으면 503 registry_mirror_lag·로그인 그대로; 거울과 같으면 기다리지 않는다', async () => {
+    const H = browser(undefined, 'Y2lkLUcxSE8'), P = browser(undefined, 'Y2lkLUcxUE8');
+    await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt }); await P.core.passkeyConnect({ credentialId: P.cid, s_u: P.salt });
+    await cookieLogin(P, 'g-g1-other'); const L = await cookieLogin(H, 'g-g1-hon');   // P 의 첫 로그인이 등록부를 바꾸므로 먼저
+    { const t0 = Date.now(); const a = await dep(L); assert.equal(a.status, 200, j(a.body)); assert.ok(Date.now() - t0 < 3000, `거울과 같은데 기다렸다: ${Date.now() - t0}ms`); }
+    const k0 = await L.krw();
+    await stack.relayIfBehind(); stack.pauseAutoRelay(true);
+    let saveP = null, late = null;
+    try {
+      saveP = P.core.wrapperAttrRecord({ profile: { birthYear: '1979', country: 'JP' } });
+      await untilLag('다른 사용자의 저장');
+      // ① 끝내 따라오지 않음 — 상한 뒤 처리하지 않고 로그인 그대로
+      const a = await dep(L); assert.equal(a.status, 503, j(a.body)); assert.equal(a.body.reason, 'registry_mirror_lag');
+      assert.equal(await L.krw(), k0); assert.equal((await L.me()).status, 200);
+      // ② 기다리는 사이 거울이 따라온다 — 지금처럼 revalidate_required(다시 확인으로 이어 간다)
+      late = dep(L); await sleep(1500);
+    } finally { stack.pauseAutoRelay(false); }
+    const b = await late; assert.equal(b.status, 401, j(b.body)); assert.equal(b.body.reason, 'revalidate_required', j(b.body));
+    assert.equal((await saveP).body.copy, 'retired');
+    const c0 = H.calls;
+    const rv = await H.core.revalidate({ r_s: L.ch.r_s, arid: infoG.arid, origin: infoG.origin }); assert.equal(rv.status, 200, j(rv.body));
+    assert.equal(H.calls - c0, 1, '정직한 다시 확인의 패스키가 한 번이 아니다');
+    const rb = await L.svc.post('/api/mode3/revalidate', { r_s: L.ch.r_s, proof: rv.body.proof, publicSignals: rv.body.publicSignals, sig: rv.body.sig }); assert.equal(rb.body.ok, true, j(rb.body));
+    const d = await dep(L); assert.equal(d.status, 200, j(d.body));
+    assert.equal(await L.krw(), k0 + 1_000_000, '입금이 정확히 한 번 반영되지 않았다');
+  });
+  await t('등록부 체인을 못 읽으면(후속 G1) 움직이는 요청은 503 chain_unavailable(처리하지 않음)·읽기는 그대로; MODE3_REV_CHAIN_RPC 가 없으면 지금처럼 거울만 보고 기다리지 않는다', async () => {
+    // 첫 서비스를 래퍼 방식(쿠키 장부)으로 다시 띄운다 — 등록부 체인 RPC 를 닫힌 포트로
+    await stack.restartRp({ MODE3_WALLET_KIND: 'zkwrapper', MODE3_REV_CHAIN_RPC: 'http://127.0.0.1:9' });
+    const info1 = (await rp.get('/api/mode3/rp_info')).body;
+    const D = browser(undefined, 'Y2lkLUcxRE4'); await D.core.passkeyConnect({ credentialId: D.cid, s_u: D.salt });
+    const L = await cookieLogin(D, 'g-g1-down', { svc: rp, inf: info1 });
+    const k0 = await L.krw();
+    const a = await dep(L); assert.equal(a.status, 503, j(a.body)); assert.equal(a.body.reason, 'chain_unavailable', j(a.body));
+    assert.equal(await L.krw(), k0, '등록부를 못 읽었는데 입금이 반영됐다'); assert.equal((await L.me()).status, 200);
+    // 설정 없음(다른 방식·옛 설정): 지금 그대로 — 거울이 뒤처져 있어도 기다리지 않고 거울로만 판정한다
+    await stack.restartRp({ MODE3_REV_CHAIN_RPC: '' });
+    const N = browser(undefined, 'Y2lkLUcxTk8'), Q = browser(undefined, 'Y2lkLUcxUU8');
+    await N.core.passkeyConnect({ credentialId: N.cid, s_u: N.salt }); await Q.core.passkeyConnect({ credentialId: Q.cid, s_u: Q.salt });
+    await cookieLogin(Q, 'g-g1-noenv2', { svc: rp, inf: info1 }); const M = await cookieLogin(N, 'g-g1-noenv', { svc: rp, inf: info1 });
+    await stack.relayIfBehind(); stack.pauseAutoRelay(true);
+    let saveP = null;
+    try {
+      saveP = Q.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'DE' } });
+      await untilLag('설정 없음');
+      const t0 = Date.now(); const x = await dep(M); assert.equal(x.status, 200, j(x.body)); assert.ok(Date.now() - t0 < 3000, `설정이 없는데 기다렸다: ${Date.now() - t0}ms`);
+    } finally { stack.pauseAutoRelay(false); }
+    await saveP;
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();
