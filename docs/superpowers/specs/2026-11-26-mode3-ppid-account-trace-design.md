@@ -191,3 +191,29 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 
 **테스트**: `test/TraceRegistry.test.mjs` 11건(남의 증명을 가짜 계정 주소에 다시 내기 → InvalidProof · 자기 증명을 남의 계정 주소에 → NotThatAccount · 거짓말하는 팩토리 · 다른 서비스의 팩토리 · 배포까지 하는 등록),
 `tests/test_pi_trace_witness.mjs` 14·`tests/test_mode3_trace_record.mjs` 9(계정 주소를 바꾸면 검증 실패), `tests/test_mode3_trace_flow.mjs` 8, `tests/test_mode3_trace_browser.mjs` 9(첫 로그인에 계정이 배포되고 그 주소에 기록이 남는다).
+
+## 12. 개봉 결과를 요청한 서비스에 전달 (2026-12-17, 사용자 승인 "추천대로 해줘")
+
+사용자 요청 "추적 상황에 따른 알림 및 데이터 전송이 구현되어 있는지 확인하고 없으면 해줘" 에서 고른 것: **개봉 결과를 요청한 서비스에 전달**, 전달 내용은 Google 계정의 **이메일과 uid 둘 다**. 그전에는 zkIdP 관리자가 연 결과(`state.traceOpenings[id]`)가 zkIdP 관리자 화면에만 보였다. 래퍼 방식의 추적 기록 전용 구성(`TRACE_ONLY` — 래퍼 + 등록부)에서만 바뀐다. `TRACE=0`(발급 기록 방식)과 다른 방식은 그대로다.
+
+**무엇이 전달되는가**
+- 그 요청의 계정이 **그 서비스의 계정**일 때만 — zkIdP 는 요청의 계정 기록(`recordOf(account)`)의 arid 가 가리키는 서비스의 `pk_service` 로 서명한 조회에만 답한다. 다른 등록 서비스의 서명에는 상태(열렸는지)도 싣지 않는다(`403 trace_result_not_mine`).
+- 감사자 셋 중 둘의 응답과 **zkIdP 관리자의 열기 뒤에만** — 열기 전의 답은 상태(`requested`: 감사자 응답 0~1 · `ready`: 2 이상)와 체인의 응답 번호뿐이다. 열린 뒤(`opened`)에만 결과 `{ resolved, logins: [{ email, uid }], openedAt }` 를 싣는다. 계정 표에서 신원을 찾지 못한 개봉은 `resolved:false` 그대로다.
+- 결과의 로그인 계정은 연 때의 것(`loginsPublic` — 그 신원에 연결된 Google 계정 모두)이다.
+
+**인증**: `GET /cia/trace/result/:id?ts=&sig=` — 서비스 지갑의 EIP-191 서명. 메시지 `mode3-trace-result:<체인 ID>:<등록부 주소(소문자)>:<요청 번호>:<ts>`(`lib/mode3_opening.js` `traceResultMessage`)는 옛 결과 조회(`mode3-open-result:…`)와 접두어가 달라 두 길의 서명이 섞이지 않고, 요청 번호가 등록부마다 0 부터라 체인·등록부를 함께 묶는다. `ts` 는 ±5분(`isFreshTs`). 서명이 등록·승인된 어느 서비스의 것도 아니면 체인을 읽지 않고 `401 trace_bad_signature`, 오래된 ts 는 `401 trace_stale`, 형식이 틀리면 `400 trace_bad_request`, 없는 번호는 `404 trace_unknown_request`, 체인을 못 읽으면 `502 trace_unavailable`. 열림 기록은 번호와 **계정 주소**가 모두 맞아야 그 요청의 것으로 본다(등록부를 다시 올리면 번호가 다시 0 부터다).
+- 체인의 요청자(`requester`)는 서비스의 릴레이어(노드의 개발 계정)라 zkIdP 가 서비스 키와 대조할 수 없다 — 권한은 계정 기록의 arid 로만 가른다. 그래서 다른 주체(예: 체인 콘솔)가 이 서비스의 계정에 낸 요청도, 열리면 이 서비스가 물을 수 있다(서비스 화면의 목록에는 이 서비스의 릴레이어가 낸 요청만 보인다).
+
+**전달이 보이게**: 서비스가 열린 결과를 처음 받아 간 시각을 `state.traceOpenings[id].deliveredAt` 에 남긴다 — 주인 서비스의 서명이 맞은 조회만 남긴다(다른 서비스·서명 없는 조회는 남기지 못한다). zkIdP 관리자 목록에 "서비스가 결과를 받아 갔습니다(시각)" / "요청한 서비스가 아직 결과를 받아 가지 않았습니다" 가 보인다(`/cia/admin/trace/requests` 의 `delivery` 가 그 구성인지 알린다). 다시 열면(관리자 API 로 같은 번호를 또 열면) 결과와 함께 받아 간 시각도 새로 시작한다.
+
+**서비스는 저장하지 않는다**: 서비스의 `GET /api/mode3/trace/requests`(관리자 비밀번호, 검증기가 없으면 fail-closed)는 체인에서 자기 릴레이어가 낸 요청 가운데 자기 계정(기록의 arid 가 자기 것이고 자기 팩토리가 그 PPID 로 계산한 주소)의 것만 골라(번호·계정 주소·PPID·블록·감사자 응답), 요청마다 zkIdP 에 물어 상태·결과를 붙인다. 결과는 디스크에 쓰지 않는다 — 볼 때마다 받아 온다. zkIdP 에 닿지 못하면 체인에서 읽은 것만 내고 `reason: trace_cia_unreachable` 을 싣는다(그다음 요청은 묻지 않는다). 서비스 관리자 화면(`/admin`)의 "개봉 요청 목록" 이 이것을 보인다: 요청됨 → 감사자 응답 n/3 → 열림("zkIdP 가 알아낸 사용자: 이메일 (uid …)"). 요청한 직후·탭 복귀·열리지 않은 요청이 있는 동안 3초마다 다시 읽는다.
+
+**사용자에게 보이는 것**: `/user` "개봉 알림" 카드의 설명(래퍼 방식)이 "열면 그 결과(Google 계정의 이메일과 uid)는 개봉을 요청한 서비스에 전달됩니다" 를 말한다. 카드의 상태 표시(열렸는지·전달됐는지)는 더하지 않았다(사용자가 고르지 않았다). zkIdP 관리자의 열기 확인 창과 연 뒤의 문장도 결과가 요청한 서비스에 전달된다고 말한다.
+
+**남는 것**
+- 전달은 서비스가 물을 때 일어난다(끌어가기) — zkIdP 가 서비스에 밀어 보내지 않는다. 서비스 관리자가 목록을 열지 않으면 받아 가지 않은 채로 남는다.
+- 결과를 받은 뒤 서비스가 그 값을 어떻게 다루는지(화면에 띄운 것을 운영자가 적어 두는 것 등)는 막지 않는다 — 서비스 서버가 저장하지 않는다는 것은 이 코드의 규칙이다.
+- 서비스 서명 키(`sk_service`)를 가진 누구나 그 서비스의 결과를 받을 수 있다 — 키는 서비스의 등록 파일에 있다.
+- 사용자 화면은 결과가 전달됐는지 보이지 않는다.
+
+**테스트**: `tests/test_mode3_opening.js`(메시지 형식·영역 분리), `tests/test_mode3_trace_browser.mjs`(서명 없음 400·깨진·등록 안 된·옛 메시지·다른 등록부의 서명 401·오래된 ts 401·남의 서비스 403(상태 없음)·없는 번호 404 — 셋째 서비스를 zkIdP 에 등록해 그 키로 흉내 낸다; 서비스 목록의 requested → ready → opened(email·uid), 받아 간 시각이 남의 서비스 조회로는 생기지 않고 처음 시각 그대로; 서비스 관리자 화면 목록의 바뀜; zkIdP 관리자의 확인 창·연 뒤 문장), `tests/test_cia_wrapper.mjs`(등록부 없는 래퍼 → `404 trace_disabled`), `tests/test_mode3_rp_relay.mjs`(등록부 없는 서비스 → 401 / `404 trace_disabled`), `tests/test_mode3_demo_strings.js`(새 문구·사유). 감사자 프로세스는 이 브라우저 시험에서 수동(`MODE3_AUDITOR_AUTO=0`)으로 띄워 "요청됨" 을 본다. zkIdP 에 닿지 못할 때의 서비스 목록(`trace_cia_unreachable`)은 시험이 없다.
