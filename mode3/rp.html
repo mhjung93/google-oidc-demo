@@ -1742,7 +1742,8 @@
     async function zkidLedger(body, { busyBtn, okTitle, okSummary, quiet = false, verdictEl = null } = {}) {
       const vEl = verdictEl ?? $('ledgerVerdict'), moving = body !== 'balance';
       // 승인 창이 열려 있는 동안(다시 확인·출금·로그인 — 2026-12-15 후속 G2): 창을 하나 더 열거나 요청을 보내지 않고 열린 창을 앞으로
-      if (moving && !quiet && lockedPress(vEl)) return null;
+      // 창이 끝나면(2026-12-19 점검 A#12) "진행 중" 문장을 지우기만 하지 않고 그 누름은 보내지 않았다고 남긴다 — 그전에는 빈칸이 돼 입금했는지 알 수 없었다
+      if (moving && !quiet && lockedPress(vEl, (el) => setVerdict(el, false, 'request_failed', () => ({ summary: tt('rp_ledger_locked_unsent') || '승인 창이 열려 있는 동안 누른 요청은 보내지 않았습니다 — 잔액은 그대로입니다. 다시 누르세요.' })))) return null;
       if (busyBtn && busyBtn.dataset.tourBusy === '1') return null;
       if (!currentSession) { if (!quiet) setVerdict(vEl, false, 'request_failed', { reason: 'no_session' }); return null; }
       const rs = currentSession;
@@ -1874,8 +1875,10 @@
       if (lockedPress($('txVerdict'))) return;   // 다른 승인 창(다시 확인·로그인)이 열려 있다 — 2026-12-12 다시 확인 중, 2026-12-15 후속 G2 모든 승인 창
       // 보관 계정 출금(2026-11-10, R5 — 2026-11-25 부터 체인 주소): 서비스가 보관한 이 계정의 키로 서명해 보낸다(from = 내 주소) — 쿠키 세션으로(zkIdP 로그인도 쿠키 세션을 만든다).
       if (!currentSession) {   // 2026-11-23: 출처는 세션 종류로 — zk 로그인 세션이 없으면(소셜 로그인) 거래소 보관
-        const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');
-        if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        // 래퍼 방식(점검 A#16 — 판정 P6): 빈 칸·0·uint256 밖은 보내지 않고 bad_amount(서버도 0 은 bad_amount — 두 출금 길이 같다). 다른 방식은 그대로
+        const WR = info?.walletKind === 'zkwrapper', ethText = $('txValue').value.trim() || (WR ? '' : '0');
+        const to = $('txTo').value.trim(), value = ethToWei(ethText);
+        if (value === null || (WR && (BigInt(value) <= 0n || BigInt(value) >= 2n ** 256n))) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
         if (!rpMe) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'no_session' }); return; }
         $('txBtn').dataset.tourBusy = '1'; $('txHashRow').hidden = true; renderRaceRoots(null); pendingVerdict($('txVerdict'), 'working');
@@ -1885,7 +1888,7 @@
             setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
             return;
           }
-          setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: $('txValue').value.trim() }) || `거래소 보관에서 ${$('txValue').value.trim()} ETH 를 보냈습니다.`, detail: rb }));
+          setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: ethText }) || `거래소 보관에서 ${ethText} ETH 를 보냈습니다.`, detail: rb }));   // 누른 때의 금액(점검 A#13)
           lastTxHash = rb.txHash; $('txHashCode').textContent = Demo.short(rb.txHash); $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false;
           if (rb.balance) applyLedger(rb.balance);
           progress.used = true; renderGuide();
@@ -1908,9 +1911,12 @@
       const showHash = (h) => { if (!h) return; lastTxHash = h; $('txHashCode').textContent = Demo.short(h); $('txHashCode').title = h; $('txHashRow').hidden = false; };
       try {
         // 금액은 누를 때의 글자로(2026-12-19 점검 A#13) — 결과 문장이 승인 창이 열린 동안·끝난 뒤 바뀐 칸의 값을 말하지 않게
-        const ethText = $('txValue').value.trim() || '0';
+        // 래퍼 방식(2026-12-19 점검 A#16 — 판정 P6): 빈 칸·0·uint256 밖은 요청을 만들 수 없는 금액 — 창을 열지 않고 bad_amount(그전에는 빈 칸이 0 ETH 거래로 나가 "0 ETH 를 보냈습니다").
+        // 그 밖의 양수는 아무리 커도 미리 막지 않는다(잔액 초과는 체인의 거절). 다른 방식은 그대로(빈 칸 = 0)
+        const WR = info?.walletKind === 'zkwrapper';
+        const ethText = $('txValue').value.trim() || (WR ? '' : '0');
         const to = $('txTo').value.trim(), value = ethToWei(ethText);   // 2026-11-05: 입력 단위는 ETH, 요청은 wei
-        if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        if (value === null || (WR && (BigInt(value) <= 0n || BigInt(value) >= 2n ** 256n))) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         // 주소 모양은 승인 창을 열기 전에 본다(2026-12-02) — 그전에는 창이 열리고 패스키까지 간 뒤 "요청 형식이 잘못됐습니다" 로 끝났다
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
         // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액보다 큰 금액을 창을 열기 전에 막던 사전 검사를 없앴다 —

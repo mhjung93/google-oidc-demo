@@ -375,12 +375,17 @@ try {
   });
 
   await t('A#6 zkLogin 방식(쿠키) 세션에서 서비스에 닿지 못하면 입금·잔액·출금이 "서비스 서버에 닿지 못했습니다" 로 끝난다(처리 중에 멈추지 않는다)', async () => {
+    if (A.hits.create === 0) { const p0 = await openPage(A.ctx); await loginOn(A, p0); await p0.close(); }   // zkLogin 방식은 zkIdP 계정이 있어야 한다 — 이 사례만 돌릴 때
     const page = await openPage(A.ctx);
     if (await loggedIn(page)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
     google.setNextSub('google-user-R'); google.setNextClaims({ email: 'robust@example.com', email_verified: true });
     await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
     await Promise.all([A.ctx.waitForEvent('page'), page.click('#zklBtn')]);
     await waitText(page, '#verdict', '로그인 성공', 120_000);
+    // A#16(판정 P6): 보관 출금도 빈 칸·0 은 요청을 만들지 않고 bad_amount
+    { const n0 = A.reqs.length;
+      for (const v of ['', '0']) { await page.fill('#txTo', TO); await page.fill('#txValue', v); await page.click('#txBtn'); await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000); }
+      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/rp/ledger') && r.body.includes('withdraw')).length, 0, '빈 칸·0 의 보관 출금 요청이 나갔다'); }
     await page.route('**/api/rp/ledger', (r) => r.abort());
     for (const btn of ['#depositBtn', '#balanceBtn']) {
       await page.click(btn);
@@ -390,6 +395,37 @@ try {
     const v = await settled(page, '#txVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다'), v);
     await page.unroute('**/api/rp/ledger');
     await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])');
+    await page.close();
+  });
+
+  await t('A#16 출금 금액: 빈 칸·0·uint256 밖은 승인 창을 열지 않고 "금액 형식이 틀렸습니다" — 빈 칸이 0 ETH 거래로 나가지 않는다', async () => {
+    const page = await freshLogin(A);
+    let opened = 0; const onPage = () => { opened++; }; A.ctx.on('page', onPage);
+    try {
+      for (const v of ['', '0', '0.0', `1${'0'.repeat(78)}`]) {
+        await page.fill('#txTo', TO); await page.fill('#txValue', v); await page.click('#txBtn');
+        await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000);
+        await page.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
+      }
+      await page.waitForTimeout(500);
+      assert.equal(opened, 0, '금액이 틀렸는데 승인 창이 열렸다');
+    } finally { A.ctx.off('page', onPage); }
+    await page.close();
+  });
+
+  await t('A#12 출금 창이 열린 동안 누른 입금은 창이 끝난 뒤 "보내지 않았습니다" 를 남긴다(빈칸이 되지 않는다) — 장부는 그대로', async () => {
+    const page = await freshLogin(A);
+    const untrap = await chainTrap(A, 'hold');
+    try {
+      const n0 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await popupSays(popup, 'ETH', 30_000);
+      await page.bringToFront(); await page.click('#depositBtn');
+      await waitText(page, '#ledgerVerdict', '진행 중', 10_000);
+      await popup.close();
+      await waitText(page, '#ledgerVerdict', '보내지 않았습니다', 15_000);
+      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('deposit')).length, 0, '입금 요청이 나갔다');
+    } finally { await untrap(); }
     await page.close();
   });
 

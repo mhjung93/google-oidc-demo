@@ -1109,5 +1109,18 @@ t('/user 잠금 문구(2026-12-18): 10분 무동작 잠금을 말하지 않고 "
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   assert.equal(S.text(ui.user_lock_btn, 'ko'), '잠그기'); assert.equal(S.text(ui.user_lock_btn, 'en'), 'Lock');
 });
+// 2026-12-19(이상행동 점검 A#19): 서비스 서버·검증기가 내는 사유 리터럴은 전부 사전에 있다 — 없으면 서비스 화면이 제목("로그인 실패")만 남기고 까닭을 말하지 않는다.
+// 화면에 오지 않는 서버끼리의 사유(zkIdP·감사자에게 받은 답을 그대로 옮기는 것 등)는 여기서 다루지 않는다 — 문자열 리터럴 reason: '…' 만 본다
+t('서비스 서버(mode3_rp.js·lib/mode3_rp*.js)가 내는 reason 리터럴은 전부 사전에 있다(점검 A#19)', () => {
+  const codes = new Set();
+  for (const f of ['../mode3_rp.js', '../lib/mode3_rp.js', '../lib/mode3_rp_social.js', '../lib/mode3_rp_zkl.js', '../lib/mode3_rp_zklogin.js']) {
+    const text = fs.readFileSync(new URL(f, import.meta.url), 'utf8');
+    for (const m of text.matchAll(/reason: '([a-z_]+)'/g)) codes.add(m[1]);
+  }
+  assert.ok(codes.size >= 40, `리터럴 ${codes.size}개`);
+  const missing = [...codes].filter((c) => !S.reasons[c]);
+  assert.deepEqual(missing, [], `사전에 없는 사유: ${missing.join(', ')}`);
+  for (const c of ['bad_expiry', 'wrong_chain', 'untrusted_cia', 'wrong_arid', 'bad_allow_agent']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(S.reasons[c]?.[l]?.[f], `${c}.${l}.${f}`);
+});
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

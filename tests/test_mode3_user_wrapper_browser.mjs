@@ -128,6 +128,14 @@ const txsTo = async (b0, addr) => {
 };
 const accountAddr = (factory, PPID) => new ethers.Contract(factory, ['function computeAddress(uint256) view returns (address)'], chainRead).computeAddress(BigInt(PPID));
 const ppidOf = (dump, svcArid) => Object.values(dump.sessions ?? {}).filter((s) => String(s.arid) === String(svcArid)).map((s) => s.PPID);
+// 출금 금액(2026-12-19 이상행동 점검 A#16 — 판정 P6): 0·빈 칸은 이제 bad_amount 라 승인 창이 열리지 않는다(그전 사례들은 0 ETH 를 보냈다). 작은 양수를 보낸다 —
+// "보냈습니다" 를 보는 사례는 fundShown 으로 그 화면의 내 계정 주소에 ETH 를 넣어 둔다(hardhat_setBalance — 그러지 않으면 계정 안 송금이 실패한다)
+const TX_AMT = '0.000001';
+async function fundShown(page) {
+  await page.waitForFunction(() => /^0x[0-9a-fA-F]{40}$/.test(document.getElementById('accountPPID')?.title ?? ''), null, { timeout: 15_000 });
+  const addr = await page.$eval('#accountPPID', (e) => e.title);
+  await chainRead.send('hardhat_setBalance', [addr, '0xde0b6b3a7640000']);
+}
 try {
   const info1 = (await rp.get('/api/mode3/rp_info')).body, info2 = (await rp2.get('/api/mode3/rp_info')).body;
   const A = await newBrowserWith(SECRET_A);
@@ -313,7 +321,7 @@ try {
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
     assert.equal(await rpPage.$$eval('#txHoldBtn, #txReplayBtn, #txReplayRow, #raceRegBuilt', (l) => l.length), 0, '옛 증명 시연 칸이 남았다');   // #raceRoots 는 다른 방식의 Race (2) 가 쓴다 — 숨어 있기만 하다
     assert.equal(await rpPage.$eval('#raceRoots', (e) => e.hidden), true);
-    await rpPage.fill('#txValue', '0');
+    await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage);
     await rpPage.click('#txBtn');
     await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000); await shot(rpPage, 'rp_tx_done');
     // 2026-11-25: 거래 기록에 서비스 이름·오리진을 함께 적는다 — 세션이 끝나도 /user 의 목록에 이름이 남는다
@@ -478,7 +486,7 @@ try {
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
     const { rpPage } = await startLogin(A.ctx, rp);
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
-    await rpPage.fill('#txValue', '0');
+    await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage);
     const sendWithCancel = async () => { await rpPage.waitForFunction(() => document.getElementById('txBtn').dataset.tourBusy !== '1', null, { timeout: 30_000 }); await userPage.evaluate(() => localStorage.setItem('__cancelOnce', '1')); const [popup] = await Promise.all([A.ctx.waitForEvent('page'), rpPage.click('#txBtn')]); await popup.waitForSelector('#authTxRetryBtn', { timeout: 60_000 }); return popup; };
     // ① 취소 → 같은 창에서 다시 확인 → 보낸다
     let popup = await sendWithCancel();
@@ -928,7 +936,7 @@ try {
       assert.ok(await sessionBox(up, s.PPID), '거절된 뒤 세션 상자가 사라졌다');
       // "로그아웃" → "로그인" 하면 새 세션으로 출금이 된다(로그아웃이 서비스·지갑의 옛 세션을 지운다)
       await logoutThenLogin(rpPage, () => { google.setNextSub('google-user-X'); google.setNextClaims({ email: 'xan@example.com', email_verified: true }); });
-      await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000);
+      await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage); await rpPage.click('#txBtn'); await waitText(rpPage, '#txVerdict', '보냈습니다', 120_000);
       await up.bringToFront();
       { const end = Date.now() + 15_000; while ((await idbDump(up)).sessions?.[r_s] && Date.now() < end) await new Promise((r) => setTimeout(r, 300)); assert.equal((await idbDump(up)).sessions?.[r_s], undefined, '로그아웃 뒤에도 지갑에 옛 세션이 남았다'); }
       await rpPage.close(); await up.close();
@@ -952,7 +960,7 @@ try {
     const sendFromUser = async (up, k) => {
       await up.bringToFront();
       await up.waitForFunction((x) => [...document.querySelectorAll('#txSession option')].some((o) => o.value === x), k, { timeout: 15_000 });
-      await up.selectOption('#txSession', k); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', '0'); await up.fill('#txData', '0x');
+      await up.selectOption('#txSession', k); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', TX_AMT); await up.fill('#txData', '0x');
       await up.click('#txBtn');
       await waitText(up, '#txVerdict', '거래가 거절됐습니다', 120_000);
     };
@@ -1013,7 +1021,7 @@ try {
       const rpcUrl = (u) => u.port === '8545';
       await W.ctx.route(rpcUrl, holdReceipts);
       try {
-        await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn');
+        await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn');
         await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('bad') || v.classList.contains('ok'); }, null, { timeout: 180_000 });
         const tv = await flatC(rpPage, '#txVerdict');
         assert.ok(tv.includes('영수증이 아직 없습니다') && !tv.includes('거절됐습니다'), `영수증 없이 거절이라 했다: ${tv}`);
@@ -2076,7 +2084,7 @@ try {
       { const g = V.hits.get, c = V.hits.create;
         await page.fill('#txTo', '0x12'); await page.click('#txBtn'); await waitText(page, '#txVerdict', '받는 주소 형식이 틀렸습니다', 10_000);
         await page.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await page.fill('#txData', '0xzz'); await page.click('#txBtn'); await waitText(page, '#txVerdict', '데이터 형식이 틀렸습니다', 10_000);
-        await page.fill('#txData', '0x'); await page.fill('#txValue', 'abc'); await page.click('#txBtn'); await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000); await page.fill('#txValue', '0');
+        await page.fill('#txData', '0x'); await page.fill('#txValue', 'abc'); await page.click('#txBtn'); await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000); await page.fill('#txValue', TX_AMT);
         assert.deepEqual([V.hits.get, V.hits.create], [g, c], `칸이 틀렸는데 패스키를 물었다: ${j(V.hits)}`); await shot(page, 'odd_user_bad_tx'); }
       // ③ /user 에서 뒤로 가기(방금 다녀온 Google 왕복으로 돌아간다): 다시 일을 하지 않고, 화면이 멈추지 않는다
       await page.bringToFront(); const sess0 = Object.keys((await idbDump(page)).sessions ?? {}).length, acc0 = j((await accounts()).find((x) => String(x.uid) === uidV)?.logins ?? null);
@@ -2262,7 +2270,7 @@ try {
       // ⑦ 서비스에 로그인한 채 지갑을 모두 지우고 서비스에서 출금
       rpPage = (await startLogin(R.ctx, rp)).rpPage; await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
       { const up = await openUser(await R.ctx.newPage()); await up.click('#wipeBtn'); await up.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 20_000 }); await up.close(); }
-      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 60_000);
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 60_000);
       NOTE(`지갑을 지운 뒤 서비스에서 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 230)}`);
       await shot(rpPage, 'odd3_wiped_then_withdraw');
       // 2026-12-11(D11): 지갑에서 그 세션이 사라졌다(no_session) — 결과 칸(로그인 카드)에 그 사유, 화면은 로그아웃 상태라 맨 위의 "로그인" 으로 다시 한다(그전에는 띠의 "세션 복구")
@@ -2343,7 +2351,7 @@ try {
       asH(); { const v = await reLoginOn(H, two); NOTE(`새 속성(US)으로 zkTWO 다시 로그인 → ${v.slice(0, 200)}`); assert.ok(!v.includes('로그인 성공') && /조건|만족/.test(v), v); await shot(two, 'rp_relogin_unmet'); }
       asH(); const { rpPage: one } = await startLogin(H.ctx, rp); await waitText(one, '#verdict', '로그인 성공', 120_000);
       const cf1 = (await acct()).activeCf_u; assert.ok(cf1 && cf1 !== cf0, '다시 로그인이 새 자격증명을 올리지 않았다');
-      await one.fill('#txValue', '0'); await one.click('#txBtn'); await waitText(one, '#txVerdict', '보냈습니다', 120_000);
+      await one.fill('#txValue', TX_AMT); await fundShown(one); await one.click('#txBtn'); await waitText(one, '#txVerdict', '보냈습니다', 120_000);
       await one.close(); await two.close(); await oneB.close();
     } finally { await H.ctx.close(); await H2.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidH }).catch(() => {}); }
   });
@@ -2364,7 +2372,7 @@ try {
       assert.equal(await text(up, '#attrCardVerdict'), '✓저장했습니다응용 체인 반영이 늦습니다 — 잠시 뒤부터 적용됩니다.');
       await shot(up, 'user_attr_saved_mirror_lag');
       // 거울이 아직 옛 root 인 동안 출금 → 승인 창이 기다린다
-      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0');
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT);
       // 셀프 피드백 3 F10: 기다리는 동안 중계를 부르지 않고 체인에 실패한 거래도 없다 — 글자가 아니라 요청과 블록으로 본다
       const relayPosts = () => M.reqs.filter((r) => r.method === 'POST' && r.url.endsWith('/api/mode3/relay'));
       const account = Object.values((await idbDump(up)).sessions ?? {}).find((x) => String(x.arid) === String(info1.arid))?.account; assert.match(account ?? '', /^0x[0-9a-fA-F]{40}$/, '시험 전제: 세션의 계정 주소');
@@ -2576,7 +2584,7 @@ try {
       assert.equal((await acct()).activeCf_u, null, '저장이 자격증명을 내리지 않았다');
       const rs = Object.entries((await idbDump(up)).sessions ?? {}).find(([, x]) => String(x.arid) === String(info1.arid))?.[0]; assert.ok(rs, '시험 전제: zkONE 세션이 남아 있다');
       await up.waitForFunction((x) => [...document.querySelectorAll('#txSession option')].some((o) => o.value === x), rs, { timeout: 15_000 });
-      await up.selectOption('#txSession', rs); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', '0'); await up.fill('#txData', '0x');
+      await up.selectOption('#txSession', rs); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', TX_AMT); await up.fill('#txData', '0x');
       const g0 = U.hits.get;
       await up.click('#txBtn');
       await waitText(up, '#txVerdict', '등록부 반영을 기다리는 중…', 30_000);
@@ -2623,7 +2631,7 @@ try {
       const account = s1.account ?? (await accountAddr(info1.factoryAddress, s1.PPID));
       const b0 = await chainRead.getBlockNumber(), g0 = P.hits.get, n0 = P.reqs.length;
       await one.bringToFront(); await one.evaluate(() => { const v = document.getElementById('txVerdict'); v.__verdictArgs = null; v.className = ''; v.textContent = ''; });
-      await one.fill('#txValue', '0'); await one.click('#txBtn');
+      await one.fill('#txValue', TX_AMT); await one.click('#txBtn');
       await one.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('bad') || v.classList.contains('ok'); }, null, { timeout: 120_000 });
       const tv = await flat(one, '#txVerdict');
       for (const want of ['지금은 이 세션으로 증명할 수 없습니다', '저장한 속성이 다음 로그인을 기다리는 동안 이 브라우저는 이 세션을 만든 자격증명으로 증명하지 못합니다 — 아무것도 보내지 않았고 잔액은 그대로입니다.', '그 서비스에서 로그아웃한 뒤 다시 로그인하세요 — 지금의 속성이 그 서비스의 조건에 맞으면 새 세션을 만듭니다.'])
@@ -2697,7 +2705,7 @@ try {
         } catch (e) { raceErr ??= e; await route.continue().catch(() => {}); }
       });
       const g0 = J.hits.get, n0 = (await chainRead.getBlockNumber());
-      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn');
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage); await rpPage.click('#txBtn');
       await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 240_000 });
       await J.ctx.unroute('**/api/mode3/relay');
       if (raceErr) throw raceErr;
@@ -2936,7 +2944,7 @@ try {
       const { rpPage, popup } = await startLogin(X.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
       const loggedIn = () => rpPage.evaluate(() => !document.getElementById('loginBtn').checkVisibility() && document.getElementById('assetsLoggedIn').checkVisibility());
       const krwNow = async () => Number(String(await rpPage.evaluate(async () => (await (await fetch('/api/mode3/ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'balance' }) })).json()).balance?.ledger?.KRW)).replace(/[^0-9]/g, ''));
-      await rpPage.fill('#buyAmount', '0.001'); await rpPage.fill('#txValue', '0');
+      await rpPage.fill('#buyAmount', '0.001'); await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage);
       // ⓐ 출금 창이 열린 동안(패스키 확인을 8초 늦춘다) 입금·구매·출금을 누른다
       await slowPasskeyOnce(X.ctx, 8000);
       let l0 = ledgerPosts(X).length; const krw0 = await krwNow();
@@ -3373,7 +3381,7 @@ try {
       assert.equal((await cia.adminPost('/cia/account/delete', { uid: uidN })).status, 200);
       await up.waitForTimeout(5000);
       NOTE(`계정이 삭제된 뒤 /user → ${(await visibleText(up)).replace(/\s+/g, ' ').slice(40, 300)}`); await shot(up, 'odd3_deleted_user');
-      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000);
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000);
       NOTE(`계정이 삭제된 뒤 서비스에서 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 230)}`); await shot(rpPage, 'odd3_deleted_withdraw');
       // 다시 로그인하면: 같은 패스키로 새로 등록된다
       await rpPage.close(); ({ rpPage, popup } = await startLogin(N.ctx, rp)); await settle(rpPage);
@@ -3384,7 +3392,7 @@ try {
       // 2026-12-10: 그전에는 게시를 출금 뒤에 했다 — 지갑이 만료를 미리 거절했기 때문이다. 이제 거래가 체인에 가므로 root 가 늙어 있으면 RootTooOld(유효 블록보다 먼저 본다)로 막혀 서비스가 보내지 않는다
       await cia.adminPost('/cia/publish', {}).catch(() => {});
       await cia.adminPost('/cia/admin/relay', {}).catch(() => {});
-      await rpPage.bringToFront(); await rpPage.fill('#txValue', '0'); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000).catch(() => settle(rpPage, '#verdict', 5_000));
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn'); await settle(rpPage, '#txVerdict', 120_000).catch(() => settle(rpPage, '#verdict', 5_000));
       NOTE(`세션 만료 뒤 출금 → ${(await flat(rpPage, '#txVerdict')).slice(0, 200)} ${(await flat(rpPage, '#verdict')).slice(0, 200)}`);
       await shot(rpPage, 'odd3_expired');
       // 2026-12-10(스펙 §15.5): 계정이 Expired 로 거절한다(체인에 실패한 거래) — 그때 거절 문장. 2026-12-11(D11): 띠 없이 로그아웃된 화면 → "로그인" 으로 다시. 문장의 세부는 앞의 "유효 블록이 지난 세션" 사례가 본다
