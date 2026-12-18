@@ -1994,6 +1994,7 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
 // ---- 감사자 페이지의 API(2026-12-18) — 비밀번호는 X-CIA-Auditor-Secret(관리자의 X-CIA-Admin-Secret 과 따로). 관리자 데모 설정(CIA_ADMIN_OPEN)과 상관없이 늘 묻는다 ----
 // 감사자가 체인과 자기 응답 상태에서 알 수 있는 것만 낸다: 요청 번호·계정 주소·요청자·블록·체인의 응답 표시(shares)·감사자 프로세스가 낸 부분 복호(responded).
 // 신원·개봉 결과·PPID·서비스 이름(이 서버의 등록표에서 붙이는 값)은 싣지 않는다 — 감사자는 혼자서는 결과를 모른다.
+// 래퍼 방식에서만 있다(다른 방식의 경로는 그대로 — 추적 기록 등록부도 래퍼 방식의 것이다).
 function requireAuditorPage(req, res, next) {
   if (!AUDITOR_PAGE_SECRET) return res.status(503).json({ error: 'auditor endpoints disabled: MODE3_AUDITOR_PAGE_SECRET is not configured', reason: 'auditor_page_disabled' });
   const p = req.get('X-CIA-Auditor-Secret');
@@ -2003,7 +2004,7 @@ function requireAuditorPage(req, res, next) {
 // 감사자 프로세스(mode3_auditors.js POST /respond/:id/:i)가 내는 거절 사유 — 이 이름들만 화면까지 옮긴다
 const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable'];
 const auditorNums = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => [1, 2, 3].includes(i)))].sort() : []);
-app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
+if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
   let health, list;
   try {
@@ -2015,7 +2016,7 @@ app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
   res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active),
     requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready) })) });
 });
-app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, async (req, res) => {
+if (WRAPPER) app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
   if (!/^[0-9]{1,9}$/.test(req.params.id)) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
   if (!/^[1-3]$/.test(req.params.i)) return res.status(400).json({ error: 'bad auditor index', reason: 'trace_bad_auditor' });

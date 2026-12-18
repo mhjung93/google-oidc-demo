@@ -233,7 +233,7 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 **API**(`cia.js`)
 - `GET /cia/auditor/requests` → `{ enabled, auto, active, requests: [{ id, account, requester, block, shares, responded }] }`. `auto`·`active` 는 감사자 프로세스의 `/health`, 요청은 감사자 프로세스의 `/requests`(그 프로세스가 **자기 노드**에서 읽은 체인의 요청) 가운데 정한 칸만 옮긴다. `shares` = 체인의 응답 표시(shareBits), `responded` = 감사자 프로세스가 부분 복호를 쥔 감사자.
 - `POST /cia/auditor/respond/:id/:i` → 감사자 프로세스의 `POST /respond/:id/:i`. 거절은 정한 사유 이름만 옮긴다(`trace_bad_request`·`trace_bad_auditor`·`trace_auditor_inactive`·`trace_unknown_request`·`trace_not_final`·`trace_respond_failed`·`trace_unavailable`).
-- 등록부가 꺼진 구성이면 두 길 모두 `404 trace_disabled`(비밀번호 확인 뒤), 감사자 프로세스에 닿지 못하면 `502 trace_auditors_unavailable`. 모든 4xx·5xx 에 `reason`.
+- 래퍼 방식에서만 있다(다른 방식에는 이 경로가 없다 — 404). 등록부가 꺼진 구성이면 두 길 모두 `404 trace_disabled`(비밀번호 확인 뒤), 감사자 프로세스에 닿지 못하면 `502 trace_auditors_unavailable`. 모든 4xx·5xx 에 `reason`.
 
 **감사자 프로세스**(`mode3_auditors.js`): `POST /respond/:id/:i`(토큰 필요) — 이미 있던 `respond(id, i)` 를 같은 줄(`busy`)에 세워 부른다. 이미 응답한 감사자를 다시 눌러도 같은 결과이고 체인에 두 번 표시하지 않는다(`shareBits` 검사 — 프로세스를 다시 띄워 메모리의 부분 복호를 잃었으면 다시 만들되 거래는 내지 않는다). 없는 요청 404, 꺼진 감사자(`MODE3_AUDITOR_ACTIVE` 밖) 409, 잘못된 번호 400. 기존 `POST /respond/:id`(켜진 감사자 모두)와 자동 방식은 그대로다.
 
@@ -245,4 +245,4 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 
 **데모의 단순화**: 한 프로세스가 감사자 셋을 흉내 내고(§10 의 3), 이 페이지도 zkIdP 서버 아래에 있으며 비밀번호 하나로 셋을 모두 누른다 — 실제로는 서로 다른 기관이 각자 자기 조각·자기 화면·자기 노드로 따로 응답한다. 페이지도 이렇게 말한다. zkIdP 관리자 화면의 개봉 요청 카드에 이 페이지로 가는 링크(새 탭)가 하나 있다.
 
-**테스트**: `tests/test_mode3_trace_flow.mjs`(감사자 프로세스의 한 명씩 응답 — 잘못된 번호·꺼진 감사자·없는 요청, 다시 눌러도 거래 없음, 수동은 스스로 응답하지 않음), `tests/test_cia_wrapper.mjs`(비밀번호 없음·틀림·관리자 비밀번호 401, 감사자 비밀번호로 관리자 API 401, 등록부 없는 구성 404 `trace_disabled`), `tests/test_mode3_trace_browser.mjs`(목록의 칸이 정한 것뿐이고 신원·결과·토큰이 없음, 감사자 1 만 → 응답 여부 [1]·체인 비트 1·그때 열면 `trace_shares_short`, 감사자 2 까지 → zkIdP 관리자의 열기 성공, 화면에서 관리자 비밀번호로 열리지 않고 감사자 1·2 를 눌러(확인 창 취소 포함) "응답함" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 감, 자동 방식 문장, 비밀번호 없음·관리자와 같음 503·감사자에 닿지 못함 502), `tests/test_demo_split_zkwrapper.mjs`(시작 스크립트의 두 변수), `tests/test_mode3_demo_strings.js`(문구·사유).
+**테스트**: `tests/test_mode3_trace_flow.mjs`(감사자 프로세스의 한 명씩 응답 — 잘못된 번호·꺼진 감사자·없는 요청, 다시 눌러도 거래 없음, 수동은 스스로 응답하지 않음), `tests/test_cia_wrapper.mjs`(비밀번호 없음·틀림·관리자 비밀번호 401, 감사자 비밀번호로 관리자 API 401, 등록부 없는 구성 404 `trace_disabled`, 래퍼가 아닌 서버에는 경로가 없음), `tests/test_mode3_trace_browser.mjs`(목록의 칸이 정한 것뿐이고 신원·결과·토큰이 없음, 감사자 1 만 → 응답 여부 [1]·체인 비트 1·그때 열면 `trace_shares_short`, 감사자 2 까지 → zkIdP 관리자의 열기 성공, 화면에서 관리자 비밀번호로 열리지 않고 감사자 1·2 를 눌러(확인 창 취소 포함) "응답함" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 감, 자동 방식 문장, 비밀번호 없음·관리자와 같음 503·감사자에 닿지 못함 502), `tests/test_demo_split_zkwrapper.mjs`(시작 스크립트의 두 변수), `tests/test_mode3_demo_strings.js`(문구·사유).

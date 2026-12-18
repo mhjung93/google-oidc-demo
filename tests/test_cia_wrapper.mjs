@@ -1092,11 +1092,13 @@ try {
     { const a = await acctOf(mia.uid); assert.equal(a.activeCf_u, null); assert.equal(a.registryLeaf, '0'); }
   });
 } finally { await cia.stop(); relaySrv.closeAllConnections(); relaySrv.close(); }
-await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token 이 없다(404)', async () => {
+await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token·/cia/auditor/* 가 없다(404)', async () => {
   const plain = await startIsolatedCia();
   try {
     const r = await plain.post('/cia/wrapper/envelope', { op: 'add' }); assert.equal(r.status, 404, `${r.status}`); assert.equal((await plain.post('/cia/wrapper/link', { op: 'begin' })).status, 404, '연결 경로');
     assert.equal((await plain.post('/cia/wrapper/zkl_token', { arid: '1', nonce: '1', auid: '1' })).status, 404, 'zkLogin 방식 경로');   // 2026-12-13
+    assert.equal((await plain.get('/cia/auditor/requests')).status, 404, '감사자 API');   // 2026-12-18 — 감사자 페이지는 래퍼 방식에만 있다
+    assert.equal((await fetch(`${plain.base}/cia/auditor/respond/0/1`, { method: 'POST', headers: { 'X-CIA-Auditor-Secret': 'x' } })).status, 404, '감사자 응답 API');
     assert.equal(((await plain.adminGet('/cia/accounts')).body.accounts ?? []).some((a) => 'lastZkl' in a && a.lastZkl !== null), false);
   } finally { await plain.stop(); }
 });
