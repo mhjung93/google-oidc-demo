@@ -1049,11 +1049,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     for (const q of lastTrace.alerts ?? []) {
       const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account}${q.ppid ? ` · PPID ${q.ppid}` : ''}`;   // 2026-12-04: 요청은 계정 주소로 온다
       const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? Demo.short(q.account);
-      li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: Demo.short(q.requester), n: String((q.shares ?? []).length) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}… · 감사자 응답 ${(q.shares ?? []).length}/3`}`));
+      li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: Demo.short(q.requester) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}…`}`));
       ul.append(li);
     }
     $('traceEmpty').hidden = (lastTrace.alerts ?? []).length > 0 || Boolean(lastTrace.error);
-    $('traceState').textContent = lastTrace.error ? (tt('user_trace_unavailable') || '체인을 읽지 못했습니다 — 잠시 뒤 다시 읽습니다.') : (tt('user_trace_watching', { n: String(lastTrace.watching ?? 0) }) || `지켜보는 계정 ${lastTrace.watching ?? 0}개 — 체인에서 직접 읽습니다.`);
+    // 2026-12-18(사용자 지시): 지켜보는 계정 수 문장·줄의 감사자 응답 수는 보이지 않는다 — 이 줄은 체인을 못 읽었을 때만 쓴다
+    $('traceState').hidden = !lastTrace.error;
+    $('traceState').textContent = lastTrace.error ? (tt('user_trace_unavailable') || '체인을 읽지 못했습니다 — 잠시 뒤 다시 읽습니다.') : '';
   }
   /** /user 를 패스키로 연 자리에서 코어가 서버에서 읽어 온 속성(wrapperOpen 의 attr)을 이 브라우저의 기록으로 삼는다(스펙 profile-vault R3).
    *  이 브라우저에 (이 패스키의) 기록이 없으면 그 값, 있으면 서버의 값이 "저장만 해 둔 더 새 값" 일 때만 바꾼다(마지막으로 저장한 값이 이긴다 — 시각은 서버가 붙인 것이다). 같은 값이면 건드리지 않는다.

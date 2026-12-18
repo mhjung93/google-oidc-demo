@@ -115,10 +115,11 @@ try {
     const rec = await registry.recordOf(acctA); assert.equal(rec.arid.toString(), String((await rp.get('/api/mode3/rp_info')).body.arid)); assert.equal(rec.ppid.toString(), ppidA, '기록 안의 PPID');
   });
   let userPage = null, rpAdminPage = null, adminPage = null;
-  await t('/user "개봉 알림": 요청이 없을 때는 없다고 말하고 지켜보는 계정 수를 보인다', async () => {
+  await t('/user "개봉 알림": 요청이 없을 때는 없다고만 말한다 — 지켜보는 계정 수 문장은 없다(2026-12-18)', async () => {
     userPage = await openUser(A);
     await userPage.waitForSelector('#traceCard:not([hidden])', { timeout: 20_000 });
-    assert.equal(await userPage.$eval('#traceEmpty', (e) => e.hidden), false); assert.ok((await text(userPage, '#traceState')).includes('1개'), await text(userPage, '#traceState'));
+    assert.equal(await userPage.$eval('#traceEmpty', (e) => e.hidden), false);
+    assert.equal(await userPage.$eval('#traceState', (e) => e.hidden), true); assert.equal((await text(userPage, '#traceCard')).includes('지켜보는'), false, await text(userPage, '#traceCard'));
   });
   await t('서비스 관리자의 개봉 요청은 체인의 거래다 — 관리자 비밀번호가 없으면 401, 기록 없는 PPID 는 404, 맞으면 요청 번호가 나온다', async () => {
     assert.equal((await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' })).status, 401);
@@ -178,11 +179,12 @@ try {
     assert.equal('result' in q, false, `열리기 전에 결과가 있다: ${j(q)}`); assert.equal(l.body.reason, undefined, j(l.body));
     const o = await stack.rps[1].get('/api/mode3/trace/requests', stack.rps[1].adminHeaders); assert.equal(o.status, 200, j(o.body)); assert.deepEqual(o.body.requests, [], '남의 서비스 목록에 요청이 있다');
   });
-  await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호, 감사자 둘이 응답하면 2/3', async () => {
+  await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호(감사자 응답 수는 보이지 않는다, 2026-12-18)', async () => {
     await userPage.waitForFunction(() => document.querySelectorAll('#traceList li').length === 1, null, { timeout: 30_000 });
-    const li = await text(userPage, '#traceList li'); assert.ok(li.includes('zkONE') && li.includes('#0'), li);
+    const li = await text(userPage, '#traceList li'); assert.ok(li.includes('zkONE') && li.includes('#0'), li); assert.equal(li.includes('/3'), false, li);
     await respond(0);
-    await userPage.waitForFunction(() => (document.querySelector('#traceList li')?.textContent ?? '').includes('2/3'), null, { timeout: 40_000 });
+    await userPage.waitForTimeout(12_000);   // 알림을 다시 읽는 주기(10초)를 넘긴 뒤에도 줄에 응답 수가 붙지 않는다
+    assert.equal((await text(userPage, '#traceList li')).includes('/3'), false, await text(userPage, '#traceList li'));
     assert.equal(await userPage.$eval('#traceEmpty', (e) => e.hidden), true);
     await userPage.$eval('#traceCard', (e) => e.scrollIntoView()); await shot(userPage, 'trace-3-user-alert');
   });
