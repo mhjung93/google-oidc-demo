@@ -740,7 +740,7 @@ try {
    *  2026-12-11(스펙 D11): 그전에는 거절 뒤 맨 위에 "세션 복구" 띠가 떴다 — 그 뒤(12-11~12-17)에는 띠 없이 로그아웃된 화면이었다.
    *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 화면은 로그인 그대로이고 출금 칸(#txVerdict)에 거절 문장·거래 링크가 남는다 —
    *  누른 뒤 한 번이라도 로그아웃된 화면("로그인" 버튼)이 보였는지를 MutationObserver 로 적는다(loggedOutSeen). */
-  const withdrawRejected = async (p, ctx, needle = '거래가 거절됐습니다', value = '0') => {
+  const withdrawRejected = async (p, ctx, needle = '거래가 거절됐습니다', value = TX_AMT) => {   // 0 은 이제 bad_amount(점검 A#16)
     await p.bringToFront();
     await p.evaluate(() => {
       window.__loggedOutSeen = false; window.__ob?.disconnect();
@@ -1022,9 +1022,10 @@ try {
       await W.ctx.route(rpcUrl, holdReceipts);
       try {
         await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn');
-        await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('bad') || v.classList.contains('ok'); }, null, { timeout: 180_000 });
+        // 2026-12-19(이상행동 점검 A#14): 영수증을 못 받은 출금은 "전송 실패"(✕) 가 아니라 "거래를 보냈습니다 — 결과는 아직 확인하지 못했습니다" 카드(… 모양)다
+        await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('bad') || v.classList.contains('ok') || (v.textContent ?? '').includes('결과는 아직 확인하지 못했습니다'); }, null, { timeout: 180_000 });
         const tv = await flatC(rpPage, '#txVerdict');
-        assert.ok(tv.includes('영수증이 아직 없습니다') && !tv.includes('거절됐습니다'), `영수증 없이 거절이라 했다: ${tv}`);
+        assert.ok(tv.includes('영수증이 아직 없습니다') && tv.includes('결과는 아직 확인하지 못했습니다') && !tv.includes('거절됐습니다') && !tv.includes('전송 실패'), `영수증 없이 거절이라 했다: ${tv}`);
         assert.equal(await rpPage.evaluate(() => document.getElementById('loginBtn').checkVisibility()), false, '영수증 없이 로그아웃했다');
         assert.ok((await idbDump(up)).sessions?.[r_s], '영수증 없이 지갑이 세션을 지웠다');
         await shot(rpPage, 'rp_tx_receipt_pending');
