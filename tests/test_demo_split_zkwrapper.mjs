@@ -214,6 +214,22 @@ t('추적 기록: 등록부를 올린 뒤 감사자를 띄우고(TRACE=0 이면 
   assert.match(src, /grep -qF -- "mode3_auditors\.js" && kill/); assert.ok(!/cat .*auditor[0-9]\.json/.test(src), '조각 파일을 출력한다');
 });
 
+// 2026-12-18(감사자 페이지, 사용자 승인 "감사자별로 해줘"): 감사자는 기본이 수동(AUDITOR_AUTO=1 이면 자동) — zkIdP 서버에 감사자 페이지 비밀번호(기본 auditor, 바꿀 수 있다)를 넘긴다
+t('감사자 페이지: 감사자 프로세스는 MODE3_AUDITOR_AUTO="${AUDITOR_AUTO:-0}"(기본 수동), 5100 서버에 MODE3_AUDITOR_PAGE_SECRET(기본 auditor) — 머리말 사용법에 두 변수, 비밀번호를 출력하지 않는다', () => {
+  const aud = idx(/setsid nohup node mode3_auditors\.js/);
+  assert.match(lines[aud - 1], /MODE3_AUDITOR_AUTO="\$\{AUDITOR_AUTO:-0\}"/, '감사자 프로세스의 방식');
+  const def = idx(/^AUDITOR_PAGE="\$\{MODE3_AUDITOR_PAGE_SECRET:-auditor\}"/), admin = idx(/^ADMIN="\$\{CIA_ADMIN_SECRET:-idp\}"/);
+  assert.ok(def > admin && admin >= 0, `정의 순서: ADMIN ${admin + 1} < AUDITOR_PAGE ${def + 1}`);
+  const defLine = lines[def].replace(/\s+#.*$/, '');   // 줄 끝 주석을 떼야 뒤에 붙인 echo 가 산다
+  assert.equal(sh(`${defLine}; echo "$AUDITOR_PAGE"`), 'auditor'); assert.equal(sh(`MODE3_AUDITOR_PAGE_SECRET=x1; ${defLine}; echo "$AUDITOR_PAGE"`), 'x1');
+  const zw = idx(/setsid nohup node mode3_zkwrapper\.js/), block = lines.slice(zw - 8, zw + 1).join('\n');
+  assert.match(block, /CIA_ADMIN_SECRET="\$ADMIN"[^\n]*MODE3_AUDITOR_PAGE_SECRET="\$AUDITOR_PAGE"/, '5100 서버에 감사자 페이지 비밀번호');
+  const common = src.match(/\nCOMMON="([^"]*)"/); assert.ok(!/AUDITOR_PAGE/.test(common[1]), '감사자 비밀번호가 서비스 설정에 들어갔다');
+  assert.ok(!/(echo|printf)[^\n]*AUDITOR_PAGE/.test(src), '감사자 페이지 비밀번호를 출력한다');
+  const head = lines.slice(0, idx(/^set -u$/)).join('\n');
+  assert.match(head, /^#\s+AUDITOR_AUTO=1 [^\n]*bash scripts\/demo_split_start\.sh/m, '머리말에 AUDITOR_AUTO'); assert.match(head, /^#\s+MODE3_AUDITOR_PAGE_SECRET=[^\n]*bash scripts\/demo_split_start\.sh/m, '머리말에 MODE3_AUDITOR_PAGE_SECRET');
+});
+
 t('zkwrapper 의 이름은 zkwrapper.zkd.test — 주소·hosts 확인·인증서. passkey-web 은 wallet.zkd.test 그대로(2026-11-25)', () => {
   const w = idx(/^\[ "\$ZW" = 1 \] && WALLET_ORIGIN=/), u = idx(/^\[ "\$ZW" = 1 \] && IDP_UI="\$WALLET_ORIGIN"/), b = idx(/^  WALLET_ORIGIN="https:\/\/wallet\.zkd\.test:/);
   assert.ok(b >= 0 && b < w && w < u, `순서: ${b} ${w} ${u}`);

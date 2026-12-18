@@ -10,6 +10,8 @@
 #        TTL_BLOCKS=300 bash scripts/demo_split_start.sh  # (snap·passkey-web 모드) 세션 수명 블록 수(기본 5 — 2026-11-11 사용자 요청: 자연 만료를 시연한다. 코드 기본은 300)
 #        (REVOKE_PUBLISH_AFTER 는 2026-12-07 RCL 제거와 함께 없앴다 — 세션 폐기 게시가 없어 cia.js 가 CIA_REVOKE_PUBLISH_AFTER_BLOCKS 를 읽지 않는다)
 #        TRACE=0 bash scripts/demo_split_start.sh  # (2026-11-26, zkwrapper) 추적 기록 등록부·감사자 프로세스를 띄우지 않는다(기본 켜짐 — 서비스마다 첫 로그인에 기록을 남긴다)
+#        AUDITOR_AUTO=1 bash scripts/demo_split_start.sh  # (2026-12-18, zkwrapper) 감사자가 개봉 요청을 보면 바로 응답한다. 기본은 수동 — https://zkwrapper.zkd.test:5100/auditor 에서 감사자 1·2·3 을 따로 누른다
+#        MODE3_AUDITOR_PAGE_SECRET=… bash scripts/demo_split_start.sh  # (2026-12-18) 감사자 페이지(/auditor) 비밀번호(기본 auditor — 관리자 비밀번호와 같으면 zkIdP 가 감사자 페이지를 끈다)
 #        DEMO_RACE=0 bash scripts/demo_split_start.sh  # (snap 모드) 스냅 에이전트의 블록 진행 시연(/wallet/demo/mine, 기본 켜짐 — RP 출금의 "보내기 전에 멈춤")
 #        WALLET_MODE=snap bash scripts/demo_split_start.sh  # Snap 모드(2026-10-22): 이 VM 의 지갑 자리에 에이전트(:5100, MODE3_WALLET_SECRETS=snap)+Snap 서버(:8082). 포트 5100 은 Snap 이 허용하는
 #                                                          # 지갑 오리진(snap-mode3/src/index.js)이라 바꿀 수 없다 — 한 머신 데모(:5100)와 동시에 못 띄운다. scripts/demo_split_snap_reset.sh 가 이 값을 넣어 부른다(web 모드 리셋은 scripts/demo_split_reset.sh).
@@ -81,6 +83,7 @@ BS_PROJECT="${BLOCKSCOUT_PROJECT:-zkid-blockscout}"
 BS_VERIFY_PID="$LOGS/blockscout_verify.pid"; BS_VERIFY_RCL_PID="$LOGS/blockscout_verify_rcl.pid"
 TS=$(date '+%Y%m%d-%H%M')
 ADMIN="${CIA_ADMIN_SECRET:-idp}"   # IdP 관리자 페이지 비밀번호(2026-11-05, 사용자 요청: 쉽게 idp)
+AUDITOR_PAGE="${MODE3_AUDITOR_PAGE_SECRET:-auditor}"   # zkIdP 감사자 페이지(/auditor) 비밀번호(2026-12-18, 사용자 요청: auditor) — 관리자 비밀번호와 따로
 WALLET_ORIGIN="http://localhost:$USER_PORT"
 TUNNEL_SPEC="-L 127.0.0.1:$IDP_PORT:127.0.0.1:$IDP_PORT"   # 2026-11-09: 브라우저용 IdP 주소(localhost:4100) 터널 — stop_local 이 이 명령줄로 찾는다
 # 기본은 snap 모드에서만 켠다(리뷰 Minor 7) — web 모드 지갑(:5200)은 연결 로그인을 쓰지 않아(인증 창 method 를 모른다) 한 머신 IdP(:4100)와 같이 띄울 수 있게 둔다.
@@ -342,7 +345,7 @@ if [ "$ZW" = 1 ] && [ "${TRACE:-1}" != 0 ]; then
     if [ -n "$TRACE_REG" ]; then
       # 감사자와 조합자(zkWrapper)가 나눠 갖는 토큰 — 띄울 때마다 새로 뽑아 두 프로세스의 환경으로만 넘긴다(출력·파일 없음)
       AUDITOR_TOKEN=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
-      MODE3_AUDITOR_DIR="${AUDITOR_DIR:-.local/auditors}" MODE3_AUDITOR_RPC="http://127.0.0.1:$APP_PORT" MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_PORT="${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="$AUDITOR_TOKEN" \
+      MODE3_AUDITOR_DIR="${AUDITOR_DIR:-.local/auditors}" MODE3_AUDITOR_RPC="http://127.0.0.1:$APP_PORT" MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_PORT="${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="$AUDITOR_TOKEN" MODE3_AUDITOR_AUTO="${AUDITOR_AUTO:-0}" \
         setsid nohup node mode3_auditors.js > "$LOGS/auditors.log" 2>&1 < /dev/null &
       echo "추적 기록 등록부 $TRACE_REG · 감사자 프로세스 up(:${AUDITOR_PORT:-5300}) — $LOGS/auditors.log"
     else echo "WARN 추적 기록 등록부 배포 실패 — $LOGS/trace_setup.log (추적 기록 없이 계속한다)"; fi
@@ -477,7 +480,7 @@ elif [ "$WALLET_MODE" = "passkey" ]; then
 elif [ "$WALLET_MODE" = passkey-web ] && [ "$ZW" = 1 ]; then
   # zkwrapper(2026-11-20): 지갑 화면 + 발급(Google 토큰 → 세션 토큰) 한 서버. 브라우저는 체인 노드를 직접 부른다(이 서버를 거치지 않는다 — 스펙 §5). 서비스 VM 이 서버끼리 부르므로 0.0.0.0.
   DOTENV_CONFIG_PATH="$LOGS/empty.env" CIA_LOG_ADDRESS="$LOGADDR" MODE3_MIRROR_ADDRESS="$MIRROR" CIA_MIRRORS="$MIRRORS" CIA_RPC_URL="http://127.0.0.1:$REV_PORT" CIA_CHAIN_RPCS="$APP_CHAIN=http://127.0.0.1:$APP_PORT" \
-    CIA_ADMIN_SECRET="$ADMIN" CIA_ADMIN_OPEN="${ADMIN_OPEN:-0}" CIA_STATE_FILE="$ZW_DIR/cia_state.json" CIA_KEYS_FILE="$ZW_DIR/cia_keys.json" CIA_PUBLIC_URL="$WALLET_ORIGIN" MODE3_WALLET_AGENT_ORIGIN="$WALLET_ORIGIN" \
+    CIA_ADMIN_SECRET="$ADMIN" MODE3_AUDITOR_PAGE_SECRET="$AUDITOR_PAGE" CIA_ADMIN_OPEN="${ADMIN_OPEN:-0}" CIA_STATE_FILE="$ZW_DIR/cia_state.json" CIA_KEYS_FILE="$ZW_DIR/cia_keys.json" CIA_PUBLIC_URL="$WALLET_ORIGIN" MODE3_WALLET_AGENT_ORIGIN="$WALLET_ORIGIN" \
     MODE3_OIDC_CLIENT_ID="$ZKWRAPPER_GOOGLE_CLIENT_ID" MODE3_OIDC_REDIRECT_URI="$GOOGLE_RELAY" MODE3_RP_GOOGLE_CLIENT_ID_DENY="$ZW_DENY" \
     MODE3_CHAIN_RPC_BROWSER="http://127.0.0.1:$APP_PORT" MODE3_REV_RPC_BROWSER="http://127.0.0.1:$REV_PORT" MODE3_DEMO_GENERATION="$(date +%s)" MODE3_EXPLORER_URL="$BS_EXPLORER" \
     MODE3_TTL_BLOCKS="${TTL_BLOCKS:-5}" MODE3_HEIGHT_GRID="${HEIGHT_GRID:-5}" MODE3_ZKWRAPPER_PORT=$USER_PORT MODE3_BIND_HOST=0.0.0.0 \
