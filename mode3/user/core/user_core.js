@@ -1024,14 +1024,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  요청 오리진과 세션 오리진이 둘 다 있으면 같아야 하고, arid 가 있으면 세션 arid 와 같아야 한다. */
   const sessionMatches = (s, origin, arid) => !(origin && s.origin && origin !== s.origin) && (arid === undefined || arid === null || String(arid) === String(s.arid));
   /** proveSession 이 던진 사유 → 응답(revalidate·prepareTx 공통). 모르는 사유는 null.
-   *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): revoked·revoked_session 이어도 그 세션을 지우지 않는다(그전에는 deleteSession) —
-   *  같은 사유로 답하고, 다시 부르면 같은 답이다. 지갑이 세션을 지우는 때는 서비스가 그 세션을 잊었을 때(로그아웃 — 상태 새로고침의 sessions/check)·같은 서비스의 새 로그인·
-   *  /user 의 저장소 지우기·데모 초기화·계정 폐기뿐이다. */
+   *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 래퍼 방식은 revoked·revoked_session 이어도 그 세션을 지우지 않는다 —
+   *  같은 사유로 답하고, 다시 부르면 같은 답이다. 래퍼 지갑이 세션을 지우는 때는 서비스가 그 세션을 잊었을 때(로그아웃 — 상태 새로고침의 sessions/check)·같은 서비스의 새 로그인·
+   *  /user 의 저장소 지우기·데모 초기화·계정 폐기뿐이다. 다른 방식(이 코어를 쓰는 passkey-web 등)은 그 흐름을 바꾸지 않는다 — 지금처럼 지운다. */
   async function sessionProofFailure(e, rsKey, timings) {
     // 사용자 자격증명은 그대로 둔다 — 다음 로그인의 chooseUserCred 가 등록부로 알아채 새로 받는다.
-    if (e.reason === 'revoked') return R(403, { reason: 'revoked', registry: e.registry, timings });
+    if (e.reason === 'revoked') { if (!WRAP) await deleteSession(rsKey); return R(403, { reason: 'revoked', registry: e.registry, timings }); }
     // 이 세션 하나만 끝났다(계정의 sessionBound — 스펙 no-rcl §8)
-    if (e.reason === 'revoked_session') return R(403, { reason: 'revoked_session', timings });
+    if (e.reason === 'revoked_session') { if (!WRAP) await deleteSession(rsKey); return R(403, { reason: 'revoked_session', timings }); }
     if (e.reason === 'cred_pending') return R(409, { reason: 'cred_pending', timings });   // 래퍼(fix round 1 M1) — 세션을 지우지 않는다
     if (e.reason === 'chain_unavailable') return R(503, { reason: 'chain_unavailable', timings });
     if (e.reason === 'demo_proof_failed') return R(409, { reason: e.reason, detail: e.detail, demo: 'override:prove', timings });
@@ -1901,8 +1901,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 아니면 그 거래가 StaleRegistryRoot 로 되돌려졌고 이 세션의 자격증명이 캐노니컬 등록부에 없으면
      *  'StaleRegistryRoot'(2026-12-11 — staleRejection; 정직한 경합의 실패는 내 리프가 그대로라 null), 모두 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null.
      *  sessionBound 를 못 읽으면 사유를 가리지 않는다(null) — 다시 부르면 그때 가린다.
-     *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 거절된 거래를 보고 세션·세션 키·π 캐시를 지우던 것(sessionRemoved)을 없앴다 —
-     *  세션은 남고, 같은 세션으로 다시 보내면 중계가 처음 거절 거래의 해시로 답하므로(repeat) 이 함수가 그 영수증으로 같은 사유를 다시 답한다.
+     *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 래퍼 방식은 거절된 거래를 보고 세션·세션 키·π 캐시를 지우던 것(sessionRemoved)을 없앴다 —
+     *  세션은 남고, 같은 세션으로 다시 보내면 중계가 처음 거절 거래의 해시로 답하므로(repeat) 이 함수가 그 영수증으로 같은 사유를 다시 답한다. 다른 방식은 지금처럼 지우고 sessionRemoved 를 싣는다.
      *  응답에는 늘 rejected(그 밖의 거래는 null)가 있고, 되돌려진 거래는 ok: false 다. 보낸 거래 기록(txs)의 항목에도 rejected 를 남긴다. */
     async recordTx({ r_s, txHash } = {}) {
       if (!isDec(r_s) || typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return R(400, { error: 'r_s, txHash(32바이트 hex) 필요' });
@@ -1953,7 +1953,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const hit = same.some((x) => hashesOf(x).includes(txHash)) ? null : same.at(-1);
         if (hit) { hit.txHashes = [...hashesOf(hit), txHash]; delete hit.txHash; await kv.set('proofs', ps); }
       }
-      return R(200, { ...result, ...rejection });
+      if (WRAP) return R(200, { ...result, ...rejection });
+      // 다른 방식(흐름을 바꾸지 않는다): 체인이 이 세션을 거절했으면 세션·세션 키·π 캐시를 지운다
+      const sessionRemoved = rejection.rejected !== null;
+      if (sessionRemoved) await deleteSession(rsKey);
+      return R(200, { ...result, ...rejection, sessionRemoved });
     },
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의
