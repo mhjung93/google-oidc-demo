@@ -228,6 +228,15 @@ const TRACE_ONLY = WRAPPER && Boolean(TRACE_REGISTRY);
 const AUDITOR_URL = envStr('MODE3_AUDITOR_URL', 'http://127.0.0.1:5300').replace(/\/+$/, '');
 const AUDITOR_TOKEN = envStr('MODE3_AUDITOR_TOKEN', '');   // 감사자와 나눠 갖는 토큰(없으면 감사자가 답하지 않는다 — 2026-11-26 검토 I-3). 값은 로그·응답에 내지 않는다
 const auditorGet = (p) => fetch(`${AUDITOR_URL}${p}`, { headers: { 'X-Auditor-Token': AUDITOR_TOKEN }, signal: AbortSignal.timeout(4000) });
+// 응답(부분 복호 + noteShare 거래)은 앞선 응답 뒤에 줄을 서므로 넉넉히 기다린다
+const auditorPost = (p) => fetch(`${AUDITOR_URL}${p}`, { method: 'POST', headers: { 'X-Auditor-Token': AUDITOR_TOKEN }, signal: AbortSignal.timeout(30_000) });
+// 감사자 페이지(/auditor, 2026-12-18 사용자 승인 "감사자별로 해줘"): 사람이 감사자 1·2·3 을 따로 눌러 응답시킨다. 비밀번호는 관리자 것과 따로다 — 없으면 감사자 API 가 503,
+// 관리자 비밀번호와 같으면 역할이 섞이므로 켜지 않는다(503). 값은 로그·응답에 내지 않는다. 감사자 토큰(AUDITOR_TOKEN)은 이 서버 안에만 있다(브라우저로 나가지 않는다).
+const AUDITOR_PAGE_SECRET = (() => {
+  const v = envStr('MODE3_AUDITOR_PAGE_SECRET', null);
+  if (v && ADMIN_SECRET && v === ADMIN_SECRET) { console.warn('[cia] MODE3_AUDITOR_PAGE_SECRET 가 관리자 비밀번호와 같아 감사자 페이지를 끈다(역할 분리)'); return null; }
+  return v;
+})();
 // 감사자 키(pk_aud)는 이 서버가 **자기 노드**에서 한 번 읽어 설정으로 내려준다(검토 I-2) — 브라우저가 자기 RPC 가 준 키로 auid 를 잠그면, 그 노드가 제 키를 내밀어 auid 를 읽을 수 있다.
 let TRACE_PK = null, tracePkBusy = null;
 function loadTracePk() {
@@ -695,7 +704,7 @@ app.use('/common', express.static(path.join(__dirname, 'mode3', 'common')));
 // zkWrapper 서버의 관리자·운영자 화면(최종 검토 I-3): 지갑과 같은 오리진이라(IndexedDB 금고·패스키 RP ID 를 함께 쓴다) 사용자 앱처럼 엄격한 CSP 를 단다.
 // 두 화면의 인라인 스크립트는 하나씩이고 인라인 처리기(onclick= 등)가 없다 — 그 스크립트의 해시만 허용한다(파일을 그때그때 읽어 계산한다: 작업 트리가 바뀌어도 맞는다).
 if (USER_APP) {
-  const PAGE_FILES = { '/admin': 'cia_admin.html', '/rp': 'cia_rp.html' };
+  const PAGE_FILES = { '/admin': 'cia_admin.html', '/rp': 'cia_rp.html', '/auditor': 'auditor.html' };   // /auditor: 감사자 페이지(2026-12-18)
   app.use((req, res, next) => {
     // 재검토(2026-11-21): Express 는 대소문자·끝 슬래시를 가리지 않고 같은 화면을 내보낸다 — 정규화해 찾는다(아니면 /Admin 링크로 정책을 피한다).
     const f = PAGE_FILES[req.path.toLowerCase().replace(/\/+$/, '')]; if (!f || req.method !== 'GET') return next();
@@ -718,6 +727,8 @@ const staffPage = (file) => (req, res) => {
   res.set('Cache-Control', 'no-cache').type('html').send(out);
 };
 app.get('/admin', staffPage('cia_admin.html'));
+// 감사자 페이지(2026-12-18 사용자 승인 "감사자별로 해줘"): zkIdP 서버(사용자 앱이 붙은 5100)에서만 — 위의 화면 CSP(스크립트 해시)를 받는다. 상단 메뉴가 없는 화면이라 파일 그대로 낸다.
+if (USER_APP) app.get('/auditor', (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(fs.readFileSync(path.join(__dirname, 'mode3', 'auditor.html'), 'utf8')));
 
 // IdP 사용자·RP·인증 창 페이지(Task 12, 2026-10-22 B3 — 설계 §3.4). 사용자가 찾아가는 입구는 지갑이 아니라 IdP 자신이다.
 app.get('/', (req, res) => res.redirect(WRAPPER ? '/rp' : '/user'));   // 래퍼 방식에는 /user 가 없다 — 사용자 앱이 붙어 있으면(zkWrapper 서버) 위에서 홈이 먼저 받는다   // 2026-11-05(7차): 주소만 치면 404 였다 — 사용자 페이지로
@@ -1979,6 +1990,41 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     persist();
     res.json(kept);
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// ---- 감사자 페이지의 API(2026-12-18) — 비밀번호는 X-CIA-Auditor-Secret(관리자의 X-CIA-Admin-Secret 과 따로). 관리자 데모 설정(CIA_ADMIN_OPEN)과 상관없이 늘 묻는다 ----
+// 감사자가 체인과 자기 응답 상태에서 알 수 있는 것만 낸다: 요청 번호·계정 주소·요청자·블록·체인의 응답 표시(shares)·감사자 프로세스가 낸 부분 복호(responded).
+// 신원·개봉 결과·PPID·서비스 이름(이 서버의 등록표에서 붙이는 값)은 싣지 않는다 — 감사자는 혼자서는 결과를 모른다.
+function requireAuditorPage(req, res, next) {
+  if (!AUDITOR_PAGE_SECRET) return res.status(503).json({ error: 'auditor endpoints disabled: MODE3_AUDITOR_PAGE_SECRET is not configured', reason: 'auditor_page_disabled' });
+  const p = req.get('X-CIA-Auditor-Secret');
+  if (typeof p !== 'string' || !secretMatches(p, AUDITOR_PAGE_SECRET)) return res.status(401).json({ error: 'unauthorized', reason: 'auditor_unauthorized' });
+  next();
+}
+// 감사자 프로세스(mode3_auditors.js POST /respond/:id/:i)가 내는 거절 사유 — 이 이름들만 화면까지 옮긴다
+const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable'];
+const auditorNums = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => [1, 2, 3].includes(i)))].sort() : []);
+app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
+  if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
+  let health, list;
+  try {
+    const h = await auditorGet('/health'), r = await auditorGet('/requests');
+    if (!h.ok || !r.ok) throw new Error(`auditors HTTP ${h.status}/${r.status}`);
+    health = await h.json(); list = (await r.json()).requests;
+    if (!Array.isArray(list)) throw new Error('auditors: no request list');
+  } catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
+  res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active),
+    requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready) })) });
+});
+app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, async (req, res) => {
+  if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
+  if (!/^[0-9]{1,9}$/.test(req.params.id)) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
+  if (!/^[1-3]$/.test(req.params.i)) return res.status(400).json({ error: 'bad auditor index', reason: 'trace_bad_auditor' });
+  let r, b;
+  try { r = await auditorPost(`/respond/${req.params.id}/${req.params.i}`); b = await r.json().catch(() => null); }
+  catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
+  // 감사자 프로세스의 답에서 정한 칸만 옮긴다 — 거절이면 그 사유(정한 사유 이름만), 사유가 없으면(토큰 불일치 등) 닿지 못한 것으로 본다
+  if (!r.ok) { const known = AUDITOR_REASONS.includes(b?.reason); return res.status(known ? r.status : 502).json({ error: 'auditor refused', reason: known ? b.reason : 'trace_auditors_unavailable' }); }
+  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), i: Number(req.params.i), responded: auditorNums(b?.ready) });
 });
 // 2026-12-17(스펙 ppid-account-trace §12, 사용자 승인 "추천대로 해줘"): 서비스가 자기 계정에 대한 개봉 요청의 상태·결과를 묻는다 — 래퍼 방식의 추적 기록 전용 구성(TRACE_ONLY)에서만.
 // 인증: 서비스 지갑(pk_service)의 서명. 메시지(traceResultMessage)는 체인·등록부·요청 번호·ts 에 묶이고 옛 결과 조회(mode3-open-result)와 접두어가 다르다.

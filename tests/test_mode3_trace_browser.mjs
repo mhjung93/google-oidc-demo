@@ -32,13 +32,14 @@ const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
 const auditors = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN, MODE3_AUDITOR_AUTO: '0' }, out: 'ignore' });
 const respond = async (id) => { const r = await fetch(`http://127.0.0.1:${AUD_PORT}/respond/${id}`, { method: 'POST', headers: { 'X-Auditor-Token': AUD_TOKEN } }); const b = await r.json(); assert.deepEqual(b.ready?.sort(), [1, 2], `감사자 응답 #${id}: ${JSON.stringify(b)}`); };
 const TRACE_ENV = { MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}`, MODE3_AUDITOR_TOKEN: AUD_TOKEN };
+const AUD_PAGE = 'test-auditor-page-secret';   // 감사자 페이지 비밀번호(2026-12-18) — 시험 고정값, zkIdP 서버에만 준다
 let browser = null, stack = null;
 try {
   for (const opts of [{ channel: 'chrome' }, {}]) { try { browser = await chromium.launch(opts); break; } catch { browser = null; } }
   if (!browser) throw new Error('BLOCKED: 브라우저를 띄우지 못했다');
   stack = await startIsolatedMode3Stack({ userMode: 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
     walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client', ...TRACE_ENV }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', ...TRACE_ENV },
-    ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', ...TRACE_ENV },
+    ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, ...TRACE_ENV },
     extraRps: [{ name: 'zkTWO', env: { MODE3_WALLET_KIND: 'zkwrapper', ...TRACE_ENV } }] });
   const { cia, wallet, rp } = stack, google = stack.oidc;
   const registry = traceRegistryAt(REG, new ethers.JsonRpcProvider(RPC));
@@ -46,13 +47,14 @@ try {
   const waitText = async (page, sel, needle, timeout = 30_000) => page.waitForFunction(([s, n]) => (document.querySelector(s)?.textContent ?? '').includes(n), [sel, needle], { timeout }).catch(async () => { throw new Error(`${sel} 에 "${needle}" 없음: ${(await text(page, sel).catch(() => '?')).slice(0, 300)}`); });
   let promptText = '';   // 사유 입력 창(window.prompt)에 넣을 글자
   let lastConfirm = '';   // 마지막 확인 창(window.confirm)의 문장
+  let confirmAnswer = true;   // 확인 창에 답할 것(2026-12-18 — 취소를 보는 시험만 false)
   const shot = async (page, name) => { if (process.env.MODE3_SHOT_DIR) await page.screenshot({ path: `${process.env.MODE3_SHOT_DIR}/${name}.png`, fullPage: true }); };   // 눈으로 볼 때만
   async function newBrowser(secretHex) {
     const ctx = await browser.newContext(), reqs = [];
     await ctx.route('**/attr/dist/reset.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"epoch":"test-epoch","walletKind":"zkwrapper"}' }));
     await ctx.exposeFunction('__webauthnHit', () => {});
     await ctx.addInitScript({ content: buildWebAuthnStub({ secretHex }) });
-    ctx.on('dialog', (d) => { if (d.type() === 'confirm') lastConfirm = d.message(); return d.type() === 'prompt' ? d.accept(promptText) : d.accept(); });
+    ctx.on('dialog', (d) => { if (d.type() === 'confirm') { lastConfirm = d.message(); return confirmAnswer ? d.accept() : d.dismiss(); } return d.type() === 'prompt' ? d.accept(promptText) : d.accept(); });
     ctx.on('request', (r) => reqs.push({ url: r.url(), method: r.method(), body: r.method() === 'POST' && r.url().endsWith('/api/mode3/login') ? r.postData() : null }));
     return { ctx, reqs };
   }
@@ -357,6 +359,122 @@ try {
     // 이 화면은 전체 캡처가 카드 중간에서 끊겨 보여(위에 붙는 절 메뉴) 그 카드만 찍는다
     if (process.env.MODE3_SHOT_DIR) await p.locator('#secAuidMap').screenshot({ path: `${process.env.MODE3_SHOT_DIR}/zkl_admin_column_trace_only.png` });
     await p.close();
+  });
+  // ---- 감사자 페이지(2026-12-18, 사용자 승인 "감사자별로 해줘"): zkIdP 서버 아래 /auditor — 감사자 비밀번호로 열고, 감사자 1·2·3 을 따로 누른다 ----
+  const audHdr = { 'X-CIA-Auditor-Secret': AUD_PAGE };
+  const resJson = async (r) => ({ status: r.status, body: await r.json().catch(() => null) });
+  const audGet = (h = audHdr) => fetch(`${cia.base}/cia/auditor/requests`, { headers: h }).then(resJson);
+  const audPost = (id, i, h = audHdr) => fetch(`${cia.base}/cia/auditor/respond/${id}/${i}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: '{}' }).then(resJson);
+  const newRequest = async (reason) => { const r = await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason }, rp.adminHeaders); assert.equal(r.status, 200, j(r.body)); return r.body.id; };
+  await t('감사자 API: 감사자 비밀번호로만 열리고(없음·틀림·관리자 비밀번호 401, 감사자 비밀번호로 관리자 API 401), 목록에는 번호·계정·요청자·블록·응답 여부만 — 신원·결과가 없다', async () => {
+    const id = await newRequest('감사자 API 시험');
+    for (const h of [{}, { 'X-CIA-Auditor-Secret': 'wrong' }, { 'X-CIA-Auditor-Secret': cia.adminSecret }, { 'X-CIA-Admin-Secret': AUD_PAGE }]) {
+      for (const r of [await audGet(h), await audPost(id, 1, h)]) assert.deepEqual([r.status, r.body?.reason], [401, 'auditor_unauthorized'], `${j(h)}: ${j(r.body)}`);
+    }
+    assert.equal((await fetch(`${cia.base}/cia/admin/trace/requests`, { headers: { 'X-CIA-Admin-Secret': AUD_PAGE } })).status, 401, '감사자 비밀번호로 관리자 목록이 열렸다');
+    assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '인증 없는 응답이 체인에 표시를 남겼다');
+    const l = await audGet(); assert.equal(l.status, 200, j(l.body));
+    assert.deepEqual(Object.keys(l.body).sort(), ['active', 'auto', 'enabled', 'requests']); assert.deepEqual([l.body.enabled, l.body.auto, l.body.active], [true, false, [1, 2]]);
+    const q = l.body.requests.find((x) => x.id === id); assert.ok(q, j(l.body));
+    assert.deepEqual(Object.keys(q).sort(), ['account', 'block', 'id', 'requester', 'responded', 'shares'], j(q));
+    assert.deepEqual([q.account, q.responded, q.shares], [acctA, [], []]); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
+    const all = j(l.body), uid = uidOf(google.provider, 'google-user-T');
+    for (const secret of ['tee@example.com', uid, ppidA, AUD_TOKEN, 'zkONE']) assert.equal(all.includes(secret), false, `목록에 ${secret.slice(0, 12)}…`);
+  });
+  await t('감사자 API: 감사자 1 만 응답 → 응답 여부 [1]·체인 비트 1(다시 눌러도 거래 없음) → 그때 열면 trace_shares_short; 감사자 2 까지 → zkIdP 관리자의 열기가 성공; 잘못된 번호 400·꺼진 감사자 409·없는 요청 404; 응답에 감사자 토큰이 없다', async () => {
+    const id = await newRequest('감사자 한 명씩');
+    for (const [i, st, reason] of [[0, 400, 'trace_bad_auditor'], [4, 400, 'trace_bad_auditor'], ['x', 400, 'trace_bad_auditor'], [3, 409, 'trace_auditor_inactive']]) {
+      const r = await audPost(id, i); assert.deepEqual([r.status, r.body?.reason], [st, reason], `감사자 ${i}: ${j(r.body)}`);
+    }
+    for (const [qid, st, reason] of [[999, 404, 'trace_unknown_request'], ['x', 400, 'trace_bad_request']]) { const r = await audPost(qid, 1); assert.deepEqual([r.status, r.body?.reason], [st, reason], `요청 ${qid}: ${j(r.body)}`); }
+    const seen = [];
+    const one = await audPost(id, 1); seen.push(one); assert.equal(one.status, 200, j(one.body)); assert.deepEqual(one.body.responded, [1], j(one.body));
+    assert.equal(Number((await registry.requestOf(id)).shareBits), 1);
+    assert.deepEqual((await audGet()).body.requests.find((x) => x.id === id).responded, [1]);
+    const h0 = await registry.runner.getBlockNumber();
+    const again = await audPost(id, 1); seen.push(again); assert.equal(again.status, 200); assert.deepEqual(again.body.responded, [1]);
+    assert.equal(await registry.runner.getBlockNumber(), h0, '같은 감사자를 다시 눌렀더니 거래가 나갔다'); assert.equal(Number((await registry.requestOf(id)).shareBits), 1);
+    const early = await cia.adminPost(`/cia/admin/trace/${id}/open`); assert.deepEqual([early.status, early.body?.reason], [409, 'trace_shares_short'], j(early.body));
+    const two = await audPost(id, 2); seen.push(two); assert.deepEqual(two.body.responded?.sort(), [1, 2], j(two.body));
+    const o = await cia.adminPost(`/cia/admin/trace/${id}/open`); assert.equal(o.status, 200, j(o.body)); assert.equal(o.body.logins[0].email, 'tee@example.com');
+    for (const r of seen) assert.equal(j(r.body).includes(AUD_TOKEN), false, '응답에 감사자 토큰');
+    assert.equal(j((await audGet()).body).includes('tee@example.com'), false, '연 뒤 감사자 목록에 결과가 실렸다');
+  });
+  await t('감사자 화면(/auditor): 관리자 비밀번호로는 열리지 않고 감사자 비밀번호로 열린다 — 감사자 1·2 를 누르면(확인 창, 취소하면 아무 일 없음) "응답함" 과 "zkIdP 관리자가 열 수 있습니다" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 간다', async () => {
+    const id = await newRequest('감사자 화면 시험');
+    const rpPage = await A.ctx.newPage(); await rpPage.goto(`${rp.base}/admin`);
+    await rpPage.fill('#adminGate .gate-pwd', rp.adminHeaders['X-RP-Admin-Secret']); await rpPage.click('#adminGate .gate-form button[type=submit]');
+    await rpPage.waitForFunction((n) => (document.querySelector(`#traceReqs tr[data-id="${n}"]`)?.textContent ?? '').includes('0/3'), id, { timeout: 20_000 });
+    const p = await A.ctx.newPage(), cspErrors = [];
+    p.on('console', (m) => { if (/Content Security Policy|Refused to/i.test(m.text())) cspErrors.push(m.text()); });
+    const resp = await p.goto(`${wallet.base}/auditor`); assert.equal(resp.status(), 200);
+    assert.match(resp.headers()['content-security-policy'] ?? '', /script-src 'self' 'sha256-[^']+'/, '감사자 화면에 엄격한 CSP 가 없다');
+    await p.waitForSelector('#adminGate:not([hidden])');
+    await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.press('#adminGate .gate-pwd', 'Enter');
+    await waitText(p, '#adminGate .gate-verdict', '비밀번호가 맞지 않습니다');
+    assert.equal(await p.evaluate(() => document.body.classList.contains('admin-locked')), true, '관리자 비밀번호로 감사자 화면이 열렸다');
+    await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
+    const row = `#reqs tr[data-id="${id}"]`;
+    await p.waitForSelector(`${row} button[data-auditor="1"]`, { timeout: 20_000 });
+    assert.ok((await text(p, '#auditorMode')).includes('버튼을 눌러야'), await text(p, '#auditorMode'));
+    assert.ok((await text(p, '#auditorDemoNote')).includes('서로 다른 기관'), await text(p, '#auditorDemoNote'));
+    assert.ok((await text(p, row)).includes('꺼져 있음'), `감사자 3 이 꺼져 있다고 하지 않는다: ${await text(p, row)}`);
+    assert.equal(await p.$(`${row} button[data-auditor="3"]`), null, '꺼진 감사자에 버튼이 있다');
+    assert.equal((await text(p, row)).includes('tee@example.com'), false);
+    confirmAnswer = false; lastConfirm = ''; await p.click(`${row} button[data-auditor="1"]`); await p.waitForTimeout(800); confirmAnswer = true;
+    assert.ok(lastConfirm.includes('감사자 1') && lastConfirm.includes('체인') && lastConfirm.includes('되돌릴 수 없습니다'), `확인 창: ${lastConfirm}`);
+    console.log(`     (참고) 감사자 확인 창: ${lastConfirm.replace(/\n/g, ' / ')}`);
+    assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '확인 창을 취소했는데 응답했다');
+    await p.click(`${row} button[data-auditor="1"]`);
+    await p.waitForFunction((s) => (document.querySelector(`${s} td[data-auditor="1"]`)?.textContent ?? '').includes('응답함'), row, { timeout: 30_000 });
+    assert.equal(await p.$(`${row} button[data-auditor="1"]`), null, '응답한 감사자를 다시 누를 수 있다');
+    assert.equal((await text(p, `${row} td.state`)).includes('열 수 있습니다'), false, '하나만 응답했는데 열 수 있다고 한다');
+    await p.click(`${row} button[data-auditor="2"]`);
+    await waitText(p, `${row} td.state`, 'zkIdP 관리자가 열 수 있습니다');
+    assert.equal(Number((await registry.requestOf(id)).shareBits), 3);
+    await shot(p, 'trace-6-auditor-page');
+    await rpPage.waitForFunction((n) => (document.querySelector(`#traceReqs tr[data-id="${n}"]`)?.textContent ?? '').includes('2/3'), id, { timeout: 30_000 })
+      .catch(async () => { throw new Error(`서비스 목록이 2/3 으로 바뀌지 않았다: ${(await text(rpPage, '#traceReqBox')).slice(0, 300)}`); });
+    // zkIdP 관리자 화면의 개봉 요청 카드에 감사자 화면 링크가 있고, 그 화면에서 연다
+    const ad = await A.ctx.newPage(); await ad.goto(`${wallet.base}/admin`);
+    await ad.fill('#adminGate .gate-pwd', cia.adminSecret); await ad.click('#adminGate .gate-form button[type=submit]');
+    await ad.click('#openingsBtn');
+    const link = await ad.waitForSelector('#traceBox #auditorLink', { state: 'visible', timeout: 20_000 }); assert.equal(await link.getAttribute('href'), '/auditor'); assert.equal(await link.getAttribute('target'), '_blank');
+    const btn = await ad.waitForSelector(`#traceReqs li[data-id="${id}"] button.danger`, { timeout: 30_000 }); await btn.click();
+    await waitText(ad, '#adminVerdict', '이 계정의 서비스가 물으면'); await ad.close();
+    await rpPage.waitForFunction((n) => (document.querySelector(`#traceReqs tr[data-id="${n}"]`)?.textContent ?? '').includes('tee@example.com'), id, { timeout: 30_000 })
+      .catch(async () => { throw new Error(`서비스 목록에 결과가 없다: ${(await text(rpPage, '#traceReqBox')).slice(0, 300)}`); });
+    await rpPage.close();
+    assert.equal((await text(p, '#reqs')).includes('tee@example.com'), false, '감사자 화면에 결과가 보인다');
+    // 넓은 화면·좁은 화면 모두 가로로 넘치지 않는다
+    for (const width of [1280, 390]) { await p.setViewportSize({ width, height: 900 }); const o = await p.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth })); assert.ok(o.sw <= o.cw, `${width}px 에서 가로로 넘친다: ${j(o)}`); }
+    // 잠그면 목록을 지운다
+    await p.click('#gateLogoutBtn'); await p.waitForSelector('#adminGate:not([hidden])');
+    assert.equal(await p.$eval('#reqs', (e) => e.textContent.trim()), '', '잠근 뒤 목록이 남았다');
+    assert.deepEqual(cspErrors, [], `CSP 위반: ${cspErrors.join(' | ')}`);
+    await p.close();
+  });
+  await t('감사자 화면: 감사자 프로세스가 자동 방식이면 버튼 대신 "자동으로 응답하도록 띄워져 있습니다" 를 보인다(서버 답을 바꿔 본다)', async () => {
+    const p = await A.ctx.newPage();
+    await p.route('**/cia/auditor/requests', async (route) => { const r = await route.fetch(); const b = await r.json(); return route.fulfill({ response: r, body: JSON.stringify({ ...b, auto: true }) }); });
+    await p.goto(`${wallet.base}/auditor`);
+    await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
+    await waitText(p, '#auditorMode', '자동으로 응답하도록 띄워져 있습니다');
+    await p.waitForSelector('#reqs tr[data-id]', { timeout: 20_000 });
+    assert.equal(await p.$('#reqs button[data-auditor]'), null, '자동 방식인데 버튼이 있다');
+    await shot(p, 'trace-7-auditor-page-auto'); await p.close();
+  });
+  await t('감사자 API 의 구성: 비밀번호가 없으면 503, 관리자 비밀번호와 같으면 503(역할 분리 — 관리자 API 는 그대로), 감사자 프로세스에 닿지 못하면 502 trace_auditors_unavailable', async () => {
+    try {
+      await cia.restart({ MODE3_AUDITOR_PAGE_SECRET: '' });
+      assert.deepEqual(Object.values(await audGet()).map((v) => v?.reason ?? v), [503, 'auditor_page_disabled']);
+      await cia.restart({ MODE3_AUDITOR_PAGE_SECRET: cia.adminSecret });
+      for (const h of [audHdr, { 'X-CIA-Auditor-Secret': cia.adminSecret }]) assert.deepEqual(Object.values(await audGet(h)).map((v) => v?.reason ?? v), [503, 'auditor_page_disabled']);
+      assert.equal((await cia.adminGet('/cia/admin/trace/requests')).status, 200, '관리자 API 가 닫혔다');
+      await cia.restart({ MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, MODE3_AUDITOR_URL: 'http://127.0.0.1:9' });
+      for (const r of [await audGet(), await audPost(0, 1)]) { assert.deepEqual([r.status, r.body?.reason], [502, 'trace_auditors_unavailable'], j(r.body)); assert.equal(j(r.body).includes(AUD_TOKEN), false); }
+    } finally { await cia.restart({ MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}` }); }
+    assert.equal((await audGet()).status, 200);
   });
   if (userPage) await userPage.close();
   await A.ctx.close();

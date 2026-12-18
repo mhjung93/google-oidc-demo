@@ -1026,4 +1026,28 @@ t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명�
   }
 });
 
+// 2026-12-18(감사자 페이지 — 사용자 승인 "감사자별로 해줘"): 새 문구·사유가 ko·en 에 있고(영어에 아포스트로피 없음), 방식 문장은 수동·자동 각각 참이며,
+// 확인 창은 무슨 일이 일어나는지(부분 복호·체인의 표시)와 이 화면에서 되돌릴 수 없음을 말한다. 화면 이름은 zkIdP.
+t('감사자 페이지 문구: 키·사유가 ko·en 에 있고 아포스트로피가 없다; 수동·자동 문장이 각자 참이고 확인 창이 부분 복호·체인 표시·되돌릴 수 없음을 말한다', () => {
+  const ui = S.ui, R = S.reasons, V = S.verdicts;
+  const keys = ['auditor_page_title', 'auditor_gate_title', 'auditor_gate_desc', 'auditor_logout', 'auditor_title', 'auditor_desc', 'auditor_demo_note', 'auditor_mode_manual', 'auditor_mode_auto',
+    'auditor_col_id', 'auditor_col_account', 'auditor_col_requester', 'auditor_col_block', 'auditor_col_auditors', 'auditor_col_state', 'auditor_btn', 'auditor_btn_title', 'auditor_responded', 'auditor_not_yet', 'auditor_inactive',
+    'auditor_state_ready', 'auditor_state_waiting', 'confirm_auditor_respond', 'auditor_respond_done', 'auditor_respond_failed', 'auditor_load_failed', 'auditor_trace_off', 'admin_trace_auditor_link', 'auditor_copy_account', 'auditor_unreachable'];
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const k of keys) { assert.ok(ui[k]?.ko && ui[k]?.en, k); for (const [w, v] of en(ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${w} 에 아포스트로피: ${v}`); }
+  assert.ok(V.auditor_gate_disabled?.ko && V.auditor_gate_disabled?.en, 'verdicts.auditor_gate_disabled');
+  for (const k of ['auditor_page_disabled', 'auditor_unauthorized', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_not_final', 'trace_respond_failed']) {
+    assert.ok(R[k], `reasons.${k}`);
+    for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[k][l]?.[f], `${k}.${l}.${f}`);
+    for (const [w, v] of en(R[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${w} 에 아포스트로피: ${v}`);
+  }
+  assert.match(ui.auditor_mode_manual.ko, /버튼을 눌러야/); assert.equal(/자동/.test(ui.auditor_mode_manual.ko), false, '수동 문장이 자동을 말한다');
+  assert.match(ui.auditor_mode_auto.ko, /자동으로 응답하도록 띄워져 있습니다/); assert.equal(/눌러야/.test(ui.auditor_mode_auto.ko), false, '자동 문장이 누르라고 한다');
+  assert.match(ui.auditor_mode_auto.en, /automatically/); assert.match(ui.auditor_mode_manual.en, /press/);
+  for (const l of ['ko', 'en']) for (const k of ['auditor_title', 'auditor_desc', 'auditor_demo_note']) assert.equal(/zkWrapper|래퍼/.test(ui[k][l]), false, `${k}.${l}: 화면 이름은 zkIdP`);
+  const c = ui.confirm_auditor_respond.ko; assert.match(c, /부분 복호/); assert.match(c, /체인/); assert.match(c, /되돌릴 수 없습니다/); assert.match(c, /\{i\}/); assert.match(c, /\{id\}/);
+  assert.match(ui.confirm_auditor_respond.en, /partial decryption/); assert.match(ui.confirm_auditor_respond.en, /cannot be undone/);
+  assert.match(ui.auditor_demo_note.ko, /한 프로세스/); assert.match(ui.auditor_demo_note.ko, /서로 다른 기관/);
+  assert.match(ui.auditor_desc.ko, /신원/); assert.match(ui.auditor_state_ready.ko, /zkIdP 관리자가 열 수 있습니다/); assert.equal(/열 수 있습니다/.test(ui.auditor_state_waiting.ko), false);
+});
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

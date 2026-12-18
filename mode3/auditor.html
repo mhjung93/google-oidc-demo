@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="same-origin" />
+  <!-- 감사자 페이지(2026-12-18, 사용자 승인 "감사자별로 해줘"): 체인의 개봉 요청에 감사자 1·2·3 이 따로 응답한다. 비밀번호는 관리자 것과 따로다(MODE3_AUDITOR_PAGE_SECRET).
+       zkIdP 서버(5100)가 cia.js 의 GET /auditor 로 낸다 — 인라인 스크립트는 하나이고 인라인 처리기가 없다(스크립트 해시 CSP). 신원·개봉 결과는 이 화면에 오지 않는다. -->
+  <title>zkIdP — 감사자</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b1d3a'/%3E%3Ctext x='16' y='22' font-size='15' font-family='sans-serif' font-weight='700' text-anchor='middle' fill='%23fff'%3Ezk%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/common/demo.css" />
+  <link rel="stylesheet" href="/common/idp.css" />
+  <script src="/common/strings.js"></script>
+  <script src="/common/demo.js"></script>
+</head>
+<body data-page="auditor" class="admin-locked">
+  <header id="demoBar"></header>
+  <nav class="idp-nav"><div class="nav-inner"><span class="brand" data-i18n="idp_brand">zkIdP</span></div></nav>
+  <main class="cards">
+    <!-- 비밀번호 화면 — Demo.gate 가 맞는 비밀번호를 받을 때까지 다른 카드는 body.admin-locked 로 숨는다(관리자 화면과 같은 틀). -->
+    <section class="card gate-card" id="adminGate" hidden>
+      <h3 data-i18n="auditor_gate_title">감사자 로그인</h3>
+      <p class="desc" data-i18n="auditor_gate_desc">감사자 페이지 비밀번호를 넣으세요 — 관리자 비밀번호와 다릅니다.</p>
+      <form class="gate-form" autocomplete="off">
+        <label><span data-i18n="admin_gate_pwd">비밀번호</span><input class="gate-pwd" type="password" autocomplete="current-password" /></label>
+        <button type="submit" data-i18n="admin_gate_go">로그인</button>
+      </form>
+      <div class="gate-verdict"></div>
+    </section>
+    <section class="card span2" id="secAuditor">
+      <h3 data-i18n="auditor_title">감사자 — 개봉 요청에 응답</h3>
+      <p class="desc" data-i18n="auditor_desc">체인에 올라온 개봉 요청입니다.</p>
+      <p class="muted" id="auditorDemoNote" data-i18n="auditor_demo_note">데모에서는 한 프로세스가 감사자 셋을 흉내 내고, 이 화면도 zkIdP 서버 아래에 있습니다 — 실제로는 서로 다른 기관이 각자 자기 조각을 지키고 따로 응답합니다.</p>
+      <p class="muted" id="auditorMode" hidden></p>
+      <p><button type="button" id="reloadBtn" class="btn-ghost" data-i18n="refresh">새로고침</button> <button type="button" id="gateLogoutBtn" class="btn-ghost" data-i18n="auditor_logout">감사자 로그아웃</button></p>
+      <p class="muted" id="reqNote" hidden></p>
+      <div id="auditorVerdict"></div>
+      <div id="reqs"></div>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const tte = (el, k, vars) => { const s = Demo.t(k, vars); if (s !== k) el.textContent = s; };
+    const tt = (k, vars) => { const s = Demo.t(k, vars); return s === k ? '' : s; };
+    function setVerdict(el, ok, title, extra = {}) {
+      Demo.verdict(el, () => ({ ok, title: window.DemoStrings?.verdicts?.[title] ? title : Demo.t(title), ...(typeof extra === 'function' ? extra() : extra) }));
+    }
+    const clearVerdict = (el) => { el.__verdictArgs = null; el.className = ''; el.textContent = ''; };
+    const reasonLine = (code) => { const r = Demo.reason(code); return r ? `${r.title} — ${r.cause}` : code; };
+
+    // ---- 상태(메모리만) — 비밀번호는 Demo.gate 가 이 탭의 sessionStorage(KEY)에 둔다. 요청 헤더로만 나간다 ----
+    const KEY = 'mode3.auditorSecret';
+    let secret = '';
+    let list = null, mode = null, note = null, listKey = '';   // mode = { auto, active } (감사자 프로세스의 /health), note = 목록 위에 보일 사유 코드
+    // 스스로 다시 읽는 것은 마지막으로 직접 읽은 때(비밀번호·응답·탭 복귀·새로고침)부터 10분까지만 — 끝없이 돌지 않는다. 한 번에 하나만 읽는다(서비스 관리자 화면의 개봉 요청 목록과 같은 규칙).
+    let pollUntil = 0, busy = null;
+    const headers = (s) => ({ 'X-CIA-Auditor-Secret': s });
+
+    function render() {
+      const ml = $('auditorMode');
+      ml.hidden = !mode; ml.textContent = mode ? tt(mode.auto ? 'auditor_mode_auto' : 'auditor_mode_manual', { list: mode.active.length ? mode.active.join(', ') : '-' }) : '';
+      const n = $('reqNote'); n.hidden = !note;
+      n.textContent = note === 'trace_disabled' ? tt('auditor_trace_off') : note === 'unreachable' ? tt('auditor_unreachable') : note ? reasonLine(note) : '';
+      const host = $('reqs'); host.replaceChildren();
+      if (list === null || note === 'trace_disabled') return;
+      if (!list.length) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'admin_trace_none'); host.appendChild(p); return; }
+      const table = document.createElement('table'); table.className = 'list';
+      const head = table.createTHead().insertRow();
+      for (const k of ['auditor_col_id', 'auditor_col_account', 'auditor_col_requester', 'auditor_col_block', 'auditor_col_auditors', 'auditor_col_state']) {
+        const th = document.createElement('th'); tte(th, k); if (k === 'auditor_col_auditors') th.colSpan = 3; head.appendChild(th);
+      }
+      const body = table.createTBody();
+      for (const q of [...list].reverse()) {   // 최근 것이 위
+        const row = body.insertRow(); row.dataset.id = String(q.id);
+        row.insertCell().textContent = `#${q.id}`;
+        const ac = row.insertCell(), code = document.createElement('code'); code.textContent = Demo.short(q.account); code.title = q.account; ac.appendChild(code);
+        const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('auditor_copy_account') || '계정 주소 복사'; cb.setAttribute('aria-label', cb.title);
+        cb.addEventListener('click', () => Demo.copyText(q.account, cb)); ac.appendChild(cb);
+        const rc = row.insertCell(), who = document.createElement('code'); who.textContent = Demo.short(q.requester); who.title = q.requester; rc.appendChild(who);
+        row.insertCell().textContent = String(q.block);
+        for (const i of [1, 2, 3]) {
+          const c = row.insertCell(); c.dataset.auditor = String(i);
+          if (q.responded.includes(i)) { const b = document.createElement('span'); b.className = 'badge ok'; tte(b, 'auditor_responded', { i }); c.appendChild(b); }
+          else if (!mode?.active.includes(i)) { const s = document.createElement('span'); s.className = 'muted'; tte(s, 'auditor_inactive', { i }); c.appendChild(s); }
+          else if (mode.auto) { const s = document.createElement('span'); s.className = 'muted'; tte(s, 'auditor_not_yet', { i }); c.appendChild(s); }
+          else {
+            // 응답은 이 화면에서 되돌릴 수 없다(체인에 표시가 남는다) — 버튼 규칙대로 빨간 버튼 + 확인 창
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.dataset.auditor = String(i); tte(b, 'auditor_btn', { i }); b.title = tt('auditor_btn_title', { i });
+            b.addEventListener('click', () => respond(q.id, i, b)); c.appendChild(b);
+          }
+        }
+        // 열 수 있는가: 체인에 표시가 있고 감사자 프로세스가 부분 복호를 쥔 감사자가 둘 이상(zkIdP 의 열기가 쓰는 조건)
+        const st = row.insertCell(); st.className = 'state';
+        const usable = q.shares.filter((i) => q.responded.includes(i)).length;
+        st.textContent = tt(usable >= 2 ? 'auditor_state_ready' : 'auditor_state_waiting', { n: String(q.shares.length) });
+      }
+      host.appendChild(table);
+    }
+    /** 다시 읽는다 — 바뀐 것이 없으면 다시 그리지 않는다(누르려는 버튼이 바뀌지 않게). 읽는 중이면 겹쳐 읽지 않는다 — 직접 부른 것(force)은 지금 것이 끝난 뒤 한 번 더 읽는다. */
+    function refresh({ force = false } = {}) {
+      if (!secret) return Promise.resolve();
+      if (force) pollUntil = Date.now() + 10 * 60_000;
+      if (busy) return force ? busy.then(() => refresh({ force: true })) : busy;
+      busy = load({ force }).finally(() => { busy = null; });
+      return busy;
+    }
+    async function load({ force }) {
+      const s = secret;
+      let next = list, m = mode, reason = null;
+      try {
+        const r = await fetch('/cia/auditor/requests', { headers: headers(s), cache: 'no-store' }), b = await r.json().catch(() => ({}));
+        if (r.ok) { next = b.requests ?? []; m = { auto: b.auto === true, active: Array.isArray(b.active) ? b.active : [] }; }
+        else { reason = b.reason ?? 'trace_auditors_unavailable'; if (reason === 'trace_disabled') { next = []; m = null; } }
+      } catch { if (!force) return; reason = 'unreachable'; }   // 스스로 다시 읽다가 서버에 닿지 못하면 보이던 목록을 그대로 둔다
+      if (secret !== s) return;   // 읽는 사이 잠갔으면 늦게 온 답으로 다시 그리지 않는다
+      const key = JSON.stringify([next, m, reason]);
+      if (!force && key === listKey) return;
+      list = next; mode = m; note = reason; listKey = key; render();
+    }
+    async function respond(id, i, btn) {
+      if (!Demo.confirmDanger('confirm_auditor_respond', { i: String(i), id: String(id) })) return;
+      const s = secret, v = $('auditorVerdict');
+      btn.disabled = true; setVerdict(v, null, 'working', { pending: true });
+      let r = null, b = {};
+      try { r = await fetch(`/cia/auditor/respond/${id}/${i}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers(s) }, body: '{}' }); b = await r.json().catch(() => ({})); }
+      catch { r = null; }
+      if (secret !== s) return;   // 누른 사이 잠갔다
+      if (r?.ok) Demo.verdict(v, () => ({ ok: true, title: Demo.t('auditor_respond_done', { i: String(i), id: String(id) }) }));
+      else { btn.disabled = false; setVerdict(v, false, 'auditor_respond_failed', r ? { reason: b.reason ?? 'trace_auditors_unavailable' } : { summary: tt('auditor_unreachable') }); }
+      refresh({ force: true }).catch(() => {});
+    }
+
+    $('reloadBtn').addEventListener('click', () => refresh({ force: true }).catch(() => {}));
+    // 새 요청과 응답이 "새로고침" 없이 보이게 3초마다(서비스 관리자 화면의 목록과 같은 간격) — 직접 읽은 뒤 10분이 지나면 멈춘다
+    setInterval(() => { if (!document.hidden && secret && Date.now() < pollUntil) refresh().catch(() => {}); }, 3000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && secret) refresh({ force: true }).catch(() => {}); });
+    for (const k of ['setLang']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); document.title = tt('auditor_page_title') || document.title; render(); }; }
+    Demo.init({ page: 'auditor' });
+    document.title = tt('auditor_page_title') || document.title;
+    // 비밀번호 화면: 맞는 비밀번호(감사자 목록 GET 이 401·503 이 아님)를 받은 뒤에만 불러온다. 탭을 닫으면 다시 묻는다. 로그아웃은 받아 온 목록을 화면에서 지운다.
+    const gate = Demo.gate({
+      el: $('adminGate'), key: KEY,
+      verify: async (pwd) => { const r = await fetch('/cia/auditor/requests', { headers: headers(pwd), cache: 'no-store' }); return r.status === 401 ? 'admin_gate_bad' : r.status === 503 ? 'auditor_gate_disabled' : true; },
+      onUnlock: (pwd) => { secret = pwd; refresh({ force: true }).catch(() => {}); },
+      onLock: () => { secret = ''; list = null; mode = null; note = null; listKey = ''; pollUntil = 0; clearVerdict($('auditorVerdict')); render(); },
+    });
+    $('gateLogoutBtn').addEventListener('click', () => gate.lock());
+  </script>
+</body>
+</html>

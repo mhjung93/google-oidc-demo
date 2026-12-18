@@ -73,7 +73,9 @@ const relaySrv = http.createServer(async (req, res) => {
 });
 await new Promise((r) => relaySrv.listen(0, '127.0.0.1', r));
 // CIA_PUBLISH_TX_WAIT_MS(2026-12-15): 게시·거울 거래를 기다리는 상한을 4초로 — 자동 채굴이라 정상 거래는 바로 실린다(실리지 않는 거래 사례만 이 값을 넘긴다)
-const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: `http://127.0.0.1:${relaySrv.address().port}`, CIA_PUBLISH_TX_WAIT_MS: '4000' } });
+// MODE3_AUDITOR_PAGE_SECRET(2026-12-18 감사자 페이지): 등록부 없는 구성에서 감사자 API 가 닫혀 있는지 본다 — 시험 고정값
+const AUDITOR_PAGE_SECRET = 'test-auditor-page-secret';
+const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: `http://127.0.0.1:${relaySrv.address().port}`, CIA_PUBLISH_TX_WAIT_MS: '4000', MODE3_AUDITOR_PAGE_SECRET: AUDITOR_PAGE_SECRET } });
 const stub = cia.oidc, AUD = cia.base;
 const accounts = async () => { const a = (await cia.adminGet('/cia/accounts')).body; return a.accounts ?? a; };
 const acctOf = async (uid) => (await accounts()).find((a) => String(a.uid) === String(uid)) ?? null;
@@ -200,6 +202,17 @@ try {
     const sig = await signTraceResult(S1.serviceWallet, { chainId: 31337n, registry: '0x' + '1'.repeat(40), id: 0, ts });
     const r = await cia.get(`/cia/trace/result/0?ts=${ts}&sig=${encodeURIComponent(sig)}`);
     assert.deepEqual([r.status, r.body?.reason], [404, 'trace_disabled'], j(r.body));
+  });
+  // 2026-12-18(감사자 페이지): 감사자 API 는 자기 비밀번호로만 열린다(관리자 비밀번호로는 401, 그 반대도) — 등록부가 없으면 404 trace_disabled
+  await t('감사자 API: 비밀번호 없음·틀림·관리자 비밀번호 401(reason), 감사자 비밀번호로는 관리자 API 가 401 — 등록부 없는 구성은 404 trace_disabled', async () => {
+    const get = (h) => fetch(`${cia.base}/cia/auditor/requests`, { headers: h }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+    const post = (h) => fetch(`${cia.base}/cia/auditor/respond/0/1`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: '{}' }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+    for (const h of [{}, { 'X-CIA-Auditor-Secret': 'wrong' }, { 'X-CIA-Auditor-Secret': cia.adminSecret }, { 'X-CIA-Admin-Secret': AUDITOR_PAGE_SECRET }, { 'X-CIA-Admin-Secret': cia.adminSecret }]) {
+      for (const r of [await get(h), await post(h)]) assert.deepEqual([r.status, r.body?.reason], [401, 'auditor_unauthorized'], `${Object.keys(h)}: ${j(r.body)}`);
+    }
+    const a = await fetch(`${cia.base}/cia/admin/trace/requests`, { headers: { 'X-CIA-Admin-Secret': AUDITOR_PAGE_SECRET } }); assert.equal(a.status, 401, '감사자 비밀번호로 관리자 API 가 열렸다');
+    const ok = { 'X-CIA-Auditor-Secret': AUDITOR_PAGE_SECRET };
+    for (const r of [await get(ok), await post(ok)]) assert.deepEqual([r.status, r.body?.reason], [404, 'trace_disabled'], j(r.body));
   });
   await t('한 패스키는 한 계정에만(R11 유지): 다른 Google 계정이 같은 auid 를 내면 409 auid_taken', async () => {
     const twin = await person('g-alice-second', alice.seed);
