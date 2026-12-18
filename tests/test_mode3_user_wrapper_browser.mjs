@@ -779,14 +779,15 @@ try {
     await page.evaluate(() => { window.__sv = []; const D = window.Demo, orig = D.renderVerdict.bind(D); D.renderVerdict = (el, a) => { orig(el, a); if (el.id === 'sessionVerdict' && window.__sv.at(-1) !== el.textContent) window.__sv.push(el.textContent); }; });
     const { r_s, s } = await endSessionOnHome(page, info2.arid);
     await waitText(page, '#sessionVerdict', '체인에 기록하는 중', 15_000); await shot(page, 'user_session_ending');
-    // 2026-12-07(검토 — 진행 중 재클릭): 목록이 다시 그려져도(2초 주기) 끝내는 중인 세션의 버튼은 잠겨 있고, 눌러도 아무것도 시작하지 않는다
+    // 2026-12-07(검토 — 진행 중 재클릭): 목록이 다시 그려져도(2초 주기) 끝내는 중인 세션의 버튼은 끝내는 중 표시가 있고, 눌러도 아무것도 시작하지 않는다
+    // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화"): 그 버튼은 잠기지(disabled) 않는다 — data-busy 표시뿐이고 재클릭은 화면의 가드(끝내는 중인 r_s)가 무시한다
     const endBtnOf = (pp) => page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = box && [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); if (!b) return null; const old = b.dataset.t6old === '1'; b.dataset.t6old = '1'; return { disabled: b.disabled, busy: b.dataset.busy === '1', old }; }, pp);
     await endBtnOf(s.PPID);   // 지금 버튼에 표시를 해 둔다 — 다시 그려지면 표시가 없는 새 버튼이다
     await page.waitForFunction((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = box && [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); return b && b.dataset.t6old !== '1'; }, s.PPID, { timeout: 4_000 });
-    { const st = await endBtnOf(s.PPID); assert.equal(st?.old, false, '목록이 다시 그려지지 않았다'); assert.ok(st.disabled && st.busy, `다시 그린 버튼이 잠겨 있지 않다: ${j(st)}`); }
+    { const st = await endBtnOf(s.PPID); assert.equal(st?.old, false, '목록이 다시 그려지지 않았다'); assert.ok(!st.disabled && st.busy, `다시 그린 버튼이 활성·끝내는 중 표시가 아니다: ${j(st)}`); }
     assert.ok((await text(page, '#sessionVerdict')).includes('체인에 기록하는 중'), '시험 전제: 아직 체인을 기다리는 중이다');
-    // 잠긴 버튼의 click() 은 아무 일도 하지 않는다 — 잠금을 잠깐 풀고 눌러 화면의 가드(끝내는 중인 r_s) 자체를 탄다(2026-12-08 남긴 지적 B12)
-    await page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); b.disabled = false; b.click(); b.disabled = true; }, s.PPID);
+    // 끝내는 중에 다시 누른다 — 화면의 가드(끝내는 중인 r_s)가 확인 창·패스키·끝내기를 다시 시작하지 않는다(2026-12-08 남긴 지적 B12 — 아래에서 확인 창 한 번·요청 한 번을 본다)
+    await page.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); const b = [...box.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)); b.click(); }, s.PPID);
     await new Promise((r) => setTimeout(r, 500));
     await waitText(page, '#sessionVerdict', 'zkTWO 세션을 끝냈습니다', 60_000);
     await page.unroute('**/api/mode3/session/end');
@@ -1628,9 +1629,18 @@ try {
       await waitText(page, '#storageVerdict', '계정을 폐기했습니다', 30_000);
       await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_account_revoked_result');
       assert.equal(C.hits.get - g1, 0, `패스키를 물었다: ${j(C.hits)}`);
-      // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말하고, 해도 거절될 동작은 누르지 못한다 — 새로 고쳐도 그대로다
+      // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말한다 — 새로 고쳐도 그대로다. 해도 거절될 동작(속성 저장·Google 계정 더하기)은 2026-12-18 부터 잠그지 않고 누르면 까닭을 말한다
       await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
-      assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: false, save: true, add: true });
+      assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: false, save: false, add: false });
+      { const n0 = C.reqs.length, u0 = page.url();
+        await page.evaluate(() => document.getElementById('attrSaveBtn').click()); await waitText(page, '#attrCardVerdict', '폐기된 계정입니다', 10_000);
+        await page.evaluate(() => document.getElementById('loginsAddBtn').click()); await waitText(page, '#loginsVerdict', '폐기된 계정입니다', 10_000);
+        await page.waitForTimeout(500);
+        assert.equal(page.url(), u0, '폐기된 계정인데 Google 로 떠났다');
+        // 저장(사본 put·은퇴)·계정 더하기(Google 로 떠날 준비)를 보내지 않았다 — 2초 새로고침의 읽기(봉투·사본 get)는 세지 않는다
+        const sent = C.reqs.slice(n0).filter((r) => r.method === 'POST' && (/\/cia\/wrapper\/(begin|link)/.test(r.url) || (/\/cia\/wrapper\/vault$/.test(r.url) && /"op":"(put|retire)"/.test(r.body))));
+        assert.deepEqual(sent.map((r) => r.url), [], '폐기된 계정인데 저장·더하기 요청을 보냈다');
+        await shot(page, 'user_revoked_buttons'); }
       await page.reload(); await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 }); await shot(page, 'user_revoked');
       assert.deepEqual(Object.keys((await idbDump(page)).sessions ?? {}), [], '이 브라우저의 세션이 남았다');
       await page.close();
@@ -2265,15 +2275,17 @@ try {
       await up.evaluate(() => { window.__sv = []; const D = window.Demo, orig = D.renderVerdict.bind(D); D.renderVerdict = (el, a) => { orig(el, a); if (el.id === 'attrCardVerdict' && window.__sv.at(-1) !== el.textContent) window.__sv.push(el.textContent); }; });
       H.reqs.length = 0; const g0 = H.hits.get;
       await up.fill('#wa_birthYear', '1990'); await up.selectOption('#wa_country', 'US'); await up.click('#attrSaveBtn');
-      await up.waitForFunction(() => document.getElementById('attrSaveBtn').disabled, null, { timeout: 5_000 });   // 저장하는 동안 버튼이 잠긴다
+      // 저장하는 동안 버튼은 활성이고 저장 중 표시(data-busy) — 다시 눌러도 저장이 두 번 가지 않는다(2026-12-18 — 그전에는 disabled, 아래에서 은퇴 요청 한 번을 본다)
+      await up.waitForFunction(() => document.getElementById('attrSaveBtn').dataset.busy === '1' && !document.getElementById('attrSaveBtn').disabled, null, { timeout: 5_000 });
+      await up.click('#attrSaveBtn'); await up.click('#attrSaveBtn');
       await up.waitForFunction(() => document.getElementById('attrCardVerdict').classList.contains('ok') || document.getElementById('attrCardVerdict').classList.contains('bad'), null, { timeout: 150_000 });
       { const seen = await up.evaluate(() => window.__sv); assert.ok(seen.some((x) => x.includes('저장하는 중… 등록부에 반영하는 중…')), `진행 줄이 없었다: ${j(seen)}`); }
       assert.equal(await text(up, '#attrCardVerdict'), '✓저장했습니다', '결과는 "저장했습니다" 한 마디');
       await waitText(up, '#attrState', '저장됨 — 다음 로그인부터 새 속성으로', 10_000);
-      assert.equal(await up.evaluate(() => document.getElementById('attrSaveBtn').disabled), false, '저장이 끝났는데 버튼이 잠겨 있다');
+      assert.equal(await up.evaluate(() => document.getElementById('attrSaveBtn').dataset.busy ?? ''), '', '저장이 끝났는데 저장 중 표시가 남았다');
       assert.equal(H.hits.get - g0, 0, `방금 패스키로 연 화면의 저장이 패스키를 또 물었다: ${j(H.hits)}`);
       assert.equal(await up.evaluate(() => localStorage.getItem('mode3_attr_copy_v1')), 'retired');
-      assert.ok(H.reqs.some((r) => r.method === 'POST' && r.url.endsWith('/cia/wrapper/vault') && JSON.parse(r.body).op === 'retire'), '은퇴 요청이 없다');
+      assert.equal(H.reqs.filter((r) => r.method === 'POST' && r.url.endsWith('/cia/wrapper/vault') && JSON.parse(r.body).op === 'retire').length, 1, '은퇴 요청이 한 번이 아니다(저장 중 다시 누름이 저장을 또 했다)');
       assert.equal((await acct()).activeCf_u, null, '저장이 자격증명을 등록부에서 내리지 않았다');
       // 이 브라우저의 세션은 그대로(D3) — 세션 상자에 유효 블록 줄이 없다(D11)
       { const d = await idbDump(up); assert.ok(Object.values(d.sessions ?? {}).some((x) => String(x.arid) === String(info2.arid) && String(x.credential?.Cf_u) === String(cf0)), `저장이 zkTWO 세션을 지웠다: ${j(Object.values(d.sessions ?? {}).map((x) => x.serviceName))}`); }

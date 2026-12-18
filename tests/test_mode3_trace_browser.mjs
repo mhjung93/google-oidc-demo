@@ -421,14 +421,20 @@ try {
     assert.ok((await text(p, '#auditorMode')).includes('버튼을 눌러야'), await text(p, '#auditorMode'));
     assert.ok((await text(p, '#auditorDemoNote')).includes('서로 다른 기관'), await text(p, '#auditorDemoNote'));
     assert.ok((await text(p, row)).includes('꺼져 있음'), `감사자 3 이 꺼져 있다고 하지 않는다: ${await text(p, row)}`);
-    assert.equal(await p.$(`${row} button[data-auditor="3"]`), null, '꺼진 감사자에 버튼이 있다');
+    // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 꺼진 감사자도 버튼이다 — 누르면 확인 창 없이 서버의 409 trace_auditor_inactive 문장, 체인에 표시 없음
+    { const b3 = await p.$(`${row} button[data-auditor="3"]`); assert.ok(b3, '꺼진 감사자에 버튼이 없다'); assert.ok((await b3.textContent()).includes('꺼져 있음'));
+      lastConfirm = ''; await b3.click(); await waitText(p, '#auditorVerdict', '켜져 있지 않은 감사자입니다');
+      assert.equal(lastConfirm, '', '응답이 일어나지 않는 버튼인데 확인 창을 띄웠다'); assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '꺼진 감사자가 응답했다'); }
     assert.equal((await text(p, row)).includes('tee@example.com'), false);
     confirmAnswer = false; lastConfirm = ''; await p.click(`${row} button[data-auditor="1"]`); await p.waitForTimeout(800); confirmAnswer = true;
     assert.ok(lastConfirm.includes('감사자 1') && lastConfirm.includes('체인') && lastConfirm.includes('되돌릴 수 없습니다'), `확인 창: ${lastConfirm}`);
     console.log(`     (참고) 감사자 확인 창: ${lastConfirm.replace(/\n/g, ' / ')}`);
     assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '확인 창을 취소했는데 응답했다');
-    await p.click(`${row} button[data-auditor="1"]`);
-    await p.waitForFunction((s) => (document.querySelector(`${s} td[data-auditor="1"]`)?.textContent ?? '').includes('응답함'), row, { timeout: 30_000 });
+    // 처리 중 다시 눌러도 요청은 한 번(2026-12-18 — 버튼은 잠기지 않고 data-busy 표시)
+    { const posts = []; const onReq = (r) => { if (r.method() === 'POST' && /\/cia\/auditor\/respond\/\d+\/1$/.test(r.url())) posts.push(r.url()); }; p.on('request', onReq);
+      await p.evaluate((s) => { const b = document.querySelector(`${s} button[data-auditor="1"]`); b.click(); b.click(); b.click(); }, row);
+      await p.waitForFunction((s) => (document.querySelector(`${s} td[data-auditor="1"]`)?.textContent ?? '').includes('응답함'), row, { timeout: 30_000 });
+      p.off('request', onReq); assert.equal(posts.length, 1, `감사자 1 의 응답 요청이 ${posts.length}번 갔다`); }
     assert.equal(await p.$(`${row} button[data-auditor="1"]`), null, '응답한 감사자를 다시 누를 수 있다');
     assert.equal((await text(p, `${row} td.state`)).includes('열 수 있습니다'), false, '하나만 응답했는데 열 수 있다고 한다');
     await p.click(`${row} button[data-auditor="2"]`);
@@ -456,14 +462,17 @@ try {
     assert.deepEqual(cspErrors, [], `CSP 위반: ${cspErrors.join(' | ')}`);
     await p.close();
   });
-  await t('감사자 화면: 감사자 프로세스가 자동 방식이면 버튼 대신 "자동으로 응답하도록 띄워져 있습니다" 를 보인다(서버 답을 바꿔 본다)', async () => {
+  // 2026-12-18(버튼은 늘 활성): 자동 방식에서도 응답 전인 칸은 버튼이다("아직" — 누르면 그 감사자가 바로 응답한다). 응답한 칸은 "응답함" 표시 그대로
+  await t('감사자 화면: 감사자 프로세스가 자동 방식이면 "자동으로 응답하도록 띄워져 있습니다" 를 보이고, 응답 전인 칸도 버튼이다(서버 답을 바꿔 본다)', async () => {
     const p = await A.ctx.newPage();
     await p.route('**/cia/auditor/requests', async (route) => { const r = await route.fetch(); const b = await r.json(); return route.fulfill({ response: r, body: JSON.stringify({ ...b, auto: true }) }); });
     await p.goto(`${wallet.base}/auditor`);
     await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
     await waitText(p, '#auditorMode', '자동으로 응답하도록 띄워져 있습니다');
     await p.waitForSelector('#reqs tr[data-id]', { timeout: 20_000 });
-    assert.equal(await p.$('#reqs button[data-auditor]'), null, '자동 방식인데 버튼이 있다');
+    assert.equal((await text(p, '#auditorMode')).includes('누를 것은 없습니다'), false, await text(p, '#auditorMode'));
+    { const cells = await p.$$eval('#reqs td[data-auditor]', (cs) => cs.map((c) => ({ responded: c.textContent.includes('응답함'), button: Boolean(c.querySelector('button')) })));
+      assert.ok(cells.length > 0, '칸이 없다'); for (const c of cells) assert.equal(c.button, !c.responded, `응답 전인 칸만 버튼이어야 한다: ${JSON.stringify(cells)}`); }
     await shot(p, 'trace-7-auditor-page-auto'); await p.close();
   });
   await t('감사자 API 의 구성: 비밀번호가 없으면 503, 관리자 비밀번호와 같으면 503(역할 분리 — 관리자 API 는 그대로), 감사자 프로세스에 닿지 못하면 502 trace_auditors_unavailable', async () => {

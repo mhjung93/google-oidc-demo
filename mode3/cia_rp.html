@@ -125,7 +125,7 @@
       if (s.status === 'pending' && s.certRequestedAt) {
         const w = document.createElement('span'); w.className = 'badge warn'; w.textContent = tt('idp_rp_cert_requested') || '승인 대기 — 관리자가 승인하면 발급됩니다'; certTd.appendChild(w);
       } else if (s.status === 'pending') {
-        const b = document.createElement('button'); b.type = 'button'; b.textContent = tt('idp_rp_request_btn') || '인증서 발급 요청'; b.disabled = requesting.has(s.name);
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = tt('idp_rp_request_btn') || '인증서 발급 요청'; if (requesting.has(s.name)) b.dataset.busy = '1';   // 요청 중 — 2026-12-18 부터 잠그지 않고 재클릭은 requestCert 가 무시한다
         b.addEventListener('click', () => requestCert(s.name, b)); certTd.appendChild(b);
       } else if (s.status === 'retired') { certTd.textContent = '-'; }
       else if (s.status === 'approved') { const ok = document.createElement('span'); ok.className = 'badge ok'; ok.textContent = tt('idp_rp_cert_issued') || '발급됨'; certTd.appendChild(ok); }
@@ -219,10 +219,10 @@
   });
 
   /** 운영자 "인증서 발급 요청"(2026-11-06): 요청만 적는다 — 발급(승인)은 zkIdP 관리자가 /admin 에서 하고, 승인되면 표가 "발급됨" 으로 바뀐다(5초 갱신). */
-  const requesting = new Set();   // 요청 중인 이름 — 갱신으로 표가 다시 그려져도 버튼은 비활성(리뷰 LOW-2)
+  const requesting = new Set();   // 요청 중인 이름 — 갱신으로 표가 다시 그려져도 재클릭을 무시한다(리뷰 LOW-2 — 2026-12-18 부터 버튼은 활성, data-busy 표시)
   async function requestCert(name, btn) {
     if (requesting.has(name)) return;
-    requesting.add(name); btn.disabled = true;
+    requesting.add(name); btn.dataset.busy = '1';
     try {
       const r = await post('/cia/rp/request_cert', { name });
       if (r.status === 200) verdict($('rpVerdict'), true, 'idp_rp_request_ok_title', () => ({ summary: tt('idp_rp_request_ok', { name }) || `${name} 의 인증서 발급을 요청했습니다. zkIdP 관리자가 승인하면 발급됩니다.` }));

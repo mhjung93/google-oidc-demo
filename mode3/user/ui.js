@@ -265,9 +265,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     return parts.filter(Boolean).join(' ');
   }
   $('attrSaveBtn').addEventListener('click', async () => {
-    const btn = $('attrSaveBtn'), outEl = $('attrCardVerdict'); if (!WRAP || btn.disabled || attrSaving) return;
-    attrSaving = true; btn.disabled = true;
-    // 진행 줄(2026-12-11 §7): 저장은 게시 거래와 응용 체인의 거울을 기다린다(보통 수 초, 길게는 2분) — 그동안 이 줄이 남고 버튼은 잠긴다. 이 브라우저에 등록이 없으면 등록부를 말하지 않는다
+    const btn = $('attrSaveBtn'), outEl = $('attrCardVerdict'); if (!WRAP || attrSaving) return;   // 저장 중 재클릭은 무시한다(버튼은 활성 — data-busy 표시)
+    // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 폐기된 계정이면 버튼을 잠그지 않고 누를 때 까닭을 말한다(서버가 답하는 사유와 같은 account_disabled)
+    if (lastStatus?.accountRevoked) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'account_disabled' }); return; }
+    attrSaving = true; btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true');
+    // 진행 줄(2026-12-11 §7): 저장은 게시 거래와 응용 체인의 거울을 기다린다(보통 수 초, 길게는 2분) — 그동안 이 줄이 남고 다시 눌러도 저장하지 않는다. 이 브라우저에 등록이 없으면 등록부를 말하지 않는다
     // (등록 없는 브라우저도 계정에 자격증명이 살아 있으면 내리지만, 그때도 "저장하는 중…" 은 참이다)
     pendingVerdict(outEl, lastStatus?.registered ? 'user_attr_saving' : 'user_attr_saving_plain');
     try {
@@ -286,7 +288,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 바뀐 것이 없을 때, 서버에 올리지 못했을 때, 응용 체인이 늦을 때, 등록부에 반영하지 못했을 때(attrSavedSummary)
       setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: attrSavedSummary(r.body, copy) }));
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
-    finally { attrSaving = false; btn.disabled = Boolean(lastStatus?.accountRevoked); }
+    finally { attrSaving = false; delete btn.dataset.busy; btn.removeAttribute('aria-busy'); }
   });
   /** 집합 원소를 이름으로 적었으면 코드로(enum 슬롯). 그 밖은 그대로 — 코어가 형식을 검사한다. */
   function encodeMember(slot, token) {
@@ -360,8 +362,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (attrSchema) attrSchema.slots.forEach((slot, k) => { if (slot.type !== 'unused') return; const dd = $('attr' + k)?.closest('dd'); if (dd) { dd.hidden = true; if (dd.previousElementSibling?.tagName === 'DT') dd.previousElementSibling.hidden = true; } });
       $('attrEmptyNote').hidden = !(s?.registered && Array.isArray(lastAttrs) && lastAttrs.every((a) => String(a) === '0'));
       const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered || Boolean(s?.accountRevoked);
-      // 폐기된 계정: 맨 위에서 그렇게 말하고, 해도 거절될 동작(속성 저장·Google 계정 더하기)은 누르지 못하게 한다
-      $('accountRevokedCard').hidden = !s?.accountRevoked; $('attrSaveBtn').disabled = Boolean(s?.accountRevoked) || attrSaving;   // 저장 중에는(게시·거울을 기다리면 길게는 2분) 2초 새로고침이 버튼을 다시 열지 않는다
+      // 폐기된 계정: 맨 위에서 그렇게 말한다. 해도 거절될 동작(속성 저장·Google 계정 더하기)은 2026-12-18 부터 잠그지 않고 누를 때 까닭을 말한다(그전에는 disabled)
+      $('accountRevokedCard').hidden = !s?.accountRevoked;
       // 할 수 없는 일의 안내도 바꾼다 — 비활성 버튼 옆에 까닭을 말하고, 보낼 세션이 없는 보내기 카드는 감춘다(2026-12-01)
       { const h = document.querySelector('[data-i18n="user_logins_add_hint"], [data-i18n="user_logins_add_hint_revoked"]'); if (h) { const k = s?.accountRevoked ? 'user_logins_add_hint_revoked' : 'user_logins_add_hint'; if (h.dataset.i18n !== k) { h.dataset.i18n = k; h.textContent = tt(k) || h.textContent; } } }
       $('txCard').hidden = Boolean(s?.accountRevoked);
@@ -777,9 +779,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const pkName = WRAP && pkState.createdAt ? (tt('user_pk_connected_at', { at: Demo.fmtAt(pkState.createdAt) }) || null) : null;
       $('pkInfo').textContent = [pkName ?? (tt('user_pk_credential', { id: `${cid.slice(0, 12)}…` }) || `${cid.slice(0, 12)}…`), where, sync].filter(Boolean).join(' · ');
       $('pkInfo').title = cid;
-      const registered = Boolean(lastStatus?.registered);
-      $('pkDisconnectBtn').disabled = registered;
-      $('pkDisconnectHint').hidden = !registered;
+      // 등록이 있으면 끊을 수 없다 — 안내 줄로 말하고, 버튼은 잠그지 않는다(2026-12-18 — 누르면 코어의 409 registered 사유)
+      $('pkDisconnectHint').hidden = !lastStatus?.registered;
     }
     renderRecover();
   }
@@ -877,7 +878,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // 끝내는 중인 세션(r_s): 버튼의 표시가 아니라 여기서 본다 — 세션 목록은 2초마다 새 버튼으로 다시 그려져 버튼에 단 표시는 곧 사라진다(검토 2026-12-07).
   // 끝내기는 패스키와 체인 기록(최대 60초)을 기다리므로, 그 사이 다시 누르면 확인 창·패스키·끝내기가 한 번 더 돌아 성공 결과를 no_session 실패로 덮었다.
   const endingSessions = new Set();
-  const markEnding = (b) => { b.disabled = true; b.dataset.busy = '1'; b.setAttribute('aria-busy', 'true'); };
+  // 끝내는 중 표시(2026-12-18 — 그전에는 disabled 로 잠갔다): 버튼은 활성, 재클릭은 endingSessions 가 무시한다
+  const markEnding = (b) => { b.dataset.busy = '1'; b.setAttribute('aria-busy', 'true'); };
   async function endSession(r_s, c, btn) {
     if (endingSessions.has(r_s)) return;   // 처리 중 재클릭은 무시한다
     const svc = serviceNameOf(c);
@@ -983,6 +985,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // 더하기·지우기는 모두 Google 확인(1회용 요청 키) 왕복이다 — popup.js finishWrapperBackupAdd·finishWrapperBackupRemove 가 잇고 결과를 남긴 뒤 /user 로 돌아온다.
   // 목록은 이 브라우저가 아는 것(코어 kv envelopes — 더하기·지우기·복구의 응답)이고 암호문은 없다. 복구한 기기의 봉투(device)는 백업이 아니라 보이지 않는다.
   const BACKUP_LIMIT = 5;   // 서버의 계정당 백업 수(lib/mode3_salt_envelope.js) — 화면은 찬 것을 미리 알릴 뿐이고 서버가 다시 본다
+  /** 화면이 아는 백업(봉투) 목록 — 카드 그리기와 "가득 참" 판정이 같이 쓴다. */
+  const backupList = () => (lastEnvelopes ?? []).filter((e) => e && (e.kind === 'passkey' || e.kind === 'code') && /^[0-9a-f]{32}$/.test(String(e.id)));
   let lastEnvelopes = null, backupDrawn = null;
   const backupKindLabel = (k) => (k === 'code' ? (tt('user_backup_kind_code') || '복구 코드') : (tt('user_backup_kind_passkey') || '백업 패스키'));
   /** 백업 카드 — 2026-11-25(사용자 결정): 화면에 보이지 않는다(새 백업을 만들지 못한다). 이미 만든 백업으로의 복구(승인 창)와 이 카드의 코드는 남긴다. 목록이 바뀌지 않았으면 다시 그리지 않는다(2초 주기 새로고침이 누르는 중인 버튼을 바꾸지 않게). */
@@ -990,7 +994,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const card = $('backupCard'); if (!card) return;
     card.hidden = true;
     if (!(WRAP && Boolean(lastStatus?.registered))) return;
-    const backups = (lastEnvelopes ?? []).filter((e) => e && (e.kind === 'passkey' || e.kind === 'code') && /^[0-9a-f]{32}$/.test(String(e.id)));
+    const backups = backupList();
     const sig = JSON.stringify(backups);
     if (!force && sig === backupDrawn) return;
     backupDrawn = sig;
@@ -1006,7 +1010,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     $('backupEmpty').hidden = backups.length > 0;
     const full = backups.length >= BACKUP_LIMIT;
-    $('backupPasskeyBtn').disabled = full; $('backupCodeBtn').disabled = full; $('backupLimitNote').hidden = !full;
+    $('backupLimitNote').hidden = !full;   // 2026-12-18: 가득 차도 버튼은 잠그지 않는다 — 누르면 서버와 같은 사유(envelope_limit)를 말한다
   }
   // ---- 로그인 계정(2026-11-26 스펙 identity-multi-login M9 — 래퍼 방식의 /user): 이 신원에 붙은 Google 계정 목록과 더하기·떼기 ----
   // 더하기는 Google 을 두 번 다녀온다(지금 계정 → 패스키 → 더할 계정) — popup.js finishWrapperLinkBegin·Finish 가 잇는다. 떼기는 한 번(finishWrapperLinkRemove).
@@ -1034,7 +1038,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       ul.append(li);
     }
     const full = lastLogins.length >= LOGIN_MAX;
-    $('loginsAddBtn').disabled = full || Boolean(lastStatus?.accountRevoked); $('loginsLimitNote').hidden = !full;
+    $('loginsLimitNote').hidden = !full;   // 2026-12-18: 가득 찼거나 폐기된 계정이어도 버튼은 잠그지 않는다 — 누르면 서버와 같은 사유(link_limit·account_disabled)를 말한다
   }
   // ---- 개봉 알림(2026-11-26 스펙 ppid-account-trace §5): 이 브라우저의 PPID 에 온 개봉 요청 — 코어가 체인에서 읽어 거른 것 ----
   let lastTrace = null, traceAt = 0, traceDrawn = null;
@@ -1449,7 +1453,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let wrapLoaded = false, wrapResultEl = null;   // 첫 상태를 그렸는가 · 그때 스크롤해 갈 결과 칸(카드가 보인 뒤에야 스크롤이 된다)
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
   async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
-    if (!pkOriginOk) return;
+    // 패스키를 쓸 수 없는 주소(2026-12-18 — 그전에는 버튼을 잠갔다): 누르면 그 까닭(passkey_wrong_origin)을 이 결과 칸에 말한다
+    if (!pkOriginOk) { setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: 'passkey_wrong_origin' }); return; }
     const btns = [$('pkNewBtn'), $('pkExistingBtn'), $('lockPkNewBtn'), $('lockPkExistingBtn')];
     if (btns.some((b) => b.dataset.busy === '1')) return;   // 패스키 창이 떠 있는 동안의 재클릭만 무시
     btns.forEach((b) => { b.dataset.busy = '1'; });
@@ -1486,14 +1491,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('pkSaltClose').addEventListener('click', () => { $('pkSaltModal').hidden = true; $('pkSaltText').textContent = ''; });
     $('pkSaltCopy').addEventListener('click', () => copyText($('pkSaltText').textContent, $('pkSaltCopy')));
     $('pkDisconnectBtn').addEventListener('click', async () => {
-      if ($('pkDisconnectBtn').disabled) return;
+      if ($('pkDisconnectBtn').dataset.busy === '1') return;
+      $('pkDisconnectBtn').dataset.busy = '1';
       clearVerdict(storageVerdict());
       try {
         const r = await core.passkeyDisconnect();
         if (r.status !== 200) setVerdict(storageVerdict(), false, 'wallet_passkey_disconnect_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
         else clearVerdict($('pkSetupVerdict'));   // "연결했습니다" 가 다시 뜬 설정 카드 옆에 남지 않게
       } catch (e) { setVerdict(storageVerdict(), false, 'wallet_passkey_disconnect_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
-      finally { refresh(); }
+      finally { delete $('pkDisconnectBtn').dataset.busy; refresh(); }
     });
     // 계정 복구(스펙 W6): auid 보기(인증 창에 넣는 값 — salt 는 코어 밖으로 나오지 않는다) → 인증 창(등록 모드). 돌아오면 /?authorize=1 의
     // runPopup 이 mode3-recover 를 보고 finishRecover(등록 코드로 등록 → 결과를 sessionStorage 에 남기고 '/')로 이어 간다. 대기 저장분에 salt 는 없다.
@@ -1529,7 +1535,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('pkAttrNote').hidden = false;
     lockAttrInputs();   // 스키마가 없으면 index.html 의 기본 칸 그대로 — 스키마로 다시 그리면 renderAttrsForm 이 다시 잠근다
     if (!pkOriginOk) {
-      $('pkNewBtn').disabled = true; $('pkExistingBtn').disabled = true;
       const a = $('pkOriginLink'); a.href = `${cfg.walletOrigin}/`; a.textContent = a.href;
       $('pkOriginRow').hidden = false;
       setVerdict($('pkSetupVerdict'), false, 'user_pk_setup_title', { reason: 'passkey_wrong_origin' });
@@ -1554,8 +1559,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (new URLSearchParams(location.search).get('demo') !== '1') $('demoCard').hidden = true;
     const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => googleTrip(rb, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
     // 백업 카드(salt 봉투, 2026-11-24 Task 5): 더하는 동작이라 묻지 않고 바로 떠난다(R5 — 설명은 카드에 있다). 돌아온 화면에서 패스키(클릭마다 한 번)
-    for (const [id, kind] of [['backupPasskeyBtn', 'passkey'], ['backupCodeBtn', 'code']]) { const b = $(id); b.addEventListener('click', () => googleTrip(b, 'backup', { type: 'mode3-envelope-add', kind })); }
-    { const b = $('loginsAddBtn'); if (b) b.addEventListener('click', () => googleTrip(b, 'link', { type: 'mode3-link-begin' })); }   // 더하는 동작 — 묻지 않는다(순서는 버튼 옆 안내에 있다)
+    // 2026-12-18: 가득 찼거나(백업 5개·로그인 계정 5개) 폐기된 계정이면 Google 로 떠나지 않고 서버와 같은 사유를 그 자리에 말한다(그전에는 버튼을 잠갔다)
+    const tripRefused = (kind, reason) => { setVerdict(tripEl(kind), false, TRIPS[kind].fail, { reason }); };
+    for (const [id, kind] of [['backupPasskeyBtn', 'passkey'], ['backupCodeBtn', 'code']]) { const b = $(id); b.addEventListener('click', () => { if (backupList().length >= BACKUP_LIMIT) { tripRefused('backup', 'envelope_limit'); return; } googleTrip(b, 'backup', { type: 'mode3-envelope-add', kind }); }); }
+    { const b = $('loginsAddBtn'); if (b) b.addEventListener('click', () => {   // 더하는 동작 — 묻지 않는다(순서는 버튼 옆 안내에 있다)
+      if (lastStatus?.accountRevoked) { tripRefused('link', 'account_disabled'); return; }
+      if (Array.isArray(lastLogins) && lastLogins.length >= LOGIN_MAX) { tripRefused('link', 'link_limit'); return; }
+      googleTrip(b, 'link', { type: 'mode3-link-begin' });
+    }); }
     $('userLockCard').hidden = false; $('userBar').hidden = false;
     // 2026-11-25(사용자 요청): 내 신원 카드는 보이지 않는다(코드는 다른 방식이 쓴다). 속성은 "내 속성" 카드에서 넣는다.
     $('identityCard').hidden = true; $('attrCard').hidden = false;
@@ -1593,7 +1604,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     applyWrapView = apply;
     lockWrapView = (body) => { setUntil(0); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_done_title', body); };   // 제목은 결과를 말한다(버튼 이름이 아니라)
     if (!pkOriginOk) {
-      $('lockPkNewBtn').disabled = true; $('lockPkExistingBtn').disabled = true;
       const a = $('lockPkOriginLink'); a.href = `${cfg.walletOrigin}/user`; a.textContent = a.href; $('lockPkOriginRow').hidden = false;
       setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: 'passkey_wrong_origin' });   // 제목은 결과("열지 못했습니다") — 카드 이름이 아니라
     }
@@ -1602,7 +1612,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     setInterval(apply, 1000);
     keepWrapOpen = () => { if (isOpen()) setUntil(Date.now() + UNLOCK_MS); };
     openWrapView = async (salt = null, keys = null) => {
-      const btn = $('userUnlockBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
+      const btn = $('userUnlockBtn'); if (btn.dataset.busy === '1') return;   // 여는 중 재클릭은 무시(2026-12-18 — 그전에는 disabled)
+      clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';
       try {
         // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
         const r = await core.wrapperOpen(salt === null ? {} : { salt, keys });
@@ -1611,19 +1622,20 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);
         if (location.hash === '#attr') { $('attrCard').scrollIntoView({ block: 'start' }); $('attrCard').querySelector('input, select')?.focus(); }
       } catch (e) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
-      finally { btn.disabled = false; }
+      finally { delete btn.dataset.busy; }
     };
     $('userUnlockBtn').addEventListener('click', () => openWrapView());
     $('userLockBtn').addEventListener('click', () => { setUntil(0); apply(); });
     $('lockRevokeBtn').addEventListener('click', () => googleTrip($('lockRevokeBtn'), 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
     $('lockPkDisconnectBtn').addEventListener('click', async () => {
-      const btn = $('lockPkDisconnectBtn'); clearVerdict($('userLockVerdict')); btn.disabled = true;
+      const btn = $('lockPkDisconnectBtn'); if (btn.dataset.busy === '1') return;   // 끊는 중 재클릭은 무시(2026-12-18)
+      clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';
       try {
         const r = await core.passkeyDisconnect();
         if (r.status !== 200) setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
         else setVerdict($('userLockVerdict'), true, 'user_pk_disconnected_title', () => ({ summary: tt('user_lock_disconnected') || '패스키 연결을 끊었습니다 — 아래에서 다른 패스키를 고르거나 새로 만드세요.' }));
       } catch (e) { setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
-      finally { btn.disabled = false; await refresh(); apply(); }
+      finally { delete btn.dataset.busy; await refresh(); apply(); }
     });
     apply();
   }

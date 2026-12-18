@@ -155,10 +155,11 @@ try {
     if (r.request().method() !== 'POST') return r.fallback();
     return r.fulfill({ status: 503, headers: { ...cors, 'Content-Type': 'application/json' }, body: '{"reason":"zklogin_prover_unavailable"}' });
   };
-  /** 실패 카드에서 막힌 곳이 없다: 선택 창의 두 버튼이 풀리고(맨 위의 세션 띠·"세션 복구" 는 2026-12-11 에 없어졌다), "증명 서버로 만들기"·"닫기" 가 보이고 눌린다. */
-  const unlockedAfterFail = () => page.evaluate(() => ({ zk: !document.getElementById('zkloginBtn').disabled, idp: !document.getElementById('idpLoginBtn').disabled,
-    server: document.getElementById('zkloginServerBtn').checkVisibility() && !document.getElementById('zkloginServerBtn').disabled, close: document.getElementById('zkloginCloseBtn').checkVisibility() && !document.getElementById('zkloginCloseBtn').disabled,
-    pick: !document.getElementById('zkloginServerPick').disabled }));
+  /** 실패 카드에서 막힌 곳이 없다: 선택 창의 두 버튼이 풀리고(맨 위의 세션 띠·"세션 복구" 는 2026-12-11 에 없어졌다), "증명 서버로 만들기"·"닫기" 가 보이고 눌린다.
+   *  2026-12-18(버튼은 늘 활성): 버튼은 잠기지(disabled) 않는다 — 풀렸다는 것은 증명 중 표시(data-busy)가 없다는 뜻이다 */
+  const unlockedAfterFail = () => page.evaluate(() => { const free = (id) => { const b = document.getElementById(id); return !b.disabled && b.dataset.busy !== '1'; }; return ({ zk: free('zkloginBtn'), idp: free('idpLoginBtn'),
+    server: document.getElementById('zkloginServerBtn').checkVisibility() && free('zkloginServerBtn'), close: document.getElementById('zkloginCloseBtn').checkVisibility() && free('zkloginCloseBtn'),
+    pick: !document.getElementById('zkloginServerPick').disabled }); });
   /** 브라우저 증명을 대신하는 번들 끝 한 줄(증명을 다시 만들지 않으려고 ② 가 서비스에 낸 증명을 돌려준다) — 불린 횟수를 window.__zkBrowserProveCalls 에 센다. 시간·크기는 0(가짜) */
   const fakeBrowserProveHook = () => {
     const fake = { ...JSON.parse(measured.verifyBody), timings: { downloadMs: 0, witnessMs: 0, proveMs: 0 }, bytes: { wasm: 0, zkey: 0 }, threads: null };
@@ -222,7 +223,8 @@ try {
       assert.match(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')) ?? '', /^\d+$/, '증명 중인데 표시가 없다');
       // 증명 중에는 선택 창의 두 버튼이 잠기고 그 까닭을 말한다(두 번 누르기·증명 중 zkIdP 로그인 — Review Focus 5)
       await openChooser();
-      const lock = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility() ? document.getElementById('loginModalNote').textContent : '' }));
+      // 2026-12-18(버튼은 늘 활성): "잠김" 은 disabled 가 아니라 증명 중 표시(data-busy) — 누름은 무시하고 선택 창의 안내가 까닭을 말한다
+      const lock = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').dataset.busy === '1' && !document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').dataset.busy === '1' && !document.getElementById('zkloginBtn').disabled, note: document.getElementById('loginModalNote').checkVisibility() ? document.getElementById('loginModalNote').textContent : '' }));
       assert.deepEqual([lock.idp, lock.zk], [true, true], j(lock)); assert.ok(lock.note.includes('zkLogin 증명을 만드는 중'), j(lock));
       await page.keyboard.press('Escape');
     } });
@@ -316,7 +318,7 @@ try {
   await t('⑤ "증명 서버로 만들기"(브라우저 증명이 끝난 뒤): 확인 창 없이 보내고 "토큰과 salt 를 증명 서버에 보냈습니다" 와 서버가 잰 시간·오간 시간, 서비스가 그 증명도 확인한다(같은 zk_addr)', async () => {
     await needMemory(10, '증명 서버(자식 약 8GB)');
     const n0 = reqs.length;
-    assert.equal(await page.$eval('#zkloginServerBtn', (b) => b.disabled), false);
+    assert.equal(await page.$eval('#zkloginServerBtn', (b) => b.disabled || b.dataset.busy === '1'), false);
     await page.click('#zkloginServerBtn');
     await page.waitForFunction(() => /보냈습니다/.test(document.getElementById('zkloginServerVerdict').textContent) && !document.getElementById('zkloginServerVerdict').classList.contains('pending'), null, { timeout: 360_000 });
     const v = await flat('#zkloginServerVerdict');
@@ -444,8 +446,8 @@ try {
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('증명 자료를 받지 못했습니다'), v);
       for (const s of ['zkIdP 서버가 꺼져 있을 수 있습니다.', '그 서버에 증명 자료가 없을 수 있습니다.', '브라우저가 이 서비스 화면에서 그 서버로 가는 요청을 막았을 수 있습니다', '로컬 네트워크']) assert.ok(v.includes(s), `"${s}" 가 없다: ${v}`);
-      const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, idp: document.getElementById('idpLoginBtn').disabled,
-        close: document.getElementById('zkloginCloseBtn').checkVisibility() && !document.getElementById('zkloginCloseBtn').disabled, server: document.getElementById('zkloginServerBtn').checkVisibility() }));
+      const st = await page.evaluate(() => { const locked = (id) => { const b = document.getElementById(id); return b.disabled || b.dataset.busy === '1'; }; return ({ zk: locked('zkloginBtn'), idp: locked('idpLoginBtn'),
+        close: document.getElementById('zkloginCloseBtn').checkVisibility() && !locked('zkloginCloseBtn'), server: document.getElementById('zkloginServerBtn').checkVisibility() }); });
       assert.deepEqual(st, { zk: false, idp: false, close: true, server: false }, '잠금이 풀리지 않았다');
       await shot('zk_assets_preflight');
       await page.click('#zkloginCloseBtn'); assert.equal(await cardState(), 'hidden');
@@ -496,17 +498,17 @@ try {
       await zkLoginTrip({ until: ['failed', 'done'], timeout: 120_000, onWorking: async () => {
         await page.waitForFunction(() => /증명 자료/.test(document.getElementById('zkloginVerdict').textContent), null, { timeout: 30_000 });
         await openChooser();   // 선택 창을 연 채로 상한을 맞는다 — 끝나면 안내가 내려가야 한다(m5)
-        during = await page.evaluate(() => ({ idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled,
-          note: document.getElementById('loginModalNote').checkVisibility(), close: document.getElementById('zkloginCloseBtn').disabled }));
+        during = await page.evaluate(() => { const locked = (id) => { const b = document.getElementById(id); return b.disabled || b.dataset.busy === '1'; }; return ({ idp: locked('idpLoginBtn'), zk: locked('zkloginBtn'),
+          note: document.getElementById('loginModalNote').checkVisibility(), close: locked('zkloginCloseBtn') }); });   // 2026-12-18: 잠김 = 증명 중 표시(data-busy), 버튼은 disabled 가 아니다
       } });
       assert.deepEqual(during, { idp: true, zk: true, note: true, close: true }, '증명 중의 잠금');
       assert.equal(await cardState(), 'failed', await flat('#zkloginCard'));
       assert.equal(await page.evaluate(() => sessionStorage.getItem('rp.zkloginRunning')), null, '상한으로 끝났는데 증명 중 표시가 남았다');
       const v = await flat('#zkloginVerdict');
       assert.ok(v.includes('브라우저에서 증명을 만들지 못했습니다') && v.includes('5분') && v.includes('증명 서버로 만들기'), v);
-      const after = await page.evaluate(() => ({ modal: !document.getElementById('loginModal').hidden, idp: document.getElementById('idpLoginBtn').disabled, zk: document.getElementById('zkloginBtn').disabled,
-        note: document.getElementById('loginModalNote').checkVisibility(), close: document.getElementById('zkloginCloseBtn').disabled,
-        server: document.getElementById('zkloginServerBtn').checkVisibility() && !document.getElementById('zkloginServerBtn').disabled }));
+      const after = await page.evaluate(() => { const locked = (id) => { const b = document.getElementById(id); return b.disabled || b.dataset.busy === '1'; }; return ({ modal: !document.getElementById('loginModal').hidden, idp: locked('idpLoginBtn'), zk: locked('zkloginBtn'),
+        note: document.getElementById('loginModalNote').checkVisibility(), close: locked('zkloginCloseBtn'),
+        server: document.getElementById('zkloginServerBtn').checkVisibility() && !locked('zkloginServerBtn') }); });
       assert.deepEqual(after, { modal: true, idp: false, zk: false, note: false, close: false, server: true }, '상한 뒤 잠금이 풀리지 않았다');
       await shot('zk_timeout');
       await page.keyboard.press('Escape');
@@ -803,8 +805,9 @@ try {
     try {
       await page.evaluate(() => { info = null; });   // 이 페이지의 전역 상태 — 서비스 정보를 받지 못한 장면(다시 받으려 해도 위 경로가 끊는다)
       await openChooser();
+      // 2026-12-18(버튼은 늘 활성): 서비스 정보를 받지 못했어도 버튼은 잠기지 않는다 — 누르면 선택 창에 같은 까닭(이 장면에서는 버튼이 숨지만 숨기 전의 규칙도 같다)
       const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, off: document.getElementById('zkloginOff').checkVisibility() ? document.getElementById('zkloginOff').textContent.trim() : '', desc: document.getElementById('zkloginDesc').checkVisibility() }));
-      assert.deepEqual(st, { zk: true, off: '서비스 정보를 받지 못했습니다 — 새로 고친 뒤 다시 누르세요.', desc: false }, j(st));
+      assert.deepEqual(st, { zk: false, off: '서비스 정보를 받지 못했습니다 — 새로 고친 뒤 다시 누르세요.', desc: false }, j(st));
       await shot('zk_chooser_no_info'); await shot('zk_chooser_no_info_narrow', { narrow: true });
       await page.keyboard.press('Escape');
     } finally { await page.unroute('**/api/mode3/rp_info'); }
@@ -839,7 +842,9 @@ try {
     await stack.restartRp({ MODE3_RP_GOOGLE_CLIENT_ID: '' });
     await openRp(); await openChooser();
     const st = await page.evaluate(() => ({ zk: document.getElementById('zkloginBtn').disabled, idp: document.getElementById('idpLoginBtn').disabled, off: document.getElementById('zkloginOff').checkVisibility() ? document.getElementById('zkloginOff').textContent.trim() : '' }));
-    assert.equal(st.zk, true); assert.equal(st.idp, false);
+    // 2026-12-18(버튼은 늘 활성): 꺼진 무거운 zkLogin 버튼도 잠기지 않는다 — 누르면 선택 창에 이유 줄과 같은 까닭
+    assert.equal(st.zk, false); assert.equal(st.idp, false);
+    await page.click('#zkloginBtn'); await page.waitForFunction(() => document.getElementById('loginModalNote').checkVisibility() && document.getElementById('loginModalNote').textContent.includes('Google 클라이언트 ID'), null, { timeout: 5_000 });
     assert.equal(await page.$eval('#zkloginServerPickRow', (r) => r.checkVisibility()), false, '꺼진 서비스에 증명 서버 고르기가 보인다');
     assert.ok(st.off.includes('Google 클라이언트 ID'), j(st));
     await shot('zk_disabled'); await shot('zk_disabled_narrow', { narrow: true });

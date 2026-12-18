@@ -244,7 +244,8 @@ async function main() {
 
   let cfg = null;
   try { const r = await fetch('/user/config', { cache: 'no-store' }); cfg = r.ok ? await r.json() : null; } catch { cfg = null; }
-  if (cfg?.wrapper !== true) { setStatus('bad', T('console_not_wrapper') || '이 화면은 zkIdP 방식의 데모에서만 씁니다.'); cmd.disabled = true; runBtn.disabled = true; return; }
+  // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): "실행" 은 잠그지 않는다 — 누르면 같은 까닭을 다시 말한다(입력 칸은 잠근 그대로)
+  if (cfg?.wrapper !== true) { const notWrapper = () => setStatus('bad', T('console_not_wrapper') || '이 화면은 zkIdP 방식의 데모에서만 씁니다.'); notWrapper(); cmd.disabled = true; form.addEventListener('submit', (ev) => { ev.preventDefault(); notWrapper(); }); return; }
   const rpc = cfg.chainRpcUrl || cfg.rpcUrl, explorer = typeof cfg.explorerUrl === 'string' ? cfg.explorerUrl.replace(/\/+$/, '') : null;
   const traceRegistry = /^0x[0-9a-fA-F]{40}$/.test(String(cfg.trace?.registry ?? '')) ? cfg.trace.registry : null;
   const chainId = /^[0-9]+$/.test(String(cfg.chainId ?? '')) ? Number(cfg.chainId) : null;
@@ -332,7 +333,7 @@ async function main() {
     if (busy) return;
     const clean = stripLine(line);
     if (!clean) return;
-    busy = true; cmd.disabled = true; runBtn.disabled = true; runBtn.textContent = T('console_running') || '실행 중…';
+    busy = true; cmd.disabled = true; runBtn.dataset.busy = '1'; runBtn.setAttribute('aria-busy', 'true'); runBtn.textContent = T('console_running') || '실행 중…';   // 실행 중 재클릭은 run 이 무시한다(2026-12-18 — 버튼은 활성)
     if (history.at(-1) !== line) history.push(line); hi = history.length; draft = '';
     const out = entry(line.trim()), wait = el('span', 'con-wait', T('console_running') || '실행 중…'); out.append(wait); scrollDown();
     try {
@@ -346,13 +347,13 @@ async function main() {
     } catch (e) {
       wait.remove(); out.classList.add('bad'); out.append(...renderError(e, line));
     } finally {
-      busy = false; cmd.disabled = false; runBtn.disabled = false; runBtn.textContent = T('console_run') || '실행';
+      busy = false; cmd.disabled = false; delete runBtn.dataset.busy; runBtn.removeAttribute('aria-busy'); runBtn.textContent = T('console_run') || '실행';
       if (done.has('tx')) $('prep').open = false;   // 첫 단계를 지나면 준비 안내는 접는다
       drawSteps(); drawVars(); showEntry(out); cmd.focus();
       stepEls.forEach((li) => { if (li.classList.contains('next')) li.scrollIntoView({ block: 'nearest' }); });
     }
   };
-  form.addEventListener('submit', (ev) => { ev.preventDefault(); const v = cmd.value; cmd.value = ''; run(v); });
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); if (busy) return; const v = cmd.value; cmd.value = ''; run(v); });
   cmd.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowUp' && history.length) { ev.preventDefault(); if (hi === history.length) draft = cmd.value; hi = Math.max(0, hi - 1); cmd.value = history[hi]; }
     else if (ev.key === 'ArrowDown' && history.length) { ev.preventDefault(); hi = Math.min(history.length, hi + 1); cmd.value = hi === history.length ? draft : history[hi]; }

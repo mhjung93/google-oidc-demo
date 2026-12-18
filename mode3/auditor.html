@@ -82,12 +82,14 @@
         for (const i of [1, 2, 3]) {
           const c = row.insertCell(); c.dataset.auditor = String(i);
           if (q.responded.includes(i)) { const b = document.createElement('span'); b.className = 'badge ok'; tte(b, 'auditor_responded', { i }); c.appendChild(b); }
-          else if (!mode?.active.includes(i)) { const s = document.createElement('span'); s.className = 'muted'; tte(s, 'auditor_inactive', { i }); c.appendChild(s); }
-          else if (mode.auto) { const s = document.createElement('span'); s.className = 'muted'; tte(s, 'auditor_not_yet', { i }); c.appendChild(s); }
           else {
-            // 응답은 이 화면에서 되돌릴 수 없다(체인에 표시가 남는다) — 버튼 규칙대로 빨간 버튼 + 확인 창
-            const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.dataset.auditor = String(i); tte(b, 'auditor_btn', { i }); b.title = tt('auditor_btn_title', { i });
-            b.addEventListener('click', () => respond(q.id, i, b)); c.appendChild(b);
+            // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 응답 전인 칸은 모두 버튼이다 — 꺼져 있는 감사자(그전에는 "꺼져 있음" 글자)도,
+            // 자동 응답 구성에서 아직 응답 전인 칸(그전에는 "아직" 글자 — 감사자 프로세스가 같은 요청에 같은 결과로 답한다)도. 꺼져 있는 감사자는 누르면 서버의 409 trace_auditor_inactive 사유를 말한다.
+            // 응답은 이 화면에서 되돌릴 수 없다(체인에 표시가 남는다) — 버튼 규칙대로 빨간 버튼 + 확인 창(꺼져 있는 감사자는 응답이 일어나지 않으므로 묻지 않는다)
+            const inactive = !mode?.active.includes(i);
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.dataset.auditor = String(i); if (inactive) b.dataset.inactive = '1';
+            tte(b, inactive ? 'auditor_inactive' : mode?.auto ? 'auditor_not_yet' : 'auditor_btn', { i }); b.title = tt('auditor_btn_title', { i });
+            b.addEventListener('click', () => respond(q.id, i, b, { confirm: !inactive })); c.appendChild(b);
           }
         }
         // 열 수 있는가: 체인에 표시가 있고 감사자 프로세스가 부분 복호를 쥔 감사자가 둘 이상(zkIdP 의 열기가 쓰는 조건)
@@ -118,16 +120,17 @@
       if (!force && key === listKey) return;
       list = next; mode = m; note = reason; listKey = key; render();
     }
-    async function respond(id, i, btn) {
-      if (!Demo.confirmDanger('confirm_auditor_respond', { i: String(i), id: String(id) })) return;
+    async function respond(id, i, btn, { confirm = true } = {}) {
+      if (btn.dataset.busy === '1') return;   // 처리 중 재클릭은 무시한다(2026-12-18 — 그전에는 disabled)
+      if (confirm && !Demo.confirmDanger('confirm_auditor_respond', { i: String(i), id: String(id) })) return;
       const s = secret, v = $('auditorVerdict');
-      btn.disabled = true; setVerdict(v, null, 'working', { pending: true });
+      btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true'); setVerdict(v, null, 'working', { pending: true });
       let r = null, b = {};
       try { r = await fetch(`/cia/auditor/respond/${id}/${i}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers(s) }, body: '{}' }); b = await r.json().catch(() => ({})); }
       catch { r = null; }
       if (secret !== s) return;   // 누른 사이 잠갔다
       if (r?.ok) Demo.verdict(v, () => ({ ok: true, title: Demo.t('auditor_respond_done', { i: String(i), id: String(id) }) }));
-      else { btn.disabled = false; setVerdict(v, false, 'auditor_respond_failed', r ? { reason: b.reason ?? 'trace_auditors_unavailable' } : { summary: tt('auditor_unreachable') }); }
+      else { delete btn.dataset.busy; btn.removeAttribute('aria-busy'); setVerdict(v, false, 'auditor_respond_failed', r ? { reason: b.reason ?? 'trace_auditors_unavailable' } : { summary: tt('auditor_unreachable') }); }
       refresh({ force: true }).catch(() => {});
     }
 
