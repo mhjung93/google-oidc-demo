@@ -1138,7 +1138,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // U3: 보내기 전에 체크된 조건을 lastAttrs 와 다시 대조한다 — 안 맞으면 체크 해제 + 행 옆에 안내(코어의 disclosure_unsatisfiable 이 페이지 경로에서는 안 나오게).
   function sanitizeDisclose() {
     $('discNote0').textContent = ''; $('discNote1').textContent = '';
-    // 래퍼 방식(2026-11-24): 넣지 않은 출생연도(0)는 어떤 범위도 만족시키지 않는다 — 코어가 attrs_unset 으로 멈추기 전에 화면에서 뺀다
+    // 래퍼 방식(2026-11-24): 넣지 않은 출생연도(0)는 어떤 범위도 만족시키지 않는다 — 코어가 disclosure_unsatisfiable(2026-12-18 전에는 attrs_unset)로 멈추기 전에 화면에서 뺀다
     if (WRAP && $('dk0').checked && lastAttrs && String(lastAttrs[0] ?? '0') === '0') {
       $('dk0').checked = false; $('discNote0').textContent = tt('wallet_disc_unset') || '속성을 넣지 않아 제외했습니다.';
     }

@@ -1037,6 +1037,9 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
   IdP VM 은 쓰지 않는다. zkWrapper 를 VM 에 올리는 것은 아직 하지 않았다(hosts·인증서 바꿈이 필요하다 — 스펙 §8-2).
 - **테스트**: `tests/test_mode3_wrapper_auth.mjs`(unit) · `tests/test_cia_wrapper.mjs`·`tests/test_mode3_user_core_wrapper.mjs`·`tests/test_mode3_zkwrapper_server.mjs`(chain) · `tests/test_mode3_user_wrapper_browser.mjs`(browser, `MODE3_TEST_SPLIT=1` 이면 지갑 정적 서버 + 따로 뜬 발급 서버 배치) · `tests/test_demo_split_zkwrapper.mjs`(unit).
 - **미검증**: 실제 Google·실제 Chrome·VM 으로 처음부터 끝까지 돌려 보지 않았다. 대역 Google(격리 발급자)·WebAuthn 대역으로만 확인했다.
+- **속성 조건 서비스(2026-12-18 사용자 결정 둘)**: ① "zkone 로그인과 zktwo 로그인은 똑같은 순서로" — 조건을 거는 서비스(zkTWO)도 Google → 패스키 → 조건 증명이다. ② "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리해줘" — 속성이 비어 있어도, 조건에 맞지 않아도
+  같은 사유 `disclosure_unsatisfiable`(래퍼 화면 제목 "속성 증명을 만들지 못했습니다")로 발급 전에 끝나고, 승인 창·서비스 화면이 같은 문장을 보인다. `/user` "내 속성" 에 저장한 뒤 서비스에서 다시 로그인한다.
+  그전(2026-11-24~12-17)에는 Google 로 가기 전에 멈췄고(사유 `attrs_unset`), 11-30 부터는 승인 창이 저장을 기다렸다가 이어 갔다 — `core.wrapperAttrsReady`·기다림 화면·`attrs_unset` 은 지웠다. 스펙 `docs/superpowers/specs/2026-11-26-mode3-profile-vault-design.md` 의 같은 날 줄.
 - **zkLogin 방식(2026-12-13, 스펙 `docs/superpowers/specs/2026-12-13-mode3-zkl-style-login-design.md`)**: 서비스 선택 창의 둘째 버튼 "zkLogin 방식으로 로그인" — 같은 승인 창 걸음(Google → 패스키 한 번)으로 zkIdP 의
   `POST /cia/wrapper/zkl_token` 이 aud 를 가리지 않은 세션 토큰(`zkl_style: true`, sub = Poseidon(T, auid))을 내고, 지갑(승인 창 `mode3-zkl`)이 PPID = Poseidon(H(iss), aud, sub, salt) 를 계산해, 서비스의 `POST /api/rp/zkl/login` 이 쿠키 세션(수단 `zkl`, 서비스가 보관하는 계정)을 연다.
   증명은 없다 — 서비스는 PPID 를 검증하지 못한다. 조건 서비스(`MODE3_REQUIRE_DISCLOSURE`)는 세션을 만들지 않는다. 등록부·자격증명·지갑의 세션은 건드리지 않는다. zkIdP 는 계정마다 마지막으로 본 서비스를 메모리에만 남겨 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 보인다.

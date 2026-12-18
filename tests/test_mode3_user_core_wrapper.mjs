@@ -2056,6 +2056,32 @@ try {
     } finally { stack.pauseAutoRelay(false); }
     await saveP;
   });
+  // 2026-12-18(사용자 결정 — "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리해줘"): 속성이 비어 있어 조건을 증명할 수 없는 로그인은 값이 조건에 맞지 않는 로그인과 같은
+  // 한 가지 실패(disclosure_unsatisfiable)다 — 패스키 뒤, 발급 전에 끝난다. 그전(2026-11-24~12-17)에는 따로 attrs_unset 이었다
+  await t('조건을 증명할 수 없는 로그인(2026-12-18): 속성이 비어 있어도·조건에 맞지 않아도 같은 400 disclosure_unsatisfiable — 패스키 한 번 뒤, 발급 요청 없음, 요청 키·로컬 등록이 남지 않는다(새 브라우저·등록된 브라우저)', async () => {
+    const D = [{ lo: '1900', hi: '2000' }];
+    const once = async (b, sub, extra = {}) => {
+      const bg = await b.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
+      const idToken = await mint(sub, bg.body.googleNonce), ch = await challenge(), c0 = b.calls, i0 = b.issues().length;
+      const r = await b.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken, verifiedOrigin: info.origin, ...extra });
+      assert.equal(r.status, 400, j(r.body)); assert.deepEqual(Object.keys(r.body).filter((k) => k !== 'detail'), ['reason'], j(r.body)); assert.equal(r.body.reason, 'disclosure_unsatisfiable');
+      assert.equal(b.calls - c0, 1, '패스키가 먼저다(한 번)'); assert.equal(b.issues().length, i0, '발급 요청을 보냈다');
+      assert.equal(await b.kv.get('wrapperKey'), undefined, '요청 키가 남았다');
+      return r;
+    };
+    // 새 브라우저(등록 없음·사본 없음): 빈 속성 → 실패, 방금 만든 로컬 등록을 되돌린다
+    const G = browser(undefined, 'Y2lkLWdpbmE'); assert.equal((await G.core.passkeyConnect({ credentialId: G.cid, s_u: G.salt })).status, 200);
+    await once(G, 'g-gina'); assert.equal(await G.kv.get('registration'), undefined, '실패한 첫 로그인의 로컬 등록이 남았다');
+    // 등록된 브라우저(속성이 빈 채 조건 없는 서비스로 등록했다): 빈 속성 → 같은 실패, 조건에 맞지 않는 속성(2015) → 같은 실패, 맞는 속성으로 다시 로그인하면 된다
+    const H = browser(undefined, 'Y2lkLWhhbmE'); assert.equal((await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt })).status, 200);
+    { const f = await wlogin(H, 'g-hana'); assert.equal(f.r.status, 200, j(f.r.body)); assert.equal(f.v.status, 200, j(f.v.body)); }
+    const auidH = (await auidOf({ s_u: BigInt(H.salt) })).toString();
+    await once(H, 'g-hana');
+    await once(H, 'g-hana', { profile: { birthYear: '2015', country: 'KR' }, recordAuid: auidH });
+    const bg = await H.core.wrapperBegin(), ch = await challenge();
+    const ok = await H.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken: await mint('g-hana', bg.body.googleNonce), verifiedOrigin: info.origin, profile: { birthYear: '1990', country: 'KR' }, recordAuid: auidH });
+    assert.equal(ok.status, 200, j(ok.body));
+  });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();
     const core = createUserCore({ kv, config: { ...config, wrapper: false }, provider, canonProvider: provider, fullProve, passkey: { derive: async () => ({}) } });

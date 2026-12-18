@@ -196,25 +196,25 @@ try {
     assert.equal((await accounts()).length, 1);
     await rpPage.close();
   });
-  // 2026-11-24(사용자 결정): 속성이 비어 있으면 속성을 요구하는 서비스(zkTWO — 국가 KR·JP)만 막는다 — Google 로 가기 전에 멈추고 속성 도구로 안내한다
-  await t('zkTWO(속성 조건 있음): 속성이 없으면 Google 로 가기 전에 멈춰 /user 의 "내 속성" 으로 안내하고 기다린다(패스키도 묻지 않는다) — "그만두기" 면 서비스가 "속성이 없습니다"', async () => {
+  // 2026-11-24(사용자 결정): 속성이 비어 있으면 속성을 요구하는 서비스(zkTWO — 국가 KR·JP)만 막는다.
+  // 2026-12-18(사용자 결정 둘): ① "zkone 로그인과 zktwo 로그인은 똑같은 순서로" — Google → 패스키 → 그다음 조건 증명(그전 11-24~12-17 에는 Google·패스키보다 먼저 멈추고 기다렸다).
+  // ② "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리해줘" — 빈 속성도 값이 조건에 맞지 않을 때와 같은 한 가지 실패로 끝난다(따로 안내·기다림이 없다)
+  const tripsOf = (visited) => new Set(visited.filter((u) => u.startsWith(google.authorizeUrl))).size;   // 왕복마다 state·nonce 가 달라 주소가 다르다
+  const PROOF_FAIL = '속성 증명을 만들지 못했습니다';
+  await t('zkTWO(속성 조건 있음): 속성 없이 로그인하면 zkONE 과 같은 순서로 Google·패스키가 먼저 일어나고 "속성 증명을 만들지 못했습니다" 로 끝난다 — 승인 창·서비스 화면이 같은 문장, 기다리지 않는다', async () => {
+    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
     const g0 = A.hits.get;
     const { rpPage, popup, visited } = await startLogin(A.ctx, rp2);
-    await popup.waitForSelector('#authAttrLink', { timeout: 30_000 });
-    assert.equal(await popup.$eval('#authAttrLink', (a) => a.href), `${new URL(wallet.base).origin}/user#attr`, '안내 링크는 "내 속성" 카드로 간다');
-    // 2026-11-30: 창이 끝내지 않고 기다린다(속성을 저장하면 이어서 로그인한다 — 다음 테스트). "그만두기" 를 누르면 서비스가 까닭을 말한다
-    { const body = await visibleText(popup); assert.ok(body.includes('내 속성') && body.includes('이 창이 이어서 로그인합니다') && body.includes('기다리는 중'), body);
-      assert.ok(body.indexOf('이 창이 이어서 로그인합니다') < body.indexOf('기다리는 중'), '까닭보다 "기다리는 중" 이 먼저 읽힌다'); }
-    await new Promise((res) => setTimeout(res, 2500)); assert.ok(!(await text(rpPage, '#verdict')).includes('속성이 없습니다'), '기다리지 않고 끝냈다');
-    await shot(popup, 'popup_attrs_wait'); await shot(rpPage, 'rp_attrs_wait');
-    await popup.click('#authAttrStopBtn');
-    await waitText(rpPage, '#verdict', '속성이 없습니다', 30_000);
-    assert.ok(!went(visited, google.authorizeUrl), `Google 로 갔다: ${j(visited.map((u) => u.slice(0, 70)))}`);
-    assert.equal(A.hits.get, g0, `패스키를 물었다: ${j(A.hits)}`);
+    await waitText(rpPage, '#verdict', PROOF_FAIL, 120_000);
+    assert.equal(tripsOf(visited), 1, `Google 을 한 번 다녀와야 한다: ${j(visited.map((u) => u.slice(0, 70)))}`);
+    assert.equal(A.hits.get - g0, 1, `패스키를 한 번 물어야 한다: ${j(A.hits)}`);
+    await waitText(popup, '#authHint', PROOF_FAIL, 10_000);
+    assert.equal(await popup.$$eval('#authAttrLink, #authAttrStopBtn', (l) => l.length), 0, '속성 전용 안내·기다림이 남았다');
+    await shot(popup, 'popup_attrs_proof_fail'); await shot(rpPage, 'rp_attrs_proof_fail');
     await popup.close().catch(() => {}); await rpPage.close();
   });
   // 2026-11-25(스펙 user-attr-card): 속성은 /user 의 "내 속성" 에서 넣는다 — salt 가 화면·저장소·클립보드를 거치지 않는다. 도구와 같은 기록(version 6)이 남는다
-  await t('/user "내 속성" 저장 → 기다리던 승인 창이 zkTWO 로그인을 이어 간다: 저장에 패스키 한 번, 기록은 version 6(salt 없음), 조건 증명이 통과하고 PPID 가 zkONE 과 다르다', async () => {
+  await t('/user "내 속성" 저장 → 서비스에서 다시 zkTWO 로그인: 저장에 패스키 한 번, 기록은 version 6(salt 없음), 조건 증명이 통과하고 PPID 가 zkONE 과 다르다', async () => {
     const reg = (await idbDump(userPage)).registration, page = await openUser(await A.ctx.newPage());
     await page.waitForSelector('#attrCard', { state: 'visible', timeout: 15_000 }); await page.waitForSelector('#wa_country');
     assert.equal(await page.$$eval('#attrCardFields input, #attrCardFields select', (l) => l.map((e) => e.id).join()), 'wa_birthYear,wa_country', '미사용·예비 칸은 없다'); assert.ok((await text(page, '#attrState')).includes('아직 넣지 않았습니다'));
@@ -230,13 +230,12 @@ try {
     await page.fill('#wa_birthYear', '1990'); await page.selectOption('#wa_country', 'KR'); await new Promise((res) => setTimeout(res, 3000)); assert.equal(await page.inputValue('#wa_birthYear'), '1990');
     await page.evaluate(() => { const c = navigator.credentials, orig = c.get; Object.defineProperty(c, 'get', { configurable: true, value: () => { Object.defineProperty(c, 'get', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
     await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장하지 못했습니다', 10_000); assert.equal(await rec(), null); assert.equal(A.hits.get, g0);
-    // 2026-11-30(걸음 줄이기): 속성이 없어 기다리는 승인 창이 있으면, 여기서 저장하는 것으로 그 로그인이 이어진다 — 서비스로 돌아가 다시 로그인하지 않는다
-    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
-    const { rpPage, popup: waiting } = await startLogin(A.ctx, rp2);
-    await waiting.waitForSelector('#authAttrStopBtn', { timeout: 30_000 }); await page.bringToFront();
+    // 2026-12-18(사용자 결정 — 실패는 실패로): 속성이 없어 실패한 뒤에는 여기서 저장하고 서비스에서 다시 로그인한다(2026-11-30~12-17 에는 기다리던 승인 창이 이어 갔다)
     await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장했습니다', 120_000);
+    google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
+    const { rpPage } = await startLogin(A.ctx, rp2);
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
-    assert.equal(A.hits.get - g0, 2, `패스키는 저장에 한 번, 이어진 로그인에 한 번: ${j(A.hits)}`);
+    assert.equal(A.hits.get - g0, 2, `패스키는 저장에 한 번, 다시 한 로그인에 한 번: ${j(A.hits)}`);
     const v = await rec(); assert.deepEqual(Object.keys(v).sort(), ['attrs', 'auid', 'commit', 'createdAt', 'profile', 'schema', 'version']); assert.equal(v.version, 6); assert.equal(v.auid, String(reg.auid)); assert.deepEqual(v.profile, { birthYear: '1990', country: 'KR' });
     assert.equal(v.commit, await attrCommit({ s_u: SALT_A, attrs: v.attrs }), '속성 도구와 같은 커밋먼트');
     await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 }); await page.waitForFunction(() => document.getElementById('wa_birthYear')?.value === '1990' && document.getElementById('wa_country')?.value === 'KR', null, { timeout: 10_000 });
@@ -2080,6 +2079,7 @@ try {
         const { rpPage, popup } = await startLogin(Y.ctx, rp2); await settle(rpPage);
         NOTE(`${what}(${y}·${cty})로 zkTWO 로그인 → ${(await flat(rpPage, '#verdict')).slice(0, 230)}`);
         assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공'), `${what}인데 로그인됐다`); await shot(rpPage, `odd2_unmet_${cty}`);
+        assert.ok((await text(rpPage, '#verdict')).includes('속성 증명을 만들지 못했습니다'), `${what}: 속성이 빈 때와 같은 문장이 아니다(2026-12-18 — 한 가지 실패)`);
         await popup.close().catch(() => {}); await rpPage.close();
       }
       // 조건에 맞게 고치면 로그인된다

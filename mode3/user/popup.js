@@ -151,7 +151,6 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** Google 에서 토큰 없이 돌아왔다(래퍼): 사용자가 Google 화면에서 그만둔 것(error=access_denied)과 그 밖(설정 문제 등)을 나눠 말한다 —
    *  그만둔 사람에게 "Google 콘솔의 리디렉션 URI 를 확인하세요" 를 보이지 않는다(2026-12-02). */
   const googleFail = (error) => ({ reason: error === 'access_denied' ? 'google_cancelled' : 'google_denied', detail: error ?? null });
-  const ATTR_WAIT_MS = 200_000;   // 속성이 없어 기다리는 시간(창이 앞에 오기를 기다리는 것까지) — 서비스는 이 창을 300초 기다린다. 남는 100초 안에 Google·패스키·증명이 끝나야 한다
   const attrRecord = () => readAttrRecord({ fetch: window.fetch.bind(window), localStorage: window.localStorage });
   /** 계정 복구의 귀로(R-11, zk 스냅 화면 finishRecover 와 같다): 사용자 페이지 탭이 인증 창(등록 모드)을 다녀왔다 — 패스키로 salt → 등록 코드로
    *  등록(같은 계정·같은 auid 면 zkIdP 가 기존 슬롯을 돌려준다 — restored) → 결과를 남기고 사용자 화면으로. 결과·주소에 salt 는 없다. */
@@ -354,7 +353,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   });
   /** zkLogin 방식의 요청에서 코어로 가는 칸(스펙 2026-12-13 §6) — pk_trace 는 서비스 인증서가 덮는 값이라 그 확인에 필요하다. */
   const zklBodyOf = (req) => ({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s });
-  /** 1단계(서비스가 연 창): 서비스 인증서를 먼저 확인하고(틀린 서비스 때문에 Google 을 다녀오지 않게) 요청 키를 만든 뒤 Google 로 간다. 패스키는 아직 묻지 않는다.
+  /** 1단계(서비스가 연 창): 서비스 인증서를 먼저 확인하고(틀린 서비스 때문에 Google 을 다녀오지 않게) 요청 키를 만든 뒤 Google 로 간다. 패스키·속성 조건은 아직 보지 않는다.
    *  zkLogin 방식(mode3-zkl)도 같은 걸음이다 — 확인은 core.zklPrecheck(형식·이 브라우저의 zkIdP 계정·인증서)이고, 계정이 없으면 Google·패스키 없이 안내만 한다(D5). 속성 조건은 없다. */
   async function authorizeWrapper(req, evOrigin, { reply }) {
     const zkl = req.type === 'mode3-zkl';
@@ -366,36 +365,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // 2026-12-13(Task 4 화면 확인): 안내가 15초 보이는 동안 위의 "서비스를 확인하는 중입니다…" 가 남아 아직 확인 중처럼 읽혔다 — 진행 줄을 내리고 안내만
     if (zkl && pre.body?.reason === 'zkl_no_account') { step('zkIdP 계정 없음 — Google 로 가지 않는다.'); statusEl().hidden = true; showHint(null, whyOf(pre), null); return reply(fail(pre, 'zkl_no_account'), { closeMs: 15_000 }); }
     if (pre.status !== 200) { step('서비스 확인 실패'); log(errText(pre.status, pre.body)); return reply(fail(pre, 'precheck_failed')); }
-    // 2026-11-24(사용자 결정): 속성 기본값이 없다 — 서비스가 조건을 거는 칸이 비어 있으면 Google 로 가기 전에 멈추고 /user 의 "내 속성" 으로 안내한다(2026-11-25 — 전에는 속성 도구. 패스키도 묻지 않는다)
-    const attrsReady = async () => core.wrapperAttrsReady({ disclose: req.disclose ?? null, set: req.set ?? null, profile: (await attrRecord())?.profile ?? null });
-    let ar = zkl ? { status: 200 } : await attrsReady();
-    if (ar.status !== 200) {
-      // 2026-11-30(걸음 줄이기): 여기서 끝내고 서비스에서 다시 로그인하게 하지 않는다 — 이 창이 기다렸다가, 사용자 페이지에서 속성을 저장하면 이어서 로그인한다.
-      // 속성 기록은 같은 오리진의 저장소에 있어 1초마다 다시 본다. "그만두기" 를 누르거나 ATTR_WAIT_MS 가 지나면 예전처럼 attrs_unset 으로 답한다(서비스의 창 대기는 300초다).
-      step('속성 없음 — Google 로 가지 않고 기다린다.');
-      // 한 자리에 차례로: 까닭과 갈 곳(링크) → 지금 기다리는 중 → 그만두기. (안내 칸 #authHint 는 상태 줄 아래에 있어, 거기 쓰면 "기다리는 중" 이 까닭보다 먼저 읽힌다)
-      const attrLink = () => { const a = document.createElement('a'); a.id = 'authAttrLink'; a.href = `${location.origin}/user#attr`; a.target = '_blank'; a.rel = 'noopener'; a.title = a.href; a.textContent = tt('user_wrap_attrs_link') || '사용자 페이지의 "내 속성" 열기'; return a; };
-      const muted = (text) => { const m = document.createElement('span'); m.className = 'muted'; m.textContent = text; return m; };
-      const until = Date.now() + ATTR_WAIT_MS, nap = (ms) => new Promise((res) => setTimeout(res, ms));
-      let stopped = false;
-      const stopBtn = () => { const b = mkBtn('authAttrStopBtn', tt('user_wrap_attrs_stop_btn') || '그만두기', true); b.addEventListener('click', () => { stopped = true; }, { once: true }); return b; };
-      // 남은 시간을 보인다(2026-12-01 — 창이 말없이 그만두지 않게). 1초마다 줄의 글자만 바꾼다
-      const left = () => { const sec = Math.max(0, Math.ceil((until - Date.now()) / 1000)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
-      const waitLine = muted(tt('user_wrap_attrs_waiting', { left: left() }) || '속성이 저장되기를 기다리는 중입니다…');
-      drawStatus(`${tt('user_wrap_attrs_wait_hint') || '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없습니다 — 사용자 페이지를 패스키로 열고 "내 속성" 에 저장하면 이 창이 이어서 로그인합니다.'} `, attrLink(), document.createElement('br'),
-        waitLine, document.createElement('br'), stopBtn());
-      while (!stopped && Date.now() < until && ar.status !== 200) { await nap(1000); waitLine.textContent = tt('user_wrap_attrs_waiting', { left: left() }) || waitLine.textContent; if (!stopped) ar = await attrsReady(); }
-      if (stopped || ar.status !== 200) { step('속성 없음 — 로그인하지 않았다.'); return reply(ar.status !== 200 ? fail(ar, 'attrs_unset') : { ok: false, reason: 'user_denied' }, stopped ? {} : { closeMs: 15_000 }); }
-      // 패스키 창은 이 창이 앞에 있어야 뜬다 — 사용자가 아직 사용자 페이지에 있으면 돌아올 때까지 기다렸다가 간다(돌아오지 않아도 시간이 되면 간다 — 그때는 창이 패스키를 다시 묻는 버튼을 보인다)
-      if (!document.hasFocus()) {
-        $('authHint').hidden = true; drawStatus(tt('user_wrap_attrs_ready_focus') || '속성을 확인했습니다 — 이 창으로 돌아오면 이어서 로그인합니다.', document.createElement('br'), stopBtn());
-        while (!stopped && Date.now() < until && !document.hasFocus()) await nap(300);
-        if (stopped) { step('그만두었다.'); return reply({ ok: false, reason: 'user_denied' }); }
-        // 시간이 다 됐는데 창이 앞에 오지 않았다: 가지 않는다 — 지금 떠나면 서비스가 창을 닫을 때(300초) 발급 도중일 수 있다(리뷰 2026-12-01 M-1)
-        if (!document.hasFocus()) { step('시간이 지났다 — 로그인하지 않았다.'); return reply({ ok: false, reason: 'attrs_unset', status: 409 }, { closeMs: 15_000 }); }
-      }
-      say('user_wrap_attrs_ready', '속성을 확인했습니다 — 이어서 로그인합니다.');
-    }
+    // 속성 조건은 여기서 보지 않는다(2026-12-18 사용자 결정 — zkONE·zkTWO 가 같은 순서: Google → 패스키 → 조건 증명). 그전(2026-11-24~12-17)에는 여기서 Google·패스키보다 먼저 멈추고
+    // "내 속성" 저장을 기다렸다. 이제 조건을 증명할 수 없으면(속성이 비어 있든 맞지 않든) 돌아온 창의 로그인이 한 가지 실패로 끝난다(finishWrapper).
     if (config.popupConsent !== false) step('요청을 확인하고 승인하세요.');
     if (!(await waitDecision())) { step('동의 거절'); return reply({ ok: false, reason: 'user_denied' }); }
     const b = await core.wrapperBegin();
@@ -763,8 +734,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           continue;
         }
         step('로그인 실패'); log(errText(lg.status, lg.body));
-        // 새 브라우저는 Google·패스키를 지난 뒤에야 속성이 없는 것을 안다(등록이 없으면 미리 막지 못한다) — 가기 전에 멈춘 때와 같은 안내·같은 링크를 보이고 읽을 시간을 준다
-        if (lg.body?.reason === 'attrs_unset') { showHint('user_wrap_attrs_unset_hint', '이 서비스는 속성 조건을 확인합니다. 아직 속성이 없어 로그인하지 않았습니다 — 사용자 페이지의 "내 속성" 에서 넣은 뒤 다시 로그인하세요:', `${location.origin}/user#attr`); return reply(fail(lg, 'login_failed'), { closeMs: 15_000 }); }
+        // 조건을 증명할 수 없다(2026-12-18 사용자 결정 — "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리해줘"): 속성이 비어 있든 조건에 맞지 않든 같은 사유 하나다.
+        // 서비스 화면과 같은 문장(제목·할 일)을 이 창에도 보이고 읽을 시간을 준다 — 진행 줄("…증명을 만듭니다")은 내린다
+        if (lg.body?.reason === 'disclosure_unsatisfiable') { statusEl().hidden = true; showHint(null, whyOf(lg), null); return reply(fail(lg, 'login_failed'), { closeMs: 15_000 }); }
         return reply(fail(lg, 'login_failed'));
       }
     } catch (e) { step('오류'); log(e?.message ?? String(e)); reply({ ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }); }

@@ -346,7 +346,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     let schema;
     try { schema = (await schemaFor()).schema; } catch (e) { if (e.reason === 'schema_invalid') return R(503, { reason: 'schema_invalid', detail: e.message }); throw e; }
     // 2026-11-24(사용자 결정): 래퍼 방식에는 속성 기본값(1990·KR)이 없다 — 속성 도구 기록이 없으면 모든 칸을 "값 없음"(0)으로 등록한다.
-    // 빈 칸은 어떤 술어도 만족시키지 않는다(unsetSlotsOf — 그 칸에 조건을 거는 서비스는 attrs_unset 으로 멈춘다). int·enum 은 이름이 있어야 한다(빈 값).
+    // 빈 칸은 어떤 술어도 만족시키지 않는다(unsetSlotsOf — 그 칸에 조건을 거는 서비스는 disclosure_unsatisfiable 로 멈춘다, 2026-12-18 전에는 attrs_unset). int·enum 은 이름이 있어야 한다(빈 값).
     const profile = profileIn ?? Object.fromEntries(schema.slots.filter((x) => x.type === 'int' || x.type === 'enum').map((x) => [x.name, '']));
     let attrs;
     try { attrs = await encodeProfile(schema, profile, { allowEmptyRequired: profileIn === null }); }
@@ -1306,7 +1306,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // V7: 로그인 성명에도 술어를 실을 수 있다(스펙 §6). 형식·불만족은 체인 작업 전에 걸러낸다(attrs 는 공개 부분).
       let disclosure = null;
       if (disclose || set) {
-        if (pubReg.wrapper === true) { const u = unsetSlotsOf(pubReg.attrs, disclose, set); if (u.length) return R(409, { reason: 'attrs_unset', slots: u }); }
+        // 2026-12-18(사용자 결정 — "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리해줘"): 빈 속성도 값이 조건에 맞지 않을 때와 같은 한 가지 실패다(그전 2026-11-24~ 에는 따로 409 attrs_unset)
+        if (pubReg.wrapper === true && unsetSlotsOf(pubReg.attrs, disclose, set).length) return R(400, { reason: 'disclosure_unsatisfiable' });
         try { assertPredicateTypes((await schemaFor()).schema, disclose, set); }
         catch (e) {
           if (e.reason === 'schema_invalid') return R(503, { reason: 'schema_invalid', detail: e.message });
@@ -1812,7 +1813,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
             throw e;
           }
         }
-        if (pubReg.wrapper === true) { const u = unsetSlotsOf(pubReg.attrs, disclose, set); if (u.length) return R(409, { reason: 'attrs_unset', slots: u }); }   // 2026-11-24
+        if (pubReg.wrapper === true && unsetSlotsOf(pubReg.attrs, disclose, set).length) return R(400, { reason: 'disclosure_unsatisfiable' });   // 2026-11-24 — 2026-12-18 부터 조건 불만족과 같은 사유(로그인과 같다)
         const attrs = (pubReg.attrs ?? []).map(BigInt);
         disclosure = { ...normalizeDisclosure(disclose, attrs), ...(await normalizeSet(set, attrs)) };   // V7: 범위 + 집합
       } catch (e) { if (e.reason) return R(400, { reason: e.reason, detail: e.message }); throw e; }
@@ -2485,18 +2486,6 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return registerWith({ uid: BigInt(uid).toString(), auth: { signup: true, uid: BigInt(uid).toString(), id_token: idToken }, makeReg: async () => ({ s_u: BigInt(s), auid: await auidOf({ s_u: BigInt(s) }), seed: null, n: BigInt(n) }), profileIn: null, vaultPassword: null, providerName: 'demo', extraBody: signupExtra });
     },
     /** 이 패스키 salt 의 auid — 인증 창(등록·복구)에 넣는 값. salt 는 응답에 없다. */
-    /** 래퍼 로그인 1단계의 속성 확인(2026-11-24 사용자 결정): 요청이 술어를 거는 칸이 비어 있으면 Google 로 가기 전에 attrs_unset.
-     *  속성 도구 기록(profile)이 있으면 이번 로그인이 그 값으로 맞추므로 통과한다(값이 조건에 맞는지는 로그인이 다시 본다). 등록 전이면 첫 등록이 빈 속성이다. */
-    async wrapperAttrsReady({ disclose = null, set = null, profile = null } = {}) {
-      if (profile !== null) return R(200, { ready: true });
-      const reg = await getReg();
-      if (reg && reg.wrapper !== true) return R(200, { ready: true });
-      // 2026-11-26(스펙 profile-vault): 이 브라우저에 등록이 없으면 여기서 막지 않는다 — 같은 패스키의 다른 기기에서 넣은 속성이 서버의 보관 사본에 있을 수 있고,
-      // 그것은 Google 확인·패스키 뒤에야 받는다. 받고도 비어 있으면 로그인이 attrs_unset 으로 멈춘다.
-      if (!reg) return R(200, { ready: true });
-      const u = unsetSlotsOf(reg?.attrs ?? null, disclose, set);
-      return u.length ? R(409, { reason: 'attrs_unset', slots: u }) : R(200, { ready: true });
-    },
     async passkeyAuid() {
       if (!PK) return R(409, { reason: 'not_passkey_mode' });
       return R(200, { auid: (await auidOf({ s_u: BigInt(await saltNow()) })).toString() });
