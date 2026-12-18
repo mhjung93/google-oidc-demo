@@ -576,7 +576,17 @@
       if (me?.methods?.zkid?.PPID && !lastPPID) lastPPID = me.methods.zkid.PPID;
       renderAccountView(); renderGuide();
       if (changed && me) refreshLedger();
+      adoptCookieSession();
       return me;
+    }
+    /** 쿠키의 zkIdP 세션으로 되살리기(2026-12-19 점검 A#4 — 판정 P4, 래퍼 방식만): 이 탭의 저장값(mode3.rp.session)이 없어도 서비스가 쿠키로 아는 zkIdP 세션이 살아 있으면
+     *  그 세션 값(/api/rp/me 의 r_s)으로 되살린다 — 사용자가 "로그아웃" 을 누르지 않았으므로. 그전에는 쿠키만 살아 있어 입금·구매가 쿠키 장부(보관 주소)로, 출금이 서비스 보관 키로 갔다.
+     *  저장값 복원(restoreSession)이 끝난 뒤에만 — 복원할 세션이 있으면 그것이 먼저다. 이미 세션이 있는 탭(다른 세션)은 바꾸지 않는다(그 탭의 요청은 서비스가 session_switched 로 거절한다). */
+    let restoreDone = false;
+    function adoptCookieSession() {
+      if (!restoreDone || currentSession || info?.walletKind !== 'zkwrapper' || rpMe?.via !== 'zkid' || typeof rpMe.r_s !== 'string' || !/^[0-9]+$/.test(rpMe.r_s)) return;
+      lastPPID = rpMe.seen?.PPID ?? rpMe.methods?.zkid?.PPID ?? lastPPID; lastAccount = null; lastDisclosure = undefined;
+      setSession(rpMe.r_s, '0');
     }
     const fmtDay = (iso) => String(iso ?? '').slice(0, 10);
     /** 내 계정 패널의 수단 세 줄 — 상태와 연결·해제 버튼. 설정이 없는 공급자는 "이 서비스에 설정되지 않음". */
@@ -1710,7 +1720,8 @@
       const first = !quiet && moving && recheckFirst === rs ? recheckOnce(rs, vEl) : null;
       if (busyBtn) busyBtn.dataset.tourBusy = '1';
       const log = (s) => console.debug('[rp]', s);
-      const send = async (b) => (await post('/api/mode3/ledger', { body: b })).json();
+      // r_s(2026-12-19 점검 A#2 — 판정 P3): 이 탭이 아는 세션을 싣는다 — 다른 탭의 로그아웃·다시 로그인으로 쿠키의 세션이 바뀌었으면 서비스가 session_switched 로 거절한다(장부·저장값을 섞지 않는다)
+      const send = async (b) => (await post('/api/mode3/ledger', { body: b, r_s: rs })).json();
       /** 다시 확인이 실패했다 — 그 동작의 결과 칸에 사유. 어느 사유든 로그인 그대로(2026-12-18 — 그전에는 세션이 끝난 사유(RECHECK_ENDED)면 로그아웃된 화면으로 갔다). */
       // fromFirst: 누름의 제스처 안에서 창부터 열었는데도 막혔다 — 그때는 "다시 누르면" 이 도움이 되지 않는다(사이트의 팝업 차단) — 팝업 허용을 말한다(2026-12-12 fix round 1 M-4)
       const recheckFailed = async (c, fromFirst = false) => {
@@ -1937,10 +1948,13 @@
     $('logoutBtn').addEventListener('click', async () => {
       meGen++;   // 앞서 나간 /api/rp/me 응답을 버린다(refreshMe)
       const r_s = currentSession; rpMe = null; setSession(null);
-      if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { /* 서버가 죽어 있어도 화면은 로그아웃 */ } }
-      try { await post('/api/rp/logout', {}); } catch { /* 2026-11-10 쿠키 세션 — 화면은 이미 비웠다 */ }
+      // 서버에 닿지 못했으면(2026-12-19 점검 A#4): 화면은 로그아웃하되 서비스가 아직 이 로그인을 기억할 수 있다고 말한다 — 새로 고치면 쿠키의 세션으로 되살아난다(adoptCookieSession)
+      let reached = true;
+      if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { reached = false; } }
+      try { await post('/api/rp/logout', {}); } catch { reached = false; }
       meGen++; rpMe = null;   // 로그아웃 도중에 나간 응답(쿠키가 아직 살아 있던 때)도 버린다
       renderAccountView();
+      if (!reached) setVerdict($('verdict'), false, 'logout_unconfirmed', { reason: 'logout_unreachable' });
     });
 
     Demo.init({ page: 'rp' });
@@ -1955,17 +1969,26 @@
     const q0 = new URLSearchParams(location.search);
     const socialBack = { ok: q0.get('social'), err: q0.get('social_error'), linked: q0.get('linked'), via: q0.get('via') };
     const socialVia = () => (socialBack.via === 'zkoidc' ? (tt('rp_via_zkoidc') || 'zkIdP(일반 OIDC)') : (tt('rp_naver_name') || '네이버'));
-    if (socialBack.ok || socialBack.err || socialBack.linked) history.replaceState(null, '', location.pathname + location.hash);
-    loadInfo().then(() => { renderMethods(); if (location.hash === '#account' && isLoggedIn()) $('account').scrollIntoView(); }).catch(() => { /* 안내는 loadInfo 쪽 */ });
-    refreshMe().then(() => {
-      if (socialBack.ok) setVerdict($('verdict'), true, 'social_login_ok', () => ({ summary: tt('rp_social_logged_in', { via: socialVia() }) }));
-      else if (socialBack.linked) setVerdict($('accountVerdict'), true, 'social_link_ok', () => ({ summary: tt('rp_social_linked', { via: tt('rp_naver_name') || '네이버' }) || '네이버 계정을 연결했습니다' }));
-      else if (socialBack.err) setVerdict(location.hash === '#account' ? $('accountVerdict') : $('verdict'), false, 'social_failed', { reason: socialBack.err });
+    const socialQuery = Boolean(socialBack.ok || socialBack.err || socialBack.linked);
+    if (socialQuery) history.replaceState(null, '', location.pathname + location.hash);
+    const infoReady = loadInfo().then(() => { renderMethods(); if (location.hash === '#account' && isLoggedIn()) $('account').scrollIntoView(); adoptCookieSession(); }).catch(() => { /* 안내는 loadInfo 쪽 */ });
+    // 2026-12-19(점검 A#1 — 판정 P5): 래퍼 방식의 서비스에는 네이버·일반 OIDC 로그인이 없다(이 쿼리로 돌아오는 길이 없다 — zkLogin 방식 비교는 승인 창으로 한다).
+    // 그 화면에서 ?social=·?social_error=·?linked= 는 지우기만 하고 세션을 끝내거나 성공·실패 문장을 만들지 않는다(그전에는 남이 보낸 링크 하나로 살아 있는 세션이 끝났다).
+    // 쿼리가 있을 때만 서비스 정보를 기다린다 — 정보를 읽지 못했으면(서비스에 닿지 못함) 쓰지 않는다. 다른 방식은 그대로
+    const socialUse = socialQuery ? infoReady.then(() => Boolean(info) && info.walletKind !== 'zkwrapper') : Promise.resolve(false);
+    refreshMe().then(async () => {
+      if (await socialUse) {
+        if (socialBack.ok) setVerdict($('verdict'), true, 'social_login_ok', () => ({ summary: tt('rp_social_logged_in', { via: socialVia() }) }));
+        else if (socialBack.linked) setVerdict($('accountVerdict'), true, 'social_link_ok', () => ({ summary: tt('rp_social_linked', { via: tt('rp_naver_name') || '네이버' }) || '네이버 계정을 연결했습니다' }));
+        else if (socialBack.err) setVerdict(location.hash === '#account' ? $('accountVerdict') : $('verdict'), false, 'social_failed', { reason: socialBack.err });
+      }
       if (location.hash === '#account' && isLoggedIn()) $('account').scrollIntoView();
     });
     // 2026-11-11: 네이버 로그인으로 돌아왔으면(?social=ok) 저장해 둔 zkIdP 세션은 되살리지 않고 RP 에서도 끝낸다(Google 과 같은 규칙 — endZkidSession).
-    if (socialBack.ok) { let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; } endZkidSession(saved?.r_s ? String(saved.r_s) : null); }
-    else finishGoogleRedirect().then((handled) => { if (!handled) return restoreSession(); });   // Google 에서 돌아온 길이면(2026-11-19) 그 로그인이 이긴다 — 저장해 둔 zkIdP 세션은 되살리지 않는다   // 로그인 상태 복원(2026-10-16) — rp_info 와 무관하게 이 서버의 세션 목록만 본다
+    socialUse.then((use) => {
+      if (use && socialBack.ok) { let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; } return endZkidSession(saved?.r_s ? String(saved.r_s) : null); }
+      return finishGoogleRedirect().then((handled) => { if (!handled) return restoreSession(); });   // Google 에서 돌아온 길이면(2026-11-19) 그 로그인이 이긴다 — 저장해 둔 zkIdP 세션은 되살리지 않는다. 로그인 상태 복원(2026-10-16) — rp_info 와 무관하게 이 서비스의 세션 목록만 본다
+    }).catch(() => {}).finally(() => { restoreDone = true; adoptCookieSession(); });
   </script>
 
   <script>

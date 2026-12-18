@@ -2017,10 +2017,10 @@ try {
       const t0 = Date.now(); const a = await dep(L), ms = Date.now() - t0;
       assert.equal(a.status, 503, j(a.body)); assert.equal(a.body.reason, 'registry_mirror_lag', j(a.body)); assert.ok(ms >= 3500, `기다리지 않았다: ${ms}ms`);
       const b = await buy(L); assert.equal(b.status, 503, j(b.body)); assert.equal(b.body.reason, 'registry_mirror_lag', j(b.body));
-      // 재검토 I-A: 같은 쿠키의 /api/rp/ledger(입금·구매·보관 출금)도 같은 기다림·사유 — 아무것도 반영되지 않는다
+      // 재검토 I-A: 같은 쿠키의 /api/rp/ledger(입금·구매·보관 출금)도 아무것도 반영되지 않는다 — 2026-12-19(점검 A#4 — 판정 P4)부터는 기다리지 않고 409 use_zk_session(zkIdP 쿠키 세션은 그 길을 쓰지 못한다)
       const cw0 = (await L.ledger('balance')).body.balance?.custodyWei ?? null;
       for (const body of [`deposit:${Date.now()}`, `buy:0.001:${Date.now()}`, `withdraw:${ethers.Wallet.createRandom().address}:1:${Date.now()}`]) {
-        const x = await L.rpLedger(body); assert.equal(x.status, 503, `${body}: ${j(x.body)}`); assert.equal(x.body.reason, 'registry_mirror_lag', `${body}: ${j(x.body)}`);
+        const x = await L.rpLedger(body); assert.equal(x.status, 409, `${body}: ${j(x.body)}`); assert.equal(x.body.reason, 'use_zk_session', `${body}: ${j(x.body)}`);
       }
       assert.equal((await L.ledger('balance')).body.balance?.custodyWei ?? null, cw0, '쿠키 장부의 구매·출금이 보관 잔액을 바꿨다');
       assert.equal(await L.krw(), k0, '거울이 뒤처진 동안 내려간 자격증명의 입금·구매가 장부를 바꿨다');
@@ -2030,7 +2030,7 @@ try {
     const sv = await saveP; assert.equal(sv.body.copy, 'retired', j(sv.body));
     assert.equal(await lagging(), false, '시험 전제: 거울이 따라왔다');
     const c = await dep(L); assert.equal(c.status, 401, j(c.body)); assert.equal(c.body.reason, 'revalidate_required', j(c.body));
-    { const x = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(x.status, 401, j(x.body)); }   // 쿠키 장부도 거울 root ≠ 세션 root 로 막힌다(지금 그대로)
+    { const x = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(x.status, 409, j(x.body)); assert.equal(x.body.reason, 'use_zk_session', j(x.body)); }   // 쿠키 장부는 zkIdP 쿠키 세션이 쓰지 못한다(2026-12-19 점검 A#4 — 그전에는 거울 root ≠ 세션 root 로 401)
     assert.equal(await L.krw(), k0, '거울이 따라온 뒤 내려간 자격증명의 입금이 반영됐다');
     const rv = await R.core.revalidate({ r_s: L.ch.r_s, arid: infoG.arid, origin: infoG.origin }); assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked');
     assert.equal(await provider.getBalance(L.account), e0); assert.deepEqual(await txsToSince(b0, L.account), []);
@@ -2040,7 +2040,7 @@ try {
     await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt }); await P.core.passkeyConnect({ credentialId: P.cid, s_u: P.salt });
     await cookieLogin(P, 'g-g1-other'); const L = await cookieLogin(H, 'g-g1-hon');   // P 의 첫 로그인이 등록부를 바꾸므로 먼저
     { const t0 = Date.now(); const a = await dep(L); assert.equal(a.status, 200, j(a.body)); assert.ok(Date.now() - t0 < 3000, `거울과 같은데 기다렸다: ${Date.now() - t0}ms`); }
-    { const t0 = Date.now(); const a = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(a.status, 200, j(a.body)); assert.ok(Date.now() - t0 < 3000, `쿠키 장부: 거울과 같은데 기다렸다: ${Date.now() - t0}ms`); }   // 재검토 I-A — 정직한 사용자는 그대로
+    { const t0 = Date.now(); const a = await L.rpLedger(`deposit:${Date.now()}`); assert.equal(a.status, 409, j(a.body)); assert.equal(a.body.reason, 'use_zk_session', j(a.body)); assert.ok(Date.now() - t0 < 3000, `쿠키 장부: 기다렸다: ${Date.now() - t0}ms`); }   // 2026-12-19(점검 A#4 — 판정 P4): zkIdP 쿠키 세션은 쿠키 장부의 움직이는 요청을 쓰지 못한다(그전에는 정직한 사용자면 200) — 기다리지 않고 거절
     const k0 = await L.krw();
     await stack.relayIfBehind(); stack.pauseAutoRelay(true);
     let saveP = null, late = null;

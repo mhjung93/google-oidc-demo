@@ -500,7 +500,8 @@ try {
     assert.equal(await alive(X.r_s), true, '거절한 입금이 서비스 세션을 잊었다');
     const m2 = await X.me(); assert.equal(m2.status, 200, `거절한 입금 뒤 로그인이 풀렸다: ${j(m2.body)}`);
     const l2 = await X.ledgerMove(); assert.equal(l2.status, 401, j(l2.body)); assert.equal(l2.body.reason, 'expired');
-    const l3 = await X.rpLedger(); assert.equal(l3.status, 401, j(l3.body)); assert.equal(l3.body.reason, 'expired', '쿠키 장부가 만료의 사유를 말하지 않는다');
+    // 2026-12-19(점검 A#4 — 판정 P4): 래퍼 방식의 zkIdP 쿠키 세션은 쿠키 장부의 움직이는 요청을 쓰지 못한다(409 use_zk_session — 만료 검사보다 먼저). 아무것도 반영되지 않는다
+    const l3 = await X.rpLedger(); assert.equal(l3.status, 409, j(l3.body)); assert.equal(l3.body.reason, 'use_zk_session');
     await readsStayOpen(X);
   });
 
@@ -517,10 +518,11 @@ try {
     const l2 = await F.ledgerMove(); assert.equal(l2.status, 401, j(l2.body)); assert.equal(l2.body.reason, 'revoked_session');
   });
   // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 쿠키 장부도 잊지 않고 참인 사유(revoked_session — 그전에는 잊고 no_rp_session)로 답한다
-  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 쿠키 장부(/api/rp/ledger)는 401 revoked_session 이고 서비스는 그 세션을 잊지 않는다 — 그 뒤 /api/mode3/ledger 읽기는 200', async () => {
+  // 2026-12-19(점검 A#4 — 판정 P4): 래퍼 방식의 zkIdP 쿠키 세션의 쿠키 장부 입금은 세션 상태와 관계없이 409 use_zk_session(그전에는 revoked_session) — 잊지 않는 것은 그대로
+  await t('쿠키 세션: 체인에서 끝낸 세션의 쿠키로 쿠키 장부(/api/rp/ledger) 입금은 409 use_zk_session 이고 서비스는 그 세션을 잊지 않는다 — 그 뒤 /api/mode3/ledger 읽기는 200', async () => {
     const G = await cookieLogin(); await endOnChain(G);
     const m = await G.me(); assert.equal(m.status, 200, j(m.body));
-    const l = await G.rpLedger(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revoked_session');
+    const l = await G.rpLedger(); assert.equal(l.status, 409, j(l.body)); assert.equal(l.body.reason, 'use_zk_session');
     assert.equal(await alive(G.r_s), true, '거절한 쿠키 장부가 서비스 세션을 잊었다');
     const l2 = await G.ledger(); assert.equal(l2.status, 200, j(l2.body));
   });
@@ -529,7 +531,7 @@ try {
   // 서비스 화면이 닫히지 않게. 끝난 세션이어도 같다(§15.4). 움직이는 동작(장부의 입금·쿠키 장부)은 지금처럼 root 가 다르면 거절한다(재로그인).
   // (2026-12-10 검토 F6 의 "root 가 바뀌면 읽기도 닫힌다" 를 이 결정이 바꿨다.)
   let al = null;
-  await t('쿠키 세션의 읽기는 등록부 root 가 바뀌어도 답한다: 다른 사용자의 가입·로그인 뒤 /api/rp/me·장부 읽기(두 경로) 200 — 움직이는 장부 요청·세션 요청은 401 revalidate_required, 쿠키 장부는 401 no_rp_session 이고 세션을 잊지 않는다; 그 세션을 체인에서 끝내도 읽기는 200', async () => {
+  await t('쿠키 세션의 읽기는 등록부 root 가 바뀌어도 답한다: 다른 사용자의 가입·로그인 뒤 /api/rp/me·장부 읽기(두 경로) 200 — 움직이는 장부 요청·세션 요청은 401 revalidate_required, 쿠키 장부는 409 use_zk_session 이고 세션을 잊지 않는다; 그 세션을 체인에서 끝내도 읽기는 200', async () => {
     const W = await cookieLogin();   // 같은 사용자의 새 로그인은 옛 서비스 세션을 대체하므로 세션 하나로 본다
     const before = (await rp.get('/api/mode3/sessions')).body.sessions.find((x) => x.pk_i === W.session.pk_i.toString()).regRoot;
     al = userOf(await cia.registerUser('67890', 'alicepw'), '67890');
@@ -539,7 +541,7 @@ try {
     await readsStayOpen(W);
     // 움직이는 동작: root 가 다르니 재검증(다시 로그인)이 필요하다 — 세션은 잊지 않는다(root 불일치는 잊는 까닭이 아니다)
     const l = await W.ledgerMove(); assert.equal(l.status, 401, j(l.body)); assert.equal(l.body.reason, 'revalidate_required');
-    const c = await W.rpLedger(); assert.equal(c.status, 401, j(c.body)); assert.equal(c.body.reason, 'no_rp_session');
+    const c = await W.rpLedger(); assert.equal(c.status, 409, j(c.body)); assert.equal(c.body.reason, 'use_zk_session');   // 2026-12-19(점검 A#4): 쿠키 장부의 움직이는 요청은 zkIdP 쿠키 세션이 쓰지 못한다(그전에는 401 no_rp_session)
     const q = await rp.post('/api/mode3/request', { r_s: W.r_s, body: 'balance', sig: await signSessionRequest(W.session.wallet, W.r_s, 'balance') });
     assert.equal(q.status, 401, j(q.body)); assert.equal(q.body.reason, 'revalidate_required');
     assert.equal(await alive(W.r_s), true, 'root 불일치가 서비스 세션을 잊게 했다');

@@ -575,7 +575,15 @@ function logCookieLogin({ account, via }) {
   logins.push({ via, rpAccount: account, PPID: '', at, regRoot: '', r_s: '', allowAgent: '0', disclosure: null });
   fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via, rpAccount: account }) + '\n', { mode: 0o600 });
 }
-mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: logCookieLogin });
+// 2026-12-19(이상행동 점검 A#4 — 판정 P4): 래퍼 방식에서 zkIdP 로그인으로 만든 쿠키 세션은 쿠키 장부(/api/rp/ledger)의 움직이는 요청을 쓰지 못한다 — 그 길은 구매한 ETH 를
+// 서비스 보관 주소로 보내고 출금을 서비스 보관 키로 서명한다(패스키 없이). 화면은 그 세션을 r_s 로 되살려 /api/mode3/ledger·승인 창으로 간다. 읽기(balance)는 그대로
+app.post('/api/rp/ledger', (req, res, next) => {
+  if (WALLET_KIND === 'zkwrapper' && req.session?.via === 'zkid' && typeof req.body?.body === 'string' && LEDGER_CMD.test(req.body.body)) return res.status(409).json({ ok: false, reason: 'use_zk_session' });
+  next();
+});
+mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: logCookieLogin,
+  // A#4: 래퍼 방식의 zkIdP 쿠키 세션이면 그 세션 값(r_s)을 함께 준다 — 이 탭의 저장값이 지워져도 화면이 서비스가 아는 세션으로 되살린다(같은 오리진의 쿠키 요청에만 답한다)
+  meExtra: (req) => (WALLET_KIND === 'zkwrapper' && req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? { r_s: req.session.rs } : {}) });
 // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): zkIdP 방식의 서비스만. 토큰은 zk 로그인과 같은 JWKS·discovery 의 발급자로, aud 는 이 서비스의 arid 로 확인한다.
 // 조건 서비스(REQUIRE_DISCLOSURE)는 증명 없이 나이·국가를 알 수 없으므로 세션을 만들지 않는다(D3). 챌린지는 zk 로그인과 같은 1회용 저장소(/api/mode3/challenge)다.
 const ZKL_ENABLED = WALLET_KIND === 'zkwrapper';
@@ -970,11 +978,15 @@ app.post('/api/mode3/ledger', async (req, res) => {
     if (WALLET_KIND !== 'zkwrapper') return res.status(404).json({ ok: false, reason: 'not_found' });
     if (!req.is('application/json')) return res.status(415).json({ ok: false, reason: 'json_only' });
     if (!verifier) return res.status(503).json({ ok: false, reason: inactiveReason() });
-    const body = req.body?.body;
+    const body = req.body?.body, claimed = req.body?.r_s;
     if (typeof body !== 'string' || !WRAPPER_LEDGER_BODY.test(body)) return res.status(400).json({ ok: false, reason: 'malformed' });
+    if (claimed !== undefined && (typeof claimed !== 'string' || !/^[0-9]{1,80}$/.test(claimed))) return res.status(400).json({ ok: false, reason: 'malformed' });
     const rsKey = req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? req.session.rs : null;
     const s = rsKey ? sessions.get(rsKey) : null;
     if (!s) return res.status(401).json({ ok: false, reason: 'no_session' });
+    // 2026-12-19(이상행동 점검 A#2 — 판정 P3): 화면은 그 탭이 아는 세션(r_s)을 싣는다. 다른 탭에서 로그아웃하고 다른 계정으로 다시 로그인해 쿠키가 바뀌었으면 그 계정의 장부를
+    // 움직이거나 읽지 않고 session_switched 로 거절한다(화면은 사유만 보이고 로그인 상태를 바꾸지 않는다 — 판정 P3 의 이름 session_mismatch 는 재검증의 다른 뜻으로 이미 쓰여 새 이름을 썼다). r_s 가 없는 요청(직접 부른 것)은 지금처럼 쿠키의 세션으로
+    if (claimed !== undefined && BigInt(claimed).toString() !== rsKey) return res.status(401).json({ ok: false, reason: 'session_switched' });
     const g = await sessionGate(rsKey, s, { read: isLedgerRead(body) });   // 읽기는 끝난·만료된 세션에도 답한다(스펙 §15.4) — 입금·구매는 거절한다(2026-12-18 부터 잊지는 않는다)
     if (g) return res.status(g.status).json({ ok: false, reason: g.reason });
     requestCount++;

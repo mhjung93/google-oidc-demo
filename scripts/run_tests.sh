@@ -154,6 +154,8 @@ CHAIN=(
   tests/test_mode3_session_end.mjs
   # zkLogin 방식 로그인(2026-12-13 스펙 zkl-style-login §7) — 서비스의 POST /api/rp/zkl/login(세션 토큰 확인·쿠키 세션·보관 계정)·조건 서비스·무거운 zkLogin 끄기. 격리 zkIdP(래퍼) + 서비스 셋
   tests/test_mode3_rp_zkl.mjs
+  # 서비스 서버의 이상행동(2026-12-19 점검 A) — 다른 탭의 세션·zkIdP 쿠키 세션의 쿠키 장부·끊긴 체인·직접 요청의 봉투. 격리 zkIdP(래퍼) + 서비스 하나, 체인 RPC 대리 서버
+  tests/test_mode3_robust_service.mjs
   # web 모드 정적 서버 — 번들을 스스로 만든다(esbuild devDependency)
   tests/test_mode3_user_static.mjs
   # 브라우저 사용자 코어(mode3/user/core)를 Node 에서 — 메모리 kv·진짜 snarkjs, 격리 IdP·RP(릴레이 포함). 2026-12-08: 낡은 4 사례(세션 폐기·29칸)를 세션 끝내기·27칸으로 고쳐 되돌렸다
@@ -175,6 +177,8 @@ BROWSER=(
   tests/test_mode3_user_wrapper_browser.mjs
   # 추적 기록의 화면 흐름(2026-11-26): 첫 로그인의 기록·개봉 요청·/user 알림·관리자 열기. build/mode3/pi_trace_* 도 필요하다
   tests/test_mode3_trace_browser.mjs
+  # 서비스 화면의 이상행동(2026-12-19 점검 A) — 주소 쿼리·탭 둘·저장값 지우기·닫힌 승인 창·끊긴 서버에서 사유 문장 또는 체인의 거절로 끝나는지
+  tests/test_mode3_robust_service_browser.mjs
 )
 
 # 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).
