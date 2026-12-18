@@ -125,21 +125,21 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   // (keyMemo.s_u 가 saltMemo 와 같을 때만 쓴다). vaultKey = 이 기기의 세션 키·blind_u 암호문을 푸는 키, copyKey·copyMat = 서버 보관 사본의 열쇠와 그 재료. 저장하지 않는다.
   let keyMemo = null;
   // 열린 /user 가 드는 salt(래퍼, 2026-11-30 사용자 결정 — "여러 번 입력시키는 불편함을 없앤다"): /user 를 패스키로 열어 둔 동안 그 salt 를 **이 탭의 메모리에만** 든다.
-  // 방금 패스키로 열었는데 바로 다음 동작(속성 저장·로그인 계정 더하기/떼기의 서명)이 또 묻는 것을 없앤다. 화면이 잠기면(10분 무동작·"잠그기"·모두 지우기) 버리고,
-  // 화면이 알리지 않아도 HOLD_MS 가 지나면 쓰지 않는다. 저장소·서버로는 가지 않는다. 값을 옮기는 일(보내기·출금)과 로그인은 이것을 쓰지 않고 패스키를 묻는다(패스키 확인이 곧 승인).
-  const HOLD_MS = 10 * 60_000;
-  let holdOn = false, saltHold = null;   // saltHold: { s_u, copyKey, link, until, credentialId, auid } — link(2026-12-04): 연결 열쇠(JS 메모리의 secp256k1 키 — 노출은 salt 와 같다, 스펙 §11.2) — 어느 패스키·어느 auid 의 값인지 함께 둔다. copyKey(2026-12-03): 속성 저장이 사본을 잠그는 열쇠 — 금고 키(vaultKey)는 들지 않는다
-  /** 들고 있는 salt — 시간이 남았고, **지금 연결된 패스키·지금의 등록**의 것일 때만(리뷰 2026-12-01 I-1: 다른 창·탭이 패스키를 바꾸거나 다른 auid 로 등록한 뒤에
-   *  옛 값으로 저장·서명하지 않게 — saltNow 의 passkey_mismatch 검사와 같은 대조를 쓸 때마다 한다). 아니면 버리고 null. */
+  // 방금 패스키로 열었는데 바로 다음 동작(속성 저장·로그인 계정 더하기/떼기의 서명)이 또 묻는 것을 없앤다. 화면이 잠기면("잠그기"·모두 지우기 — wrapperHold off) 버린다.
+  // 2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): 열려 있는 동안 계속 든다(그전에는 HOLD_MS 10분이 지나면 쓰지 않았다 — 열린 화면의 속성 저장이 10분 뒤 패스키를 또 물었다).
+  // 잃는 것: 열어 둔 탭의 메모리에 salt·사본 열쇠·연결 열쇠가 "잠그기" 나 탭 닫기 전까지 남는다. 저장소·서버로는 가지 않는다. 값을 옮기는 일(보내기·출금)과 로그인은 이것을 쓰지 않고 패스키를 묻는다(패스키 확인이 곧 승인).
+  let holdOn = false, saltHold = null;   // saltHold: { s_u, copyKey, link, credentialId, auid } — link(2026-12-04): 연결 열쇠(JS 메모리의 secp256k1 키 — 노출은 salt 와 같다, 스펙 §11.2) — 어느 패스키·어느 auid 의 값인지 함께 둔다. copyKey(2026-12-03): 속성 저장이 사본을 잠그는 열쇠 — 금고 키(vaultKey)는 들지 않는다
+  /** 들고 있는 salt — 화면이 열려 있고(holdOn), **지금 연결된 패스키·지금의 등록**의 것일 때만(리뷰 2026-12-01 I-1: 다른 창·탭이 패스키를 바꾸거나 다른 auid 로 등록한 뒤에
+   *  옛 값으로 저장·서명하지 않게 — saltNow 의 passkey_mismatch 검사와 같은 대조를 쓸 때마다 한다). 아니면 버리고 null. 2026-12-18 부터 시간 조건은 없다. */
   const held = async () => {
     const h = saltHold;
-    if (!(WRAP && holdOn && h && h.until > now())) { if (h && !(h.until > now())) saltHold = null; return null; }   // 시간이 지난 것은 버린다(사본 열쇠를 메모리에 남기지 않는다)
+    if (!(WRAP && holdOn && h)) return null;
     const pk = (await kv.get('passkey')) ?? null, reg = await getReg();
     if (pk?.credentialId !== h.credentialId || (reg && String(reg.auid) !== h.auid)) { saltHold = null; return null; }
     return h;
   };
   const heldSalt = async () => (await held())?.s_u ?? null;
-  const holdSalt = async (s, credentialId, copyKey, link) => { saltHold = { s_u: s, copyKey, link, until: now() + HOLD_MS, credentialId, auid: (await auidOf({ s_u: BigInt(s) })).toString() }; };
+  const holdSalt = async (s, credentialId, copyKey, link) => { saltHold = { s_u: s, copyKey, link, credentialId, auid: (await auidOf({ s_u: BigInt(s) })).toString() }; };
   /** salt·사본 열쇠·연결 열쇠 { s_u, copyKey, link } — 들고 있으면 그 값, 아니면 패스키를 묻는다. 속성 저장과 로그인 계정 더하기·떼기의 서명이 쓴다. */
   const copyHeldOrNow = async () => { const h = await held(); return h ? { s_u: h.s_u, copyKey: h.copyKey, link: h.link } : keysNow(); };
   // salt 봉투(계획 2026-11-24 salt-envelope Task 4, 래퍼 방식만). 둘 다 메모리에만 두고 withSalt 범위를 넘어 남는다 — auid_pinned 뒤의 복구는 다른 동작이다 [I5].

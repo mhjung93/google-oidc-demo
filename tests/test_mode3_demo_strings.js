@@ -1094,5 +1094,20 @@ t('로그인 유지·실제 거래의 거절(2026-12-18): 래퍼 서비스 화�
   for (const o of [{ en_wr: R.expired.en_wr }, { en_wr: R.revoked_session.en_wr }, { en_wr: R.no_rp_session.en_wr }, { en_wr: R.login_predicate_missing.en_wr }, { en_wr: R.transfer_failed.en_wr }, R.insufficient_custody, ui.tx_rejected_relogin, ui.user_tx_transfer_failed, ui.tx_rejected_stale_action])
     for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
 });
+// 2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): /user 의 안내는 시간으로 잠긴다고 말하지 않고 "잠그기"·탭 닫기를 말한다(래퍼 화면에서도)
+t('/user 잠금 문구(2026-12-18): 10분 무동작 잠금을 말하지 않고 "잠그기"·탭 닫기를 말한다; salt 보관 문장도 10분이 아니다', () => {
+  const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    for (const [wr, page] of [[false, null], [true, 'wallet']]) {
+      S.wrapper = wr; S.page = page; S.noSnap = wr;
+      for (const k of ['user_bar_note', 'user_lock_desc']) for (const l of ['ko', 'en']) {
+        const v = S.text(ui[k], l); assert.equal(/10분|10 minutes/.test(v), false, `${k}.${l}: ${v}`); assert.match(v, l === 'ko' ? /"잠그기"/ : /"Lock"/, `${k}.${l}: ${v}`); assert.equal(/['’]/.test(v), false, `${k}.${l} 에 아포스트로피: ${v}`);
+      }
+    }
+    S.wrapper = true; S.page = 'wallet'; S.noSnap = true;
+    const k = Object.keys(ui).find((x) => /10분 동안만 이 탭의 메모리/.test(JSON.stringify(ui[x]))); assert.equal(k, undefined, `salt 를 10분 든다는 문장이 남았다: ${k}`);
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  assert.equal(S.text(ui.user_lock_btn, 'ko'), '잠그기'); assert.equal(S.text(ui.user_lock_btn, 'en'), 'Lock');
+});
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

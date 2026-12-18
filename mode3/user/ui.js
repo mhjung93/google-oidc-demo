@@ -957,7 +957,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       }
       const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
       saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: location.origin });
-      keepWrapOpen();   // Google 에 있는 동안 잠금 시계가 흘러, 돌아오니 잠겨 있는 일이 없게
       location.assign(url);
     } catch (e) {
       setVerdict(el, false, fail, { reason: 'internal', detail: e.message });
@@ -1449,7 +1448,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** get() → { credentialId, s_u }(passkey_store — PRF 로 만든 salt). 코어가 금고를 만들고 credential 을 둔다(salt 는 저장하지 않는다 — 등록이 있으면 대조에만 쓴다). s_u 는 코어에만 넘긴다. */
   let lockWrapView = () => {};    // 래퍼의 /user 를 잠그고 잠금 카드에 한 줄을 보인다(setupWrapView 가 채운다)
   let openWrapView = null;        // 래퍼의 /user 를 연다(setupWrapView 가 채운다) — salt 를 주면 방금 얻은 그 값으로(패스키를 다시 묻지 않는다)
-  let keepWrapOpen = () => {};    // 열려 있으면 잠금 시계를 다시 센다 — Google 을 다녀오는 동안 잠기지 않게
   let wrapLoaded = false, wrapResultEl = null;   // 첫 상태를 그렸는가 · 그때 스크롤해 갈 결과 칸(카드가 보인 뒤에야 스크롤이 된다)
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
   async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
@@ -1546,9 +1544,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   }
 
   /** 래퍼 방식의 화면 나누기(2026-11-24 사용자 요청): 홈(/)은 "zk-Delegation 쓰는 법" 만, 세션 관리는 /user. /user 는 처음에 잠겨 있고 패스키로 연다 —
-   *  등록의 auid 와 맞는 패스키여야 열린다(core.passkeyAuid 가 대조한다). 이 탭(sessionStorage)에서 10분 동안 아무 동작이 없으면 다시 잠긴다.
+   *  등록의 auid 와 맞는 패스키여야 열린다(core.passkeyAuid 가 대조한다). 열린 것은 이 탭(sessionStorage)에 기억한다 — 새로 고쳐도 열린 채, 탭을 닫으면 다시 잠긴다.
+   *  2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): 시간으로는 잠기지 않는다(그전에는 이 탭에서 10분 동안 아무 동작이 없으면 잠겼다). 잠기는 것은 "잠그기" 와
+   *  저장소 지우기·데모 초기화·패스키 연결이 사라진 때(lockWrapView·apply)뿐이다.
    *  화면을 가리는 잠금이다 — 저장소 암호화는 그대로이고, 같은 브라우저를 쓰는 다른 사람이 화면을 보지 않게 하는 것이 목적이다. */
-  const UNLOCK_KEY = 'mode3_user_unlock_until', UNLOCK_MS = 10 * 60 * 1000;
+  const UNLOCK_KEY = 'mode3_user_unlock_until';   // 이름은 그대로(옛 값은 만료 시각이었다 — 0 보다 큰 값이면 열림으로 읽는다)
   function setupWrapView() {
     if (!WRAP) return;
     $('pkShowSaltBtn').remove(); $('pkSaltModal').remove();   // 2026-11-25: 래퍼에서는 salt 를 보이지 않는다(코어 showSalt 도 거절한다)
@@ -1578,16 +1578,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 서비스의 "해시로 요청"(발급 기록으로 찾는 옛 개봉)은 추적 기록이 켜지면 없다 — 그 버튼을 가리키는 안내를 감춘다
     { const h = $('txHashHint'); if (h) h.hidden = true; }   // 해시가 나온 뒤에만 보인다(보내기 성공 — 추적 기록이 켜져 있으면 늘 감춘다, 2026-12-01)
     $('mirrorInfo')?.classList.add('expert');   // "거울 epoch / 캐노니컬 epoch" — 체인 내부 값이라 일반 화면에는 보이지 않게(2026-11-30)
-    let memUntil = 0;   // sessionStorage 가 막혀 있으면 이 화면을 연 동안만 기억한다
-    const until = () => { let v = 0; try { v = Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0; } catch { v = memUntil; } return v; };
-    const setUntil = (v) => { memUntil = v; try { if (v) sessionStorage.setItem(UNLOCK_KEY, String(v)); else sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 메모리로만 */ } };
-    const isOpen = () => until() > Date.now();
+    let memOpen = false;   // sessionStorage 가 막혀 있으면 이 화면을 연 동안만 기억한다
+    const isOpen = () => { try { return (Number(sessionStorage.getItem(UNLOCK_KEY) ?? 0) || 0) > 0; } catch { return memOpen; } };
+    const setOpen = (on) => { memOpen = on; try { if (on) sessionStorage.setItem(UNLOCK_KEY, '1'); else sessionStorage.removeItem(UNLOCK_KEY); } catch { /* 메모리로만 */ } };
     let wasOpen = false;
     const apply = () => {
       // 열려 있는데 이 브라우저의 패스키 연결이 사라졌다(다른 탭에서 "모두 지우기"·연결 끊기): 열어 둘 것이 없다 — 잠근다(2026-12-02: 빈 화면이 "열림" 으로 남았다)
-      if (isOpen() && wrapLoaded && pkState && !pkState.credentialId) setUntil(0);
+      if (isOpen() && wrapLoaded && pkState && !pkState.credentialId) setOpen(false);
       const open = isOpen();
-      // 열린 동안만 코어가 패스키에서 얻은 salt 를 메모리에 든다(연 뒤의 속성 저장·로그인 계정 더하기/떼기가 패스키를 또 묻지 않게). 잠기면(10분 무동작·"잠그기"·모두 지우기) 버린다
+      // 열린 동안만 코어가 패스키에서 얻은 salt 를 메모리에 든다(연 뒤의 속성 저장·로그인 계정 더하기/떼기가 패스키를 또 묻지 않게). 잠기면("잠그기"·모두 지우기 — 2026-12-18 부터 시간으로는 잠기지 않는다) 버린다
       if (wasOpen !== open) core.wrapperHold({ on: open }).catch(() => {});
       wasOpen = open;
       document.body.dataset.wrapView = !open ? 'locked' : wrapLoaded ? 'open' : 'loading';
@@ -1602,15 +1601,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (note.dataset.i18n !== key) { note.dataset.i18n = key; note.textContent = tt(key) || ''; }
     };
     applyWrapView = apply;
-    lockWrapView = (body) => { setUntil(0); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_done_title', body); };   // 제목은 결과를 말한다(버튼 이름이 아니라)
+    lockWrapView = (body) => { setOpen(false); apply(); if (body) setVerdict($('userLockVerdict'), true, 'user_wipe_done_title', body); };   // 제목은 결과를 말한다(버튼 이름이 아니라)
     if (!pkOriginOk) {
       const a = $('lockPkOriginLink'); a.href = `${cfg.walletOrigin}/user`; a.textContent = a.href; $('lockPkOriginRow').hidden = false;
       setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: 'passkey_wrong_origin' });   // 제목은 결과("열지 못했습니다") — 카드 이름이 아니라
     }
-    let lastExt = 0;
-    for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { if (!isOpen()) return; const n = Date.now(); if (n - lastExt > 5000) { lastExt = n; setUntil(n + UNLOCK_MS); } }, { capture: true });
+    // 2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): 누를 때마다 잠금 시계를 미루던 것(pointerdown·keydown)과 Google 을 다녀올 때 미루던 것(keepWrapOpen)을 없앴다 — 시계가 없다.
+    // 1초마다 다시 그리는 것은 남긴다 — 다른 탭에서 잠그거나(같은 탭 저장소) 패스키 연결이 사라진 것을 이 화면에 옮긴다
     setInterval(apply, 1000);
-    keepWrapOpen = () => { if (isOpen()) setUntil(Date.now() + UNLOCK_MS); };
     openWrapView = async (salt = null, keys = null) => {
       const btn = $('userUnlockBtn'); if (btn.dataset.busy === '1') return;   // 여는 중 재클릭은 무시(2026-12-18 — 그전에는 disabled)
       clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';
@@ -1618,14 +1616,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
         const r = await core.wrapperOpen(salt === null ? {} : { salt, keys });
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
-        setUntil(Date.now() + UNLOCK_MS); apply();
+        setOpen(true); apply();
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);
         if (location.hash === '#attr') { $('attrCard').scrollIntoView({ block: 'start' }); $('attrCard').querySelector('input, select')?.focus(); }
       } catch (e) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
       finally { delete btn.dataset.busy; }
     };
     $('userUnlockBtn').addEventListener('click', () => openWrapView());
-    $('userLockBtn').addEventListener('click', () => { setUntil(0); apply(); });
+    $('userLockBtn').addEventListener('click', () => { setOpen(false); apply(); });
     $('lockRevokeBtn').addEventListener('click', () => googleTrip($('lockRevokeBtn'), 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
     $('lockPkDisconnectBtn').addEventListener('click', async () => {
       const btn = $('lockPkDisconnectBtn'); if (btn.dataset.busy === '1') return;   // 끊는 중 재클릭은 무시(2026-12-18)

@@ -551,7 +551,8 @@ try {
     assert.deepEqual(shown, ['homeGuide'], j(shown));
     await page.close();
   });
-  await t('/user: 처음에는 잠겨 있고 패스키로 연다 — 새로고침은 열린 채, 잠그기·10분 동안 아무 동작이 없으면 다시 잠긴다', async () => {
+  // 2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): 시간으로는 잠기지 않는다 — 옛 시험은 "10분이 지난 것처럼" 하면 잠긴다고 보았다
+  await t('/user: 처음에는 잠겨 있고 패스키로 연다 — 새로고침은 열린 채, "잠그기" 로 잠기고 시간으로는 잠기지 않는다', async () => {
     const page = await A.ctx.newPage(); await page.goto(`${wallet.base}/user`);
     await page.waitForSelector('#userLockCard', { state: 'visible', timeout: 15_000 });
     const shown = () => page.evaluate(() => [...document.querySelectorAll('#mainView > section')].filter((e) => e.checkVisibility()).map((e) => e.id));
@@ -577,9 +578,35 @@ try {
     await page.goto(`${wallet.base}/user?demo=1`); await page.waitForSelector('#demoCard', { state: 'visible', timeout: 15_000 });   // H3: ?demo=1 이면 시연 카드
     await page.click('#userLockBtn'); await page.waitForSelector('#userLockCard', { state: 'visible', timeout: 5_000 }); assert.deepEqual(await shown(), ['userLockCard']);
     await page.click('#userUnlockBtn'); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
-    await page.evaluate(() => sessionStorage.setItem('mode3_user_unlock_until', String(Date.now() - 1)));   // 10분이 지난 것처럼
-    await page.waitForSelector('#userLockCard', { state: 'visible', timeout: 5_000 }); assert.deepEqual(await shown(), ['userLockCard']);
+    await page.evaluate(() => sessionStorage.setItem('mode3_user_unlock_until', String(Date.now() - 1)));   // 옛 값(만료 시각)이 지난 것 — 2026-12-18 부터는 열림 표시일 뿐이다
+    await page.waitForTimeout(2500);   // 1초마다 다시 그리는 것이 두 번 넘게 돈다
+    assert.equal(await page.evaluate(() => document.body.dataset.wrapView), 'open', '시간이 지났다고 잠겼다'); assert.equal(await page.$eval('#userLockCard', (e) => e.checkVisibility()), false);
+    assert.equal((await text(page, '#userBar')).includes('10분'), false, await text(page, '#userBar'));
     await page.close();
+  });
+  // 2026-12-18(사용자 동의 — /user 의 10분 무동작 잠금을 없앤다): 열린 화면은 패스키로 얻은 salt 를 계속 든다(그전에는 10분 — HOLD_MS) — 11분이 지난 것처럼 해도 속성 저장이 패스키를 다시 묻지 않는다.
+  // "잠그기" 를 누르면 버린다 — 다시 열 때 패스키 한 번(그 뒤의 저장은 묻지 않는다)
+  await t('/user 는 시간으로 잠기지 않는다: 11분이 지난 것처럼 해도 열린 채이고 속성 저장이 패스키를 다시 묻지 않는다 — "잠그기" 뒤 다시 열 때 패스키 한 번', async () => {
+    const T = await newBrowserWith('d7'.repeat(32)), uidT = uidOf(google.provider, 'google-user-lockT');
+    try {
+      google.setNextSub('google-user-lockT'); google.setNextClaims({ email: 'lock@example.com', email_verified: true });
+      { const { rpPage, popup } = await startLogin(T.ctx, rp); await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+      const page = await openUser(await T.ctx.newPage()); await page.waitForSelector('#wa_country');
+      const g0 = T.hits.get;
+      // 11분 뒤처럼: 화면·코어가 쓰는 시계(Date.now)를 앞당긴다
+      await page.evaluate(() => { const real = Date.now.bind(Date), off = 11 * 60_000; Date.now = () => real() + off; });
+      await page.waitForTimeout(2500);
+      assert.equal(await page.evaluate(() => document.body.dataset.wrapView), 'open', '11분이 지났다고 잠겼다');
+      const save = async (year) => { await page.evaluate(() => { const v = document.getElementById('attrCardVerdict'); v.__verdictArgs = null; v.className = ''; v.textContent = ''; }); await page.fill('#wa_birthYear', year); await page.selectOption('#wa_country', 'KR'); await page.click('#attrSaveBtn'); await waitText(page, '#attrCardVerdict', '저장했습니다', 150_000); };
+      await save('1991');
+      assert.equal(T.hits.get - g0, 0, `열린 화면의 저장이 11분 뒤에 패스키를 다시 물었다: ${j(T.hits)}`);
+      await page.click('#userLockBtn'); await page.waitForSelector('#userLockCard', { state: 'visible', timeout: 5_000 });
+      await page.click('#userUnlockBtn'); await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 30_000 });
+      assert.equal(T.hits.get - g0, 1, `잠근 뒤 다시 열 때 패스키를 한 번 묻지 않았다: ${j(T.hits)}`);
+      await page.waitForSelector('#wa_country'); await save('1992');
+      assert.equal(T.hits.get - g0, 1, `다시 연 뒤의 저장이 패스키를 또 물었다: ${j(T.hits)}`);
+      await page.close();
+    } finally { await T.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidT }).catch(() => {}); }
   });
   await t('래퍼 방식의 화면 어디에도 옛 이름 "zkWrapper"·"인증 창"·"π_IdP"·"비밀번호" 가 없다(홈·승인 창·서비스·운영자·관리자·전체 플로우)', async () => {
     const c = (await wallet.get('/user/config')).body; const hits = [];
