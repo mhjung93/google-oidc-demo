@@ -7,6 +7,12 @@ export const REGISTRY_WAIT_TRIES = 15;
 export const REGISTRY_WAIT_MS = 2000;
 const defaultSleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
+/** 중계의 답(fetch Response)을 본문으로 — JSON 객체가 아니면(앞단의 HTML 502 등) relay_unavailable. 승인 창과 /user 가 같은 사유로 말한다(2026-12-19 점검 B#5 — 그전에는 internal·사유 없음). */
+export async function relayAnswer(res) {
+  try { const b = await res.json(); if (b && typeof b === 'object' && !Array.isArray(b)) return b; } catch { /* 아래 */ }
+  return { ok: false, reason: 'relay_unavailable', detail: `HTTP ${res.status}` };
+}
+
 /**
  * 거래를 준비해 서비스의 중계로 보낸다 — 한 번의 사용자 확인(패스키) 안에서. core.withSalt 범위 하나로 감싸 다시 준비해도 패스키를 다시 묻지 않는다(R-8).
  * 범위는 준비·전송까지다 — 영수증을 기다리는 동안에는 열쇠를 들고 있지 않다(영수증은 호출자가 범위 밖에서 기다린다).

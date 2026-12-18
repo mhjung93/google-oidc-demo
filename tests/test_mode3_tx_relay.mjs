@@ -93,5 +93,15 @@ await t('중계 호출이 던지면 relay_unavailable(thrown) — 다시 하지 
   assert.equal(r.outcome, 'relay'); assert.deepEqual(r.relay, { ok: false, reason: 'relay_unavailable', detail: 'fetch failed', thrown: true }); assert.equal(s.sends.length, 1);
 });
 
+// 2026-12-19(이상행동 점검 B#5): 중계의 답이 JSON 이 아니면(앞단의 HTML 502 등) 두 화면이 같은 사유 relay_unavailable 로 — 그전에는 승인 창은 internal, /user 는 사유 없음
+await t('B#5 relayAnswer: JSON 이 아니거나 객체가 아닌 답은 relay_unavailable(HTTP 상태를 detail 에), 객체 JSON 은 그대로', async () => {
+  const tx = await import('../mode3/user/tx_relay.js');
+  assert.equal(typeof tx.relayAnswer, 'function', 'relayAnswer 가 없다');
+  const res = (body, status = 502) => new Response(body, { status, headers: { 'Content-Type': 'text/html' } });
+  assert.deepEqual(await tx.relayAnswer(res('<html>bad gateway</html>')), { ok: false, reason: 'relay_unavailable', detail: 'HTTP 502' });
+  assert.deepEqual(await tx.relayAnswer(res('null', 200)), { ok: false, reason: 'relay_unavailable', detail: 'HTTP 200' });
+  assert.deepEqual(await tx.relayAnswer(res(JSON.stringify(SENT), 200)), SENT);
+});
+
 if (fails) { console.log(`\n${fails} 실패`); process.exit(1); }
 console.log('\n모두 통과');

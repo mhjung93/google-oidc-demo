@@ -258,7 +258,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   const getReg = async () => (await kv.get('registration')) ?? null;
   const getSessions = async () => (await kv.get('sessions')) ?? {};
   const putSessions = (s) => kv.set('sessions', s);
-  const getTxs = async () => (await kv.get('txs')) ?? [];
+  const getTxs = async () => { const v = await kv.get('txs'); return Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []; };   // 망가진 값(배열 아님)은 빈 목록으로(2026-12-19 점검 B#10)
   // 바꿀 때마다 kv 에서 새로 읽어 고친 뒤 쓴다 — 한 동작 안의 다른 쓰기(세션키 저장 등)를 옛 사본으로 덮지 않게.
   async function updateReg(fn) { const r = await getReg(); if (!r) return null; fn(r); await kv.set('registration', r); return r; }
   // 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M8): 이 등록의 계정인가 — 이 브라우저가 처음 등록한 uid 이거나, 발급·연결 응답으로 알게 된 logins 의 uid.
@@ -575,20 +575,41 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     let claims;
     try { claims = jwtPayload(idToken); } catch { return { err: R(400, { reason: 'oidc_invalid', detail: 'id_token 형식이 아니다' }) }; }
     if (typeof claims?.sub !== 'string' || !claims.sub) return { err: R(400, { reason: 'oidc_invalid', detail: 'sub 가 없다' }) };
-    const wk = (await kv.get('wrapperKey')) ?? null;
+    // 요청 키는 요청마다 따로 둔다(2026-12-19 점검 B#3 — 판정 P7): 토큰의 nonce 로 그 칸을 찾는다. 다른 창의 흐름이 만든 키를 덮거나 지우지 않는다
+    const slot = typeof claims.nonce === 'string' && claims.nonce.startsWith(WRAPPER_PREFIX) ? wkSlot(claims.nonce.slice(WRAPPER_PREFIX.length)) : null;
+    const wk = slot ? (await kv.get(slot)) ?? null : null;
     if (!wk?.privateKey || !wk.pkE || claims.nonce !== await wrapperNonce(wk.pkE)) return { err: R(409, { reason: 'wrapper_key_missing' }) };
-    if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) { if (dropStale) { await kv.del('wrapperKey'); dropRecover(); } return { err: R(409, { reason: 'wrapper_key_missing' }) }; }
+    if (!(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) { if (dropStale) { await kv.del(slot); dropRecover(); } return { err: R(409, { reason: 'wrapper_key_missing' }) }; }
     let keys;
-    try { keys = await idp.publicKeys(); } catch (e) { return { err: R(502, { reason: 'cia_unavailable', detail: e.message }) }; }
+    try { keys = await idp.publicKeys(); } catch (e) { return { err: R(502, { reason: 'cia_unavailable', detail: e.message }), slot }; }
     const pub = keys.status === 200 ? keys.body : null;
-    if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return { err: R(503, { reason: 'wrapper_disabled' }) };
-    return { claims, wk, pub, uid: uidOf(pub.oidc.provider, claims.sub) };
+    if (pub?.wrapper !== true || typeof pub.wrapperAud !== 'string' || typeof pub.oidc?.provider !== 'string') return { err: R(503, { reason: 'wrapper_disabled' }), slot };
+    return { claims, wk, pub, uid: uidOf(pub.oidc.provider, claims.sub), slot };
   }
-  /** 연결 요청의 앞부분(wrapperLinkBegin·Finish·Remove): 이 브라우저의 등록 + 공통 앞부분. 성공 { reg, wk, pub, uid(토큰의 계정) }, 실패 { err }. */
-  /** wrapperPresign 이 둔 서명을 꺼낸다(한 번 쓰고 지운다) — 종류와 요청 키가 같고 그 키의 수명 안일 때만. 아니면 null. */
+  /** 요청 키의 저장 칸(요청마다 하나 — 2026-12-19 B#3). key: nonce 의 "wrap:" 뒤 글자. 미리 한 서명(wrapperPresign)도 그 키의 칸에 둔다. */
+  const WK_PREFIX = 'wrapperKey:', PRE_PREFIX = 'wrapperPre:';
+  function wkSlot(key) { return `${WK_PREFIX}${key}`; }
+  const keyOfPkE = async (pkE) => (await wrapperNonce(pkE)).slice(WRAPPER_PREFIX.length);
+  /** 새 요청 키를 제 칸에 둔다 — 수명이 지난 칸(요청 키·미리 한 서명)과 옛 판의 한 칸(wrapperKey·wrapperPre)은 이때 치운다. 돌려주는 값은 그 칸의 이름. */
+  async function putWrapperKey(k) {
+    for (const name of await kv.keys()) {
+      const n = String(name);
+      if (n === 'wrapperKey' || n === 'wrapperPre') { await kv.del(name); continue; }
+      if (!n.startsWith(WK_PREFIX) && !n.startsWith(PRE_PREFIX)) continue;
+      const v = await kv.get(name);
+      if (!(Number.isFinite(v?.at) && now() - v.at <= WRAPPER_KEY_MAX_MS)) await kv.del(name);
+    }
+    const slot = wkSlot(await keyOfPkE(k.pkE));
+    await kv.set(slot, { privateKey: k.privateKey, pkE: k.pkE, at: now() });
+    return slot;
+  }
+  /** 자기 요청 키만 지운다(칸을 모르면 아무것도 지우지 않는다 — 10분 뒤 다음 시작이 치운다). */
+  async function dropWrapperKey(slot) { if (slot) await kv.del(slot); dropRecover(); }
+  /** 연결 요청의 앞부분(wrapperLinkBegin·Finish·Remove): 이 브라우저의 등록 + 공통 앞부분. 성공 { reg, wk, pub, uid(토큰의 계정), slot }, 실패 { err, slot }. */
+  /** wrapperPresign 이 둔 서명을 꺼낸다(한 번 쓰고 지운다) — 그 요청 키의 칸에서, 종류가 같고 그 키의 수명 안일 때만. 아니면 null. */
   async function takePre(kind, key) {
-    const pre = (await kv.get('wrapperPre')) ?? null;
-    if (pre) await kv.del('wrapperPre');
+    const pre = (await kv.get(`${PRE_PREFIX}${key}`)) ?? null;
+    if (pre) await kv.del(`${PRE_PREFIX}${key}`);
     return pre && pre.kind === kind && pre.key === key && Number.isFinite(pre.at) && now() - pre.at <= WRAPPER_KEY_MAX_MS && typeof pre.auid === 'string' && typeof pre.link_sig === 'string' ? pre : null;
   }
   async function linkPre(idToken) {
@@ -597,16 +618,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const reg = await getReg();
     if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'not_registered' }) };
     const p = await wrapperPre(idToken);
-    return p.err ? { err: p.err } : { reg, wk: p.wk, pub: p.pub, uid: p.uid, claims: p.claims };
+    return p.err ? { err: p.err, slot: p.slot ?? null } : { reg, wk: p.wk, pub: p.pub, uid: p.uid, claims: p.claims, slot: p.slot };
   }
   /** salt 봉투 추가·삭제의 공통 왕복(계획 2026-11-24 salt-envelope Task 4) — 계정 폐기와 같은 결속: wrapperBegin 의 1회용 요청 키에 묶인 Google 토큰 + envelopeDigest 서명.
    *  build({ uid }) 가 요청({ op, envelope } 또는 { op, id })을 만든다(패스키·코드가 필요하면 그 안에서). 토큰의 계정이 이 브라우저의 등록 계정과 다르면 보내지 않는다.
    *  패스키 창 취소·코드 오타처럼 보내기 전에 멈추면 요청 키를 남긴다(같은 화면에서 다시). 보낸 뒤에는 결과와 관계없이 지운다(토큰은 1회용이다).
    *  200 이면 kv envelopes(목록 메타 — 암호문 없음)를 응답으로 바꾼다. */
   async function envelopeCall(idToken, build) {
-    let keepKey = false;
+    let keepKey = false, slot = null;
     try {
-      const p = await linkPre(idToken); if (p.err) return p.err;
+      const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
       const { reg, claims, wk, pub } = p;
       if (p.uid !== String(reg.uid)) return R(409, { reason: mineUid(reg, p.uid) ? 'envelope_primary_only' : 'wrapper_account_mismatch' });   // 백업은 첫 계정으로만 다룬다(연결한 계정으로는 안 된다 — 봉투의 암호문이 첫 계정의 uid 에 묶여 있다)
       // build 는 { req(서버로 가는 본문), link(방금 패스키로 얻은 연결 열쇠 — 이 요청에 서명한다) } 를 돌려준다
@@ -625,7 +646,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const list = (Array.isArray(r.body?.envelopes) ? r.body.envelopes : []).map(({ id, kind, credentialId, createdAt }) => ({ id, kind, credentialId: credentialId ?? null, createdAt: createdAt ?? null }));
       await kv.set('envelopes', list);
       return R(200, { envelopes: list });
-    } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+    } finally { if (!keepKey) await dropWrapperKey(slot); }
   }
   /** 발급 요청에 실을 등록 재료(Google 첫 로그인) — auid 뿐이다. IdP 는 이 발급 증명을 그 auid 로 검증한 뒤 등록한다(스펙 2026-11-12 no-pk-u §3.2). */
   function regMaterials(src) { return { auid: String(src.registration().auid) }; }
@@ -1128,6 +1149,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (config.logAddress) { try { canonicalEpoch = (await bounded(new ethers.Contract(config.logAddress, MODE3_ROOTS_ABI, canonProvider).epoch(), 1200)).toString(); } catch { /* 못 읽음 */ } }
       const sessions = {};
       for (const [r_s, e] of Object.entries(await getSessions())) {
+        if (!e || typeof e !== 'object' || !e.credential || typeof e.credential !== 'object') continue;   // 모양이 망가진 항목은 건너뛴다 — 하나 때문에 목록 전체가 500 이 되지 않게(B#10)
         // 세션의 PPID 계정 주소(CREATE2 라 배포 전에도 정해진다). 로그인 때 못 구했으면(RPC 실패) 여기서 다시 묻는다(캐시).
         const account = e.account ?? (e.factoryAddress ? await chain.accountAddressOf(e.factoryAddress, e.PPID) : null);
         // ended(2026-12-10 스펙 §15.2): 이 지갑이 끝낸 세션 — { atNonce, txHash, at }. 끝내도 세션은 그 거래가 체인에서 거절될 때까지 남는다.
@@ -1404,6 +1426,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // R-13: 인증 코드 정책의 401(코드 없음·틀린/쓴 코드)은 issue_failed 로 뭉개지 않고 사유·상태 그대로 — 화면이 인증 창으로 다시 보낸다.
       // passkey-web 에서만이다 — web 모드는 이전처럼 아래 502 issue_failed(2026-11-17 미뤄 둔 Minor C: "web 은 바꾸지 않는다").
       if (PK && r.status === 401 && (r.body?.reason === 'auth_code_required' || r.body?.reason === 'bad_code')) return R(401, { reason: r.body.reason, cia: r.body, timings });
+      // 래퍼의 사유 없는 거절(2026-12-19 점검 B#11 — 앞단의 HTML 502·빈 본문): 5xx 는 서버에 닿지 못한 것, 그 밖은 issue_failed. 사유 없는 403 을 폐기된 계정으로 읽지 않는다
+      if (wrapper && r.status !== 200) return R(r.status >= 500 ? 502 : r.status, { reason: r.status >= 500 ? 'cia_unavailable' : 'issue_failed', cia: r.body, timings });
       if (r.status === 403) return R(403, { reason: 'account_disabled', timings });
       if (r.status === 400 && r.body?.reason === 'bad_idp_proof') return R(502, { reason: 'user_cred_failed', cia: r.body, ...(demo ? { demo } : {}), timings });
       if (r.status !== 200) return R(502, { reason: 'issue_failed', cia: r.body, ...(demo ? { demo } : {}), timings });
@@ -1460,9 +1484,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     async wrapperBegin() {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       const k = await generateRequestKey();
-      dropRecover();   // 앞선 요청 키의 복구 메모·제안은 새 키와 함께 쓰지 않는다
-      await kv.del('wrapperPre');
-      await kv.set('wrapperKey', { privateKey: k.privateKey, pkE: k.pkE, at: now() });
+      dropRecover();   // 앞선 요청 키의 복구 메모·제안은 새 키와 함께 쓰지 않는다(이 창의 메모리 — 다른 창의 것이 아니다)
+      // 2026-12-19(점검 B#3 — 판정 P7): 새 칸에 둔다. 다른 창이 진행 중인 요청의 키·미리 한 서명은 덮거나 지우지 않는다(그전에는 한 칸이라 동시에 한 두 흐름 가운데 하나가 wrapper_key_missing)
+      await putWrapperKey(k);
       return R(200, { pkE: k.pkE, googleNonce: await wrapperNonce(k.pkE) });
     },
     /** 래퍼 로그인 2단계 — Google 에서 돌아온 뒤: 패스키(한 번) → salt → 발급 요청(가명·커밋먼트 + Google 토큰 + 요청 키의 서명, π_IdP 없음) → 세션 토큰 → π_RP.
@@ -1559,7 +1583,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       } catch (e) {
         if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) keepKey = true;
         throw e;
-      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+      } finally { if (!keepKey) await dropWrapperKey(p.slot); }
     },
     /** zkLogin 방식의 1단계(승인 창이 Google 로 가기 전) — zklFront 의 검사만. 패스키를 묻지 않는다. 통과면 200 { ok: true }. */
     async zklPrecheck(body, { verifiedOrigin = null } = {}) {
@@ -1606,7 +1630,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       } catch (e) {
         if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) keepKey = true;
         throw e;
-      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+      } finally { if (!keepKey) await dropWrapperKey(p.slot); }
     },
     /** salt 봉투 복구(계획 2026-11-24 salt-envelope Task 4) — wrapperLogin 이 409 auid_pinned 를 받은 뒤 **같은 요청 키·같은 Google 토큰** 으로: 백업 봉투를 열어 계정의 salt 를
      *  되찾고(서버가 준 대조값과 맞을 때만 — 아니면 발급을 보내지 않는다 [I1]), 이 기기 패스키로 잠근 기기 봉투를 실어 다시 발급받는다 [I8]. 응답은 login 과 같다.
@@ -1701,7 +1725,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 같은 토큰으로는 다시 해도 안 되는 실패(wrapper_token_used·account_disabled)만 지운다.
         const accepted = registered && (await getReg())?.pendingIdp === false;
         if (registered && !accepted) { await kv.del('registration'); await putSessions({}); }
-        if (accepted || r?.body?.reason === 'wrapper_token_used' || r?.body?.reason === 'account_disabled') { await kv.del('wrapperKey'); dropRecover(); }
+        if (accepted || r?.body?.reason === 'wrapper_token_used' || r?.body?.reason === 'account_disabled') await dropWrapperKey(p.slot);
       }
     },
     /** 에이전트 POST /wallet/revalidate 의 등가(origin 은 Origin 헤더 자리 — 팝업이 event.origin 을 넘긴다). */
@@ -1798,6 +1822,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!isDec(r_s) || !isAddr(to) || !isDec(value) || typeof data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(data)) {
         return R(400, { error: 'r_s, to(주소), value(wei 10진, 선택), data(hex, 선택) 필요' });
       }
+      // uint256 밖의 금액(2026-12-19 점검 B#13 — 판정 P6)은 거래로 만들 수 없다 — 패스키를 묻기 전에 bad_amount(그전에는 서명·인코딩에서 던져 500 internal). 잔액 초과는 막지 않는다(체인이 거절한다)
+      if (BigInt(value) >= 2n ** 256n) return R(400, { reason: 'bad_amount', detail: 'value 는 uint256 범위(2^256 미만)여야 한다' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey];
       if (!s) return R(404, { reason: 'no_session' });
@@ -2026,10 +2052,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     async wrapperRevokeAccount({ idToken } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
+      let slot = null;
       try {
         const reg = await getReg();
         if (!reg || reg.wrapper !== true) return R(409, { reason: 'not_registered' });
-        const p = await wrapperPre(idToken); if (p.err) return p.err;
+        const p = await wrapperPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         const { claims, wk, pub } = p;
         if (!mineUid(reg, uidOf(pub.oidc.provider, claims.sub))) return R(409, { reason: 'wrapper_account_mismatch' });   // 연결한 계정의 토큰이어도 신원 전체가 폐기된다(M7)
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'account' }, pub.wrapperAud));
@@ -2040,7 +2067,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         for (const [k, s] of sessions) { await deleteSession(k); if (await notifyRpLogout(s, k)) rpNotified++; }
         await updateReg((x) => { x.accountRevokedAt = Math.trunc(now()); });   // 등록은 남긴다(R11) — 폐기됐다는 것만 적어 /user 가 그렇게 보인다
         return R(200, { revoked: true, sessions: sessions.length, rpNotified });
-      } finally { await kv.del('wrapperKey'); }
+      } finally { if (slot) await kv.del(slot); }
     },
     /** salt 봉투 — 백업 더하기(계획 2026-11-24 salt-envelope Task 4): kind 'passkey'(백업 패스키) 또는 'code'(복구 코드). 지금의 salt(패스키 한 번)를 그 백업의 열쇠로 잠가
      *  서버에 둔다. 백업 패스키는 여기서 만든다 — 같은 인증기에 백업이 생기지 않게 연결된 패스키와 이미 아는 봉투들의 credential 을 뺀다 [I7]. 사용자 동작이 필요한 브라우저를 위해
@@ -2077,9 +2104,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  받아들여지면 요청 키를 다음 것으로 바꾸고 그 nonce(googleNonce)를 돌려준다 — 화면이 그 nonce 로 Google 에 다시 가서 더할 계정을 고른다.
      *  토큰은 저장하지 않는다. 패스키를 취소·실패하면 요청 키를 남긴다(같은 토큰으로 다시 할 수 있다). */
     async wrapperLinkBegin({ idToken = null, preOnly = false } = {}) {
-      let keepKey = false;
+      let keepKey = false, slot = null;
       try {
-        const p = await linkPre(idToken); if (p.err) return p.err;
+        const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length);
         // 미리 한 서명(wrapperPresign — Google 로 가기 전, 누른 자리에서 만든 것): 이 요청 키의 것이면 그대로 쓴다(패스키를 다시 묻지 않는다). 없으면 예전처럼 여기서 묻는다.
@@ -2095,14 +2122,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'begin', auid, next }, p.pub.wrapperAud));
         const q = await wrapperPost('/cia/wrapper/link', { op: 'begin', auid, next, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
         const r = q.r;
-        await kv.set('wrapperKey', { privateKey: k2.privateKey, pkE: k2.pkE, at: now() }); keepKey = true;
+        // 다음 요청 키를 제 칸에 두고 이번 키의 칸은 지운다(이번 토큰은 썼다) — 다른 창의 키는 그대로
+        await putWrapperKey(k2); await kv.del(slot); keepKey = true;
         return R(200, { googleNonce: nonce2 });
-      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+      } finally { if (!keepKey) await dropWrapperKey(slot); }
     },
     /** 더하기 2/2 — 더할 계정을 Google 에서 고르고 돌아온 뒤: 그 토큰(다음 요청 키에 묶였다)과 서명을 낸다. 패스키는 묻지 않는다. 응답 { logins }. */
     async wrapperLinkFinish({ idToken = null } = {}) {
+      let slot = null;
       try {
-        const p = await linkPre(idToken); if (p.err) return p.err;
+        const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         if (mineUid(p.reg, p.uid)) return R(409, { reason: 'link_exists' });   // 같은 계정을 다시 골랐다 — 서버에 보내지 않는다
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'finish' }, p.pub.wrapperAud));
         const q = await wrapperPost('/cia/wrapper/link', { op: 'finish', id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
@@ -2112,14 +2141,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (!logins.some((l) => l.uid === String(p.reg.uid))) return R(409, { reason: 'link_owner_mismatch' });
         await updateReg((x) => { x.logins = logins; });
         return R(200, { logins });
-      } finally { await kv.del('wrapperKey'); dropRecover(); }
+      } finally { await dropWrapperKey(slot); }
     },
     /** 떼기 — 이 신원의 아무 계정으로 Google 확인 뒤: 패스키(한 번)로 auid 를 만들어 뗄 uid 와 함께 서명해 낸다. 첫 계정은 서버가 거절한다. 응답 { logins }. */
     async wrapperLinkRemove({ idToken = null, uid = null, preOnly = false } = {}) {
       if (typeof uid !== 'string' || !/^[0-9]{1,80}$/.test(uid)) return R(400, { reason: 'link_bad' });
-      let keepKey = false;
+      let keepKey = false, slot = null;
       try {
-        const p = await linkPre(idToken); if (p.err) return p.err;
+        const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length), pre = await takePre('remove', key);
         if (preOnly && !(pre && pre.uid === uid)) { keepKey = true; return R(409, { reason: 'presign_missing' }); }
@@ -2133,7 +2162,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const logins = cleanLogins(r.body?.logins) ?? [];
         await updateReg((x) => { x.logins = logins; });
         return R(200, { logins });
-      } finally { if (!keepKey) { await kv.del('wrapperKey'); dropRecover(); } }
+      } finally { if (!keepKey) await dropWrapperKey(slot); }
     },
     /** /user 의 잠금 상태를 코어에 알린다(래퍼) — on:true(열려 있다)면 그 뒤 패스키에서 얻는 salt 를 메모리에 들고, on:false(잠겼다)면 들고 있던 것을 버린다. 응답 { held }. */
     async wrapperHold({ on = false } = {}) {
@@ -2146,12 +2175,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  열린 /user 가 salt 를 들고 있으면 패스키를 묻지 않고, 아니면 여기서 한 번 묻는다. 방금 wrapperBegin 이 만든 요청 키에 묶인 서명이라 그 Google 왕복 하나에만 쓰인다.
      *  서명은 이 브라우저의 저장소(kv wrapperPre)에 두고 화면으로 내보내지 않는다 — wrapperLinkBegin/Remove 가 꺼내 쓰고 지운다. begin 은 다음 요청 키도 여기서 만들어 둔다.
      *  패스키를 취소·실패하면 409 { reason: passkey_… } — 화면은 Google 로 가지 않는다. salt 는 이 범위 밖으로 나가지 않는다. */
-    async wrapperPresign({ kind = null, uid = null } = {}) {
+    async wrapperPresign({ kind = null, uid = null, pkE = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       if (kind !== 'begin' && kind !== 'remove') return R(400, { reason: 'link_bad' });
       if (kind === 'remove' && (typeof uid !== 'string' || !/^[0-9]{1,80}$/.test(uid))) return R(400, { reason: 'link_bad' });
-      const wk = (await kv.get('wrapperKey')) ?? null;
-      if (!wk?.pkE) return R(409, { reason: 'wrapper_key_missing' });
+      // pkE: 방금 wrapperBegin 이 돌려준 요청 키(그 칸의 서명이 된다 — 2026-12-19 B#3). 없으면 이 브라우저의 가장 최근 요청 키
+      let wk = null;
+      try { wk = pkE ? (await kv.get(wkSlot(await keyOfPkE(pkE)))) ?? null : null; } catch { wk = null; }
+      if (!pkE) for (const name of await kv.keys()) { if (!String(name).startsWith(WK_PREFIX)) continue; const v = await kv.get(name); if (v?.pkE && (!wk || v.at > wk.at)) wk = v; }
+      if (!wk?.pkE || !(Number.isFinite(wk.at) && now() - wk.at <= WRAPPER_KEY_MAX_MS)) return R(409, { reason: 'wrapper_key_missing' });
       let keys;
       try { keys = await idp.publicKeys(); } catch (e) { return R(502, { reason: 'cia_unavailable', detail: e.message }); }
       const aud = keys.status === 200 && keys.body?.wrapper === true ? keys.body.wrapperAud : null;
@@ -2162,11 +2194,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) return R(409, { reason: e.reason }); throw e; }
       const auid = (await auidOf({ s_u: BigInt(s_u) })).toString();
       if (kind === 'remove') {
-        await kv.set('wrapperPre', { kind, key, uid, auid, link_sig: await signLinkProof(link, { op: 'remove', uid, key }, aud), at: now() });
+        await kv.set(`${PRE_PREFIX}${key}`, { kind, key, uid, auid, link_sig: await signLinkProof(link, { op: 'remove', uid, key }, aud), at: now() });
         return R(200, { ok: true });
       }
       const k2 = await generateRequestKey(), next = (await wrapperNonce(k2.pkE)).slice(WRAPPER_PREFIX.length);
-      await kv.set('wrapperPre', { kind, key, next, k2: { privateKey: k2.privateKey, pkE: k2.pkE }, auid, link_sig: await signLinkProof(link, { op: 'begin', next, key }, aud), at: now() });
+      await kv.set(`${PRE_PREFIX}${key}`, { kind, key, next, k2: { privateKey: k2.privateKey, pkE: k2.pkE }, auid, link_sig: await signLinkProof(link, { op: 'begin', next, key }, aud), at: now() });
       return R(200, { ok: true });
     },
     /** /user 열기(래퍼, 스펙 profile-vault R3): 패스키 한 번으로 이 브라우저의 auid 를 확인하고, 같은 자리에서 서버에 저장된 속성을 읽는다(Google 에 가지 않는다).

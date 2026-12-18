@@ -38,6 +38,11 @@ const ONLY = process.env.MODE3_CASES ? new RegExp(process.env.MODE3_CASES) : nul
 let fails = 0; async function t(n, f) { if (ONLY && !ONLY.test(n)) return; try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 요청 키는 요청마다 제 칸(wrapperKey:<key>)에 있다(2026-12-19 점검 B#3) — 그 브라우저에 남은 요청 키 하나(없으면 undefined)와 모두 지우기
+const WK = 'wrapperKey:';
+const reqKeyOf = async (b) => { for (const k of await b.kv.keys()) if (String(k).startsWith(WK)) return b.kv.get(k); return undefined; };
+const slotOf = (nonce) => `${WK}${String(nonce).slice('wrap:'.length)}`;
+const dropReqKeys = async (b) => { for (const k of await b.kv.keys()) if (String(k).startsWith(WK)) await b.kv.del(k); };
 try {
   const config = { ...(await wallet.get('/user/config')).body, wrapper: true };
   assert.equal(config.secrets, 'passkey-web');
@@ -118,6 +123,8 @@ try {
         throw signal.reason ?? new DOMException('aborted', 'AbortError');
       }
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
+      // issueAnswer(한 번만, 2026-12-19 B#11): 다음 /cia/issue 를 서버로 보내지 않고 이 답(status·body 글자)을 준다 — 앞단의 HTML 502·사유 없는 403 을 흉내 낸다
+      if (mine && b.issueAnswer && u.endsWith('/cia/issue')) { const a = b.issueAnswer; b.issueAnswer = null; return new Response(a.body, { status: a.status, headers: { 'Content-Type': 'text/html' } }); }
       const res = await globalThis.fetch(url, init);
       if (!mine) return res;
       const body = await res.clone().json().catch(() => null);
@@ -162,7 +169,7 @@ try {
     const calls0 = A.calls;
     const bg = await A.core.wrapperBegin(); assert.equal(bg.status, 200, j(bg.body));
     assert.ok(bg.body.googleNonce.startsWith('wrap:')); assert.equal(bg.body.googleNonce, await wrapperNonce(bg.body.pkE));
-    const wk = await A.kv.get('wrapperKey'); assert.equal(wk.privateKey.extractable, false); assert.deepEqual(wk.pkE, bg.body.pkE);
+    const wk = await A.kv.get(slotOf(bg.body.googleNonce)); assert.equal(wk.privateKey.extractable, false); assert.deepEqual(wk.pkE, bg.body.pkE);
     assert.equal(A.calls, calls0);
     const again = await A.core.wrapperBegin(); assert.notEqual(again.body.googleNonce, bg.body.googleNonce, '부를 때마다 새 요청 키');
   });
@@ -179,8 +186,8 @@ try {
     assert.equal(reg.uid, UID_A); assert.equal(reg.auid, (await auidOf({ s_u: BigInt(A.salt) })).toString()); assert.equal(Number.isInteger(reg.slot), true); assert.ok(!reg.pendingIdp); assert.equal(reg.wrapper, true);
     const acct = (await accounts()).find((a) => a.uid === UID_A); assert.equal(acct.auid, reg.auid); assert.equal(acct.id, 'g-anna@example.com');
   });
-  await t('끝난 뒤 kv 에 요청 키·salt·Google 토큰이 없다', async () => {
-    assert.equal(await A.kv.get('wrapperKey'), undefined);
+  await t('끝난 뒤 kv 에 그 로그인의 요청 키·salt·Google 토큰이 없다', async () => {
+    assert.equal(await A.kv.get(slotOf(JSON.parse(Buffer.from(first.idToken.split('.')[1], 'base64url').toString('utf8')).nonce)), undefined);   // 앞 사례들이 시작만 한 키(쓰지 않은 칸)는 10분 동안 남는다 — 다음 시작이 치운다(B#3)
     const d = await A.dump(); assert.ok(!d.includes(A.salt), 'salt 가 남았다'); assert.ok(!d.includes(first.idToken), 'Google 토큰이 남았다');
   });
   await t('loginFlow 기록: prove_idp 가 없고 google·passkey·issue·prove_session 이 있다', async () => {
@@ -278,11 +285,15 @@ try {
     const r = await A.core.wrapperLogin(loginBody(ch), { idToken: await mint('g-anna', 'wrap:' + '0'.repeat(64)), verifiedOrigin: info.origin });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'wrapper_key_missing'); assert.equal(A.calls, calls0);
   });
-  await t('토큰이 지금의 요청 키의 것이 아니면(그 사이 wrapperBegin 을 다시 불렀다) 409 wrapper_key_missing', async () => {
+  // 2026-12-19(점검 B#3 — 판정 P7): 그전에는 "그 사이 wrapperBegin 을 다시 불렀으면" 앞 토큰이 409 였다(한 칸을 덮었다). 이제 요청마다 제 칸이라 다른 시작은 앞 토큰을 막지 않는다 —
+  // 그 토큰의 칸이 없을 때만(쓰였다·수명이 지나 치워졌다) 409 다. 다른 요청의 칸은 그대로 남는다
+  await t('토큰의 요청 키 칸이 없으면 409 wrapper_key_missing — 다른 요청의 칸은 그대로다', async () => {
     const bg1 = await A.core.wrapperBegin(); const stale = await mint('g-anna', bg1.body.googleNonce);
-    await A.core.wrapperBegin();
+    const bg2 = await A.core.wrapperBegin();
+    await A.kv.del(slotOf(bg1.body.googleNonce));
     const r = await A.core.wrapperLogin(loginBody(await challenge()), { idToken: stale, verifiedOrigin: info.origin });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'wrapper_key_missing');
+    assert.ok(await A.kv.get(slotOf(bg2.body.googleNonce)), '다른 요청의 칸이 지워졌다');
   });
   await t('요청 키에는 수명이 있다(최종 검토 M-8): wrapperBegin 뒤 10분이 지나면 409 wrapper_key_missing — 패스키를 묻지 않고 키를 지운다', async () => {
     let clock = Date.now();
@@ -292,21 +303,21 @@ try {
     clock += 10 * 60_000 + 1;
     const r = await C.core.wrapperLogin(loginBody(await challenge()), { idToken, verifiedOrigin: info.origin });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'wrapper_key_missing'); assert.equal(C.calls, 0);
-    assert.equal(await C.kv.get('wrapperKey'), undefined, '오래된 요청 키는 남기지 않는다');
+    assert.equal(await reqKeyOf(C), undefined, '오래된 요청 키는 남기지 않는다');
   });
   // 2026-11-29(사용성 점검 H1): 등록이 없는 브라우저의 auid_pinned 는 요청 키를 남긴다 — 창이 그 패스키의 연결을 끊고 같은 토큰으로 그 계정의 패스키를 다시 고를 수 있다(거절된 발급은 토큰을 쓰지 않았다)
   await t('다른 패스키(다른 salt)로 같은 Google 계정: 409 auid_pinned, 로컬 등록이 생기지 않는다 — 요청 키가 남아, 연결을 끊고 맞는 패스키로 같은 토큰을 다시 내면 로그인된다', async () => {
     const B = browser(undefined, 'Y2lkLWI'); await B.core.passkeyConnect({ credentialId: B.cid, s_u: B.salt });
     const out = await wlogin(B, 'g-anna');
     assert.equal(out.r.status, 409, j(out.r.body)); assert.equal(out.r.body.reason, 'auid_pinned');
-    assert.equal(await B.kv.get('registration'), undefined); assert.ok(await B.kv.get('wrapperKey'), '다시 고를 수 있게 요청 키가 남아야 한다');
+    assert.equal(await B.kv.get('registration'), undefined); assert.ok(await reqKeyOf(B), '다시 고를 수 있게 요청 키가 남아야 한다');
     // 창이 하는 일: 연결 끊기 → 그 계정의 패스키(A 의 salt)를 고름 → 같은 토큰으로 다시
     assert.equal((await B.core.passkeyDisconnect()).status, 200);
     assert.equal((await B.core.passkeyConnect({ credentialId: A.cid, s_u: A.salt })).status, 200);
     const ch = await challenge();
     const r = await B.core.wrapperLogin(loginBody(ch), { idToken: out.idToken, verifiedOrigin: info.origin, googleMs: 1, salt: A.salt, keys: await A.keys2() });
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.publicSignals[PUB_INDEX.PPID], first.PPID, '맞는 패스키로 돌아왔는데 PPID 가 다르다');
-    assert.equal(await B.kv.get('wrapperKey'), undefined, '로그인이 끝났는데 요청 키가 남았다');
+    assert.equal(await reqKeyOf(B), undefined, '로그인이 끝났는데 요청 키가 남았다');
   });
   // 2026-11-25(사용자 결정): C_u 교체의 최소 간격을 없앴다 — 새 브라우저 둘이 잇달아 와도(교체 두 번) 둘 다 로그인된다
   await t('같은 패스키·같은 Google 계정을 새 브라우저에서(새 C_u): 첫 교체도 두 번째 교체도 바로 되고 로컬 등록이 남는다', async () => {
@@ -382,7 +393,7 @@ try {
     assert.equal(BA.sent.filter((x) => x.url.endsWith('/cia/wrapper/envelope')).at(-1).body.auid, (await auidOf({ s_u: BigInt(BA.salt) })).toString(), '추가 요청에 계정 auid(최종 검토 I-1)');
     const add2 = await BA.core.wrapperEnvelopeAdd({ idToken: await tokenFor(BA, 'g-bak'), kind: 'code', code: CODE });
     assert.equal(add2.status, 200, j(add2.body)); assert.equal(add2.body.envelopes.length, 2); assert.equal(add2.body.envelopes[1].credentialId, null);
-    assert.equal((await BA.kv.get('envelopes')).length, 2); assert.equal(await BA.kv.get('wrapperKey'), undefined);
+    assert.equal((await BA.kv.get('envelopes')).length, 2); assert.equal(await reqKeyOf(BA), undefined);
     const d = await BA.dump();
     for (const secret of [BA.salt, CODE, CODE.replace(/-/g, '')]) assert.ok(!d.includes(secret), '저장소에 salt·코드가 남았다');
   });
@@ -393,7 +404,7 @@ try {
     await B2.kv.set('registration', await BA.kv.get('registration'));
     const r = await B2.core.wrapperEnvelopeAdd({ idToken: await tokenFor(B2, 'g-bak'), kind: 'passkey' });
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'passkey_already_registered');
-    assert.ok(B2.creates[0].excludeCredentialIds.includes(credB.cid), j(B2.creates)); assert.ok(await B2.kv.get('wrapperKey'), '요청 키가 남아야 한다');
+    assert.ok(B2.creates[0].excludeCredentialIds.includes(credB.cid), j(B2.creates)); assert.ok(await reqKeyOf(B2), '요청 키가 남아야 한다');
     assert.equal(B2.sent.some((x) => x.url.endsWith('/cia/wrapper/envelope')), false);
   });
   await t('새 기기 C 로 같은 계정: 409 auid_pinned + recover.envelopes 2개(id·kind·credentialId 만) — 응답에 암호문·대조값이 없고, 요청 키는 남고, 로컬 등록은 되돌린다', async () => {
@@ -407,7 +418,7 @@ try {
     const out = j(c1.r.body);
     assert.ok(!out.includes(raw.auidCheck) && !out.includes('auidCheck'), '대조값이 응답에'); for (const e of raw.envelopes) assert.ok(!out.includes(e.ct), '암호문이 응답에');
     assert.ok(!out.includes('"ct"') && !('cia' in c1.r.body));
-    assert.ok(await C.kv.get('wrapperKey'), '요청 키가 남아야 한다'); assert.equal(await C.kv.get('registration'), undefined);
+    assert.ok(await reqKeyOf(C), '요청 키가 남아야 한다'); assert.equal(await C.kv.get('registration'), undefined);
   });
   await t('C 복구(백업 패스키): derive 1회(cB) → 200, PPID = A 의 PPID, 발급에 기기 봉투, kv passkey.via = envelope — 저장소에 salt 가 없다', async () => {
     const envP = c1.r.body.recover.envelopes.find((e) => e.kind === 'passkey');
@@ -420,7 +431,7 @@ try {
     // 보관 사본(스펙 profile-vault R4 — 2026-11-29 점검 M1): 복구한 기기도 새 브라우저처럼 서버의 사본을 읽어 맞춘다 — 발급의 C_u 가 그 계정의 지금 C_u 와 같아 자격증명이 바뀌지 않는다(다른 기기의 세션이 산다)
     assert.ok(C.sent.some((x) => x.url.endsWith('/cia/wrapper/vault') && x.body.op === 'get'), '복구 로그인이 사본을 읽지 않았다');
     assert.equal(j(last.C_u_pt), j(BA.issues().at(-1).body.C_u_pt), '복구 로그인이 사용자 자격증명(C_u)을 바꿨다');
-    assert.equal(await C.kv.get('wrapperKey'), undefined); assert.ok(!(await C.dump()).includes(BA.salt), 'salt 가 남았다');
+    assert.equal(await reqKeyOf(C), undefined); assert.ok(!(await C.dump()).includes(BA.salt), 'salt 가 남았다');
   });
   await t('C 의 다음 로그인: derive 1회(cC — 로컬 봉투), 같은 PPID', async () => {
     const calls0 = C.calls; C.deriveIds.length = 0;
@@ -439,7 +450,7 @@ try {
     const auidBA = (await auidOf({ s_u: BigInt(BA.salt) })).toString();
     const sentRm = BA.sent.filter((x) => x.url.endsWith('/cia/wrapper/envelope')); assert.equal(sentRm.length, 1); assert.equal(sentRm[0].body.auid, auidBA, '삭제 요청에 계정 auid');
     assert.ok(!j(rm.body).includes(auidBA), '응답에 auid 가 있다'); assert.equal(rm.body.envelopes.length, 2); assert.equal(rm.body.envelopes.some((e) => e.kind === 'device' || e.id === devId), false);
-    assert.deepEqual(await BA.kv.get('envelopes'), rm.body.envelopes); assert.equal(await BA.kv.get('wrapperKey'), undefined);
+    assert.deepEqual(await BA.kv.get('envelopes'), rm.body.envelopes); assert.equal(await reqKeyOf(BA), undefined);
     const n = await wlogin(C, 'g-bak');
     assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.PPID, PPID_BAK);
   });
@@ -448,9 +459,9 @@ try {
     const idToken = await tokenFor(BA, 'g-bak');
     BA.cancelNext = true; BA.sent.length = 0;
     const r = await BA.core.wrapperEnvelopeRemove({ idToken, id });
-    assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'passkey_cancelled'); assert.ok(await BA.kv.get('wrapperKey'), '요청 키가 남아야 한다');
+    assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'passkey_cancelled'); assert.ok(await reqKeyOf(BA), '요청 키가 남아야 한다');
     assert.equal(BA.sent.some((x) => x.url.endsWith('/cia/wrapper/envelope')), false, '취소했는데 서버로 갔다');
-    await BA.kv.del('wrapperKey');   // 다음 사례는 새 요청 키로 — 이 키로는 지우지 않는다(백업 2개를 뒤 사례가 쓴다)
+    await dropReqKeys(BA);   // 다음 사례는 새 요청 키로 — 이 키로는 지우지 않는다(백업 2개를 뒤 사례가 쓴다)
   });
   await t('앞선 409 없이 wrapperLoginRecover → 409 recover_offer_missing — 패스키를 묻지 않는다', async () => {
     const calls0 = BA.calls;
@@ -496,7 +507,7 @@ try {
     const typo = (CODE_D[0] === 'A' ? 'B' : 'A') + CODE_D.slice(1);
     const r1 = await recoverLogin(D, { idToken: d1.idToken, envelopeId, code: typo }); assert.equal(r1.r.body.reason, 'recovery_code_typo', j(r1.r.body));
     const r2 = await recoverLogin(D, { idToken: d1.idToken, envelopeId, code: newRecoveryCode() }); assert.equal(r2.r.body.reason, 'envelope_open_failed', j(r2.r.body));
-    assert.equal(D.issues().length, 1, '발급 요청은 첫 시도 한 번뿐'); assert.ok(await D.kv.get('wrapperKey'));
+    assert.equal(D.issues().length, 1, '발급 요청은 첫 시도 한 번뿐'); assert.ok(await reqKeyOf(D));
     const ok = await recoverLogin(D, { idToken: d1.idToken, envelopeId, code: CODE_D });
     assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.v.status, 200, j(ok.v.body)); assert.equal(ok.PPID, own.PPID); assert.equal(D.issues().length, 2);
   });
@@ -527,7 +538,7 @@ try {
     const envelopeId = g1.r.body.recover.envelopes[0].id;
     G.cancelNext = true;
     const r1 = await recoverLogin(G, { idToken: g1.idToken, envelopeId });
-    assert.equal(r1.r.status, 409, j(r1.r.body)); assert.equal(r1.r.body.reason, 'passkey_cancelled'); assert.ok(await G.kv.get('wrapperKey')); assert.equal(G.issues().length, 1);
+    assert.equal(r1.r.status, 409, j(r1.r.body)); assert.equal(r1.r.body.reason, 'passkey_cancelled'); assert.ok(await reqKeyOf(G)); assert.equal(G.issues().length, 1);
     const ok = await recoverLogin(G, { idToken: g1.idToken, envelopeId });
     assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.PPID, own.PPID);
   });
@@ -543,7 +554,7 @@ try {
     const rc = await recoverLogin(H, { idToken: h1.idToken, envelopeId: h1.r.body.recover.envelopes[0].id, code: CODE_H });
     assert.equal(rc.r.status, 503, j(rc.r.body)); assert.equal(rc.r.body.reason, 'chain_unavailable'); assert.equal(H.chainDown, true, '발급은 200 이었다');
     const pk = await H.kv.get('passkey'); assert.equal(pk.via, 'envelope', '로컬 사본이 없다'); assert.equal(pk.envelope.id, H.issues().at(-1).body.envelope.id);
-    assert.equal((await H.kv.get('registration')).pendingIdp, false); assert.equal(await H.kv.get('wrapperKey'), undefined, '쓴 토큰의 요청 키가 남았다');
+    assert.equal((await H.kv.get('registration')).pendingIdp, false); assert.equal(await reqKeyOf(H), undefined, '쓴 토큰의 요청 키가 남았다');
     H.chainDown = false;
     const calls0 = H.calls;
     const n = await wlogin(H, 'g-rec-h');
@@ -562,7 +573,7 @@ try {
     assert.ok(/창이 닫혔다/.test(threw?.message ?? out?.body?.detail ?? ''), `증명에서 던진 오류가 아니다: ${threw?.message ?? j(out)}`);
     assert.equal(I.recv.filter((x) => x.url.endsWith('/cia/issue') && x.status === 200).length, 1, '발급은 200 이었다');
     const pk = await I.kv.get('passkey'); assert.equal(pk?.via, 'envelope', '로컬 사본이 없다'); assert.equal(pk.envelope.id, I.issues().at(-1).body.envelope.id);
-    assert.equal(await I.kv.get('wrapperKey'), undefined, '쓴 토큰의 요청 키가 남았다');
+    assert.equal(await reqKeyOf(I), undefined, '쓴 토큰의 요청 키가 남았다');
     const calls0 = I.calls;
     const n = await wlogin(I, 'g-rec-i');
     assert.equal(n.r.status, 200, j(n.r.body)); assert.equal(n.v.status, 200, j(n.v.body)); assert.equal(I.calls - calls0, 1); assert.equal(n.PPID, own.PPID);
@@ -576,7 +587,7 @@ try {
     J.blockIssue = true;
     const rc = await recoverLogin(J, { idToken: j1.idToken, envelopeId: j1.r.body.recover.envelopes[0].id, code: CODE_J });
     assert.notEqual(rc.r.status, 200, j(rc.r.body)); assert.equal(J.blockIssue, false, '발급 요청을 보내려 했다');
-    assert.equal(await J.kv.get('registration'), undefined, '받아들여지지 않은 로컬 등록이 남았다'); assert.ok(await J.kv.get('wrapperKey'), '요청 키가 남아야 한다 [m2]');
+    assert.equal(await J.kv.get('registration'), undefined, '받아들여지지 않은 로컬 등록이 남았다'); assert.ok(await reqKeyOf(J), '요청 키가 남아야 한다 [m2]');
     assert.equal((await J.kv.get('passkey'))?.via, 'envelope', '로컬 사본이 없다');
     assert.ok(!(await J.dump()).includes(CODE_J), '코드가 남았다');
     const calls0 = J.calls;
@@ -593,7 +604,7 @@ try {
     K.swapNext = K.cid;
     const r1 = await recoverLogin(K, { idToken: k1.idToken, envelopeId });
     assert.equal(r1.r.status, 409, j(r1.r.body)); assert.equal(r1.r.body.reason, 'envelope_credential_mismatch');
-    assert.equal(K.issues().length, 1, '발급을 보냈다'); assert.ok(await K.kv.get('wrapperKey'), '요청 키가 남아야 한다');
+    assert.equal(K.issues().length, 1, '발급을 보냈다'); assert.ok(await reqKeyOf(K), '요청 키가 남아야 한다');
     const ok = await recoverLogin(K, { idToken: k1.idToken, envelopeId });
     assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal(ok.v.status, 200, j(ok.v.body)); assert.equal(ok.PPID, own.PPID);
   });
@@ -1784,7 +1795,7 @@ try {
     return { get: (c, p) => call(c, p), post: (c, p, body) => call(c, p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }) };
   };
   /** 지갑의 저장소 전체(요청 키 wrapperKey 만 빼고 — zklLogin 은 그것만 지운다). */
-  const kvZ = async (b) => { const all = {}; for (const k of await b.kv.keys()) if (k !== 'wrapperKey') all[k] = await b.kv.get(k); return j(all); };
+  const kvZ = async (b) => { const all = {}; for (const k of await b.kv.keys()) if (!String(k).startsWith(WK)) all[k] = await b.kv.get(k); return j(all); };
   /** zkIdP 쪽: 등록부(root·epoch·슬롯·게시 대기)·자격증명 수, 이 계정의 줄(lastZkl 만 빼고), 보관 사본·임시 사본(연결 열쇠로 읽는다). */
   const ciaZ = async (b, uid) => {
     const { epoch, credCount, regRoot, registrySlots, pendingSlots } = (await cia.get('/cia/state')).body;
@@ -1816,7 +1827,7 @@ try {
     assert.notEqual(r.body.sub, auid, '실제 auid 가 sub 로 나갔다'); assert.notEqual(r.body.ppid, zkA.PPID, 'zkIdP 로 로그인한 PPID 와 같다');
     assert.equal(r.body.timings.googleMs, 1234);
     for (const k of ['passkeyMs', 'tokenMs', 'ppidMs']) assert.ok(Number.isFinite(r.body.timings[k]) && r.body.timings[k] >= 0, `timings.${k}: ${j(r.body.timings)}`);
-    assert.equal(await ZA.kv.get('wrapperKey'), undefined, '요청 키가 남았다');
+    assert.equal(await reqKeyOf(ZA), undefined, '요청 키가 남았다');
     const d = await ZA.dump(); assert.ok(!d.includes(r.body.id_token), '세션 토큰이 저장소에 남았다'); assert.ok(!d.includes(r.body.ppid), "PPID' 가 저장소에 남았다");
     zklA = r.body;
   });
@@ -1872,7 +1883,7 @@ try {
     assert.equal(r.status, 200, j(r.body));
     assert.equal(await kvZ(ZA), kv0, '지갑의 저장소가 바뀌었다');
     assert.equal(await ciaZ(ZA, UID_ZA), cia0, 'zkIdP 의 등록부·계정·사본이 바뀌었다');
-    assert.equal(await ZA.kv.get('wrapperKey'), undefined);
+    assert.equal(await reqKeyOf(ZA), undefined);
     const z = (await accounts()).find((a) => a.uid === UID_ZA).lastZkl; assert.equal(z?.arid, BigInt(info.arid).toString(), 'zkIdP 는 이 서비스를 안다(D12)');
   });
   await t('zklLogin ⑤: 같은 서비스에 zkIdP 로 로그인한 세션이 있는 채로 불러도 그 세션·세션 키가 남고(서비스 하나에 세션 하나 규칙을 쓰지 않는다) 그 세션의 출금이 성공한다', async () => {
@@ -2095,7 +2106,7 @@ try {
       const r = await b.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken, verifiedOrigin: info.origin, ...extra });
       assert.equal(r.status, 400, j(r.body)); assert.deepEqual(Object.keys(r.body).filter((k) => k !== 'detail'), ['reason'], j(r.body)); assert.equal(r.body.reason, 'disclosure_unsatisfiable');
       assert.equal(b.calls - c0, 1, '패스키가 먼저다(한 번)'); assert.equal(b.issues().length, i0, '발급 요청을 보냈다');
-      assert.equal(await b.kv.get('wrapperKey'), undefined, '요청 키가 남았다');
+      assert.equal(await reqKeyOf(b), undefined, '요청 키가 남았다');
       return r;
     };
     // 새 브라우저(등록 없음·사본 없음): 빈 속성 → 실패, 방금 만든 로컬 등록을 되돌린다
@@ -2110,6 +2121,55 @@ try {
     const bg = await H.core.wrapperBegin(), ch = await challenge();
     const ok = await H.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken: await mint('g-hana', bg.body.googleNonce), verifiedOrigin: info.origin, profile: { birthYear: '1990', country: 'KR' }, recordAuid: auidH });
     assert.equal(ok.status, 200, j(ok.body));
+  });
+  // 2026-12-19(이상행동 점검 B#3 — 판정 P7): 1회용 요청 키가 kv 한 칸이라 동시에 진행한 두 흐름(zkONE·zkTWO 동시 로그인, 승인 창이 Google 에 가 있는 동안 /user 의 계정 더하기)이
+  // 서로의 키를 덮고 지웠다. 이제 요청마다 제 칸이다 — 나중 시작이 앞 흐름을 깨지 않고, 앞 흐름이 끝나도 나중 흐름의 키가 남는다. 미리 한 서명도 다른 시작에 지워지지 않는다
+  await t('B#3 요청 키는 요청마다 따로: 시작 둘(A·B) 뒤 A 토큰·B 토큰 로그인이 둘 다 된다, 끝나면 칸이 남지 않는다; 미리 한 서명은 다른 창의 시작 뒤에도 쓰인다', async () => {
+    const P = browser(undefined, 'Y2lkLXBpYQ'), sub = 'g-pia';
+    assert.equal((await P.core.passkeyConnect({ credentialId: P.cid, s_u: P.salt })).status, 200);
+    { const f = await wlogin(P, sub); assert.equal(f.r.status, 200, j(f.r.body)); }
+    const b1 = await P.core.wrapperBegin(), b2 = await P.core.wrapperBegin();
+    const t1 = await mint(sub, b1.body.googleNonce), t2 = await mint(sub, b2.body.googleNonce);
+    const r1 = await P.core.wrapperLogin(loginBody(await challenge()), { idToken: t1, verifiedOrigin: info.origin });
+    assert.equal(r1.status, 200, `나중 시작이 앞 흐름의 요청 키를 덮었다: ${j(r1.body)}`);
+    const r2 = await P.core.wrapperLogin(loginBody(await challenge()), { idToken: t2, verifiedOrigin: info.origin });
+    assert.equal(r2.status, 200, `앞 흐름의 끝이 나중 흐름의 요청 키를 지웠다: ${j(r2.body)}`);
+    assert.equal(await reqKeyOf(P), undefined, '끝난 요청의 칸이 남았다');
+    const b3 = await P.core.wrapperBegin();
+    const ps = await P.core.wrapperPresign({ kind: 'begin', pkE: b3.body.pkE }); assert.equal(ps.status, 200, j(ps.body));
+    await P.core.wrapperBegin();   // 다른 창(서비스 로그인)이 그사이 시작했다
+    const lb = await P.core.wrapperLinkBegin({ idToken: await mint(sub, b3.body.googleNonce), preOnly: true });
+    assert.equal(lb.status, 200, `미리 한 서명이 다른 창의 시작에 지워졌다: ${j(lb.body)}`);
+  });
+  // 2026-12-19(점검 B#13 — 판정 P6): uint256 밖의 금액은 요청을 만들 수 없다 — 패스키·동기화·증명 전에 400 bad_amount(그전에는 서명·인코딩에서 던져 500 internal)
+  await t('B#13 prepareTx: value 가 2^256 이상이면 패스키를 묻지 않고 400 bad_amount — 2^256-1 은 형식 검사를 지난다', async () => {
+    const Q = browser(undefined, 'Y2lkLXF1aW4');
+    const to = '0x00000000000000000000000000000000000000a1', c0 = Q.calls;
+    const r = await Q.core.prepareTx({ r_s: '12345', to, value: (2n ** 256n).toString() });
+    assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, 'bad_amount'); assert.equal(Q.calls, c0, '패스키를 물었다');
+    const r2 = await Q.core.prepareTx({ r_s: '12345', to, value: (2n ** 256n - 1n).toString() });
+    assert.equal(r2.body.reason, 'no_session', j(r2.body));
+  });
+  // 2026-12-19(점검 B#11): 발급 답에 문자열 사유가 없을 때 — 5xx 는 닿지 못한 것(cia_unavailable), 그 밖은 issue_failed. 사유 없는 403 을 "폐기된 계정" 으로 읽지 않는다(등록에 폐기 표시도 남기지 않는다)
+  await t('B#11 발급 답이 JSON 이 아닌 502 면 502 cia_unavailable, 본문 없는 403 이면 issue_failed — account_disabled 가 아니고 accountRevokedAt 이 생기지 않는다', async () => {
+    const R1 = browser(undefined, 'Y2lkLXJ1Ynk'), sub = 'g-ruby';
+    assert.equal((await R1.core.passkeyConnect({ credentialId: R1.cid, s_u: R1.salt })).status, 200);
+    { const f = await wlogin(R1, sub); assert.equal(f.r.status, 200, j(f.r.body)); }
+    for (const [status, body, want] of [[502, '<html>502 Bad Gateway</html>', 'cia_unavailable'], [403, '', 'issue_failed']]) {
+      R1.issueAnswer = { status, body };
+      const out = await wlogin(R1, sub);
+      assert.notEqual(out.r.status, 200, j(out.r.body)); assert.equal(out.r.body.reason, want, `${status}: ${j(out.r.body)}`);
+      assert.equal((await R1.kv.get('registration')).accountRevokedAt ?? null, null, `${status}: 폐기 표시가 남았다`);
+    }
+    const ok = await wlogin(R1, sub); assert.equal(ok.r.status, 200, `다시 하면 된다: ${j(ok.r.body)}`);
+  });
+  // 2026-12-19(점검 B#10): 개발자 도구로 망가뜨린 저장값(txs 가 배열이 아님·credential 없는 세션)이 status 전체를 500 으로 만들어 /user 가 "세션 없음" 처럼 보였다
+  await t('B#10 망가진 저장값: txs 가 배열이 아니고 세션 하나에 credential 이 없어도 status 는 200 — 그 항목만 건너뛴다', async () => {
+    const S1 = browser(undefined, 'Y2lkLXNhbQ');
+    await S1.kv.set('txs', { broken: true });
+    await S1.kv.set('sessions', { 111: { arid: '1', PPID: '2' }, 222: 'x' });
+    const r = await S1.core.status();
+    assert.equal(r.status, 200, j(r.body)); assert.deepEqual(r.body.txs, []); assert.deepEqual(r.body.sessions, {});
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();
