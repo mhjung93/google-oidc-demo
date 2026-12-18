@@ -1,0 +1,378 @@
+// tests/test_mode3_robust_wallet_browser.mjs — 지갑(/user)·승인 창의 이상행동(2026-12-19 점검 B — "어떤 이상행동을 해도 동작 후 실패"): 순서 밖의 누름·창 닫기·끊긴 서버·망가진 저장값에서
+// 결과 칸·승인 창에 사유 문장이 나오는지, 멈추거나 조용히 끝나지 않는지. tests/test_mode3_robust_service_browser.mjs 와 같은 배치(래퍼 방식 zkIdP + 서비스 하나,
+// 대역 Google·결정적 WebAuthn 스텁). hardhat :8545, build/mode3, Chrome 필요(browser 그룹).
+//   node tests/test_mode3_robust_wallet_browser.mjs   (MODE3_CASES=정규식 — 그 사례만, MODE3_BROWSER_DEBUG=1 — 콘솔)
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chromium } from '@playwright/test';
+import { ethers } from 'ethers';
+import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
+import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
+
+const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
+const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
+let failed = 0;
+const ONLY = process.env.MODE3_CASES ? new RegExp(process.env.MODE3_CASES) : null;
+async function t(name, fn) { if (ONLY && !ONLY.test(name)) return; try { await fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.error(`FAIL ${name}\n     ${e.stack ?? e.message}`); } }
+async function launchBrowser() {
+  const tried = [];
+  for (const opts of [{ channel: 'chrome' }, {}]) { try { return await chromium.launch(opts); } catch (e) { tried.push(`${j(opts)}: ${e.message.split('\n')[0]}`); } }
+  throw new Error(`BLOCKED: 브라우저를 띄우지 못했다.\n  ${tried.join('\n  ')}`);
+}
+execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
+const browser = await launchBrowser();
+const EXPLORER = 'http://explorer.test';
+const stack = await startIsolatedMode3Stack({ userMode: 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
+  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0' },
+  ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER } });
+const { wallet, rp } = stack;
+const google = stack.oidc;
+const chainRead = new ethers.JsonRpcProvider('http://127.0.0.1:8545', undefined, { cacheTimeout: -1 });
+const text = (page, sel) => page.$eval(sel, (el) => el.textContent ?? '');
+const flat = async (page, sel) => (await text(page, sel)).replace(/\s+/g, ' ');
+async function waitText(page, sel, needle, timeout = 30_000) {
+  try { await page.waitForFunction(([s, n]) => (document.querySelector(s)?.textContent ?? '').includes(n), [sel, needle], { timeout }); }
+  catch { throw new Error(`${sel} 에 "${needle}" 가 나오지 않았다 (${timeout}ms). 지금: ${j(await text(page, sel).catch(() => '?'))}`); }
+}
+/** 결과 칸이 처리 중(…)이 아닌 판정으로 끝날 때까지 기다려 그 글자를 돌려준다. */
+async function settled(page, sel, timeout = 60_000) {
+  try { await page.waitForFunction((s) => { const e = document.querySelector(s); return e && (e.classList.contains('ok') || e.classList.contains('bad')); }, sel, { timeout }); }
+  catch { throw new Error(`${sel} 가 판정으로 끝나지 않았다 (${timeout}ms). 지금: ${j(await text(page, sel).catch(() => '?'))}`); }
+  return flat(page, sel);
+}
+/** 브라우저 하나(컨텍스트) — sub: 그 브라우저가 Google 에서 쓰는 계정(브라우저마다 달라야 한다 — 같은 계정이면 다른 패스키에 묶여 auid_pinned). */
+async function newBrowserWith(secretHex, sub = `google-user-${secretHex.slice(0, 4)}`) {
+  const hits = { create: 0, get: 0 };
+  const ctx = await browser.newContext();
+  await ctx.route('**/attr/dist/reset.json', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"epoch":"test-epoch","walletKind":"zkwrapper"}' }));
+  await ctx.exposeFunction('__webauthnHit', (k) => { hits[k] = (hits[k] ?? 0) + 1; });
+  await ctx.addInitScript({ content: buildWebAuthnStub({ secretHex }) });
+  ctx.on('dialog', (d) => d.accept());
+  const reqs = [];
+  ctx.on('request', (r) => { try { reqs.push({ url: r.url(), method: r.method(), body: r.postData() ?? '' }); } catch { /* 닫힌 창 */ } });
+  ctx.on('page', (p) => { if (DEBUG) { p.on('console', (m) => console.log(`    [${new URL(p.url()).port}] ${m.type()}: ${m.text()}`)); p.on('pageerror', (e) => console.log(`    [page error] ${e.message}`)); } });
+  return { ctx, hits, reqs, sub };
+}
+const loggedIn = (page) => page.evaluate(() => document.getElementById('logoutBtn')?.offsetParent !== null);
+/** 서비스 화면을 열고 복원이 끝날 때까지 본다(로그인된 화면이든 아니든). */
+async function openPage(ctx, url = `${rp.base}/`) {
+  const page = await ctx.newPage(); await page.goto(url);
+  await page.waitForFunction(() => { const a = document.getElementById('loginBtn'), b = document.getElementById('logoutBtn'); let saved = null; try { saved = localStorage.getItem('mode3.rp.session'); } catch { saved = null; } return (a && !a.hidden && !saved) || (b && b.offsetParent !== null); }, null, { timeout: 15_000 });
+  return page;
+}
+const asUser = (B) => { google.setNextSub(B.sub); google.setNextClaims({ email: `${B.sub}@example.com`, email_verified: true }); };
+/** 로그아웃된 서비스 화면 하나. */
+async function loggedOutPage(B) {
+  const page = await openPage(B.ctx);
+  if (await loggedIn(page)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
+  return page;
+}
+/** 서비스 화면의 "로그인" → "zkIdP 로 로그인" — 승인 창을 돌려준다. */
+async function clickLogin(B, page) {
+  asUser(B);
+  await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+  const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
+  return popup;
+}
+/** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 패스키 만들기). */
+async function loginOn(B, page) {
+  const popup = await clickLogin(B, page);
+  if (B.hits.create === 0) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
+  await waitText(page, '#verdict', '로그인 성공', 120_000);
+  return popup;
+}
+/** 로그아웃한 뒤 새로 로그인한 서비스 화면. */
+async function freshLogin(B) { const page = await loggedOutPage(B); await loginOn(B, page); return page; }
+/** 이 브라우저가 처음이면 한 번 로그인해 패스키·등록을 만든다(사례 하나만 돌릴 때). */
+async function ensureAccount(B) { if (B.hits.create === 0) { const p = await freshLogin(B); await p.close(); } }
+/** 요청 하나를 붙잡아 두는 장치 — 푸는 함수와 "그 요청이 왔다" 를 기다리는 promise. */
+async function holdRoute(B, match) {
+  let release = null, arrived = null; const gate = new Promise((r) => { release = r; }); const came = new Promise((r) => { arrived = r; });
+  const handler = async (route) => { arrived(); await gate; await route.continue().catch(() => {}); };
+  await B.ctx.route(match, handler);
+  return { came, release: async () => { release(); await B.ctx.unroute(match, handler); } };
+}
+const popupText = (popup) => popup.evaluate(() => document.body?.innerText ?? '');
+const popupSays = (popup, needle, timeout = 60_000) => popup.waitForFunction((n) => (document.body?.innerText ?? '').includes(n), needle, { timeout });
+const posts = (B, n0, suffix) => B.reqs.slice(n0).filter((r) => r.method === 'POST' && new URL(r.url).pathname.endsWith(suffix)).length;
+let CHAIN_URL = null;
+/** 이 브라우저의 체인 읽기(승인 창·/user 가 부르는 chainRpcUrl)에서 영수증 조회만 바꾼다 — 'null': 아직 없음, 'error': JSON-RPC 오류. 푸는 함수를 돌려준다. */
+async function receiptTrap(B, mode) {
+  const match = (u) => u.href.startsWith(CHAIN_URL);
+  const handler = async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.continue();
+    let body; try { body = JSON.parse(req.postData() ?? 'null'); } catch { return route.continue(); }
+    const list = Array.isArray(body) ? body : [body];
+    if (!list.some((m) => m?.method === 'eth_getTransactionReceipt')) return route.continue();
+    try {
+      const resp = await route.fetch(); const out = await resp.json();
+      const fix = (o) => (list.find((x) => x?.id === o?.id)?.method !== 'eth_getTransactionReceipt' ? o : mode === 'error' ? { jsonrpc: '2.0', id: o.id, error: { code: -32000, message: 'receipt read failed (test)' } } : { ...o, result: null });
+      await route.fulfill({ response: resp, body: JSON.stringify(Array.isArray(out) ? out.map(fix) : fix(out)) });
+    } catch { /* 창이 닫혔다 */ }
+  };
+  await B.ctx.route(match, handler);
+  return async () => { await B.ctx.unroute(match, handler); };
+}
+const TO = '0x00000000000000000000000000000000000000a1';
+/** 서비스 화면에서 출금을 누르고 승인 창을 돌려준다. */
+async function clickTx(B, page, value, to = TO) {
+  await page.fill('#txTo', to); await page.fill('#txValue', value);
+  const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#txBtn')]);
+  return popup;
+}
+/** /user 를 열어 둔다(처음이면 잠금 카드 → 패스키로 열기). */
+async function openUser(ctx) {
+  const page = await ctx.newPage();
+  await page.goto(`${wallet.base}/user`); await page.waitForSelector('#mainView:not([hidden])');
+  await page.waitForFunction(() => ['locked', 'open'].includes(document.body.dataset.wrapView), null, { timeout: 15_000 });
+  await page.waitForFunction(() => ['userLockCard', 'sessionsCard'].some((id) => document.getElementById(id)?.checkVisibility() === true), null, { timeout: 15_000 });
+  if (await page.evaluate(() => document.getElementById('userLockCard')?.checkVisibility() === true)) await page.click('#userUnlockBtn');
+  await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+  return page;
+}
+/** /user "트랜잭션 보내기" 를 채워 누른다(세션은 목록의 첫 것). */
+async function userSend(up, value = '0.000001', to = TO) {
+  await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
+  await up.fill('#txTo', to); await up.fill('#txValue', value);
+  await up.click('#txBtn');
+}
+const NOT_SENT_WORDS = /예상치 못한|전송 실패|보내지 못했|HTTP 202|아무것도 보내지/;
+try {
+  CHAIN_URL = (await wallet.get('/user/config')).body.chainRpcUrl; assert.ok(CHAIN_URL, '시험 전제: 지갑 설정에 chainRpcUrl 이 없다');
+  const A = await newBrowserWith('c5'.repeat(32));
+
+  // ---- 판정 P8: 서비스 창이 사라진 승인 창 ----
+  await t('B#1 승인 창이 Google 에 가 있는 동안 서비스 탭을 닫으면 돌아온 창은 패스키를 묻지 않고 "서비스 창이 닫혀 로그인을 마치지 않았습니다" — 발급 요청 없음', async () => {
+    await ensureAccount(A);
+    const page = await loggedOutPage(A);
+    const g = await holdRoute(A, (u) => u.href.startsWith(google.authorizeUrl));
+    try {
+      const popup = await clickLogin(A, page);
+      await g.came;
+      const n0 = A.reqs.length, h0 = A.hits.get + A.hits.create;
+      await page.close();
+      await g.release();
+      await popupSays(popup, '서비스 창이 닫혀 로그인을 마치지 않았습니다', 30_000);
+      await popup.waitForTimeout(1000);
+      assert.equal(A.hits.get + A.hits.create, h0, `패스키를 물었다: ${j(A.hits)}`);
+      assert.equal(posts(A, n0, '/cia/issue'), 0, '발급 요청을 보냈다');
+      assert.ok(!(await popupText(popup)).includes('로그인하는 중'), await popupText(popup));
+      await popup.close();
+    } finally { await g.release(); }
+  });
+  await t('B#1 발급 중에 서비스 탭이 닫혀도 승인 창은 "로그인하는 중" 에 멈추지 않고 "로그인은 끝났지만 서비스 창이 닫혀" 를 보인다', async () => {
+    await ensureAccount(A);
+    const page = await loggedOutPage(A);
+    const iss = await holdRoute(A, (u) => u.pathname === '/cia/issue');
+    try {
+      const popup = await clickLogin(A, page);
+      await iss.came;
+      await page.close();
+      await iss.release();
+      await popupSays(popup, '로그인은 끝났지만 서비스 창이 닫혀', 90_000);
+      assert.ok(!(await popupText(popup)).includes('로그인하는 중'), await popupText(popup));
+      await popup.close();
+    } finally { await iss.release(); }
+  });
+
+  await t('B#7 이어받을 수 없는 Google 귀환(state 가 다르다): 승인 창은 "이어서 할 수 없습니다" 안내를 보인 뒤 15초 안팎에 닫히고 서비스 화면이 판정으로 끝난다(상한까지 기다리지 않는다)', async () => {
+    await ensureAccount(A);
+    const page = await loggedOutPage(A);
+    const bounce = (u) => u.href.startsWith(google.authorizeUrl);
+    await A.ctx.route(bounce, (r) => r.fulfill({ status: 302, headers: { location: `${wallet.base}/?authorize=1#google_back=1&state=bogus.state&error=access_denied` } }));
+    try {
+      const t0 = Date.now();
+      const popup = await clickLogin(A, page);
+      await popupSays(popup, 'Google 확인 결과를 이어받지 못했습니다', 30_000);
+      await popup.waitForEvent('close', { timeout: 30_000 });
+      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v);
+      assert.ok(Date.now() - t0 < 60_000, `${Date.now() - t0}ms`);
+    } finally { await A.ctx.unroute(bounce); }
+    await page.close();
+  });
+
+  await t('B#9 인증기에서 지운 패스키(확인이 늘 NotAllowedError): 두 번째 취소부터 "패스키로 열 수 없나요?" 안내·사용자 페이지 링크와 "그만두기" — 누르면 서비스 화면이 판정으로 끝난다', async () => {
+    const Y = await newBrowserWith('d8'.repeat(32));
+    try {
+      await (await freshLogin(Y)).close();   // 패스키를 만들고 등록한다(만든 패스키로 바로 로그인 — 확인 없음)
+      await Y.ctx.addInitScript((origin) => {
+        if (location.origin !== origin) return;
+        let deny = false; try { deny = localStorage.getItem('test.denyGet') === '1'; } catch { deny = false; }
+        if (deny) Object.defineProperty(navigator.credentials, 'get', { configurable: true, value: () => Promise.reject(new DOMException('The credential is gone (test)', 'NotAllowedError')) });
+      }, new URL(wallet.base).origin);
+      const w = await Y.ctx.newPage(); await w.goto(`${wallet.base}/user`); await w.evaluate(() => localStorage.setItem('test.denyGet', '1')); await w.close();
+      const page = await loggedOutPage(Y);
+      const popup = await clickLogin(Y, page);
+      await popup.waitForSelector('#authWrapRetryBtn', { timeout: 60_000 });
+      assert.equal(await popup.$('#authWrapStopBtn'), null, '첫 취소에 그만두기가 벌써 있다');
+      await popup.click('#authWrapRetryBtn');
+      await popup.waitForSelector('#authWrapStopBtn', { timeout: 30_000 });
+      const txt = await popupText(popup); assert.ok(txt.includes('패스키로 열 수 없나요?'), txt);
+      assert.ok(await popup.$('#authStatus a[href$="/user"]'), '사용자 페이지 링크가 없다');
+      await popup.click('#authWrapStopBtn');
+      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v);
+      await page.close();
+    } finally { await Y.ctx.close(); }
+  });
+
+  await t('B#8 만들 때 값을 주지 않는 인증기에서 둘째 확인을 취소하면 "방금 만든 패스키는 인증기에 남았을 수 있습니다 — 이미 있는 패스키로 로그인" 안내 — 그 버튼으로 그 패스키를 고르면 로그인된다', async () => {
+    const Z = await newBrowserWith('da'.repeat(32));
+    try {
+      await Z.ctx.addInitScript(() => {
+        const c = navigator.credentials, oc = c.create.bind(c), og = c.get.bind(c); let denied = false;
+        c.create = async (o) => { const r = await oc(o); return { ...r, getClientExtensionResults: () => ({ prf: { enabled: true } }) }; };   // 만들 때 PRF 값을 주지 않는 인증기
+        c.get = async (o) => { if (!denied) { denied = true; throw new DOMException('cancelled (test)', 'NotAllowedError'); } return og(o); };   // 이 창의 첫 확인만 취소
+      });
+      const page = await loggedOutPage(Z);
+      const popup = await clickLogin(Z, page);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
+      await popupSays(popup, '인증기에 남았을 수 있습니다', 30_000);
+      await popup.click('#authWrapExistingBtn');
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      assert.equal(Z.hits.create, 1, `패스키를 하나 더 만들었다: ${j(Z.hits)}`);
+      await page.close();
+    } finally { await Z.ctx.close(); }
+  });
+
+  // ---- 판정 P1(지갑 쪽): 이미 나간 거래 ----
+  await t('B#2 출금 승인 창이 보낸 뒤 영수증을 읽지 못하면(체인 오류) 서비스 화면은 "거래를 보냈습니다 — 결과는 아직 확인하지 못했습니다" + 링크 — "예상치 못한 오류" 가 아니다', async () => {
+    const page = await freshLogin(A);
+    const untrap = await receiptTrap(A, 'error');
+    try {
+      const n0 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await waitText(page, '#txVerdict', '거래를 보냈습니다', 90_000);
+      const v = await flat(page, '#txVerdict'); assert.ok(!NOT_SENT_WORDS.test(v), v);
+      assert.match(await page.$eval('#txVerdict a', (a) => a.title), /^0x[0-9a-f]{64}$/);
+      assert.equal(posts(A, n0, '/api/mode3/relay'), 1);
+      await popup.close().catch(() => {});
+    } finally { await untrap(); }
+    await page.close();
+  });
+  await t('B#2 /user "트랜잭션 보내기": 보낸 뒤 영수증이 제한 시간 안에 없거나(202) 읽지 못하면 "거래를 보냈습니다 — 결과는 아직 확인하지 못했습니다" + 거래 링크 — "HTTP 202"·"예상치 못한 오류" 가 아니다', async () => {
+    await (await freshLogin(A)).close();
+    const up = await openUser(A.ctx);
+    for (const mode of ['null', 'error']) {
+      const untrap = await receiptTrap(A, mode);
+      try {
+        await userSend(up);
+        await waitText(up, '#txVerdict', '거래를 보냈습니다', 90_000);
+        const v = await flat(up, '#txVerdict'); assert.ok(!NOT_SENT_WORDS.test(v), `${mode}: ${v}`);
+        assert.match(await up.$eval('#txVerdict a', (a) => a.title), /^0x[0-9a-f]{64}$/, mode);
+        await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+      } finally { await untrap(); }
+    }
+    await up.close();
+  });
+
+  // ---- 판정 P9: 응답 없는 상대 ----
+  await t('B#5 중계에 닿지 못하거나(연결 끊김) 답이 JSON 이 아니면(HTML 502) /user·서비스 출금 모두 "서비스 서버에 닿지 못했습니다" — 사유 없는 "전송 실패"·"예상치 못한 오류" 가 아니다', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    const RELAY = '**/api/mode3/relay';
+    for (const mode of ['abort', 'html']) {
+      await A.ctx.route(RELAY, (r) => (mode === 'abort' ? r.abort() : r.fulfill({ status: 502, contentType: 'text/html', body: '<html><body>502 Bad Gateway</body></html>' })));
+      try {
+        await up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
+        await userSend(up);
+        const v = await settled(up, '#txVerdict', 90_000); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한/.test(v), `/user ${mode}: ${v}`);
+        await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+        await page.bringToFront();
+        const popup = await clickTx(A, page, '0.0001');
+        const s = await settled(page, '#txVerdict', 90_000); assert.ok(s.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한/.test(s), `서비스 ${mode}: ${s}`);
+        if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
+      } finally { await A.ctx.unroute(RELAY); }
+    }
+    await up.close(); await page.close();
+  });
+
+  await t('B#12 /user 가 설정(/user/config)을 못 읽으면 래퍼 카드에 "zkIdP 서버에 닿지 못했습니다"(다른 방식의 카드·"예상치 못한 오류" 아님); 체인 콘솔은 "설정(/user/config)을 서버에서 읽지 못했습니다"', async () => {
+    const page = await A.ctx.newPage();
+    await page.route('**/user/config', (r) => r.abort());
+    await page.goto(`${wallet.base}/user`);
+    await page.waitForSelector('#fatalCard', { state: 'visible', timeout: 15_000 });
+    const v = await flat(page, '#fatalCard'); assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !v.includes('예상치 못한'), v);
+    await page.close();
+    const c = await A.ctx.newPage();
+    await c.route('**/user/config', (r) => r.abort());
+    await c.goto(`${wallet.base}/common/console.html`);
+    await waitText(c, '#statusText', '설정(/user/config)을 서버에서 읽지 못했습니다', 15_000);
+    await c.close();
+  });
+
+  await t('B#4 새로 고침으로 "열림" 이 된 /user 는 서버의 저장값과 맞춰 보지 않았다 — 같은 패스키의 다른 기기가 더 새 값을 저장한 뒤 새로 고치면 "내 속성" 상태 줄이 "아직 맞춰 보지 않았습니다" 라고 말한다(반영됨·다음 로그인 이 아니다)', async () => {
+    const SEC = 'db'.repeat(32), P1 = await newBrowserWith(SEC, 'google-user-p4'), P2 = await newBrowserWith(SEC, 'google-user-p4');
+    try {
+      await (await freshLogin(P1)).close();
+      const u1 = await openUser(P1.ctx);
+      await u1.waitForSelector('#wa_country');
+      await u1.fill('#wa_birthYear', '1990'); await u1.selectOption('#wa_country', 'KR'); await u1.click('#attrSaveBtn');
+      await waitText(u1, '#attrCardVerdict', '저장했습니다', 120_000);
+      // 기기 2(같은 패스키, 빈 저장소): 연결하고 열어 더 새 값(JP)을 저장한다
+      const u2 = await P2.ctx.newPage(); await u2.goto(`${wallet.base}/user`); await u2.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await u2.click('#lockPkExistingBtn'); await u2.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      await u2.waitForFunction(() => document.getElementById('wa_country')?.value === 'KR', null, { timeout: 15_000 });
+      await u2.fill('#wa_birthYear', '1985'); await u2.selectOption('#wa_country', 'JP'); await u2.click('#attrSaveBtn');
+      await waitText(u2, '#attrCardVerdict', '저장했습니다', 120_000);
+      await u2.close();
+      await u1.reload();
+      await u1.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 });
+      await waitText(u1, '#attrState', '아직 맞춰 보지 않았습니다', 10_000);
+      // 잠그고 패스키로 다시 열면 서버의 값(JP)을 맞춘다
+      await u1.click('#userLockBtn'); await u1.click('#userUnlockBtn');
+      await u1.waitForFunction(() => document.getElementById('wa_country')?.value === 'JP', null, { timeout: 30_000 });
+      assert.ok(!(await text(u1, '#attrState')).includes('아직 맞춰 보지 않았습니다'), await text(u1, '#attrState'));
+      await u1.close();
+    } finally { await P1.ctx.close(); await P2.ctx.close(); }
+  });
+
+  // ---- 무반응 자리(B#6) ----
+  await t('B#6 세션 없는 /user: "조건 증명 보내기"·받는 주소 칸의 엔터는 "보낼 세션이 없습니다", "출생연도를 내 값으로" 는 까닭 한 줄(체크 안 함·값 없음)', async () => {
+    const X = await newBrowserWith('d6'.repeat(32));
+    try {
+      const up = await X.ctx.newPage();
+      await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await up.click('#lockPkNewBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      const reset = () => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
+      await up.evaluate(() => document.getElementById('claimBtn').click());
+      await waitText(up, '#txVerdict', '보낼 세션이 없습니다', 10_000);
+      await reset();
+      await up.fill('#txTo', TO); await up.focus('#txTo'); await up.keyboard.press('Enter');
+      await waitText(up, '#txVerdict', '보낼 세션이 없습니다', 10_000);
+      await up.evaluate(() => { document.getElementById('dk0').checked = false; document.getElementById('discExactBtn').click(); });
+      await waitText(up, '#discNote0', '체크하세요', 5_000);
+      await up.evaluate(() => { document.getElementById('dk0').checked = true; document.getElementById('discExactBtn').click(); });
+      await waitText(up, '#discNote0', '넣어 둔 출생연도가 없습니다', 5_000);
+      await up.close();
+    } finally { await X.ctx.close(); }
+  });
+  await t('B#6 체인 콘솔에서 빈 줄로 "실행" 하면 "실행할 명령이 없습니다" 한 줄', async () => {
+    const c = await A.ctx.newPage();
+    await c.goto(`${wallet.base}/common/console.html`);
+    await c.waitForFunction(() => window.__zkdConsole?.ready === true, null, { timeout: 30_000 });
+    await c.fill('#cmd', '   '); await c.click('#runBtn');
+    await waitText(c, '#log', '실행할 명령이 없습니다', 5_000);
+    await c.close();
+  });
+  await t('B#6 잠근 /user 를 "패스키로 열기" 하면 서버 사본을 읽는 동안 "여는 중" 이 보이고, 열린 뒤에는 지워진다', async () => {
+    await ensureAccount(A);
+    const up = await openUser(A.ctx);
+    await up.click('#userLockBtn'); await up.waitForSelector('#userLockCard', { state: 'visible', timeout: 10_000 });
+    const h = await holdRoute(A, (u) => u.pathname === '/cia/wrapper/vault');
+    try {
+      await up.click('#userUnlockBtn');
+      await waitText(up, '#userLockVerdict', '여는 중', 10_000);
+      await h.release();
+      await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+    } finally { await h.release(); }
+    await up.close();
+  });
+} finally {
+  await browser.close().catch(() => {});
+  await stack.stop();
+  chainRead.destroy?.();
+}
+if (failed) { console.error(`\n${failed}건 실패`); process.exit(1); }
+console.log('\n모두 통과');
+process.exit(0);

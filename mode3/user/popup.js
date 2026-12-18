@@ -9,7 +9,7 @@
 import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
-import { prepareAndRelay } from './tx_relay.js';
+import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login', 'mode3-zkl'];
 /** 동의 창에 보이는 서비스 이름 위생(2026-09-25 리뷰 D-2, wallet.html 과 같다) — 인증서가 덮는 것은 origin 뿐이고 이름은 임의 문자열이다. */
@@ -611,9 +611,10 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** zkLogin 방식의 2단계(finishWrapper 가 Google 토큰을 받은 뒤 넘긴다): 패스키 한 번 → zkIdP 의 zkl 세션 토큰 → PPID' 계산 → 서비스에 { id_token, ppid, sub, timings }.
    *  패스키를 만들거나 고르지 않는다(계정은 "zkIdP 로 로그인" 에서만 생긴다 — D5). 지갑에 세션이 생기지 않으므로 존재 신호(postPresence)·속성 기록도 건드리지 않는다(D13).
    *  패스키를 취소하면 같은 자리에서 다시 묻는다(토큰·요청 키는 아직 쓰지 않았다). 그 밖의 거절은 사유 그대로 — auid_pinned 도 복구·연결 끊기로 잇지 않는다. */
-  async function finishZkl({ req, pend, idToken, googleMs, reply }) {
+  async function finishZkl({ req, pend, idToken, googleMs, reply, serviceGone, stopGone }) {
     // 계정·폐기·패스키 연결은 코어(zklFront)가 Google 가기 전과 여기서 한 번 더 본다 — 이 창은 패스키를 만들거나 고르지 않는다
     for (;;) {
+      if (serviceGone()) return stopGone();
       say('user_zkl_working', '패스키를 확인하고 zkIdP 의 세션 토큰을 받는 중입니다…');
       const r = await withUnlock(() => core.zklLogin(zklBodyOf(req), { idToken, verifiedOrigin: pend.origin, googleMs }));
       if (r.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
@@ -635,18 +636,30 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   async function finishWrapper({ pend, idToken, error }) {
     // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
     // 이어받지 못한 화면의 제목은 그 사실을 말한다 — 여는 창이 없을 때의 기본 제목("이 창은 서비스 페이지가 열어야 합니다")은 /user 에서 뒤로 온 탭에 맞지 않는다(2026-12-02)
+    // 2026-12-19(점검 B#7): 요청 종류·r_s 를 몰라 서비스에 답은 못 보낸다 — 서비스 창이 열어 둔 창이면 안내를 읽을 시간(15초) 뒤 닫아, 서비스가 자기 상한까지 기다리지 않고 "창이 닫혔다" 로 끝내게 한다
+    if (!pend && window.opener && !window.opener.closed) setTimeout(() => window.close(), 15_000);
     if (!pend) { fixedTitle = ['user_wrap_resume_lost_title', '이어서 할 수 없습니다']; renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_lost', 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', `${location.origin}/user`); }
     const req = pend.req, t0 = pend.at;
     lastReq = req; renderAuthTitle(); renderAuthSummary(req);
+    // 결과를 보낼 서비스 창(2026-12-19 점검 B#1·B#7 — 판정 P8): 답을 보내는 통로(window.opener)와 같은 조건으로 본다. 창이 없으면 패스키를 묻기 전에 멈추고(세션을 만들지 않는다),
+    // 일을 마친 뒤에 없어졌으면 실제 결과를 이 창에 보인다 — 그전에는 성공이면 "로그인하는 중" 에 멈췄고 실패면 사유와 관계없이 한 문장이었다
+    const serviceGone = () => !window.opener || window.opener.closed;
+    const stopGone = () => { step('서비스 창이 닫혔다 — 로그인하지 않는다.'); statusEl().hidden = true; showHint('user_wrap_service_gone', '서비스 창이 닫혀 로그인을 마치지 않았습니다 — 이 창을 닫고 서비스에서 다시 로그인하세요.', null); };
     const reply = (result, { closeMs } = {}) => {
-      if (!window.opener) { if (!result.ok) showHint('user_wrap_resume_failed', 'Google 확인 결과를 이어받지 못했습니다 — 서비스 페이지에서 다시 로그인하세요.', null); return; }
+      if (serviceGone()) {
+        statusEl().hidden = true;
+        if (result.ok) showHint('user_wrap_service_gone_done', '로그인은 끝났지만 서비스 창이 닫혀 결과를 넘기지 못했습니다 — 이 창을 닫고 서비스에서 다시 로그인하세요.', null);
+        else showHint(null, `${tt('user_wrap_service_gone_failed') || '서비스 창이 닫혀 이 결과를 서비스에 전하지 못했습니다:'} ${whyOf({ body: result, status: result.status ?? null })}`, null);
+        return;
+      }
       try { window.opener.postMessage({ type: `${req.type}-result`, r_s: req.r_s ?? null, result }, pend.origin); } catch (e) { log(`결과 전송 실패: ${e.message}`); }
       setTimeout(() => window.close(), closeMs ?? (result.ok ? 200 : 3000));
     };
+    if (serviceGone()) return stopGone();
     try {
       if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, ...googleFail(error) }); }
       const googleMs = Date.now() - t0;
-      if (req.type === 'mode3-zkl') return await finishZkl({ req, pend, idToken, googleMs, reply });
+      if (req.type === 'mode3-zkl') return await finishZkl({ req, pend, idToken, googleMs, reply, serviceGone, stopGone });
       let salt = null, envKey = null, keys = null;
       /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
        *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
@@ -678,11 +691,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
           if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
           else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-          let made;
-          try { made = useExisting ? await passkey.derive({}) : await passkey.create({ beforeVerify: () => say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.') }); }
+          let made, madeUnverified = false;   // 만들었는데 둘째 확인에서 멈췄다(B#8) — 그 패스키는 인증기에 이미 있다
+          try { made = useExisting ? await passkey.derive({}) : await passkey.create({ beforeVerify: () => { madeUnverified = true; say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } }); }
           catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
-            if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'; continue; }
+            // 2026-12-19(점검 B#8 — 판정 P10 의 참인 안내 한 줄): 만든 뒤의 확인을 취소했으면 그 패스키가 인증기에 남았다 — 다시 만들면 하나가 더 생긴다. 웹에서는 지울 수 없어 고르는 길을 말한다
+            if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = madeUnverified ? (tt('user_wrap_pick_cancelled_made') || '패스키 창이 닫혔습니다. 방금 만든 패스키는 인증기에 남았을 수 있습니다 — 다시 만들면 하나가 더 생기니 "이미 있는 패스키로 로그인" 으로 그 패스키를 고르세요.') : (tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'); continue; }
             return { fail: { ok: false, reason: e.reason, detail: e?.message ?? null } };
           }
           const c = await core.passkeyConnect({ credentialId: made.credentialId, s_u: made.s_u, info: made.info ?? null });
@@ -699,7 +713,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const cp = await connectPasskey(); if (cp.fail) return reply(cp.fail);
       }
       const rec = await attrRecord();
+      let cancels = 0;   // 로그인 패스키 확인이 취소된 횟수(B#9)
       for (;;) {
+        if (serviceGone()) return stopGone();   // 패스키를 고르는 동안 서비스 창이 닫혔다 — 로그인의 패스키를 묻지 않는다
         say('user_wrap_logging_in', '패스키를 확인하고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).');
         const lg = await withUnlock(() => core.wrapperLogin(loginBodyOf(req), { idToken, verifiedOrigin: pend.origin, serviceName: cleanServiceName(req.serviceName) || null, policy: req.policy ?? null, googleMs, salt, envKey, keys, profile: rec?.profile ?? null, recordAuid: rec?.auid ?? null, recordAt: rec?.at ?? null }));
         if (lg.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
@@ -710,7 +726,19 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           return reply({ ok: true, ...toRp });
         }
         // 패스키를 취소했으면 Google 을 다시 다녀오지 않고 이 자리에서 한 번 더 물을 수 있다(토큰·요청 키는 아직 쓰지 않았다).
-        if (lg.body?.reason === 'passkey_cancelled') { await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', 'user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'); continue; }
+        // 두 번째부터(2026-12-19 점검 B#9): 인증기에서 지운 패스키도 브라우저는 "취소" 와 같은 오류로 준다 — 다시 확인만 되풀이하지 않게, 사용자 페이지의 "패스키로 열 수 없나요?" 안내와 그만두는 버튼을 함께 둔다
+        if (lg.body?.reason === 'passkey_cancelled') {
+          cancels++;
+          if (cancels < 2) { await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', 'user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'); continue; }
+          const again = await new Promise((resolve) => {
+            const a = document.createElement('a'); a.href = `${location.origin}/user`; a.target = '_blank'; a.rel = 'noopener'; a.title = a.href; a.textContent = tt('home_user_link') || '사용자 페이지';
+            drawStatus(tt('user_wrap_passkey_cancelled_again') || '패스키 확인이 또 취소됐습니다. 이 계정의 패스키를 인증기에서 지웠거나 다른 기기에 있다면 다시 확인해도 되지 않습니다 — 사용자 페이지의 "패스키로 열 수 없나요?" 를 보세요:', ' ', a, document.createElement('br'),
+              (() => { const b = mkBtn('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인'); b.addEventListener('click', () => resolve(true), { once: true }); return b; })(), ' ',
+              (() => { const b = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); b.addEventListener('click', () => resolve(false), { once: true }); return b; })());
+          });
+          if (!again) { step('패스키 확인을 그만뒀다.'); return reply({ ok: false, reason: 'user_denied' }); }
+          continue;
+        }
         // salt 봉투(2026-11-24 Task 5): 이 Google 계정은 다른 패스키(salt)에 묶였고 서버에 백업이 있다 — 복구 화면. 백업이 없으면 아래의 지금 안내 그대로.
         const envs = lg.status === 409 && lg.body?.reason === 'auid_pinned' && Array.isArray(lg.body.recover?.envelopes) ? lg.body.recover.envelopes : [];
         if (envs.length) {
@@ -785,6 +813,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     };
     lastReq = req;
     renderAuthTitle();
+    let sentTx = null;   // 중계가 돌려준 거래 해시 — 이 뒤의 예외는 "보냈다" 로 끝낸다(2026-12-19 B#2)
     try {
       // 설정 조회(R5): 사용자 페이지가 아는 RP 오리진에만, uid 없이 등록 여부·세션 수만.
       if (req.type === 'mode3-config') {
@@ -915,7 +944,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const sendRelay = async (q) => {
           const r = await fetch(`${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ to: q.body.walletAddr, data: q.body.calldata, ...(q.body.expectReject ? { expectReject: q.body.expectReject } : {}) }) });
-          return r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));
+          return WRAP ? relayAnswer(r) : r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));   // 래퍼: JSON 아닌 답은 relay_unavailable(B#5)
         };
         // 준비·전송 한 벌(mode3/user/tx_relay.js — /user "트랜잭션 보내기" 와 같은 것, 2026-12-12 최종 검토 M-4): 등록부 반영 대기(지갑이 503 registry_unpublished — 캐노니컬 등록부는
         // 바뀌었는데 응용 체인의 거울이 아직 옛 root 라 옛 증명을 보내면 실행돼 버린다 — 면 2초 간격으로 최대 15번 다시 준비, 끝내 따라오지 않으면 래퍼는 사유 mirror_lag(M-1 — 세션은 남아 있다)),
@@ -930,7 +959,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           onSending: () => { txProgress('sending'); step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…'); },
           onReprove: () => { step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…'); },
         });
-        if (relay?.txHash) txProgress('sent', relay.txHash);
+        if (relay?.txHash) { txProgress('sent', relay.txHash); sentTx = relay.txHash; }
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
@@ -955,7 +984,14 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           const known = rec.status === 200 && rec.body?.rejected === rejected;
           return reply({ ...base, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null });
         }
-        if (rec.status !== 200) { step('영수증 기록 실패'); log(errText(rec.status, rec.body)); return reply({ ok: false, reason: rec.body?.reason ?? (rec.status === 202 ? 'tx_pending' : 'tx_record_failed'), detail: rec.body, txHash: relay.txHash }); }
+        // 영수증 단계의 실패(2026-12-19 점검 B#2 — 판정 P1): 거래는 이미 나갔다. 래퍼는 코어의 사유(no_session — 다른 탭이 세션을 지웠다, internal·chain_unavailable — 영수증을 못 읽었다)를
+        // 그대로 넘기지 않고 "보냈다" 의 두 사유로 모은다 — 서비스 화면이 보냈다고 말하고 링크를 보인다(그전에는 "그 세션이 없습니다"·"예상치 못한 오류 — 다시 해 보세요" 로 읽혔다)
+        if (rec.status !== 200) {
+          step('영수증 기록 실패'); log(errText(rec.status, rec.body));
+          const why = rec.status === 202 ? 'tx_pending' : 'tx_record_failed';
+          if (WRAP) say('user_tx_sent_unrecorded', '거래는 보냈지만 결과를 확인하지 못했습니다 — 서비스 화면의 거래 링크로 확인하세요. 창을 닫습니다.');
+          return reply({ ok: false, reason: WRAP ? why : rec.body?.reason ?? why, detail: rec.body, txHash: relay.txHash });
+        }
         const { disclosure, onchainDisclosure, ...pub } = rec.body;
         // 블록에 실렸지만 되돌려진 거래(status 0, 2026-11-23)는 실패다 — 그전에는 Executed 가 없어 ok 가 null 이라 성공으로 넘어갔다(가스 추정이 막아 보통은 오지 않았다).
         if (rec.body.status === 0) {
@@ -1054,7 +1090,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     } catch (e) {
       step('오류');
       log(e.message);
-      reply({ ok: false, reason: e?.reason ?? 'internal', detail: e.message });
+      if (WRAP && sentTx) reply({ ok: false, reason: 'tx_record_failed', detail: e.message, txHash: sentTx });
+      else reply({ ok: false, reason: e?.reason ?? 'internal', detail: e.message });
     }
   }
   // passkey-web: 요청 하나 전체를 withSalt 로 감싼다 — 그 안에서 salt 는 처음 한 번만 얻는다(패스키 최대 한 번, R-8). 그 밖의 모드는 지금 그대로.

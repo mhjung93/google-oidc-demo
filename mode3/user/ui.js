@@ -5,7 +5,7 @@
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
-import { prepareAndRelay } from './tx_relay.js';
+import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 export const $ = (id) => document.getElementById(id);
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
@@ -147,6 +147,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let lastStatus = null;     // 마지막 core.status() 본문(언어·전문가 전환 때 다시 그린다)
   let lastProof = null;      // 마지막 트랜잭션 증명 시간·캐시 히트(전문가 줄)
   let statusError = null;    // 상태를 못 읽었을 때의 원문
+  let serverAttrSeen = false;   // 이 화면이 서버의 저장값(R3)을 맞춰 봤는가 — 패스키로 열거나 저장한 뒤 참(새로 고침으로 열린 화면은 거짓 — 2026-12-19 점검 B#4)
   const progress = { txOk: false, disclosed: false, revoked: false };   // 이 페이지가 아는 완료 신호(세션 중 메모리)
   let attrSchema = null;     // core.attrSchema() — 이름 ↔ 코드, 슬롯 타입(스펙 2)
   // U2: #discCountry 의 기본값은 내 국가다. 한 번이라도 사용자가 손대면 5초 주기 refresh() 가 다시 되돌리지 않는다.
@@ -243,6 +244,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 바꿨다) 그것과 같다고 "반영됨" 이라 하지 않는다(2026-11-29 3차 점검 M1) — applied: 마지막 로그인의 값 · stored: 저장만 한 값 · failed: 이 브라우저에만 있다(올리지 못했다) · unknown: 서버에 계정이 아직 없다.
     const flag = (() => { try { return localStorage.getItem(ATTR_COPY_KEY); } catch { return null; } })();
     const key = WRAP && s?.accountRevoked ? 'user_attr_state_revoked'
+      // 새로 고침으로 열린 화면(B#4): 다른 기기가 그 뒤 저장했을 수 있어 이 브라우저의 표시만으로 "반영됨"·"다음 로그인" 이라 하지 않는다
+      : WRAP && document.body.dataset.wrapView === 'open' && !serverAttrSeen ? 'user_attr_state_unchecked'
       : attrRec && s?.registered && s.auid && String(s.auid) !== String(attrRec.auid) ? 'user_attr_state_mismatch'
       : !attrRec ? (filled(reg) ? 'user_attr_state_applied' : 'user_attr_state_none')
       // retired(2026-12-11 스펙 attr-save-retires-credential): 임시 사본을 올리고 옛 자격증명을 등록부에서 내렸다 — stored 와 같이 다음 로그인이 반영한다("저장됨 — 다음 로그인부터 새 속성으로")
@@ -283,7 +286,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const copy = typeof r.body.copy === 'string' ? r.body.copy : 'failed';
       // 서버의 반영된 값과 같아도(applied) 살아 있는 자격증명이 없으면(credLive false — 앞 저장이 내렸다) 표시는 next(다음 로그인이 올린다, 2026-12-14 F7)
       writeAttrRecord(localStorage, r.body, r.body.at, copy === 'applied' && r.body.credLive === false ? 'next' : copy);   // 기록의 시각: 서버에 올렸으면 서버가 붙인 시각(다른 기기의 저장과 한 시계로 견준다), 아니면 이 기기의 시각
-      attrCardDirty = false; await loadAttrRec();
+      attrCardDirty = false; serverAttrSeen = true; await loadAttrRec();   // 저장이 서버의 지금 값과 견줬다(B#4)
       // 2026-12-04(사용자 지시)·2026-12-11(스펙 §7): 저장 뒤에는 "저장했습니다" 만 — 세션·다음 로그인 이야기를 붙이지 않는다. 덧붙이는 것은 사실이 그와 다를 때뿐이다:
       // 바뀐 것이 없을 때, 서버에 올리지 못했을 때, 응용 체인이 늦을 때, 등록부에 반영하지 못했을 때(attrSavedSummary)
       setVerdict(outEl, true, 'user_attr_saved', () => ({ summary: attrSavedSummary(r.body, copy) }));
@@ -691,7 +694,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const p = document.createElement('p');
       p.className = 'muted';
       p.textContent = '로그인 세션이 없습니다. RP 에서 로그인하세요.';
-      tte(p, WRAP && lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'wallet_no_sessions');   // 폐기된 계정에 "서비스에서 로그인하세요" 를 권하지 않는다(2026-12-01)
+      // 상태를 못 읽었으면(B#10) "세션이 없다" 고 하지 않는다 — 읽지 못했다고 말한다
+      tte(p, WRAP && !s && statusError ? 'user_status_unread' : WRAP && lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'wallet_no_sessions');   // 폐기된 계정에 "서비스에서 로그인하세요" 를 권하지 않는다(2026-12-01)
       acts.appendChild(p);
       return;
     }
@@ -852,19 +856,23 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 기다리지 않는다 — 체인을 읽는 동안 화면의 다른 갱신이 멈추지 않게(검토 M-2). 다 읽으면 카드만 다시 그린다.
       core.traceAlerts().then((r) => { lastTrace = r.status === 200 ? r.body : { enabled: true, error: r.body?.reason ?? 'chain_unavailable', alerts: [] }; }, () => { lastTrace = { enabled: true, error: 'chain_unavailable', alerts: [] }; }).then(() => renderTrace());
     }
-    await loadProofs(); syncOpenProof();
-    await loadFlow(); renderFlow();
-    renderIdentity();
-    renderSessions();
-    renderTxs();
-    renderProofs();
-    renderPasskey();
-    renderBackups(); renderLogins(); renderTrace(); renderAttrCard();
-    renderGuide();
-    await renderVault();
-    await postPresence(core);
-    // 첫 상태를 다 그렸다(래퍼의 /user): 그전에는 카드를 보이지 않는다 — 빈 목록·"아직 넣지 않았습니다" 가 잠깐 비쳤다(Google 을 다녀온 직후 특히, 2026-12-01)
-    if (WRAP && !wrapLoaded) { wrapLoaded = true; applyWrapView(); if (wrapResultEl) { const el = wrapResultEl; wrapResultEl = null; requestAnimationFrame(() => el.scrollIntoView({ block: 'center' })); } }
+    // 그리기가 던져도(망가진 저장값 — 2026-12-19 점검 B#10) 래퍼 화면이 "불러오는 중" 에 머물지 않게 finally 에서 첫 그리기를 끝낸 것으로 친다
+    try {
+      await loadProofs(); syncOpenProof();
+      await loadFlow(); renderFlow();
+      renderIdentity();
+      renderSessions();
+      renderTxs();
+      renderProofs();
+      renderPasskey();
+      renderBackups(); renderLogins(); renderTrace(); renderAttrCard();
+      renderGuide();
+      await renderVault();
+      await postPresence(core);
+    } finally {
+      // 첫 상태를 다 그렸다(래퍼의 /user): 그전에는 카드를 보이지 않는다 — 빈 목록·"아직 넣지 않았습니다" 가 잠깐 비쳤다(Google 을 다녀온 직후 특히, 2026-12-01)
+      if (WRAP && !wrapLoaded) { wrapLoaded = true; applyWrapView(); if (wrapResultEl) { const el = wrapResultEl; wrapResultEl = null; requestAnimationFrame(() => el.scrollIntoView({ block: 'center' })); } }
+    }
   }
   // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트는 여기서 다시 그린다.
   for (const k of ['setLang', 'setExpert']) {
@@ -951,7 +959,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 붙이는 일(로그인 계정 더하기·떼기)의 패스키 몫은 누른 이 자리에서 끝낸다 — 방금 패스키로 연 화면이면 묻지 않고, 아니면 여기서 한 번. 돌아온 화면은 버튼 없이 이어 간다(2026-11-30)
       const pre = PRESIGN[req.type] ?? null;
       if (pre) {
-        const q = await core.wrapperPresign({ kind: pre, ...(req.uid ? { uid: req.uid } : {}) });
+        const q = await core.wrapperPresign({ kind: pre, pkE: b.body.pkE, ...(req.uid ? { uid: req.uid } : {}) });
         if (q.status !== 200) { setVerdict(el, false, fail, { reason: q.body?.reason ?? `HTTP ${q.status}`, detail: safeDetail(q.body) }); return; }
         req = { ...req, pre: true };
       }
@@ -1129,6 +1137,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
 
   // "출생연도를 내 값으로"(U2): 슬롯0 이 체크돼 있으면 lo=hi=내 출생연도.
   $('discExactBtn').addEventListener('click', () => {
+    // 래퍼(2026-12-19 점검 B#6): 채울 수 없으면 조용히 끝내지 않고 그 줄 옆에 까닭을 말한다 — 체크하지 않았다 / 넣어 둔 출생연도가 없다
+    if (WRAP && !$('dk0').checked) { $('discNote0').textContent = tt('wallet_disc_exact_need_check') || '먼저 출생연도 칸을 체크하세요.'; return; }
+    if (WRAP && (!lastAttrs || String(lastAttrs[0] ?? '0') === '0')) { $('discNote0').textContent = tt('wallet_disc_exact_no_value') || '넣어 둔 출생연도가 없습니다 — "내 속성" 에서 먼저 저장하세요.'; return; }
     if (!lastAttrs || !$('dk0').checked) return;
     $('discLo0').value = lastAttrs[0]; $('discHi0').value = lastAttrs[0];
   });
@@ -1176,6 +1187,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const ethToWei = (str) => { const m = /^([0-9]+)(?:\.([0-9]{1,18}))?$/.exec(str); return m ? (BigInt(m[1]) * 10n ** 18n + BigInt(((m[2] ?? '') + '0'.repeat(18)).slice(0, 18))).toString() : str; };
   const txForm = () => { sanitizeDisclose(); return { r_s: $('txSession').value, to: $('txTo').value.trim(), value: ethToWei($('txValue').value.trim() || '0'), data: $('txData').value.trim() || '0x', disclose: readDisclose(), set: readSet() }; };
   const txLog = (s) => { $('txLog').textContent += `${s}\n`; };
+  let txSentHash = null;   // 이번 누름에서 중계가 돌려준 거래 해시(보낸 뒤인지 가른다 — B#2)
   // demo(시연 덮어쓰기)가 실린 실패는 "[시연 모드]" 를 앞에 붙인다(wallet.html 과 같은 규칙).
   const txFailed = (summaryKey, reason, detail) => setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: detail?.demo ? `[시연 모드] ${Demo.reason(reason)?.title ?? ''}` : (summaryKey ? (tt(summaryKey) || undefined) : undefined), reason, detail }));
   function showTxResult(b, extra, deployed) {
@@ -1214,6 +1226,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     });
     refresh();
   }
+  /** 중계가 해시를 준 뒤의 실패(2026-12-19 점검 B#2 — 판정 P1): 거래는 이미 나갔다 — "보내지 못함"·"예상치 못한 오류" 가 아니라 보냈다고 말하고 거래 링크를 보인다(서비스 화면의 출금과 같은 판정).
+   *  reason: tx_pending(영수증이 제한 시간 안에 오지 않았다) | tx_record_failed(영수증을 읽거나 기록하지 못했다). */
+  function showTxSentUnconfirmed(reason, txHashIn, detail) {
+    const txHash = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null;
+    setVerdict($('txVerdict'), null, 'tx_sent_unconfirmed', () => ({ pending: true, reason, ...(txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {}), detail }));
+  }
   /** 202 pending 이면 몇 번 다시 묻는다(영수증이 아직 없다). */
   async function recordTx(r_s, txHash, tries = 30) {
     for (let i = 0; i < tries; i++) {
@@ -1246,7 +1264,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         txLog(`POST ${relayUrl} — RP 의 릴레이가 ${b.deployNeeded ? '계정을 배포하고 ' : ''}보낸다`);
         // 옛 증명 거래의 표시(expectReject, 2026-12-11 스펙 attr-save-retires-credential §6)는 그대로 싣는다 — 서비스 화면의 승인 창과 같다
         const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }) });
-        return r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));
+        return WRAP ? relayAnswer(r) : r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));   // 래퍼: JSON 아닌 답은 relay_unavailable(B#5 — 승인 창과 같은 사유)
       },
       retry: WRAP, lagReason: 'mirror_lag',
       onWait: (i) => { moved = true; txLog(`등록부 반영을 기다리는 중 (${i + 1}/15)`); pendingVerdict($('txVerdict'), 'user_tx_registry_wait'); },
@@ -1261,7 +1279,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const b = p.body;
     if (relay.thrown) {
       txLog(`릴레이 호출 실패: ${relay.detail}`);
-      txFailed(null, null, `${relayUrl}: ${relay.detail}`);
+      txFailed(null, WRAP ? 'relay_unavailable' : null, `${relayUrl}: ${relay.detail}`);   // 래퍼(B#5): 사유 없는 "전송 실패" 한 줄이 아니라 승인 창과 같은 relay_unavailable
       return;
     }
     if (!relay.ok) {
@@ -1270,6 +1288,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       return;
     }
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
+    txSentHash = relay.txHash;   // 이 뒤의 예외도 "보냈다" 로 끝낸다(B#2)
     const rec = await recordTx(f.r_s, relay.txHash);
     // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
     // 그 사이 세션이 이 브라우저에서 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
@@ -1285,6 +1304,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       } }
     if (rec.status !== 200) {
       txLog(errText(rec.status, rec.body));
+      // 래퍼(B#2): 영수증 단계의 실패는 코어의 사유(no_session·internal·chain_unavailable)가 아니라 "보냈다" 의 두 사유로 — 30번 기다려도 없으면 tx_pending(그전에는 글자 'HTTP 202')
+      if (WRAP) { showTxSentUnconfirmed(rec.status === 202 ? 'tx_pending' : 'tx_record_failed', relay.txHash, safeDetail(rec.body ?? {})); return; }
       txFailed('wallet_tx_record_failed', rec.body.reason ?? `HTTP ${rec.status}`, safeDetail(rec.body));
       return;
     }
@@ -1296,6 +1317,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // "Selective disclosure proof 보내기"(U4): to/data 를 이 세션의 AttrGate 로 채우고, 조건이 비어 있으면 내 속성으로 늘 만족되는 값으로 채운다.
   $('claimBtn').addEventListener('click', () => {
     const c = lastSessions[$('txSession').value];
+    // 래퍼(2026-12-19 점검 B#6): 보낼 세션이 없거나 그 서비스에 조건 증명을 받는 곳(AttrGate)이 없으면 결과 칸에 까닭 — 그전에는 아무 일도 없었다
+    if (WRAP && !c) { txFailed(null, 'tx_no_session', null); return; }
+    if (WRAP && !c.attrGateAddress) { txFailed(null, 'claim_no_gate', null); return; }
     if (!c || !c.attrGateAddress) return;
     $('txTo').value = c.attrGateAddress;
     $('txData').value = '0x4e71d92d';
@@ -1323,14 +1347,18 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   if (WRAP) $('txBtn').after(' ', $('claimBtn'));
   // 엔터 키(래퍼, 2026-12-02): 속성 칸에서 엔터는 저장 — 칸을 채우고 엔터를 눌러도 아무 일이 없었다
   if (WRAP) $('attrCardFields')?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.tagName === 'INPUT') { ev.preventDefault(); $('attrSaveBtn').click(); } });
+  // 트랜잭션 칸(받는 주소·금액·데이터)에서 엔터는 보내기(2026-12-19 점검 B#6 — 그전에는 아무 일도 없었다)
+  if (WRAP) for (const id of ['txTo', 'txValue', 'txData']) $(id)?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('txBtn').click(); } });
   $('txBtn').addEventListener('click', async () => {
     if ($('txBtn').dataset.busy === '1') return;   // 처리 중 재클릭만 무시(2026-10-16)
     $('txBtn').dataset.busy = '1'; $('txLog').textContent = '';
     pendingVerdict($('txVerdict'), 'proving');
+    txSentHash = null;
     try { await sendTxViaRelay(); }
     catch (e) {
       txLog(`오류: ${e.message}`);
-      txFailed(null, e?.reason ?? 'internal', e.message);
+      if (WRAP && txSentHash) showTxSentUnconfirmed('tx_record_failed', txSentHash, e.message);   // 이미 보낸 거래(B#2) — "다시 해 보세요" 로 끝내지 않는다
+      else txFailed(null, e?.reason ?? 'internal', e.message);
     } finally { delete $('txBtn').dataset.busy; refresh(); }
   });
 
@@ -1613,13 +1641,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     setInterval(apply, 1000);
     openWrapView = async (salt = null, keys = null) => {
       const btn = $('userUnlockBtn'); if (btn.dataset.busy === '1') return;   // 여는 중 재클릭은 무시(2026-12-18 — 그전에는 disabled)
-      clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';
+      // 진행 줄(2026-12-19 점검 B#6): 패스키 뒤 서버의 사본을 읽는 동안(최대 4초) 보이는 표시가 없어, 다시 눌러도 아무 일이 없는 것처럼 보였다
+      pendingVerdict($('userLockVerdict'), 'user_opening'); btn.dataset.busy = '1';
       try {
         // 여는 패스키 한 번으로 서버에 저장된 속성도 읽어 온다(R3 — Google 에 가지 않는다). 읽지 못해도 열린다.
         const r = await core.wrapperOpen(salt === null ? {} : { salt, keys });
         if (r.status !== 200) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` }); return; }
-        setOpen(true); apply();
+        clearVerdict($('userLockVerdict')); setOpen(true); apply();
         await adoptServerAttr(r.body.attr ?? null, r.body.attrError ?? null, r.body.auid ?? null);
+        serverAttrSeen = true; renderAttrCard();
         if (location.hash === '#attr') { $('attrCard').scrollIntoView({ block: 'start' }); $('attrCard').querySelector('input, select')?.focus(); }
       } catch (e) { setVerdict($('userLockVerdict'), false, 'user_open_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
       finally { delete btn.dataset.busy; }

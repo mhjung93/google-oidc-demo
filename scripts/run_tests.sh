@@ -80,6 +80,7 @@ UNIT=(
   tests/test_mode3_wrapper_auth.mjs
   # 거래 준비·중계 한 벌(2026-12-12 — 승인 창의 출금과 /user "트랜잭션 보내기" 가 같이 쓴다: 거울 대기·mirror_lag·정직한 경합의 한 번 자동 다시) — 코어·중계는 대역
   tests/test_mode3_tx_relay.mjs
+  tests/test_mode3_prover_client.mjs
   tests/test_mode3_user_idp_return.mjs
   tests/test_mode3_wallet_idp_return_parity.mjs
   tests/test_attr_backup.mjs
@@ -179,6 +180,8 @@ BROWSER=(
   tests/test_mode3_trace_browser.mjs
   # 서비스 화면의 이상행동(2026-12-19 점검 A) — 주소 쿼리·탭 둘·저장값 지우기·닫힌 승인 창·끊긴 서버에서 사유 문장 또는 체인의 거절로 끝나는지
   tests/test_mode3_robust_service_browser.mjs
+  # 지갑(/user)·승인 창의 이상행동(2026-12-19 점검 B) — 닫힌 서비스 창·보낸 뒤의 실패·끊긴 중계·망가진 저장값에서 사유 문장으로 끝나는지
+  tests/test_mode3_robust_wallet_browser.mjs
 )
 
 # 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).

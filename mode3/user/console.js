@@ -245,7 +245,8 @@ async function main() {
   let cfg = null;
   try { const r = await fetch('/user/config', { cache: 'no-store' }); cfg = r.ok ? await r.json() : null; } catch { cfg = null; }
   // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): "실행" 은 잠그지 않는다 — 누르면 같은 까닭을 다시 말한다(입력 칸은 잠근 그대로)
-  if (cfg?.wrapper !== true) { const notWrapper = () => setStatus('bad', T('console_not_wrapper') || '이 화면은 zkIdP 방식의 데모에서만 씁니다.'); notWrapper(); cmd.disabled = true; form.addEventListener('submit', (ev) => { ev.preventDefault(); notWrapper(); }); return; }
+  // 설정을 못 읽은 것(cfg null — 2026-12-19 점검 B#12)과 다른 방식의 데모(wrapper 가 아님)를 나눠 말한다 — 그전에는 둘 다 "zkIdP 방식의 데모에서만 씁니다" 였다
+  if (cfg?.wrapper !== true) { const why = cfg === null ? ['console_config_failed', '설정(/user/config)을 서버에서 읽지 못했습니다 — 서버가 떠 있는지 확인하고 이 화면을 새로 고치세요.'] : ['console_not_wrapper', '이 화면은 zkIdP 방식의 데모에서만 씁니다.']; const notWrapper = () => setStatus('bad', T(why[0]) || why[1]); notWrapper(); cmd.disabled = true; form.addEventListener('submit', (ev) => { ev.preventDefault(); notWrapper(); }); return; }
   const rpc = cfg.chainRpcUrl || cfg.rpcUrl, explorer = typeof cfg.explorerUrl === 'string' ? cfg.explorerUrl.replace(/\/+$/, '') : null;
   const traceRegistry = /^0x[0-9a-fA-F]{40}$/.test(String(cfg.trace?.registry ?? '')) ? cfg.trace.registry : null;
   const chainId = /^[0-9]+$/.test(String(cfg.chainId ?? '')) ? Number(cfg.chainId) : null;
@@ -332,7 +333,8 @@ async function main() {
   const run = async (line) => {
     if (busy) return;
     const clean = stripLine(line);
-    if (!clean) return;
+    // 빈 줄(주석만 있는 줄 포함)로 "실행"(2026-12-19 점검 B#6): 아무 일도 없던 것을 한 줄로 말한다
+    if (!clean) { const o = entry(line.trim()); o.classList.add('bad'); o.append(el('span', '', T('console_empty') || '실행할 명령이 없습니다 — 입력 칸에 명령을 넣고 실행하세요.')); scrollDown(); cmd.focus(); return; }
     busy = true; cmd.disabled = true; runBtn.dataset.busy = '1'; runBtn.setAttribute('aria-busy', 'true'); runBtn.textContent = T('console_running') || '실행 중…';   // 실행 중 재클릭은 run 이 무시한다(2026-12-18 — 버튼은 활성)
     if (history.at(-1) !== line) history.push(line); hi = history.length; draft = '';
     const out = entry(line.trim()), wait = el('span', 'con-wait', T('console_running') || '실행 중…'); out.append(wait); scrollDown();
