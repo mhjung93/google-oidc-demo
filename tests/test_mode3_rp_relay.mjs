@@ -150,6 +150,19 @@ try {
     assert.equal((await rp.get('/api/mode3/trace/requests')).status, 401);
     const r = await rp.get('/api/mode3/trace/requests', rp.adminHeaders); assert.deepEqual([r.status, r.body?.reason], [404, 'trace_disabled'], JSON.stringify(r.body));
   });
+  // 2026-12-19(이상행동 점검 A#25, "확인 필요"): 아직 배포되지 않은 계정의 첫 거래가 두 탭에서 동시에 오면 둘 다 getCode === '0x' 를 보고 배포를 보낸다 — 점검은 둘째 배포가
+  // 되돌려져 500 이 될 것으로 봤으나 두 번 돌려 재현되지 않았다: 팩토리의 deploy 는 이미 배포된 주소면 그 주소를 돌려준다(멱등, contracts/PPIDWalletFactory.sol). 코드는 고치지 않고 회귀 확인으로 남긴다
+  await t('A#25 미배포 계정에 중계 두 건이 동시에 와도 500 internal 이 없다 — 하나는 배포·실행, 다른 하나는 사유 있는 답', async () => {
+    const u2 = userOf(await cia.registerUser('67890', 'alicepw'), '67890');   // 둘째 데모 계정(계정이 아직 배포되지 않은 사람)
+    const L = await loginAtService(stack, u2, { provider }); assert.equal(L.r.body.ok, true, JSON.stringify(L.r.body));
+    const mk = () => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session });
+    const x1 = await mk(), x2 = await mk();
+    assert.equal(await provider.getCode(x1.walletAddr), '0x', '시험 전제: 계정이 아직 없다');
+    const [r1, r2] = await Promise.all([relay({ to: x1.walletAddr, data: x1.calldata }), relay({ to: x2.walletAddr, data: x2.calldata })]);
+    for (const r of [r1, r2]) { assert.notEqual(r.status, 500, JSON.stringify(r.body)); assert.ok(typeof r.body?.reason === 'string' || r.body?.ok === true, JSON.stringify(r.body)); }
+    assert.ok([r1, r2].some((r) => r.body?.ok === true), JSON.stringify([r1.body, r2.body]));
+    assert.notEqual(await provider.getCode(x1.walletAddr), '0x');
+  });
   await t('음성: 검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 케이스(env 누적)', async () => {
     await stack.restartRp({ MODE3_RELAY_RATE: '', MODE3_RP_FACTORY_ADDRESS: cia.logAddress }, { waitActive: false });
     await sleep(1500);

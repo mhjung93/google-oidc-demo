@@ -683,7 +683,8 @@
       for (const id of ['txVerdict', 'ledgerVerdict']) clear($(id));
       $('txLog').textContent = '';
       $('txHashRow').hidden = true; lastTxHash = null; renderRaceRoots(null); lastCustody = null;
-      for (const li of document.querySelectorAll('.balance-list li[data-asset]')) { li.dataset.has = ''; const v = li.querySelector('.bal-amt'); v.textContent = v.dataset.init ?? '0'; }
+      // 래퍼 화면(2026-12-19 점검 A#21): 아직 읽지 않은 잔액은 "-" — 처음 값 0 이 실제 잔액처럼 보였다. 다른 방식은 그대로
+      for (const li of document.querySelectorAll('.balance-list li[data-asset]')) { li.dataset.has = ''; const v = li.querySelector('.bal-amt'); v.textContent = info?.walletKind === 'zkwrapper' ? '-' : (v.dataset.init ?? '0'); }
       if (includeLogin) { clear($('verdict')); $('log').textContent = ''; }
     }
     function setSession(r_s, allowAgent = null) {
@@ -772,9 +773,12 @@
     // 팝업은 결과를 보낸 뒤 스스로 닫는다(mode3/wallet.html 은 성공 200ms·실패 3000ms 뒤 close). 닫힘을 먼저 보더라도
     // 이미 큐에 있는 결과 메시지를 받을 수 있게 이만큼 기다렸다가 "결과 없이 닫혔다"로 판정한다.
     const POPUP_RESULT_GRACE_MS = 400;
+    // 준비됨 신호의 상한(2026-12-19 점검 A#22 — 판정 P9): 창을 연 뒤 이 안에 지갑 화면의 "준비됨"(mode3-authorize-ready)이 오지 않으면 zkIdP(승인 창의 오리진)가 열리지 않은 것으로 보고
+    // 창을 닫고 cia_unavailable 로 끝낸다 — 그전에는 300초를 "승인 창에서 진행 중" 으로 기다렸다. 첫 준비됨이 오면 멈춘다(Google 을 다녀오는 시간은 넣지 않는다 — 돌아온 창은 준비됨을 다시 보내지 않는다)
+    const POPUP_READY_MS = 30_000;
     const popupError = (reason, message) => Object.assign(new Error(message), { reason });
     // 팝업이 실패한 까닭별 한 줄 안내(사전 키). 사유 코드 자체는 결과 카드가 코드 그대로 함께 보인다.
-    const POPUP_HINT = { popup_blocked: 'rp_popup_blocked_hint', timeout: 'rp_popup_timeout', popup_closed: 'rp_popup_closed' };
+    const POPUP_HINT = { popup_blocked: 'rp_popup_blocked_hint', timeout: 'rp_popup_timeout', popup_closed: 'rp_popup_closed', cia_unavailable: 'rp_popup_no_ready' };
     let activePopup = null;   // 지금 열려 있는 승인 창(없으면 null)
     const focusPopup = () => { try { if (activePopup && !activePopup.closed) activePopup.focus(); } catch { /* 다른 오리진으로 가 있는 동안에는 못 건드릴 수 있다 */ } };
     // 승인 창은 한 번에 하나(2026-12-15 후속 G2, zkIdP 방식만): 승인 창(로그인·zkLogin 방식·출금·다시 확인)이 열려 있는 동안 — 창을 여는 순간부터 결과·취소·창 닫힘·시간 초과·오류로 끝날 때까지 —
@@ -836,7 +840,7 @@
         const finish = (fn, v) => {
           if (done) return;
           done = true;
-          clearTimeout(timer); clearInterval(closedPoll);
+          clearTimeout(timer); clearTimeout(readyTimer); clearInterval(closedPoll);
           window.removeEventListener('message', onMessage);
           fn(v);
         };
@@ -847,7 +851,7 @@
           if (ev.data.type === 'mode3-authorize-ready') {
             // 출금 요청은 한 번만 건넨다(판정 P2) — 같은 창이 다시 "준비됨" 을 보내면(새로 고침) 창을 닫고 끝낸다. 로그인·다시 확인은 지금처럼 다시 건넨다(처음부터 다시 한다)
             if (type === 'mode3-tx' && handed) { try { popup.close(); } catch { /* 이미 닫혔다 */ } finish(reject, failWith('popup_reloaded', '승인 창을 새로 고쳤다 — 같은 출금 요청을 다시 건네지 않는다.')); return; }
-            handed = true; popup.postMessage({ type, ...request }, walletOrigin); return;
+            handed = true; clearTimeout(readyTimer); popup.postMessage({ type, ...request }, walletOrigin); return;
           }
           if (ev.data.type === `${type}-progress`) {
             if (ev.data.r_s !== request.r_s) return;
@@ -865,6 +869,11 @@
           try { popup.close(); } catch { /* 이미 닫혔을 수 있다 */ }
           finish(reject, failWith('timeout', `승인 창이 ${POPUP_TIMEOUT_MS / 1000}초 안에 끝나지 않았다.`));
         }, POPUP_TIMEOUT_MS);
+        const readyTimer = setTimeout(() => {
+          if (handed) return;
+          try { popup.close(); } catch { /* 이미 닫혔을 수 있다 */ }
+          finish(reject, failWith('cia_unavailable', `승인 창(zkIdP 화면)이 ${POPUP_READY_MS / 1000}초 안에 열리지 않았다.`));
+        }, POPUP_READY_MS);
         const closedPoll = setInterval(() => {
           if (!popup.closed) return;
           clearInterval(closedPoll);
@@ -1452,7 +1461,8 @@
       $('log').textContent = '';
       pendingVerdict($('verdict'), 'working');
       try {
-        if (!info) await loadInfo();
+        // 서비스 정보를 못 읽으면(서비스에 닿지 못함 — 2026-12-19 점검 A#7): 로그인을 시작하지 못했다(rp_unreachable). 그전에는 영문 원문("Failed to fetch")이 보였다
+        if (!info) { try { await loadInfo(); } catch (e) { setVerdict($('verdict'), false, zklFailHead(), { reason: 'rp_unreachable', detail: e?.message ?? null }); return; } }
         const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
         if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, zklFailHead(), { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
         const r_s = String(ch.r_s);
@@ -1465,7 +1475,7 @@
           return;
         }
         if (!res?.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: res?.reason ?? 'internal', detail: res }); return; }
-        const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
+        const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable_request' }));   // 승인 창 뒤의 제출 — "시작하지 못했다" 가 아니다(2026-12-19 점검 A#18)
         if (!rb.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: rb.reason ?? 'internal', detail: rb }); return; }
         keepZklSeen(rb.seen);
         if (rb.session) {
@@ -1509,7 +1519,8 @@
       pendingVerdict($('verdict'), 'working');
       const log = (s) => { $('log').textContent += s + '\n'; };
       try {
-        if (!info) await loadInfo();
+        // 서비스 정보를 못 읽으면(2026-12-19 점검 A#7): rp_unreachable — 그전에는 래퍼에 없는 "브라우저 설정(/wallet/config)을 못 읽어…" 가 보였다
+        if (!info) { try { await loadInfo(); } catch (e) { setVerdict($('verdict'), false, 'login_failed', { reason: 'rp_unreachable', detail: e?.message ?? null }); return; } }
         // 2026-10-21: RP 가 로그인 조건을 요구하면(rp_info.requireDisclosure, 데모의 zkTWO) 체크박스와 무관하게 술어를 싣는다 — 서버도 강제한다.
         const pred = (info.requireDisclosure || $('requirePred').checked) ? {
           // lo 는 스키마의 출생연도 min — RP 는 lo ≥ min 도 요구한다(출생연도 0 = 값 없음을 배제, 최종 리뷰 I1).
@@ -1575,8 +1586,10 @@
 
         t0 = Date.now();
         // id_token(2026-11-09 Phase 1): 지갑이 zkIdP 발급 응답에서 그대로 넘긴 zkIdP ID 토큰 — RP 가 검증하고 name(속성 커밋먼트)을 계정에 고정한다. 없으면 null.
-        const r = await post('/api/mode3/login', { proof: wb.proof, publicSignals: wb.publicSignals, sig: wb.sig, r_s, require: pred?.require ?? null, id_token: wb.id_token ?? null, ...(wb.trace ? { trace: wb.trace } : {}), ...(opts.link ? { link: true } : {}) });   // link(2026-11-10): 이 PPID 를 지금 쿠키 세션 계정에 붙인다
-        const rb = await r.json();
+        // 서비스에 닿지 못하면(2026-12-19 점검 A#18): rp_unreachable_request — 서비스가 로그인을 받았는지 이 화면은 모른다(그전에는 영문 "Failed to fetch")
+        let rb;
+        try { rb = await (await post('/api/mode3/login', { proof: wb.proof, publicSignals: wb.publicSignals, sig: wb.sig, r_s, require: pred?.require ?? null, id_token: wb.id_token ?? null, ...(wb.trace ? { trace: wb.trace } : {}), ...(opts.link ? { link: true } : {}) })).json(); }   // link(2026-11-10): 이 PPID 를 지금 쿠키 세션 계정에 붙인다
+        catch (e) { log(`3. RP 검증 ${ms(t0)}: ${e.message}`); setVerdict($('verdict'), false, 'login_failed', { reason: 'rp_unreachable_request', detail: e.message }); return; }
         log(`3. RP 검증 ${ms(t0)}: ${JSON.stringify(rb)}\n   allowAgent=${rb.allowAgent}`);
         if (rb.ok) {
           const same = lastPPID !== null && lastPPID === rb.PPID;
@@ -1622,6 +1635,8 @@
     // 세션 서명 요청(2026-10-21 "현재 잔액 확인" 에서 일반화, 2026-11-05): body 를 세션키로 서명해(지갑) RP /api/mode3/request 로 보낸다.
     // RP 는 서명·root 를 검증하고 본문별로 답한다 — 'balance'(장부+체인 잔액), 'deposit:<ms>'(KRW 입금 시연), 'buy:<eth>:<ms>'(시세로 KRW 차감 + 릴레이어가 ETH 전송).
     // 성공이면 응답 본문, 실패면 null 을 돌려주고 판정 카드는 여기서 그린다(okTitle·okSummary 는 호출자가 준다).
+    /** 잔액을 모른다(2026-12-19 점검 A#21) — 조용한 읽기가 실패했을 때 지난 값·처음 값을 실제 잔액처럼 남기지 않는다. */
+    const blankLedger = () => { for (const v of document.querySelectorAll('.balance-list .bal-amt')) v.textContent = '-'; };
     const ledgerEls = () => Object.fromEntries([...document.querySelectorAll('.balance-list li[data-asset]')].map((li) => [li.dataset.asset, li.querySelector('.bal-amt')]));
     /** 잔액 줄(2026-11-25, zkWrapper 만): 보관 계정이면 "ETH (내 계정)"(체인 잔액, 주소가 없어 늘 0) 을 숨기고, zk 로그인이면 보관 잔액이 있을 때만 그 줄을 보인다. */
     function renderBalanceRows(custodyView) {
@@ -1779,7 +1794,7 @@
         // 다시 확인한 뒤에도 또 revalidate_required — 그사이 등록부가 또 바뀌었다. 되풀이하지 않는다(로그인 그대로, 다시 누르면 다시 확인한다)
         if (!rb.ok && rechecked && rb.reason === 'revalidate_required') rb = { ...rb, reason: 'registry_changed_again' };
         if (!rb.ok) {
-          if (quiet) return null;
+          if (quiet) { blankLedger(); return null; }   // 조용한 읽기가 실패하면 처음 값(0)을 실제 잔액처럼 남기지 않는다(2026-12-19 점검 A#21)
           setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb });
           return null;
         }
@@ -1789,8 +1804,9 @@
         renderGuide();
         return rb;
       } catch (e) {
+        // 서비스에 닿지 못했다(2026-12-19 점검 A#18): 영문 원문이 아니라 rp_unreachable_request — 조용한 읽기는 잔액을 "-" 로(A#21)
         log(`오류: ${e.message}`);
-        if (!quiet) setVerdict(vEl, false, 'request_failed', { summary: e.message, detail: e.message });
+        if (quiet) blankLedger(); else setVerdict(vEl, false, 'request_failed', { reason: 'rp_unreachable_request', detail: e.message });
         return null;
       } finally { if (busyBtn) delete busyBtn.dataset.tourBusy; }
     }
@@ -1809,9 +1825,10 @@
       if (opts.busyBtn) opts.busyBtn.dataset.tourBusy = '1';
       try {
         if (!opts.quiet) pendingVerdict(vEl, 'working');
-        const rb = await (await post('/api/rp/ledger', { body })).json().catch(() => ({ ok: false, reason: 'internal' }));
+        // 서비스에 닿지 못하면(2026-12-19 점검 A#6): 던진 예외가 처리기 밖으로 새어 결과 칸이 "처리 중" 에 멈췄다 — 사유 rp_unreachable_request 로 끝낸다
+        const rb = await post('/api/rp/ledger', { body }).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), () => ({ ok: false, reason: 'rp_unreachable_request' }));
         if (!rb.ok) {
-          if (opts.quiet) return null;
+          if (opts.quiet) { if (info?.walletKind === 'zkwrapper') blankLedger(); return null; }
           setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });   // 2026-12-18: 로그인 그대로(그전에는 끝난 세션이면 로그아웃된 화면으로 갔다)
           return null;
         }
@@ -1863,7 +1880,7 @@
         if (!rpMe) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'no_session' }); return; }
         $('txBtn').dataset.tourBusy = '1'; $('txHashRow').hidden = true; renderRaceRoots(null); pendingVerdict($('txVerdict'), 'working');
         try {
-          const rb = await (await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` })).json().catch(() => ({ ok: false, reason: 'internal' }));
+          const rb = await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` }).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), () => ({ ok: false, reason: 'rp_unreachable_request' }));   // 닿지 못함(점검 A#6)
           if (!rb.ok) {
             setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
             return;
@@ -2018,7 +2035,18 @@
     const socialVia = () => (socialBack.via === 'zkoidc' ? (tt('rp_via_zkoidc') || 'zkIdP(일반 OIDC)') : (tt('rp_naver_name') || '네이버'));
     const socialQuery = Boolean(socialBack.ok || socialBack.err || socialBack.linked);
     if (socialQuery) history.replaceState(null, '', location.pathname + location.hash);
-    const infoReady = loadInfo().then(() => { renderMethods(); if (location.hash === '#account' && isLoggedIn()) $('account').scrollIntoView(); adoptCookieSession(); }).catch(() => { /* 안내는 loadInfo 쪽 */ });
+    // 첫 로딩에 서비스 서버에 닿지 못하면(2026-12-19 점검 A#7 — 판정 P9): 그전에는 말없이 로그아웃된 화면이었고 서버가 돌아와도 새로 고치기 전에는 다시 읽지 않았다.
+    // 로그인 카드의 결과 칸에 그 사유를 보이고 5초마다 다시 읽는다 — 읽히면 그 문장을 지우고 저장된 세션을 되살린다
+    let bootNote = null;
+    const showBootUnreachable = () => { setVerdict($('verdict'), false, 'rp_state_unread', { reason: 'rp_unreachable_page' }); bootNote = $('verdict').__verdictArgs; setTimeout(retryBoot, 5000); };
+    async function retryBoot() {
+      try { await loadInfo(); } catch { setTimeout(retryBoot, 5000); return; }
+      if (bootNote && $('verdict').__verdictArgs === bootNote) clearVerdict($('verdict'));
+      bootNote = null; renderMethods();
+      if (!currentSession) await restoreSession();
+      await refreshMe();
+    }
+    const infoReady = loadInfo().then(() => { renderMethods(); if (location.hash === '#account' && isLoggedIn()) $('account').scrollIntoView(); adoptCookieSession(); }).catch(() => { showBootUnreachable(); });
     // 2026-12-19(점검 A#1 — 판정 P5): 래퍼 방식의 서비스에는 네이버·일반 OIDC 로그인이 없다(이 쿼리로 돌아오는 길이 없다 — zkLogin 방식 비교는 승인 창으로 한다).
     // 그 화면에서 ?social=·?social_error=·?linked= 는 지우기만 하고 세션을 끝내거나 성공·실패 문장을 만들지 않는다(그전에는 남이 보낸 링크 하나로 살아 있는 세션이 끝났다).
     // 쿼리가 있을 때만 서비스 정보를 기다린다 — 정보를 읽지 못했으면(서비스에 닿지 못함) 쓰지 않는다. 다른 방식은 그대로

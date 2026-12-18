@@ -136,10 +136,15 @@ try {
     assert.ok((await text(p, '#openCompliance .desc')).includes('체인의 요청 거래'), await text(p, '#openCompliance .desc'));
     promptText = '   '; await p.click('#traceOpenBtn'); await p.waitForTimeout(800);
     assert.equal(Number(await registry.requestCount()), 0, '사유 없이 요청이 나갔다');
-    // 로그인 기록 줄의 "개봉 요청" 버튼도 체인의 요청으로 간다
-    promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child button');
+    // 로그인 기록 줄의 "개봉 요청" 버튼도 체인의 요청으로 간다. 2026-12-19(점검 A#11): 결과를 기다리는 사이 다시 눌러도 요청은 하나다(처리 중 재클릭 무시)
+    promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child button'); await p.click('#logins tbody tr:first-child button');
     await waitText(p, '#openVerdict', '요청 #0'); await shot(p, 'trace-2-rp-admin');
     const q0 = await registry.requestOf(0); assert.equal(q0.account, acctA, '요청은 계정 주소로 나간다'); assert.equal(q0.reasonHash, ethers.id('테스트 사유'));
+    await p.waitForTimeout(1500); assert.equal(Number(await registry.requestCount()), 1, '두 번 누른 개봉 요청이 체인에 둘 나갔다(A#11)');
+    // 2026-12-19(이상행동 점검 A#24): 주소 칸에서 엔터는 보이는 개봉 버튼과 같다 — 사유를 비우면 그 까닭을 말하고 요청하지 않는다
+    promptText = '   '; await p.fill('#openPpid', acct); await p.focus('#openPpid'); await p.keyboard.press('Enter');
+    await waitText(p, '#openVerdict', '사유를 적어야', 10_000);
+    assert.equal(Number(await registry.requestCount()), 1);
     // 2026-12-17(결과 전달): 요청한 직후 화면의 "개봉 요청 목록" 에 그 요청이 요청됨(감사자 응답 0/3)으로 보인다 — 이 창은 다음 시험까지 열어 둔다(목록이 바뀌는 것을 본다)
     await p.waitForFunction(() => (document.querySelector('#traceReqs tr[data-id="0"]')?.textContent ?? '').includes('0/3'), null, { timeout: 20_000 })
       .catch(async () => { throw new Error(`개봉 요청 목록에 #0(0/3)이 없다: ${(await text(p, '#traceReqBox').catch(() => '?')).slice(0, 300)}`); });

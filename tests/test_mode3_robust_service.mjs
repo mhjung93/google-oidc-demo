@@ -136,6 +136,72 @@ try {
     const Z = jar(); await zklLogin(Z, ann, A.arid);
     const zme = await Z.get(rp, '/api/rp/me'); assert.equal(zme.body.via, 'zkl'); assert.equal('r_s' in zme.body, false, j(Object.keys(zme.body)));
   });
+
+  // A#9: 기기 시계가 서버와 5분 넘게 다르면 — 같은 본문을 다시 보낸 것(request_replayed)과 다른 사유(request_clock_skew)로 거절한다. 다시 눌러도 같은 거절이므로 할 일이 다르다
+  await t('A#9 입금·구매 본문의 시각이 5분 넘게 어긋나면 409 request_clock_skew(처리 안 함) — 같은 본문을 다시 보내면 409 request_replayed', async () => {
+    const B = jar();
+    const a = await zkLogin(B, ann, A.arid);
+    assert.equal((await B.post(rp, '/api/mode3/ledger', { body: `deposit:${Date.now()}`, r_s: a.r_s })).status, 200);   // 구매는 원화 검사가 먼저다 — 원화를 넣어 둔다
+    const krw0 = (await B.post(rp, '/api/mode3/ledger', { body: 'balance', r_s: a.r_s })).body.balance.ledger.KRW;
+    for (const body of [`deposit:${Date.now() - 10 * 60_000}`, `deposit:${Date.now() + 10 * 60_000}`, `buy:0.001:${Date.now() - 10 * 60_000}`]) {
+      const r = await B.post(rp, '/api/mode3/ledger', { body, r_s: a.r_s });
+      assert.deepEqual([r.status, r.body?.reason], [409, 'request_clock_skew'], `${body}: ${j(r.body)}`);
+    }
+    assert.equal((await B.post(rp, '/api/mode3/ledger', { body: 'balance', r_s: a.r_s })).body.balance.ledger.KRW, krw0);
+    const body = `deposit:${Date.now()}`;
+    assert.equal((await B.post(rp, '/api/mode3/ledger', { body, r_s: a.r_s })).status, 200);
+    const again = await B.post(rp, '/api/mode3/ledger', { body, r_s: a.r_s });
+    assert.deepEqual([again.status, again.body?.reason], [409, 'request_replayed'], j(again.body));
+  });
+
+  // A#16·A#17(판정 P6): 보관 출금의 금액 — 0 은 bad_amount, uint256 안의 큰 수는 미리 막지 않고 낸다(노드가 받지 않으면 insufficient_custody), uint256 밖은 bad_amount
+  await t('A#17 보관 출금: 0 은 400 bad_amount, 31자리 wei 는 실제로 내고 노드가 받지 않아 400 insufficient_custody, 2^256 이상·79자리는 400 bad_amount', async () => {
+    const Z = jar(); await zklLogin(Z, bob, A.arid);
+    const to = ethers.Wallet.createRandom().address;
+    const zero = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:0:${Date.now()}` });
+    assert.deepEqual([zero.status, zero.body?.reason], [400, 'bad_amount'], j(zero.body));
+    const big = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:${'1'.repeat(31)}:${Date.now()}` });
+    assert.deepEqual([big.status, big.body?.reason], [400, 'insufficient_custody'], j(big.body));
+    for (const w of [(2n ** 256n).toString(), '9'.repeat(79)]) {
+      const r = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:${w}:${Date.now()}` });
+      assert.deepEqual([r.status, r.body?.reason], [400, 'bad_amount'], `${w.length}자리: ${j(r.body)}`);
+    }
+  });
+
+  // A#20: 직접 요청의 봉투 — 큰 본문은 413 payload_too_large, /api 아래의 없는 경로·틀린 메서드는 JSON 404 not_found(HTML 이 아니다)
+  await t('A#20 300kb 본문은 413 payload_too_large, GET /api/mode3/login·없는 /api 경로는 404 JSON not_found', async () => {
+    const big = await fetch(`${rp.base}/api/mode3/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x: 'a'.repeat(300 * 1024) }) });
+    assert.deepEqual([big.status, (await big.json().catch(() => null))?.reason], [413, 'payload_too_large']);
+    for (const [m, path] of [['GET', '/api/mode3/login'], ['GET', '/api/nope'], ['POST', '/api/mode3/nope']]) {
+      const r = await fetch(`${rp.base}${path}`, { method: m, ...(m === 'POST' ? { headers: { 'Content-Type': 'application/json' }, body: '{}' } : {}) });
+      assert.equal(r.status, 404, `${m} ${path}`); assert.match(r.headers.get('content-type') ?? '', /json/, `${m} ${path}`);
+      assert.equal((await r.json()).reason, 'not_found', `${m} ${path}`);
+    }
+  });
+
+  // A#23: 장부에 반영한 뒤 잔액을 다시 읽다가 체인 호출(계정 주소 계산)이 실패해도 반영된 요청은 ok 로 답한다 — 500 이면 다시 눌러 두 번 처리된다
+  await t('A#23 입금을 반영한 뒤 계정 주소 계산(체인)이 실패해도 200 ok·depositedKrw — 잔액의 계정 주소만 null', async () => {
+    const B = jar();
+    const a = await zkLogin(B, ann, A.arid);
+    proxy.fail = isComputeAddress;
+    try {
+      const r = await B.post(rp, '/api/mode3/ledger', { body: `deposit:${Date.now()}`, r_s: a.r_s });
+      assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.ok, true); assert.equal(r.body.depositedKrw, '1000000');
+      assert.equal(r.body.balance?.account ?? null, null, j(r.body.balance));
+    } finally { proxy.fail = null; }
+  });
+
+  // A#10: 서비스 재시작 뒤(계정 주소 캐시가 비었다) 체인이 끊긴 동안 관리자 로그인 기록 — 목록 전체가 500 이 아니라 주소만 비운 목록
+  await t('A#10 재시작 뒤 체인(계정 주소 계산)이 끊겨도 GET /api/mode3/logins 는 200 — 줄마다 account null, 목록은 그대로', async () => {
+    const n = (await rp.get('/api/mode3/logins', rp.adminHeaders)).body.logins.length; assert.ok(n > 0, '시험 전제: 로그인 기록이 있다');
+    await stack.restartRp();
+    proxy.fail = isComputeAddress;
+    try {
+      const r = await rp.get('/api/mode3/logins', rp.adminHeaders);
+      assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.logins.length, n);
+      assert.ok(r.body.logins.filter((l) => l.PPID).every((l) => l.account === null), j(r.body.logins.map((l) => l.account)));
+    } finally { proxy.fail = null; }
+  });
 } finally {
   await stack.stop();
   provider.destroy?.();

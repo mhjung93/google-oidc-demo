@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
-import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
+import { startIsolatedMode3Stack, RP_ADMIN_SECRET } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
@@ -299,6 +299,114 @@ try {
     const v = await flat(page, '#txVerdict'); assert.ok(v.includes('처음 거절된 거래:'), v);
     assert.equal(await page.$eval('#txVerdict a', (a) => a.title), h1);
     await page.close();
+  });
+
+  // ---- 판정 P9: 응답 없는 상대 ----
+  const NOT_RAW = (v) => assert.ok(!/Failed to fetch|wallet\/config|NetworkError/.test(v), `영문 원문·틀린 문장: ${v}`);
+  await t('A#18 로그인 제출·입금이 서비스에 닿지 못하면 "서비스 서버에 닿지 못했습니다"(영문 원문 아님) — 버튼은 다시 쓸 수 있다', async () => {
+    if (A.hits.create === 0) { const p0 = await openPage(A.ctx); await loginOn(A, p0); await p0.close(); }   // 이 사례만 돌릴 때 — 패스키부터 만든다
+    const page = await openPage(A.ctx);
+    if (await loggedIn(page)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
+    await page.route('**/api/mode3/login', (r) => r.abort());
+    google.setNextSub('google-user-R'); google.setNextClaims({ email: 'robust@example.com', email_verified: true });
+    await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
+    await page.click('#idpLoginBtn');
+    const v = await settled(page, '#verdict', 120_000); assert.ok(v.includes('서비스 서버에 닿지 못했습니다'), v); NOT_RAW(v);
+    await page.unroute('**/api/mode3/login');
+    await loginOn(A, page);
+    await page.route('**/api/mode3/ledger', (r) => r.abort());
+    await page.click('#depositBtn');
+    const d = await settled(page, '#ledgerVerdict'); assert.ok(d.includes('서비스 서버에 닿지 못했습니다'), d); NOT_RAW(d);
+    assert.equal(await page.evaluate(() => document.getElementById('depositBtn').dataset.tourBusy ?? null), null);
+    await page.unroute('**/api/mode3/ledger');
+    await page.close();
+  });
+
+  await t('A#21 조용한 잔액 읽기가 실패하면 잔액 칸은 "-" — 처음 값 0 을 실제 잔액처럼 보이지 않는다', async () => {
+    await (await loggedInPage(A)).close();   // 앞 사례에 기대지 않는다 — 로그인된 상태에서 시작
+    const page = await A.ctx.newPage();
+    await page.route('**/api/mode3/ledger', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{"ok":false,"reason":"chain_unavailable"}' }));
+    await page.goto(`${rp.base}/`);
+    await page.waitForFunction(() => document.getElementById('logoutBtn')?.offsetParent !== null, null, { timeout: 15_000 });
+    await page.waitForTimeout(2000);
+    const shown = await page.$$eval('.balance-list li[data-asset]:not([hidden]) .bal-amt', (l) => l.map((e) => e.textContent.trim()));
+    assert.ok(shown.length > 0 && shown.every((x) => x === '-'), j(shown));
+    await page.close();
+  });
+
+  await t('A#7 서비스 정보(rp_info)를 못 읽은 화면: 로그인 카드가 그 사유를 말하고, "zkIdP 로 로그인" 은 "로그인을 시작하지 못했습니다"(/wallet/config 문장 아님) — 다시 읽히면 그 사유가 지워진다', async () => {
+    const p0 = await openPage(A.ctx); if (await loggedIn(p0)) { await p0.click('#logoutBtn'); await p0.waitForSelector('#loginBtn:not([hidden])'); } await p0.close();
+    const page = await A.ctx.newPage();
+    await page.route('**/api/mode3/rp_info', (r) => r.abort());
+    await page.goto(`${rp.base}/`);
+    await waitText(page, '#verdict', '로그인 상태를 읽지 못했습니다', 15_000);
+    for (const btn of ['#idpLoginBtn']) {   // "zkLogin 방식" 은 래퍼 표시(rp_info 의 walletKind)를 받은 뒤에만 보인다 — 정보를 못 읽은 화면에는 없다
+      await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+      await page.click(btn);
+      await waitText(page, '#verdict', '로그인을 시작하지 못했습니다', 15_000);
+      NOT_RAW(await flat(page, '#verdict'));
+    }
+    await page.unroute('**/api/mode3/rp_info');
+    await page.close();
+    // 다시 읽기: 서버가 돌아오면(가림을 풀면) 5초 안팎에 그 사유가 지워지고 화면이 서비스 정보를 받는다
+    const p2 = await A.ctx.newPage();
+    await p2.route('**/api/mode3/rp_info', (r) => r.abort());
+    await p2.goto(`${rp.base}/`);
+    await waitText(p2, '#verdict', '로그인 상태를 읽지 못했습니다', 15_000);
+    await p2.unroute('**/api/mode3/rp_info');
+    await p2.waitForFunction(() => !(document.getElementById('verdict')?.textContent ?? '').includes('로그인 상태를 읽지 못했습니다') && document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
+    await p2.close();
+  });
+
+  await t('A#22 zkIdP 화면(승인 창의 오리진)이 열리지 않으면 30초 안에 창을 닫고 "30초 안에 열리지 않아" — 300초를 기다리지 않는다', async () => {
+    const page = await freshLogin(A);
+    const block = (u) => u.origin === new URL(wallet.base).origin;
+    await A.ctx.route(block, (r) => r.abort());
+    try {
+      const t0 = Date.now();
+      const popup = await clickTx(A, page, '0.0001');
+      await waitText(page, '#txVerdict', '30초 안에 열리지 않아', 45_000);
+      assert.ok(Date.now() - t0 < 45_000);
+      await page.waitForTimeout(500);
+      assert.equal(popup.isClosed(), true, '창이 열려 있다');
+      const v = await flat(page, '#txVerdict'); assert.ok(v.includes('zkIdP'), v);
+    } finally { await A.ctx.unroute(block); }
+    await page.close();
+  });
+
+  await t('A#6 zkLogin 방식(쿠키) 세션에서 서비스에 닿지 못하면 입금·잔액·출금이 "서비스 서버에 닿지 못했습니다" 로 끝난다(처리 중에 멈추지 않는다)', async () => {
+    const page = await openPage(A.ctx);
+    if (await loggedIn(page)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
+    google.setNextSub('google-user-R'); google.setNextClaims({ email: 'robust@example.com', email_verified: true });
+    await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
+    await Promise.all([A.ctx.waitForEvent('page'), page.click('#zklBtn')]);
+    await waitText(page, '#verdict', '로그인 성공', 120_000);
+    await page.route('**/api/rp/ledger', (r) => r.abort());
+    for (const btn of ['#depositBtn', '#balanceBtn']) {
+      await page.click(btn);
+      const v = await settled(page, '#ledgerVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다'), `${btn}: ${v}`);
+    }
+    await page.fill('#txTo', TO); await page.fill('#txValue', '0.001'); await page.click('#txBtn');
+    const v = await settled(page, '#txVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다'), v);
+    await page.unroute('**/api/rp/ledger');
+    await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])');
+    await page.close();
+  });
+
+  await t('A#10 관리자 화면: 로그인 기록을 다시 읽지 못하면(500·닿지 못함) 보이던 목록을 지우지 않고 그 사유를 한 줄로 — "로그인 기록이 없습니다" 가 아니다', async () => {
+    const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForSelector('#logins table', { timeout: 20_000 });
+    const rows0 = await p.$$eval('#logins tbody tr', (l) => l.length); assert.ok(rows0 > 0);
+    await p.route('**/api/mode3/logins', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"ok":false,"reason":"internal"}' }));
+    await p.click('#refreshLogins');
+    await p.waitForSelector('#loginsNote:not([hidden])', { timeout: 10_000 });
+    assert.equal(await p.$$eval('#logins tbody tr', (l) => l.length), rows0, '목록이 지워졌다');
+    await p.unroute('**/api/mode3/logins'); await p.route('**/api/mode3/logins', (r) => r.abort());
+    await p.click('#refreshLogins'); await p.waitForTimeout(800);
+    assert.ok((await flat(p, '#loginsNote')).includes('닿지 못했습니다'), await flat(p, '#loginsNote'));
+    assert.equal(await p.$$eval('#logins tbody tr', (l) => l.length), rows0);
+    await p.unroute('**/api/mode3/logins'); await p.close();
   });
 } finally {
   await browser.close().catch(() => {});

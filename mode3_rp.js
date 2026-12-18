@@ -767,7 +767,9 @@ const feeCap = (fees) => fees.maxFeePerGas ?? fees.gasPrice;
  *  보관 주소는 소셜·일반 OIDC 수단이 있거나 잔고가 있는 계정에만 낸다 — zk 만 쓰는 사람에게 쓸 일 없는 주소를 보이지 않는다. 한 계정에 함께 연결돼도 두 주소는 따로다. */
 async function ledgerView(acctId) {
   const a = accountStore.get(acctId), PPID = a?.zkid?.PPID ?? null;
-  const account = PPID ? await accountOf(PPID) : null;
+  // 2026-12-19(이상행동 점검 A#23): 계정 주소 계산(체인의 eth_call)이 실패해도 던지지 않는다 — 입금·구매를 반영한 뒤 이 보기에서 던지면 반영된 요청이 500 으로 보여
+  // 다시 누르면 두 번 처리됐다. 주소를 모르면 그 줄(ETH)만 "-"
+  const account = PPID ? await accountOf(PPID).catch(() => null) : null;
   let wei = null;
   if (account) { try { wei = await provider.getBalance(account); } catch { wei = null; } }
   const addr = custody.addressOf(acctId);
@@ -778,14 +780,16 @@ async function ledgerView(acctId) {
   return { ledger: { KRW: fmtKrw(accountStore.krw(acctId)), ETH: wei === null ? '-' : fmtEth(wei), ETH_CUSTODY: !shown ? '0' : held === null ? '-' : fmtEth(held) }, account, ethWei: wei === null ? null : wei.toString(),
     custodyAddress: shown ? addr : null, custodyWei: held === null ? null : held.toString(), custodyMaxEth: max === null ? null : fmtEth(max), priceKrw: ETH_PRICE_KRW.toString() };
 }
-/** 입금·구매·출금 본문의 재전송 방지 — 클라이언트 시각이 ±5분 안이고 같은 (계정, 본문) 을 아직 쓰지 않았을 때만 true. */
+/** 입금·구매·출금 본문의 재전송 방지 — 클라이언트 시각이 ±5분 안이고 같은 (계정, 본문) 을 아직 쓰지 않았을 때만 null, 아니면 거절 사유.
+ *  2026-12-19(이상행동 점검 A#9): 시각이 어긋난 것(request_clock_skew — 기기의 시계가 서버와 5분 넘게 다르다, 다시 눌러도 같다)과 같은 본문을 다시 보낸 것(request_replayed)을 가른다.
+ *  그전에는 둘 다 request_replayed 라 "다시 누르세요" 가 시계가 어긋난 기기에서 영영 풀리지 않았다. */
 function freshLedgerBody(acctId, body, tsMs) {
-  if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > LEDGER_TS_WINDOW_MS) return false;
+  if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > LEDGER_TS_WINDOW_MS) return 'request_clock_skew';
   const key = `${acctId}|${body}`;
-  if (usedLedgerBodies.has(key)) return false;
+  if (usedLedgerBodies.has(key)) return 'request_replayed';
   usedLedgerBodies.add(key);
   if (usedLedgerBodies.size > 5000) usedLedgerBodies.delete(usedLedgerBodies.values().next().value);
-  return true;
+  return null;
 }
 /** 계정마다 장부 명령을 한 줄로 세운다(2026-11-25) — 동시 구매가 KRW 를 넘지 않게, 동시 보내기가 같은 nonce 를 쓰지 않게. */
 const acctLocks = new Map();   // acctId → 마지막 작업의 Promise
@@ -821,7 +825,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
   if (guard) { const g = await guard(); if (g) return { status: g.status, body: { ok: false, reason: g.reason } }; }
   const dep = /^deposit:([0-9]{10,16})$/.exec(body);
   if (dep) {
-    if (!freshLedgerBody(account, body, Number(dep[1]))) return { status: 409, body: { ok: false, reason: 'request_replayed' } };
+    { const f = freshLedgerBody(account, body, Number(dep[1])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     accountStore.addKrw(account, DEMO_DEPOSIT_KRW);
     return { body: { ok: true, echo: body, depositedKrw: DEMO_DEPOSIT_KRW.toString(), balance: await ledgerView(account) } };
   }
@@ -832,7 +836,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     const cost = (wei * ETH_PRICE_KRW + 10n ** 18n - 1n) / 10n ** 18n;   // KRW 올림
     const have = accountStore.krw(account);
     if (have < cost) return bad('insufficient_krw', { detail: { needKrw: fmtKrw(cost), haveKrw: fmtKrw(have) } });
-    if (!freshLedgerBody(account, body, Number(buy[2]))) return { status: 409, body: { ok: false, reason: 'request_replayed' } };
+    { const f = freshLedgerBody(account, body, Number(buy[2])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     if (channel === 'signed' && !reg.factoryAddress) return { status: 503, body: { ok: false, reason: 'relay_inactive', detail: 'no_factory' } };
     const target = channel === 'signed' ? await accountOf(PPID) : custody.addressOf(account);
     accountStore.addKrw(account, -cost);
@@ -842,12 +846,14 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     if (r.state === 'unknown') return { status: 502, body: { ok: false, reason: 'buy_unconfirmed', txHash: r.tx.hash } };
     return { body: { ok: true, echo: body, txHash: r.tx.hash, boughtWei: wei.toString(), costKrw: fmtKrw(cost), balance: await ledgerView(account) } };
   }
-  const wd = /^withdraw:([^:]+):([0-9]{1,30}):([0-9]{10,16})$/.exec(body);
+  // 금액 자리 수(2026-12-19 이상행동 점검 A#17 — 판정 P6): 그전에는 30자리까지만 받아 1조 ETH 이상이 malformed("요청 형식이 잘못됐습니다")였다 — uint256 안이면 미리 막지 않고 낸다(노드가 받지 않으면
+  // insufficient_custody), uint256 밖이면 bad_amount. 본문 전체가 200자 이하라 자리 수는 그 안에서 끝난다
+  const wd = /^withdraw:([^:]+):([0-9]+):([0-9]{10,16})$/.exec(body);
   if (wd) {
     if (channel !== 'cookie') return bad('malformed', { detail: '보관 계정 출금은 /api/rp/ledger 로' });
     let to; try { if (!/^0x[0-9a-fA-F]{40}$/.test(wd[1])) throw new Error('shape'); to = ethers.getAddress(wd[1]); } catch { return bad('bad_address'); }
     const wei = BigInt(wd[2]);
-    if (wei <= 0n) return bad('bad_amount');
+    if (wei <= 0n || wei >= 2n ** 256n) return bad('bad_amount');
     const from = custody.addressOf(account);
     let fees;
     try { fees = await custodyFees(); } catch { return { status: 503, body: { ok: false, reason: 'withdraw_failed' } }; }
@@ -859,7 +865,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     let gasLimit = PLAIN_SEND_GAS;
     try { if ((await provider.getCode(to)) !== '0x') gasLimit = await provider.estimateGas({ from, to, value: wei }); }
     catch (e) { if (!noFunds(e)) return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } }; }   // 받는 컨트랙트가 거절한다 등 — 잔액 부족은 삼키고 낸다(노드가 답한다)
-    if (!freshLedgerBody(account, body, Number(wd[3]))) return { status: 409, body: { ok: false, reason: 'request_replayed' } };
+    { const f = freshLedgerBody(account, body, Number(wd[3])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     const r = await sendAndWait(() => custody.signerOf(account, provider).sendTransaction({ to, value: wei, gasLimit, ...fees }));
     if (r.tx) relayedTxs.push({ at: new Date().toISOString(), txHash: r.tx.hash, account: from, PPID: null, kind: 'custody_withdraw', target: to, value: wei.toString(), deployTxHash: null, status: r.state === 'unknown' ? 'pending' : r.state, blockNumber: r.rc?.blockNumber ?? null });
     if (r.state === 'none' && noFunds(r.error)) return bad('insufficient_custody', { balance: await ledgerView(account) });
@@ -1374,7 +1380,8 @@ app.get('/api/mode3/open/:id', requireRpAdmin, async (req, res) => {
 
 // 2026-11-06: 각 기록에 세션 계정의 0x 주소(account)를 붙인다 — 관리자 화면이 PPID 대신 보인다(팩토리 전이면 null).
 app.get('/api/mode3/logins', requireRpAdmin, async (req, res) => {
-  try { res.json({ logins: await Promise.all(logins.map(async (l) => ({ ...l, account: l.PPID ? await accountOfCached(l.PPID) : null }))) }); }
+  // 2026-12-19(이상행동 점검 A#10): 계정 주소 계산(체인)이 실패한 줄은 주소만 비운다 — 그전에는 하나라도 실패하면 목록 전체가 500 이라 화면이 "로그인 기록이 없습니다" 가 됐다
+  try { res.json({ logins: await Promise.all(logins.map(async (l) => ({ ...l, account: l.PPID ? await accountOfCached(l.PPID).catch(() => null) : null }))) }); }
   catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 app.get('/api/mode3/txs', requireRpAdmin, (req, res) => res.json({ txs: relayedTxs }));   // 관리자 페이지가 읽는다(2026-11-05 비밀번호 필요)
@@ -1401,9 +1408,14 @@ app.post('/api/mode3/sessions/check', relayCors, (req, res) => {
 app.get('/api/mode3/sessions', (req, res) => res.json({ sessions: [...sessions.entries()].map(([r_s, s]) => ({ r_s: rsShort(r_s), PPID: s.PPID, pk_i: s.pk_i, max_height: s.max_height, allowAgent: s.allowAgent, regRoot: s.regRoot, disclosure: s.disclosure, auid_s: rsShort(s.auid_s), arid_s: rsShort(s.arid_s), at: s.at })) }));
 
 // 라우트 밖으로 샌 오류의 마지막 그물(2026-10-11): JSON 파싱 실패 400 malformed, 그 밖 500 internal — 다른 라우트와 같은 { ok, reason } 봉투.
+// 2026-12-19(이상행동 점검 A#20): /api 아래의 없는 경로·틀린 메서드는 express 의 HTML 404 대신 같은 봉투 — 직접 요청한 사람에게 사유를 준다
+app.use('/api', (req, res) => res.status(404).json({ ok: false, reason: 'not_found' }));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ ok: false, reason: 'malformed' });
+  // 본문 상한(256kb)을 넘은 요청(A#20): 그전에는 마지막 그물이 500 internal 로 바꿨다. 그 밖의 4xx(본문 파서)는 그 상태 그대로 malformed
+  if (err?.type === 'entity.too.large') return res.status(413).json({ ok: false, reason: 'payload_too_large' });
+  if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) return res.status(err.status).json({ ok: false, reason: 'malformed' });
   console.error(`[rp] 처리되지 않은 라우트 오류 ${req.method} ${req.path}: ${err?.stack ?? err}`);
   res.status(500).json({ ok: false, reason: 'internal', detail: err?.message });
 });

@@ -37,6 +37,7 @@
         <h3 data-i18n="rp_logins_title">로그인 기록</h3>
         <p class="desc" data-i18n="rp_logins_desc">이 RP 에 남은 기록입니다. RP 는 누구인지 모르고 이 주소만 압니다.</p>
         <p><button id="refreshLogins" class="btn-ghost" data-i18n="refresh">새로고침</button></p>
+        <p class="muted" id="loginsNote" hidden></p>   <!-- 2026-12-19(점검 A#10): 다시 읽지 못했을 때 그 사유 — 보이던 목록은 그대로 둔다 -->
         <div id="logins"></div>
       </div>
     </section>
@@ -203,9 +204,17 @@
     }
     let lastLoginsKey = '';
     async function refreshLogins({ force = true } = {}) {
-      const res = await fetch('/api/mode3/logins', { headers: adminHeaders() });
-      if (!res.ok && !force) return;   // 스스로 다시 읽다가 실패하면(서버가 잠깐 내려갔다 등) 보이던 목록을 비우지 않는다
-      const { logins } = await res.json();
+      // 2026-12-19(이상행동 점검 A#10): 읽지 못하면(서버에 닿지 못함·500 등) 보이던 목록을 지우지 않는다 — 그전에는 직접 읽기(force)의 실패가 "아직 로그인 기록이 없습니다" 를 그렸고,
+      // 서버에 닿지 못한 "새로고침" 은 처리되지 않은 예외로 아무 문장도 없었다. 직접 읽었으면 그 사유를 목록 위 한 줄에
+      let res = null, b = null;
+      try { res = await fetch('/api/mode3/logins', { headers: adminHeaders() }); b = await res.json().catch(() => null); } catch { res = null; }
+      const note = $('loginsNote');
+      if (!res?.ok || !Array.isArray(b?.logins)) {
+        if (force) { const r = b?.reason ? Demo.reason(b.reason) : null; note.textContent = `${tt('rp_logins_unread') || '로그인 기록을 다시 읽지 못했습니다 — 아래는 마지막으로 읽은 목록입니다.'}${r ? ` (${r.title})` : res ? '' : ` (${tt('rp_admin_unreachable') || 'RP 서버에 닿지 못했습니다'})`}`; note.hidden = false; }
+        return;
+      }
+      note.hidden = true; note.textContent = '';
+      const { logins } = b;
       const key = JSON.stringify(logins ?? []);
       if (!force && key === lastLoginsKey) return;   // 스스로 다시 읽을 때: 바뀐 것이 없으면 다시 그리지 않는다(누르려는 줄이 바뀌지 않게)
       lastLogins = logins ?? []; lastLoginsKey = key;
@@ -335,6 +344,12 @@
     $('openBtn').addEventListener('click', () => { const v = $('openPpid').value.trim(); requestOpening(/^0x[0-9a-fA-F]{40}$/.test(v) ? { account: v } : { PPID: v }); });
     // 추적 기록 개봉 요청(체인): 입력이 계정 주소면 로그인 기록에서 그 PPID 를 찾아 서버에 낸다 — 서버가 그 PPID 의 계정 주소를 자기 팩토리로 계산해 체인에 요청한다(2026-12-04: 등록부의 열쇠는 계정 주소다)
     $('traceOpenBtn').addEventListener('click', async () => {
+      // 처리 중 재클릭은 무시한다(2026-12-19 점검 A#11) — 그전에는 결과를 기다리는 사이 다시 누르면 체인에 개봉 요청이 하나 더 생겼다(사용자 알림도 두 번). 줄의 버튼도 이 버튼을 누른다
+      const btn = $('traceOpenBtn'); if (btn.dataset.busy === '1') return;
+      btn.dataset.busy = '1';
+      try { await traceOpenPress(); } finally { delete btn.dataset.busy; }
+    });
+    async function traceOpenPress() {
       const v = $('openPpid').value.trim();
       const PPID = /^0x[0-9a-fA-F]{40}$/.test(v) ? (lastLogins ?? []).find((l) => String(l.account ?? '').toLowerCase() === v.toLowerCase())?.PPID ?? null : v;
       // 여기서는 체인을 읽지 않았다 — "체인에 없다" 가 아니라 "이 서비스의 로그인 기록에 없는 주소" 라고 말한다(2026-11-29)
@@ -352,7 +367,10 @@
         if (r.ok && b.ok) { setVerdict($('openVerdict'), true, 'rp_trace_open_ok_title', () => ({ summary: tt('rp_trace_open_ok', { id: String(b.id ?? '?') }) || `요청 #${b.id ?? '?'}`, detail: b })); refreshTraceReqs({ force: true }); }   // 방금 낸 요청이 목록에 바로 보이게
         else setVerdict($('openVerdict'), false, 'rp_open_failed', { reason: b.reason ?? `HTTP ${r.status}`, detail: b });
       } catch (e) { setVerdict($('openVerdict'), false, 'rp_open_failed', { summary: e.message, detail: e.message }); }
-    });
+    }
+    // 엔터 키(2026-12-19 점검 A#24): 주소 칸에서 엔터는 보이는 개봉 버튼과 같다(추적 기록이면 체인의 요청), 해시 칸은 "해시로 요청" — 서비스 화면(2026-12-02)과 같다
+    $('openPpid').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); (info?.trace?.registry ? $('traceOpenBtn') : $('openBtn')).click(); } });
+    $('openTx').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('openTxBtn').click(); } });
     $('openTxBtn').addEventListener('click', () => requestOpening({ txHash: $('openTx').value.trim() }));
     $('openPollBtn').addEventListener('click', async () => {
       // 버튼은 늘 활성(2026-10-16) — 아직 개봉을 요청하지 않았으면 그 사실을 말한다.
@@ -422,7 +440,8 @@
     // 비밀번호 화면(2026-11-05): 맞는 비밀번호(로그인 기록 GET 200)를 받은 뒤에만 기록을 불러온다. 탭을 닫으면 다시 묻는다.
     const gate = Demo.gate({
       el: $('adminGate'), key: ADMIN_KEY,
-      verify: async (pwd) => { const r = await fetch('/api/mode3/logins', { headers: { 'X-RP-Admin-Secret': pwd } }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
+      // 체인을 읽지 않는 관리자 경로로 확인한다(2026-12-19 점검 A#10 — 그전의 로그인 기록은 체인이 끊기면 500 이라 관리자 화면에 들어갈 수 없었다)
+      verify: async (pwd) => { const r = await fetch('/api/mode3/txs', { headers: { 'X-RP-Admin-Secret': pwd } }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
       onUnlock: (pwd) => { adminSecret = pwd; refreshLogins(); refreshTxs({ force: true }); refreshTraceReqs({ force: true }); },
       onLock: () => { adminSecret = ''; traceReqs = null; traceReqsReason = null; traceReqsKey = ''; traceReqsWaiting = false; renderTraceReqs(); },   // 잠그면 받아 온 결과(사용자 이메일)를 화면에서 지운다
     });
