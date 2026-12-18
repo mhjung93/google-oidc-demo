@@ -3,7 +3,8 @@
 // 하는 일: 등록부의 OpenRequested 를 지켜보다가, 요청을 본 **뒤에만** 자기 조각으로 부분 복호(D_i + DLEQ 증명)를 만들고, 냈다는 표시(noteShare 거래)를 체인에 남긴다.
 // 부분 복호는 조합자(zkWrapper)가 GET /shares/:id 로 가져간다 — 이 프로세스는 auid 를 계산하지 않는다(조각 둘을 합치지 않는다).
 //   MODE3_AUDITOR_ACTIVE   응답하는 감사자(기본 "1,2" — 셋 중 둘이면 열린다는 것을 보이려고 3번은 가만히 있는다)
-//   MODE3_AUDITOR_AUTO     1(기본): 요청을 보면 바로 응답 · 0: POST /respond/:id 로 사람이 승인할 때만
+//   MODE3_AUDITOR_AUTO     1(기본): 요청을 보면 바로 응답 · 0: 사람이 승인할 때만 — POST /respond/:id(켜진 감사자 모두) 또는 /respond/:id/:i(감사자 i 한 명 — zkIdP 의 감사자 페이지가 부른다, 2026-12-18)
+//                          (분리 데모 시작 스크립트는 2026-12-18 부터 0 을 기본으로 넘긴다 — AUDITOR_AUTO=1 이면 1)
 //   MODE3_AUDITOR_SIGNERS  감사자의 체인 계정 번호(기본 "16,17,18" — 등록부를 배포할 때의 순서와 같아야 한다)
 //   MODE3_AUDITOR_TOKEN    (필수, 32자 이상) 조합자(zkWrapper)와 나눠 갖는 토큰 — /health 말고는 X-Auditor-Token 헤더가 맞아야 답한다(2026-11-26 검토 I-3:
 //                          부분 복호 둘과 /pk 가 있으면 누구나 조합할 수 있으므로, 같은 PC 의 다른 프로세스·브라우저가 연 페이지가 읽거나 승인을 누르지 못하게 한다)
@@ -62,6 +63,8 @@ async function respond(id, i) {
   return part;
 }
 const respondAll = (id) => (busy = busy.then(async () => { for (const i of ACTIVE) await respond(id, i); }).catch((e) => log(`WARN 요청 ${id}: ${String(e?.shortMessage ?? e?.message ?? e).slice(0, 160)}`)));
+/** 감사자 한 명만(2026-12-18 감사자 페이지) — 같은 줄(busy)에 세운다. 실패는 부른 쪽에 돌려주고 줄은 끊지 않는다. */
+function respondOne(id, i) { const p = busy.then(() => respond(id, i)); busy = p.catch(() => {}); return p; }
 let seen = 0;
 async function tick() {
   const n = Number(await registry.requestCount());
@@ -81,6 +84,21 @@ app.use((req, res, next) => {
 app.get('/pk', (req, res) => res.json({ pk: pub.pk, shares: pub.shares }));   // 공개키와 조각 공개키(X_i)뿐이다
 app.get('/requests', async (req, res) => { try { res.json({ requests: (await listOpenRequests(registry)).map((q) => ({ ...q, ready: Object.keys(parts.get(q.id) ?? {}).map(Number) })) }); } catch (e) { res.status(502).json({ error: e.message }); } });
 app.get('/shares/:id', (req, res) => { const id = Number(req.params.id), have = parts.get(id); if (!Number.isInteger(id) || !have) return res.status(404).json({ error: 'no shares', reason: 'trace_shares_short' }); res.json({ id, parts: Object.values(have) }); });
+// 감사자 한 명씩(2026-12-18 감사자 페이지 — 수동 방식의 버튼): i 는 켜진 감사자 번호. 이미 낸 감사자면 같은 결과를 돌려주고 체인에 다시 표시하지 않는다(respond 의 shareBits 검사).
+app.post('/respond/:id/:i', async (req, res) => {
+  const id = Number(req.params.id), i = Number(req.params.i);
+  if (!/^[0-9]{1,9}$/.test(req.params.id)) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
+  if (!/^[1-3]$/.test(req.params.i)) return res.status(400).json({ error: 'bad auditor index', reason: 'trace_bad_auditor' });
+  if (!ACTIVE.includes(i)) return res.status(409).json({ error: 'auditor not active', reason: 'trace_auditor_inactive' });
+  try { if (id >= Number(await registry.requestCount())) return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' }); }
+  catch { return res.status(502).json({ error: 'chain unavailable', reason: 'trace_unavailable' }); }
+  try { await respondOne(id, i); }
+  catch (e) {
+    const msg = String(e?.shortMessage ?? e?.message ?? e).slice(0, 160); log(`WARN 요청 ${id} 감사자 ${i}: ${msg}`);
+    return msg === 'not final yet' ? res.status(409).json({ error: 'not final yet', reason: 'trace_not_final' }) : res.status(502).json({ error: 'respond failed', reason: 'trace_respond_failed' });
+  }
+  res.json({ id, i, ready: Object.keys(parts.get(id) ?? {}).map(Number) });
+});
 app.post('/respond/:id', async (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: 'bad id' }); await respondAll(id); res.json({ id, ready: Object.keys(parts.get(id) ?? {}).map(Number) }); });
 app.listen(PORT, '127.0.0.1', () => log(`감사자(데모 — 한 프로세스가 셋을 흉내) up :${PORT} · 등록부 ${REGISTRY} · 응답 ${ACTIVE.join(',')} · ${AUTO ? '자동' : '수동'}`));
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));

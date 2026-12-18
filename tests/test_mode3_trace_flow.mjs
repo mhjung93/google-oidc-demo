@@ -124,6 +124,32 @@ try {
     assert.equal((await h.traceRequests()).length, n0 + 1);
     assert.equal(createConsoleHelpers({ provider, signer: con }).traceRecord, undefined, '등록부 주소가 없으면 trace 도우미가 없다');
   });
+  // 2026-12-18(감사자 페이지): 수동 방식(MODE3_AUDITOR_AUTO=0)에서 감사자 한 명씩 응답한다 — POST /respond/:id/:i. 위의 자동 감사자와 섞이지 않게 같은 키로 등록부를 새로 올린다.
+  await t('한 명씩 응답(수동): 감사자 1 만 → 그 조각과 체인 표시 하나; 다시 눌러도 거래가 없다; 잘못된 번호 400·꺼진 감사자 409·없는 요청 404(모두 reason); 기다려도 스스로 응답하지 않는다; 둘째까지 → [1, 2]', async () => {
+    const again = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
+    const REG2 = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(again)[1], reg2 = traceRegistryAt(REG2, provider);
+    await (await reg2.connect(relayer).register(...alice.args)).wait();
+    const man = await startAuditors({ MODE3_TRACE_REGISTRY: REG2, MODE3_AUDITOR_PORT: '5394', MODE3_AUDITOR_AUTO: '0' });
+    const post = async (p, headers = { 'X-Auditor-Token': TOKEN }) => { const r = await fetch(`http://127.0.0.1:5394${p}`, { method: 'POST', headers }); return { status: r.status, body: await r.json().catch(() => null) }; };
+    await (await reg2.connect(service).requestOpen(alice.account, ethers.id('수동'))).wait();
+    assert.equal((await post('/respond/0/1', {})).status, 401, '토큰 없이 응답했다');
+    for (const [p, st, reason] of [['/respond/0/0', 400, 'trace_bad_auditor'], ['/respond/0/4', 400, 'trace_bad_auditor'], ['/respond/0/x', 400, 'trace_bad_auditor'], ['/respond/0/1.5', 400, 'trace_bad_auditor'],
+      ['/respond/-1/1', 400, 'trace_bad_request'], ['/respond/0/3', 409, 'trace_auditor_inactive'], ['/respond/9/1', 404, 'trace_unknown_request']]) {
+      const r = await post(p); assert.deepEqual([r.status, r.body?.reason], [st, reason], `${p}: ${JSON.stringify(r.body)}`);
+    }
+    assert.equal(Number((await reg2.requestOf(0)).shareBits), 0, '잘못된 요청이 체인에 표시를 남겼다');
+    const one = await post('/respond/0/1'); assert.equal(one.status, 200, JSON.stringify(one.body)); assert.deepEqual(one.body.ready, [1]);
+    assert.equal(Number((await reg2.requestOf(0)).shareBits), 1);
+    const h0 = await provider.getBlockNumber();
+    const twice = await post('/respond/0/1'); assert.equal(twice.status, 200); assert.deepEqual(twice.body.ready, [1]);
+    assert.equal(await provider.getBlockNumber(), h0, '같은 감사자를 다시 눌렀더니 거래가 나갔다');
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.deepEqual((await getJson('http://127.0.0.1:5394/shares/0')).body.parts.map((p) => p.index), [1], '수동인데 스스로 응답했다');
+    const two = await post('/respond/0/2'); assert.deepEqual(two.body.ready?.sort(), [1, 2]);
+    assert.deepEqual((await listOpenRequests(reg2))[0].shares, [1, 2]);
+    assert.deepEqual((await post('/respond/0')).body.ready?.sort(), [1, 2], '옛 길(셋 한꺼번에)');
+    assert.ok(!man.out().includes(TOKEN), '로그에 토큰');
+  });
   await t('기동 검사: 등록부의 키가 디렉터리의 키와 다르면 뜨지 않는다 — 토큰이 없거나 짧아도, 조각 파일이 공개 기록과 짝이 아니어도 뜨지 않는다; 키 파일이 일부만 있으면 배포가 멈춘다', async () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud2-'));
     const boot = (env) => new Promise((resolve) => { const p = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: '5392', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, out: 'pipe' }); let o = ''; p.stderr.on('data', (d) => { o += d; }); const k = setTimeout(() => p.kill(), 15_000); p.on('exit', (c) => { clearTimeout(k); resolve({ c, o }); }); });
