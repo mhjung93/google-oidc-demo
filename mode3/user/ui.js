@@ -1196,7 +1196,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       detail,
     }));
   }
-  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot): 서비스 화면의 출금과 같은 문장·거래 링크. 코어가 그 세션을 지웠으므로 목록을 다시 읽는다.
+  /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot): 서비스 화면의 출금과 같은 문장·거래 링크. 목록을 다시 읽는다(2026-12-18 부터 코어는 그 세션을 지우지 않는다 — 목록에 남고, 다시 보내면 같은 거절).
    *  해시는 서비스 화면과 같은 규칙(32바이트 hex)일 때만 링크로 — 아니면 글자도 링크도 없이 문장만(2026-12-10 검토). */
   function showTxRejected(rejected, rec, txHashIn) {
     const known = rec?.rejected === rejected, txHash = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null;
@@ -1206,7 +1206,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 셋째 사유(2026-12-11 스펙 attr-save-retires-credential §7): 내려간 자격증명 — 서비스 화면과 같은 제목·문장
       if (rejected === 'StaleRegistryRoot') return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
       const why = rejected === 'SessionBounded' ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
-      return { summary: `${why} ${tt('tx_rejected_unchanged')}`, ...(txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {}), detail: safeDetail(rec ?? {}) };
+      // 2026-12-18: 세션이 남으므로 할 일(그 서비스에서 로그아웃 → 다시 로그인)을 붙인다 — 서비스 화면과 같은 문장
+      return { summary: [why, tt('tx_rejected_unchanged'), tt('tx_rejected_relogin')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
     });
     refresh();
   }
@@ -1268,13 +1269,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
     const rec = await recordTx(f.r_s, relay.txHash);
     // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
-    // 세션이 이미 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
+    // 그 사이 세션이 이 브라우저에서 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
+    // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 거절 뒤 서비스에 그 세션을 잊으라고 알리던 것(/api/mode3/logout)을 뺐다 —
+    // 서비스 화면은 로그인 그대로이고 지갑도 세션을 남긴다
     { const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
       if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
         txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`);
         showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash);
-        // 서비스에도 그 세션을 잊으라고 알린다(최선 노력 — 서비스 화면이 자기 거절 뒤에 하는 것과 같다). 거절을 보낸 그 서비스의 릴레이와 같은 오리진·같은 CORS 경로다
-        if (rpOrigin) fetch(`${rpOrigin}/api/mode3/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ r_s: String(f.r_s) }) }).catch(() => { /* 서비스가 받지 못해도 지갑은 이미 지웠다 */ });
         return;
       } }
     if (rec.status !== 200) {

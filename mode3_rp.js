@@ -502,7 +502,9 @@ const REQUIRE_DISCLOSURE = process.env.MODE3_REQUIRE_DISCLOSURE === '1';
 /**
  * zkIdP 로 만든 쿠키 세션이 아직 유효한지(리뷰 I1) — 그 r_s 세션이 살아 있고, /api/mode3/request 와 같은 게이트(만료 블록·세션 끝남·regRoot 일치)를 지나야 한다.
  * 등록부 폐기로 regRoot 가 바뀌면 r_s 세션은 재검증 전까지 요청을 받지 않는데(revalidate_required), 쿠키 경로가 그 사이 거래소 보관 출금까지 하면 폐기를 우회한다.
- * 재검증(/api/mode3/revalidate)이 세션의 regRoot 를 새로 묶으면 다시 열린다. 계정에서 끝난 세션(sessionBound ≠ 0)은 잊는다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
+ * 재검증(/api/mode3/revalidate)이 세션의 regRoot 를 새로 묶으면 다시 열린다. 계정에서 끝난 세션(sessionBound ≠ 0)·만료된 세션은 거절한다. 체인을 못 읽으면 닫는다. 소셜로 만든 세션은 zk 와 무관하다(스펙 §6).
+ * 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 끝난·만료된 세션도 잊지 않는다(그전에는 forgetSession) — 같은 사유
+ *   (expired·revoked_session — req.rpRefusal)로 계속 거절하고, 새로 고쳐도 로그인된 화면이 남는다. 세션을 잊는 것은 로그아웃·같은 PPID 의 새 로그인·서버 재시작뿐이다.
  * read(2026-12-10 스펙 §15.4): 읽기 경로(/api/rp/me·쿠키 장부의 balance)만 — 만료·세션 끝남은 보지 않는다(서비스 화면이 먼저 알리지 않게). 그 세션이 서비스에 남아 있고 체인을 읽을 수 있어야 한다.
  *   2026-12-11(스펙 attr-save-retires-credential D5): 읽기는 regRoot 일치도 보지 않는다 — 누구의 첫 로그인·속성 저장이든 root 가 바뀔 때마다 모든 로그인 사용자의 읽기가 닫히지 않게.
  *   잃는 것: 끝났거나 만료된 세션의 쿠키로 잔액·기록을 계속 읽을 수 있다(움직이는 동작은 read 없이 불러 지금처럼 거절한다).
@@ -519,9 +521,9 @@ async function zkidCookieAlive(req, { read = false } = {}) {
   // 재검토 I-A(2026-12-15 후속 G1): 같은 zkIdP 쿠키의 /api/rp/ledger(입금·구매·보관 출금)도 /api/mode3/ledger 와 같이 거울이 캐노니컬을 따라온 뒤에 판정한다 — 그러지 않으면
   // 거울이 늦는 동안 내려간 자격증명의 세션이 이 길로 입금·구매(실제 ETH)를 할 수 있었다. 거절의 까닭은 req.rpRefusal 로 넘긴다(쿠키 장부가 그 사유로 답한다)
   if (CANON_ON) { const w = await mirrorCaughtUp(view); if (!w.view) { req.rpRefusal = { status: 503, reason: w.reason }; return false; } view = w.view; }
-  if (view.head > BigInt(s.max_height)) { forgetSession(rs); return false; }
+  if (view.head > BigInt(s.max_height)) { req.rpRefusal = { status: 401, reason: 'expired' }; return false; }
   const ended = await sessionEnded(s.PPID, s.pk_i);
-  if (ended !== false) { if (ended) forgetSession(rs); return false; }
+  if (ended !== false) { req.rpRefusal = ended ? { status: 401, reason: 'revoked_session' } : { status: 503, reason: 'chain_unavailable' }; return false; }
   if (view.regRoot.toString() !== s.regRoot) return false;
   req.rpGuard = canonGuard(s);   // 계정 잠금 안에서 반영 직전에 한 번 더(재검토 M-a)
   return true;
@@ -655,7 +657,8 @@ app.post('/api/mode3/login', async (req, res) => {
     // 계정에서 끝난 세션 키(2026-12-07 스펙 no-rcl §7): 증명은 nonce 를 묶지 않아 끝난 세션의 옛 증명·같은 키의 새 토큰도 검증을 통과한다 — 계정의 sessionBound 로 거절한다.
     const ended = await sessionEnded(v.PPID, v.pk_i);
     if (ended === null) return res.status(503).json({ ok: false, reason: 'chain_unavailable' });
-    if (ended) { forgetSessionsOf(v.PPID.toString(), v.pk_i.toString()); return res.json({ ok: false, reason: 'revoked_session' }); }
+    // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절만 한다 — 그 키의 서비스 세션을 잊던 것(forgetSessionsOf)을 뺐다(세션을 잊는 것은 로그아웃·새 로그인·재시작뿐)
+    if (ended) return res.json({ ok: false, reason: 'revoked_session' });
     // 추적 기록(2026-11-26): 이 PPID 의 기록이 등록부에 있어야 로그인된다 — 없으면 이 요청에 실려 온 기록(trace)을 릴레이어가 올린다(registerTrace). 체인을 못 읽으면 닫는다.
     if (TRACE_REGISTRY) {
       const registry = traceRegistryAt(TRACE_REGISTRY, provider);
@@ -712,10 +715,10 @@ app.post('/api/mode3/revalidate', async (req, res) => {
     const v = await verifyBody(req, res, BigInt(rsStr), BigInt(s.r_rp)); if (v === null) return;
     if (!v.ok) return res.json({ ok: false, reason: v.reason });
     if (v.PPID.toString() !== s.PPID || v.pk_i.toString() !== s.pk_i) return res.status(401).json({ ok: false, reason: 'session_mismatch' });
-    // 계정에서 끝난 세션(2026-12-07 스펙 no-rcl §7) — 로그인과 같은 검사. 끝났으면 이 세션을 잊는다.
+    // 계정에서 끝난 세션(2026-12-07 스펙 no-rcl §7) — 로그인과 같은 검사. 2026-12-18(사용자 지시): 거절만 하고 이 세션을 잊지 않는다(그전에는 forgetSession)
     const ended = await sessionEnded(s.PPID, s.pk_i);
     if (ended === null) return res.status(503).json({ ok: false, reason: 'chain_unavailable' });
-    if (ended) { forgetSession(rsStr); return res.json({ ok: false, reason: 'revoked_session' }); }
+    if (ended) return res.json({ ok: false, reason: 'revoked_session' });
     // 리뷰 C-I1(2026-11-03): 서버 정책 게이트는 재검증에도 적용한다 — 안 그러면 술어 없는 재검증 π 가 disclosure 를 비워 덮어써,
     // 속성이 바뀐 뒤에도 재검증만 반복하면 세션이 무기한 유지된다. 지갑은 로그인 때의 술어를 재검증 π 에 다시 싣는다(mode3_wallet_agent.js).
     if (REQUIRE_DISCLOSURE) { const why = requiredPredicateReason(v.disclosure, { countrySet: true, minAge: true }); if (why) return res.json({ ok: false, reason: why }); }
@@ -793,6 +796,8 @@ async function sendAndWait(send) {
   catch (e) { return { tx, rc: e?.receipt ?? null, state: e?.code === 'CALL_EXCEPTION' ? 'failed' : 'unknown', error: e }; }
 }
 const LEDGER_CMD = /^(deposit|buy|withdraw):/;
+/** 노드가 잔액 부족으로 거래를 받지 않았는가(2026-12-18) — ethers 의 INSUFFICIENT_FUNDS, 또는 hardhat 의 "Sender doesn't have enough funds to send tx"(ethers 가 UNKNOWN_ERROR 로 낸다). */
+const noFunds = (e) => e?.code === 'INSUFFICIENT_FUNDS' || /insufficient funds|enough funds/i.test(String(e?.error?.message ?? e?.info?.error?.message ?? e?.message ?? ''));
 // 함수 선언이어야 한다 — 위의 mountRpSocial 이 이 줄보다 먼저 쓴다.
 function ledgerOp(args) { return typeof args.body === 'string' && LEDGER_CMD.test(args.body) ? withAcctLock(args.account, () => ledgerOpNow(args)) : ledgerOpNow(args); }
 /**
@@ -836,18 +841,20 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     const wei = BigInt(wd[2]);
     if (wei <= 0n) return bad('bad_amount');
     const from = custody.addressOf(account);
-    let held, fees;
-    try { held = await provider.getBalance(from); fees = await custodyFees(); } catch { return { status: 503, body: { ok: false, reason: 'withdraw_failed' } }; }
-    if (held < wei) return bad('insufficient_custody', { detail: { haveEth: fmtEth(held) }, balance: await ledgerView(account) });
+    let fees;
+    try { fees = await custodyFees(); } catch { return { status: 503, body: { ok: false, reason: 'withdraw_failed' } }; }
+    // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액 사전 검사 둘(insufficient_custody — 금액 > 잔액,
+    // insufficient_gas — 금액 + 수수료 > 잔액)을 없앴다 — 그대로 체인에 낸다. 일반 계정의 잔액 초과 거래는 블록에 실리지 않고 노드가 제출에서 받지 않는다(ethers INSUFFICIENT_FUNDS,
+    // hardhat 은 "Sender doesn't have enough funds" 로 답해 ethers 가 UNKNOWN_ERROR 로 낸다 — noFunds 가 둘 다 본다). 그때 사유는 insufficient_custody(문장: 냈지만 노드가 받지 않았다 —
+    // 블록에 실린 거래는 없고 잔액은 그대로). 본문은 보내기 전에 "쓴 본문" 에 넣지만 화면은 누를 때마다 새 시각을 붙이므로 다시 누름을 막지 않는다.
     // 일반 주소로 보내면 정확히 21000 — 추정값(노드에 따라 21001)을 쓰면 화면의 "보낼 수 있는 최대" 를 그대로 보낼 때 가스 부족이 된다. 받는 쪽이 컨트랙트면 추정한다.
     let gasLimit = PLAIN_SEND_GAS;
     try { if ((await provider.getCode(to)) !== '0x') gasLimit = await provider.estimateGas({ from, to, value: wei }); }
-    catch (e) { if (e?.code !== 'INSUFFICIENT_FUNDS') return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } }; }   // 받는 컨트랙트가 거절한다 등
-    const gas = gasLimit * feeCap(fees);
-    if (held < wei + gas) return bad('insufficient_gas', { detail: { haveEth: fmtEth(held), gasEth: fmtEth(gas), maxEth: fmtEth(held > gas ? held - gas : 0n) }, balance: await ledgerView(account) });
+    catch (e) { if (!noFunds(e)) return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } }; }   // 받는 컨트랙트가 거절한다 등 — 잔액 부족은 삼키고 낸다(노드가 답한다)
     if (!freshLedgerBody(account, body, Number(wd[3]))) return { status: 409, body: { ok: false, reason: 'request_replayed' } };
     const r = await sendAndWait(() => custody.signerOf(account, provider).sendTransaction({ to, value: wei, gasLimit, ...fees }));
     if (r.tx) relayedTxs.push({ at: new Date().toISOString(), txHash: r.tx.hash, account: from, PPID: null, kind: 'custody_withdraw', target: to, value: wei.toString(), deployTxHash: null, status: r.state === 'unknown' ? 'pending' : r.state, blockNumber: r.rc?.blockNumber ?? null });
+    if (r.state === 'none' && noFunds(r.error)) return bad('insufficient_custody', { balance: await ledgerView(account) });
     if (r.state === 'none' || r.state === 'failed') return { status: 502, body: { ok: false, reason: 'withdraw_failed', ...(r.tx ? { txHash: r.tx.hash } : {}), detail: r.error?.shortMessage ?? null } };
     if (r.state === 'unknown') return { status: 502, body: { ok: false, reason: 'withdraw_unconfirmed', txHash: r.tx.hash } };
     return { body: { ok: true, echo: body, txHash: r.tx.hash, balance: await ledgerView(account) } };
@@ -869,16 +876,16 @@ async function sessionEnded(PPID, pk_i) {
     return (await walletAt(account, provider).sessionBound(BigInt(pk_i))) !== 0n;
   } catch { return null; }
 }
-/** 그 (PPID, pk_i) 의 서비스 세션을 모두 잊는다(끝난 세션 키로 로그인을 거절할 때 — 로그아웃과 같다). */
-function forgetSessionsOf(PPID, pk_i) { for (const [k, s] of sessions) if (s.PPID === PPID && s.pk_i === pk_i) forgetSession(k); }
 /** 장부 요청 가운데 읽기(아무것도 움직이거나 바꾸지 않는 것) — 'balance' 하나다. deposit·buy·withdraw 는 움직이는 동작이다(2026-12-10 스펙 §15.4). */
 const isLedgerRead = (body) => body === 'balance';
 /**
  * r_s 세션이 지금 요청을 받을 수 있는지 — 세션키 서명 요청(/api/mode3/request)과 zkWrapper 의 쿠키 장부 요청(/api/mode3/ledger)이 같은 검사를 쓴다.
  * read(2026-12-10 스펙 §15.4): 장부 읽기(/api/mode3/ledger 의 balance)만 — 만료·세션 끝남은 보지 않고 잊지도 않는다(/api/rp/me 와 같다). root 나이는 그대로 본다.
  *   2026-12-11(스펙 attr-save-retires-credential D5): 읽기는 regRoot 일치를 보지 않는다. 움직이는 동작은 root 가 다르면 지금처럼 revalidate_required.
- * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) 세션을 잊고 revoked_session,
+ * 통과하면 null, 아니면 { status, reason }. 효력을 갖는 지점 둘: 계정에서 그 세션 키가 끝났으면(sessionBound ≠ 0) revoked_session,
  * 계정·자격증명 폐기로 등록부 root(regRoot)가 바뀌었으면 세션은 재검증 전까지 요청을 받지 않는다.
+ * 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 만료(expired)·끝난(revoked_session) 세션을 잊지 않는다(그전에는 forgetSession) —
+ *   같은 사유로 계속 거절하고, 서비스 화면은 새로 고쳐도 로그인 그대로다. 세션을 잊는 것은 로그아웃(/api/mode3/logout)·같은 PPID 의 새 로그인·서버 재시작뿐이다.
  */
 /** 캐노니컬 등록부 root(등록부 체인의 CIA_LOG_ADDRESS) — 3초 안에 못 읽으면 null(요청을 끊는다). */
 async function canonicalRegRoot() {
@@ -922,10 +929,10 @@ async function sessionGate(rsKey, s, { read = false } = {}) {
     view = w.view;
   }
   if (!read) {
-    if (view.head > BigInt(s.max_height)) { forgetSession(rsKey); return { status: 401, reason: 'expired' }; }
+    if (view.head > BigInt(s.max_height)) return { status: 401, reason: 'expired' };
     const ended = await sessionEnded(s.PPID, s.pk_i);
     if (ended === null) return { status: 503, reason: 'chain_unavailable' };
-    if (ended) { forgetSession(rsKey); return { status: 401, reason: 'revoked_session' }; }
+    if (ended) return { status: 401, reason: 'revoked_session' };
   }
   if (!read && view.regRoot.toString() !== s.regRoot) return { status: 401, reason: 'revalidate_required' };
   // b′ — root 게시 나이(2026-09-23 점검 C-1, 리뷰 Ruling 1). verifyLogin 의 b′ 와 같은 상한·같은 위치(root 일치 뒤).
@@ -968,7 +975,7 @@ app.post('/api/mode3/ledger', async (req, res) => {
     const rsKey = req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? req.session.rs : null;
     const s = rsKey ? sessions.get(rsKey) : null;
     if (!s) return res.status(401).json({ ok: false, reason: 'no_session' });
-    const g = await sessionGate(rsKey, s, { read: isLedgerRead(body) });   // 읽기는 끝난·만료된 세션에도 답한다(스펙 §15.4) — 입금·구매는 지금처럼 거절하고 잊는다
+    const g = await sessionGate(rsKey, s, { read: isLedgerRead(body) });   // 읽기는 끝난·만료된 세션에도 답한다(스펙 §15.4) — 입금·구매는 거절한다(2026-12-18 부터 잊지는 않는다)
     if (g) return res.status(g.status).json({ ok: false, reason: g.reason });
     requestCount++;
     const acctId = s.rpAccount ?? accountStore.loginOrCreate('zkid', { PPID: s.PPID }).id;
@@ -1211,7 +1218,7 @@ app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
 //   → 이 서비스에 로그인한 적 있는 (PPID, pk_i) 인가(메모리 세션 또는 로그인 로그의 색인 loggedInKeys — 모르면 session_end_unknown, 한도·배포·거래 없음)
 //   → (배포됨) 이미 끝났으면 거래 없이 성공 → 속도 제한(중계와 같은 계정별 창) → (미배포면 팩토리로 배포) → 가스 추정 → 전송·영수증(최대 30초).
 // 2026-12-10(스펙 §15.4): 끝내도 그 pk_i 의 서비스 세션(r_s)을 잊지 않는다 — 서비스 화면이 그대로 있어야 한다(끝났다는 것은 그 세션의 거래가 체인에서 거절될 때 안다).
-//   체인에 가지 않는 동작(세션 요청·장부·쿠키의 연결·떼기)은 sessionGate·zkidCookieAlive 가 계정의 sessionBound 를 보고 지금처럼 거절한다.
+//   체인에 가지 않는 동작(세션 요청·장부·쿠키의 연결·떼기)은 sessionGate·zkidCookieAlive 가 계정의 sessionBound 를 보고 지금처럼 거절한다(2026-12-18 부터 그때도 잊지 않는다).
 // 로그인한 적 있는 키만 받는 까닭(2026-12-07 검토 반영): PPID 는 체인에 공개돼 있어(execute 의 공개 입력) 계약은 아무 키의 끝내기도 받지만, 서비스가 그것을
 // 중계하면 누구나 남의 계정의 중계 한도를 다 쓰고 중계 계정의 가스·계정의 저장 칸을 쓰게 할 수 있다 — 중계 경로처럼 남의 몫을 깎는 요청은 한도에 닿기 전에 거른다.
 const SESSION_END_WAIT_MS = 30_000;

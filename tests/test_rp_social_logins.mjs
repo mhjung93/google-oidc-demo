@@ -144,7 +144,7 @@ try {
   });
   // 2026-11-25(스펙 rp-custody-address): 보관 ETH 는 장부 숫자가 아니라 서비스가 키를 보관하는 주소의 체인 잔고다. 보내면 from 이 그 주소이고 가스도 거기서 나간다.
   let frank = null;
-  await t('보관 계정: 구매는 그 계정 주소로 실제 송금, 보내기는 그 주소가 from — 초과·가스 부족·0·주소 오류는 400 이고 잔고 그대로', async () => {
+  await t('보관 계정: 구매는 그 계정 주소로 실제 송금, 보내기는 그 주소가 from — 초과·가스 부족(노드가 받지 않음)·0·주소 오류는 400 이고 잔고 그대로', async () => {
     const u = jar(rp.base); await googleLogin(u, 'g-frank');
     const ts = () => Date.now();
     const b0 = (await u.req('POST', '/api/rp/ledger', { body: 'balance' })).body.balance;
@@ -155,10 +155,12 @@ try {
     assert.equal(await provider.getBalance(frank), 10n ** 17n, '체인 잔고'); { const tx = await provider.getTransaction(b.body.txHash); assert.equal(tx.to, frank); assert.notEqual(tx.from, frank); }
     const to = '0x000000000000000000000000000000000000bEEF';
     const before = await provider.getBalance(to);
-    for (const [body, reason] of [[`withdraw:${to}:${10n ** 18n}:${ts()}`, 'insufficient_custody'], [`withdraw:${to}:${10n ** 17n}:${ts()}`, 'insufficient_gas'], [`withdraw:${to}:0:${ts()}`, 'bad_amount'], [`withdraw:0x12:5:${ts()}`, 'bad_address']]) {
+    // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 서비스는 잔액을 미리 보지 않고 낸다 — 금액 > 잔액, 금액 + 수수료 > 잔액 모두
+    // 노드가 받지 않아 insufficient_custody(그전의 insufficient_gas 는 이 사유로 합쳤다). 이 파일은 NOT_MAINTAINED — 같은 단언을 tests/test_mode3_rp_zkl.mjs ⑨ 가 돈다
+    for (const [body, reason] of [[`withdraw:${to}:${10n ** 18n}:${ts()}`, 'insufficient_custody'], [`withdraw:${to}:${10n ** 17n}:${ts()}`, 'insufficient_custody'], [`withdraw:${to}:0:${ts()}`, 'bad_amount'], [`withdraw:0x12:5:${ts()}`, 'bad_address']]) {
       const r = await u.req('POST', '/api/rp/ledger', { body });
       assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, reason);
-      if (reason === 'insufficient_gas') { assert.ok(Number(r.body.detail.maxEth) > 0.09 && Number(r.body.detail.maxEth) < 0.1, j(r.body.detail)); assert.equal(r.body.balance.ledger.ETH_CUSTODY, '0.1'); }
+      if (reason === 'insufficient_custody') assert.equal(r.body.balance.ledger.ETH_CUSTODY, '0.1');
     }
     assert.equal(await provider.getBalance(frank), 10n ** 17n, '거절인데 잔고가 줄었다');
     const w = await u.req('POST', '/api/rp/ledger', { body: `withdraw:${to}:${5n * 10n ** 16n}:${ts()}` });

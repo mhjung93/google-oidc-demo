@@ -37,7 +37,9 @@
   </div>
 
   <!-- 2026-12-11(스펙 attr-save-retires-credential D11, 사용자 지시 "세션에 띠 띄우는거나 만료된다 안내는 다 없애줘"): 맨 위의 세션 띠(#sessionBar — "세션이 끝났습니다"·
-       "세션을 다시 확인해야 합니다" 와 "세션 복구"·"다시 확인" 버튼)를 없앴다. 세션이 끝난 것은 거절된 거래·요청의 결과 칸이 말하고, 화면은 로그아웃 상태로 돌아간다(endedByRefusal). -->
+       "세션을 다시 확인해야 합니다" 와 "세션 복구"·"다시 확인" 버튼)를 없앴다. 세션이 끝난 것은 거절된 거래·요청의 결과 칸이 말한다.
+       2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 거절된 뒤에도 화면은 로그인 그대로다 — 로그아웃된 화면으로 가던 것(endedByRefusal)을 없앴다.
+       로그아웃은 "로그아웃" 버튼과 데모 초기화(서비스 번호 arid 가 바뀜)뿐이다. -->
 
   <nav class="exchange-nav">
     <div class="nav-inner">
@@ -173,7 +175,8 @@
           <pre id="txLog" class="expert"></pre>
         </div>
         <!-- 2026-11-11(사용자 결정): "로그인 상태" 카드(재검증 "지금 확인"·skipSync)는 뺐다. 스냅 에이전트가 재기동되면 다시 로그인한다.
-             2026-12-10(스펙 §15.5): 세션이 끝났거나 유효 블록이 지났다는 것은 이 화면이 먼저 알리지 않는다 — 출금이 체인에서 거절될 때 안다(showTxRejected). -->
+             2026-12-10(스펙 §15.5): 세션이 끝났거나 유효 블록이 지났다는 것은 이 화면이 먼저 알리지 않는다 — 출금이 체인에서 거절될 때 안다(showTxRejected).
+             2026-12-18(사용자 지시): 거절된 뒤에도 로그인 그대로 — 결과 칸에 사유만 그린다. -->
       </div>
     </aside>
 
@@ -616,6 +619,8 @@
           try { localStorage.removeItem(SESSION_KEY); } catch { /* */ }
           // 2026-12-11(스펙 attr-save-retires-credential D11): 말없이 로그아웃된 화면으로 연다 — 띠도 "세션이 끝났습니다" 줄도 없다(2026-11-23 부터 래퍼는 그렇게 말했었다).
           // 세션이 끝난 것은 거절된 거래·요청의 결과 칸만 말한다. 데모 초기화인지도 가리지 않는다(어느 쪽이든 화면은 같다)
+          // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 서비스는 끝낸·만료된 세션을 잊지 않으므로 여기 오는 것은 서비스가 새로 시작됐거나(데모 초기화·재시작),
+          // 다른 탭에서 로그아웃했거나 같은 계정으로 새로 로그인한 때뿐이다
           return;
         }
       } catch { return; }   // RP 서버를 못 읽으면 복원하지 않는다(다음 로드에 다시 시도)
@@ -647,30 +652,12 @@
     setInterval(checkSessionAlive, 2000);
     // 2026-12-11(스펙 attr-save-retires-credential D5·D11): 10초마다·탭 복귀 때 /api/rp/me 를 묻던 "닫힌 로그인" 확인(checkZkidStale)과 맨 위의 세션 띠(renderSessionBar·
     // noteSessionReason·"세션 복구" 버튼)를 없앴다. 읽기는 이제 등록부 root 가 바뀌어도 답하고(D5), 어느 화면도 세션이 끝났다·끝난다고 미리 말하지 않는다(D11).
-    // 세션이 끝난 것을 화면이 아는 때는 사용자가 누른 동작이 거절된 답을 받았을 때뿐이다 — 그 결과 칸을 남긴 채 로그아웃된 화면으로 간다(endedByRefusal).
-    // 데모 초기화로 서비스가 그 세션을 잊었으면 위의 2초 확인(checkSessionAlive)이 말없이 로그아웃된 화면으로 바꾼다.
-    /** 이 사유로 거절됐으면 그 세션은 끝났다(또는 서비스·지갑이 그 세션으로 더 받지 않는다) — 거절된 요청·거래의 답에서만 본다.
-     *  revalidate_required: 로그인 뒤 등록부가 바뀌어 움직이는 요청을 받지 않는다(재검증 화면은 없다 — 다시 로그인). no_session·no_rp_session: 서비스나 지갑에 그 세션이 없다.
-     *  revoked: 지갑이 자격증명을 더 쓸 수 없어 그 세션을 지웠다. revoked_session·expired·session_expired: 끝낸·유효 블록이 지난 세션. */
-    const SESSION_OVER_REASONS = new Set(['revalidate_required', 'no_session', 'no_rp_session', 'revoked', 'revoked_session', 'expired', 'session_expired']);
-    /** 2026-12-12(후속 — 등록부가 바뀌어 거절된 입금·구매를 승인 창으로 다시 확인): zkIdP 방식에서 revalidate_required 는 세션 끝이 아니다 — 승인 창으로 다시 확인한다(zkidLedger).
-     *  다른 방식은 지금 그대로(다시 로그인). */
-    const sessionOver = (reason) => SESSION_OVER_REASONS.has(reason) && !(reason === 'revalidate_required' && info?.walletKind === 'zkwrapper');
+    // 세션이 끝난 것을 화면이 아는 때는 사용자가 누른 동작이 거절된 답을 받았을 때뿐이다 — 그 결과 칸에 사유를 그린다.
+    // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 거절된 뒤 로그아웃된 화면으로 가던 것(endedByRefusal·sessionOver·
+    // RECHECK_ENDED)을 없앴다 — 화면은 로그인 그대로이고, 서비스도 그 세션을 잊지 않으며 지갑도 지우지 않는다. 같은 버튼을 다시 누르면 같은 사유로 다시 거절된다.
+    // 다시 하려면 사용자가 "로그아웃" → "로그인" 을 누른다(거절 문장의 할 일이 그렇게 말한다). 화면이 스스로 로그아웃하는 때는 데모 초기화(위의 2초 확인 checkSessionAlive)뿐이다.
     // 다시 확인의 상태(zkIdP 방식만): recheckFirst — 승인 창이 막혔던 세션의 r_s(다음 누름은 요청보다 창을 먼저 연다). 다시 확인 동안의 잠금은 아래 windowRun(승인 창은 한 번에 하나)이 한다
     let recheckFirst = null;
-    /** 거절된 동작의 답으로 세션이 끝났다는 것을 알았다(스펙 D11 — 화면이 그것을 아는 유일한 때): 서비스에 그 세션(r_s)과 쿠키 세션을 잊으라고 알리고(움직이는 요청이
-     *  revalidate_required 로 거절돼도 서비스는 세션을 잊지 않는다 — 알리지 않으면 새로 고침이 로그인된 화면을 되살린다) 로그아웃된 화면으로 간다.
-     *  결과 칸은 남긴다: 로그아웃하면 내 자산 칸이 숨으므로 같은 판정(draw)을 로그인 카드의 결과 칸(#verdict)에도 그린다. 다시 하려면 맨 위의 "로그인" 을 누른다. */
-    async function endedByRefusal(cardEl, draw) {
-      const r_s = currentSession;
-      meGen++;   // 앞서 나간 /api/rp/me 응답(아직 세션이 있던 때)을 버린다
-      try { await Promise.all([r_s ? post('/api/mode3/logout', { r_s }) : null, post('/api/rp/logout', {})]); } catch { /* 서비스가 받지 못해도 화면은 로그아웃 상태로 */ }
-      if (currentSession !== r_s) return;   // 그 사이 새로 로그인했다
-      rpMe = null; setSession(null);   // 결과 칸을 비운다 — 아래에서 다시 그린다
-      for (const el of new Set([cardEl, $('verdict')])) draw(el);
-      meGen++; renderAccountView();
-      $('verdict').scrollIntoView({ block: 'nearest' });
-    }
     /** 세션 범위의 결과 표시(재검증·잔액·출금 결과)를 초기 화면으로. 로그아웃이면 로그인 카드의 결과·로그도 비운다(2026-10-21 — 재로그인 때 옛 메시지가 남지 않게). */
     /** 시연 Race (2) 결과의 RCL root 두 값(스냅 창이 준 race.rootAtBuild·rootNow). 없으면 숨긴다. */
     let lastRace = null;
@@ -1608,13 +1595,11 @@
       const wr = info?.walletKind === 'zkwrapper';
       own.hidden = wr && custodyView; held.hidden = wr && !custodyView && held.dataset.has !== '1';
     }
-    let knownEth = null;   // 마지막으로 읽은 내 계정의 ETH(10진 문자열) — 아직 읽지 못했으면 null
     function applyLedger(bal) {
       if (bal && 'custodyAddress' in bal) { lastCustody = bal.custodyAddress ? { address: bal.custodyAddress, maxEth: bal.custodyMaxEth ?? null } : null; renderAccountView(); }
       if (bal?.account && bal.account !== lastAccount) { lastAccount = bal.account; renderAccountView(); saveSession(currentSession, currentSessionAllowAgent); }
       const els = ledgerEls(), led = bal?.ledger ?? {};
       for (const [k, el] of Object.entries(els)) if (led[k] != null) el.textContent = led[k];
-      if (led.ETH != null) knownEth = String(led.ETH);   // 출금 전에 잔액과 견준다(읽은 적이 있을 때만)
       if (bal?.custodyWei != null) { const held = document.querySelector('.balance-list li[data-asset="ETH_CUSTODY"]'); let w = 0n; try { w = BigInt(bal.custodyWei); } catch { w = 0n; } held.dataset.has = w > 0n ? '1' : ''; renderBalanceRows(!$('custodyIdRow').hidden); }
       if (bal?.priceKrw) $('buyPrice').textContent = tt('rp_buy_price', { price: Number(bal.priceKrw).toLocaleString('ko-KR') }) || `시세 ${Number(bal.priceKrw).toLocaleString('ko-KR')}원/ETH`;
     }
@@ -1650,13 +1635,12 @@
         log(`RP 요청 ${ms(t0)}: ${JSON.stringify(rb)}`);
         if (currentSession !== rsAtStart) return null;
         // 2026-12-10(스펙 §15.5)·2026-12-11(attr-save-retires-credential D11): 끝낸·만료된 세션, 등록부가 바뀐 뒤의 움직이는 요청(revalidate_required)은 거절된다 — 사용자가 누른
-        // 요청이면 결과 칸에 그 사유를 보이고 세션이 끝난 것이면 로그아웃된 화면으로 간다(endedByRefusal). quiet(화면이 스스로 부른 잔액 읽기)는 아무것도 바꾸지 않는다.
+        // 요청이면 결과 칸에 그 사유를 보인다(2026-12-18 부터 로그인 그대로 — 로그아웃된 화면으로 가지 않는다). quiet(화면이 스스로 부른 잔액 읽기)는 아무것도 바꾸지 않는다.
         // 서비스의 no_session 은 "서비스에 그 세션이 없다" 다 — 지갑의 no_session("이 브라우저에 없습니다")이 아니라 no_rp_session 의 문장으로 보인다
         if (!rb.ok) {
           if (quiet) return null;
-          const reason = rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', draw = (el) => setVerdict(el, false, 'request_failed', { reason, detail: rb });
-          draw(vEl);
-          if (sessionOver(reason)) await endedByRefusal(vEl, draw);
+          const reason = rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal';
+          setVerdict(vEl, false, 'request_failed', { reason, detail: rb });
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
@@ -1675,8 +1659,6 @@
     // 그때 화면은 로그아웃하지 않고 승인 창(mode3-revalidate)을 열어 패스키 한 번으로 다시 확인한다 — 지갑이 새 root 로 다시 증명하고(로그인 때 승인한 술어 그대로 — 화면은 술어를 보내지
     // 않는다), 서비스가 /api/mode3/revalidate 로 세션을 다시 묶은 뒤 원래 요청을 새 본문(새 시각)으로 한 번 다시 보낸다. 거절된 본문은 서비스의 "쓴 본문" 에 남지 않았다(검사가 먼저 거절)
     // — 새 본문이라 재전송 방지에 걸리지 않고, 처음 본문은 처리되지 않았으므로 두 번 처리될 일도 없다. 결과는 그 동작의 결과 칸에만(D11 — 띠·미리 알림 없음).
-    /** 다시 확인이 이 사유로 끝나면 그 세션은 끝났다(지갑이 자격증명·세션을 더 쓸 수 없다, 서비스가 그 세션을 받지 않는다) — 결과 칸의 사유 + 로그아웃된 화면. 그 밖의 실패는 로그인 그대로. */
-    const RECHECK_ENDED = new Set(['revoked', 'no_session', 'no_rp_session', 'revoked_session', 'session_mismatch', 'expired', 'session_expired', 'predicate_unmet', 'predicate_unavailable', 'login_predicate_missing']);
     /** 패스키 취소·창 닫음·시간 초과 — 로그인 그대로, 다시 누르면 다시 확인한다. user_denied(잠금 해제 취소)는 래퍼 화면에서 패스키 취소와 같다. */
     const recheckReason = (reason) => (reason === 'user_denied' ? 'passkey_cancelled' : reason);
     /** 승인 창으로 다시 확인 → 서비스에 다시 묶기. { ok: true } | { blocked: true } | { reason, detail }. 창은 이 함수의 첫 줄(await 앞)에서 연다 — 누름의 제스처 안에서 부르면 막히지 않는다. */
@@ -1720,7 +1702,7 @@
       if (busyBtn) busyBtn.dataset.tourBusy = '1';
       const log = (s) => console.debug('[rp]', s);
       const send = async (b) => (await post('/api/mode3/ledger', { body: b })).json();
-      /** 다시 확인이 실패했다 — 그 동작의 결과 칸에 사유. 세션이 끝난 사유면 로그아웃된 화면(endedByRefusal), 아니면 로그인 그대로. */
+      /** 다시 확인이 실패했다 — 그 동작의 결과 칸에 사유. 어느 사유든 로그인 그대로(2026-12-18 — 그전에는 세션이 끝난 사유(RECHECK_ENDED)면 로그아웃된 화면으로 갔다). */
       // fromFirst: 누름의 제스처 안에서 창부터 열었는데도 막혔다 — 그때는 "다시 누르면" 이 도움이 되지 않는다(사이트의 팝업 차단) — 팝업 허용을 말한다(2026-12-12 fix round 1 M-4)
       const recheckFailed = async (c, fromFirst = false) => {
         if (c.blocked && fromFirst) { setVerdict(vEl, false, 'popup_blocked', () => ({ summary: tt('rp_recheck_blocked_site') || '등록부가 바뀌어 패스키로 한 번 다시 확인해야 하는데, 브라우저가 이 사이트의 팝업을 막고 있습니다. 이 사이트의 팝업을 허용한 뒤 버튼을 다시 누르세요.' })); return null; }
@@ -1729,9 +1711,7 @@
         // 승인 창을 닫음(2026-12-14 셀프 피드백 3 F5): popup_closed 의 사유 문장은 로그인 창의 것(Google 로그인·패스키)이라 이 길에서는 이 길의 문장으로 — 로그인 그대로
         if (c.reason === 'popup_closed') { setVerdict(vEl, false, 'request_failed', () => ({ summary: tt('rp_recheck_closed') || '승인 창이 닫혔습니다 — 다시 확인을 마치지 못해 요청은 보내지 않았습니다. 잔액은 그대로입니다. 다시 누르면 다시 확인합니다.' })); return null; }
         log(`다시 확인 실패: ${c.reason} ${JSON.stringify(c.detail ?? null)}`);
-        const draw = (el) => setVerdict(el, false, 'request_failed', { reason: c.reason, detail: c.detail });
-        draw(vEl);
-        if (RECHECK_ENDED.has(c.reason)) await endedByRefusal(vEl, draw);
+        setVerdict(vEl, false, 'request_failed', { reason: c.reason, detail: c.detail });
         return null;
       };
       try {
@@ -1765,9 +1745,7 @@
         if (!rb.ok && rechecked && rb.reason === 'revalidate_required') rb = { ...rb, reason: 'registry_changed_again' };
         if (!rb.ok) {
           if (quiet) return null;
-          const reason = rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', draw = (el) => setVerdict(el, false, 'request_failed', { reason, detail: rb });
-          draw(vEl);
-          if (sessionOver(reason)) await endedByRefusal(vEl, draw);
+          setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb });
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
@@ -1799,9 +1777,7 @@
         const rb = await (await post('/api/rp/ledger', { body })).json().catch(() => ({ ok: false, reason: 'internal' }));
         if (!rb.ok) {
           if (opts.quiet) return null;
-          const draw = (el) => setVerdict(el, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });
-          draw(vEl);
-          if (sessionOver(rb.reason)) await endedByRefusal(vEl, draw);   // 2026-12-11(D11, Task 3 검토 M-3): 서비스는 그 쿠키 세션을 잊지 않는다 — 화면이 로그아웃을 알린다
+          setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });   // 2026-12-18: 로그인 그대로(그전에는 끝난 세션이면 로그아웃된 화면으로 갔다)
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
@@ -1854,9 +1830,7 @@
         try {
           const rb = await (await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` })).json().catch(() => ({ ok: false, reason: 'internal' }));
           if (!rb.ok) {
-            const draw = (el) => setVerdict(el, false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb });
-            draw($('txVerdict')); if (rb.balance) applyLedger(rb.balance);
-            if (sessionOver(rb.reason)) await endedByRefusal($('txVerdict'), draw);
+            setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
             return;
           }
           setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: $('txValue').value.trim() }) || `거래소 보관에서 ${$('txValue').value.trim()} ETH 를 보냈습니다.`, detail: rb }));
@@ -1882,8 +1856,8 @@
         if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         // 주소 모양은 승인 창을 열기 전에 본다(2026-12-02) — 그전에는 창이 열리고 패스키까지 간 뒤 "요청 형식이 잘못됐습니다" 로 끝났다
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
-        // 잔액보다 큰 금액도 창을 열기 전에 말한다(래퍼) — 그전에는 패스키까지 간 뒤 "예상치 못한 오류" 로 끝났다
-        { const have = info?.walletKind === 'zkwrapper' && knownEth !== null ? ethToWei(knownEth) : null; if (have !== null && BigInt(value) > BigInt(have)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'insufficient_eth' }); return; } }
+        // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액보다 큰 금액을 창을 열기 전에 막던 사전 검사를 없앴다 —
+        // 승인 창·패스키를 지나 거래가 실제로 나간다. 계정은 안쪽 송금이 실패해도 되돌리지 않고 Executed(success=false) 를 낸다(거래는 블록에 실린다) — 결과 칸은 transfer_failed + 거래 링크
         const t0 = Date.now();
         log('1. 사용자 승인 창 — 받는 주소·금액을 확인하고 승인하세요.');
         let result;
@@ -1899,16 +1873,14 @@
           log(`팝업 ${ms(t0)}: ${result.reason ?? ''} ${result.detail ?? ''}`);
           // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록) — 체인에 실패한 거래로 남았다. 이때 처음으로 세션이 끝났다고 말한다.
           // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기)
-          if (REJECTED_REASONS.has(result.rejected)) { await showTxRejected(result); return; }
+          if (REJECTED_REASONS.has(result.rejected)) { showTxRejected(result); return; }
           // 시연 Race (2)에서 세션 검사는 통과했는데 계정 안 송금만 실패한 경우(잔액 부족 등) — 통과한 사실을 함께 말한다(2026-11-15)
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
-          // 블록에 실렸다가 되돌려진 거래는 해시를 함께 보인다.
+          // 블록에 실렸다가 되돌려진 거래는 해시를 함께 보인다. 2026-12-18: 결과 칸에도 그 거래의 탐색기 링크(계정 안 송금이 실패한 거래 — 잔액보다 큰 금액 등)
           if (result.txHash) { lastTxHash = result.txHash; $('txHashCode').textContent = Demo.short(result.txHash); $('txHashCode').title = result.txHash; $('txHashRow').hidden = false; }
-          const draw = (el) => setVerdict(el, false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', detail: result }));
-          draw($('txVerdict'));
+          setVerdict($('txVerdict'), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', ...txLinkArgs(result.txHash), detail: result }));
           renderRaceRoots(result.race ?? null);
-          // 체인에 가기 전에 지갑이 그 세션을 더 쓸 수 없다고 답했다(지갑에서 사라진 세션 no_session, 자격증명을 쓸 수 없어 지운 세션 revoked) — 결과 칸을 남기고 로그아웃된 화면으로(D11)
-          if (sessionOver(result.reason)) { await endedByRefusal($('txVerdict'), draw); return; }
+          // 체인에 가기 전에 지갑이 그 세션을 더 쓸 수 없다고 답해도(revoked 등) 로그인 그대로 — 결과 칸의 사유만(2026-12-18, 그전에는 로그아웃된 화면으로 갔다)
           refreshLedger(); return;
         }
         log(`2. 전송 ${ms(t0)}: txHash=${result.txHash}${result.deployTxHash ? `  배포 txHash=${result.deployTxHash}` : ''}  PPID 계정=${result.wallet ?? ''}`);
@@ -1924,27 +1896,30 @@
     function txBusy() { return $('txBtn').dataset.tourBusy === '1'; }
     /** 승인 창이 돌려주는 거절 사유(계정 컨트랙트의 되돌림 이름) — 끝낸 세션·지난 유효 블록(2026-12-10 스펙 §15.5), 내려간 자격증명(2026-12-11 attr-save-retires-credential §7). */
     const REJECTED_REASONS = new Set(['SessionBounded', 'Expired', 'StaleRegistryRoot']);
+    /** 거래의 탐색기 링크 한 줄(판정 인자의 link) — 해시가 32바이트 hex 일 때만, 탐색기 주소가 http(s) 면 링크·아니면 글자만. 해시가 없으면 빈 객체. */
+    function txLinkArgs(txHash) {
+      const ex = /^https?:\/\/[^\s/]+/.test(info?.explorerUrl ?? '') ? info.explorerUrl : null, hash = /^0x[0-9a-fA-F]{64}$/.test(txHash ?? '') ? txHash : null;
+      return hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: ex ? `${ex}/tx/${hash}` : null } } : {};
+    }
     /** 거절된 거래의 판정 인자(2026-12-10 스펙 §15.5) — 사유 문장(끝낸 nonce·유효 블록을 알면 함께)과 그 거래의 탐색기 링크. 언어를 바꾸면 다시 그린다.
-     *  StaleRegistryRoot(2026-12-11 §7): 제목 "계정이 거래를 받지 않았습니다", 원인(자격증명이 등록부에 없다 — 속성을 바꿔 저장했거나 계정이 폐기됐다), 할 일(다시 로그인). */
+     *  StaleRegistryRoot(2026-12-11 §7): 제목 "계정이 거래를 받지 않았습니다", 원인(자격증명이 등록부에 없다 — 속성을 바꿔 저장했거나 계정이 폐기됐다), 할 일(로그아웃 → 다시 로그인).
+     *  2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 화면이 로그인 그대로이므로 끝낸·만료된 세션의 문장에도 할 일(맨 위의 "로그아웃" → 다시 로그인)을 붙인다. */
     function rejectedVerdict(result) {
       return () => {
-        const ex = /^https?:\/\/[^\s/]+/.test(info?.explorerUrl ?? '') ? info.explorerUrl : null, hash = /^0x[0-9a-fA-F]{64}$/.test(result.txHash ?? '') ? result.txHash : null;
-        const link = hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: ex ? `${ex}/tx/${hash}` : null } } : {};
+        const link = txLinkArgs(result.txHash);
         if (result.rejected === 'StaleRegistryRoot') {
           return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: result };
         }
         const bounded = result.rejected === 'SessionBounded', n = result.atNonce ?? null, h = result.maxHeight ?? null;
         const why = bounded ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
-        return { summary: `${why} ${tt('tx_rejected_unchanged')}`, ...link, detail: result };
+        return { summary: [why, tt('tx_rejected_unchanged'), tt('tx_rejected_relogin')].filter(Boolean).join(' '), ...link, detail: result };
       };
     }
     /** 출금이 체인에서 거절됐다(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot). 화면이 세션이 끝났다고 처음 말하는 때다:
-     *  결과 칸에 거절 문장 + 거래 링크 → 서비스에 그 세션을 잊으라고 알리고(지갑은 거절을 보고 이미 지웠다) 로그아웃된 화면으로 — 같은 판정을 로그인 카드의 결과 칸에도 둔다(endedByRefusal).
-     *  2026-12-11(스펙 D11): 맨 위의 띠는 없다 — 다시 하려면 "로그인" 을 누른다. */
-    async function showTxRejected(result) {
-      const args = rejectedVerdict(result), draw = (el) => setVerdict(el, false, 'tx_rejected', args);
-      draw($('txVerdict'));
-      await endedByRefusal($('txVerdict'), draw);
+     *  결과 칸에 거절 문장 + 거래 링크. 2026-12-18(사용자 지시): 화면은 로그인 그대로다(그전에는 서비스에 그 세션을 잊으라고 알리고 로그아웃된 화면으로 갔다 — endedByRefusal).
+     *  서비스·지갑도 그 세션을 지우지 않으므로 다시 누르면 같은 거절이다(중계가 처음 거절 거래의 해시로 답한다 — repeat). 다시 하려면 "로그아웃" → "로그인". */
+    function showTxRejected(result) {
+      setVerdict($('txVerdict'), false, 'tx_rejected', rejectedVerdict(result));
     }
 
     // 로그아웃(2026-10-16): RP 서버의 세션을 지우고(POST /api/mode3/logout) 화면 상태를 비운다. 지갑은 다음 상태 새로고침(2초)에 이 RP 에 물어 그 세션을 목록에서 뺀다.

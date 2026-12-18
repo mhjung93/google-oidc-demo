@@ -184,7 +184,9 @@ t('속성 저장·셋째 거절 사유 문구(§7)가 글자 그대로이고 래
   const want = {
     tx_rejected_stale_title: ['계정이 거래를 받지 않았습니다', 'The account did not accept the transaction'],
     tx_rejected_stale: ['이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.'],
-    tx_rejected_stale_action: ['다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', 'Signing in again opens a new session with the current attributes.'],
+    // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절된 뒤에도 서비스 화면은 로그인 그대로 — 할 일은 "로그아웃" → 다시 로그인
+    tx_rejected_stale_action: ['서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', 'Press "Log out" at the top of the service page and sign in again to open a new session with the current attributes.'],
+    tx_rejected_relogin: ['다시 하려면 서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요 — 새 세션을 만듭니다.', 'To try again, press "Log out" at the top of the service page and sign in again — a new session is opened.'],
     user_tx_registry_wait: ['등록부 반영을 기다리는 중…', 'Waiting for the registry update to arrive…'],
     user_attr_saving: ['저장하는 중… 등록부에 반영하는 중…', 'Saving… updating the registry…'],
     user_attr_saved: ['저장했습니다', 'Saved'],
@@ -230,8 +232,8 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
     registry_changed_again: { ko: ['등록부가 그사이 다시 바뀌었습니다', '다시 확인하는 사이에 등록부가 또 바뀌어 요청을 처리하지 못했습니다 — 잔액은 그대로입니다.', '다시 누르세요.'], en: ['The registry changed again in the meantime', 'The registry changed again while confirming, so the request was not processed — the balance is unchanged.', 'Press again.'] },
     login_predicate_missing: { ko: ['다시 로그인해야 합니다', '이 세션은 로그인 때 증명한 조건을 기억하지 않는 예전 방식으로 만들어져, 같은 조건으로 다시 확인할 수 없습니다.', '다시 로그인하세요.'], en: ['Sign in again', 'This session was made the old way and does not keep the conditions proven at sign-in, so it cannot be confirmed again with the same conditions.', 'Sign in again.'] },
   };
-  const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
-    en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.', 'Signing in again opens a new session with the current attributes.'] };
+  const revokedWr = { ko: ['자격증명을 더 쓸 수 없습니다', '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', '서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.'],
+    en: ['The credential can no longer be used', 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.', 'Press "Log out" at the top of the service page and sign in again to open a new session with the current attributes.'] };
   assert.equal(R.registry_changed_again?.where, 'rp'); assert.equal(R.login_predicate_missing?.where, 'wallet');
   assert.equal(JSON.stringify(ui).includes('다시 확인했습니다 — 창을 닫습니다'), false, '서비스가 판정하기 전에 "다시 확인했습니다" 라고 말하던 줄이 남았다(fix round 1 M-7)');
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };
@@ -242,7 +244,8 @@ t('다시 확인(후속) 문구가 글자 그대로이고 래퍼 화면에서도
         assert.equal(S.text(ui[k], 'ko'), ko, `${k}.ko (wrapper=${wr}, ${page})`); assert.equal(S.text(ui[k], 'en'), en, `${k}.en (wrapper=${wr}, ${page})`);
         for (const l of ['ko', 'en']) assert.equal(/세션|만료|끝났|끝납|session|expir|ended/i.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`);
       }
-      for (const [k, v] of Object.entries(reasons)) for (const l of ['ko', 'en']) { const r = S.reasonText(R[k], l); assert.deepEqual([r.title, r.cause, r.action], v[l], `${k}.${l} (wrapper=${wr}, ${page})`); }
+      // 2026-12-18: 래퍼 화면의 login_predicate_missing 은 할 일이 "로그아웃" 부터(거절 뒤에도 로그인 그대로)
+      for (const [k, v] of Object.entries(reasons)) for (const l of ['ko', 'en']) { const r = S.reasonText(R[k], l), want = wr && k === 'login_predicate_missing' ? [v[l][0], v[l][1], l === 'ko' ? '서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요.' : 'Press "Log out" at the top of the service page and sign in again.'] : v[l]; assert.deepEqual([r.title, r.cause, r.action], want, `${k}.${l} (wrapper=${wr}, ${page})`); }
       for (const l of ['ko', 'en']) { const r = S.reasonText(R.registry_changed_again, l); assert.equal(/세션|만료|로그인|session|expir|sign in|log in/i.test(Object.values(r).join(' ')), false, `registry_changed_again.${l}: ${JSON.stringify(r)}`); }
       if (wr) for (const l of ['ko', 'en']) { const r = S.reasonText(R.revoked, l); assert.deepEqual([r.title, r.cause, r.action], revokedWr[l], `revoked.${l} (래퍼 ${page})`); }
     }
@@ -427,7 +430,8 @@ t('닫힌 로그인·게시 문구가 폐기 목록과 등록부를 함께 말�
   const ui = S.ui, R = S.reasons;
   for (const [name, s] of [['revalidate_required.cause', R.revalidate_required.ko.cause], ['confirm_publish', ui.confirm_publish.ko], ['admin_rcl_desc', ui.admin_rcl_desc.ko]]) assert.match(s, /등록부/, name);
   // 2026-12-11(스펙 attr-save-retires-credential D11): 서비스 화면의 세션 띠와 "세션 복구" 버튼이 없어졌다 — 거절된 요청 뒤 화면은 로그아웃 상태이고 맨 위의 "로그인" 으로 다시 한다
-  assert.ok(R.revalidate_required.ko.action.includes('"로그인"') && !/세션 복구|Restore session/.test(R.revalidate_required.ko.action + R.revalidate_required.en.action), R.revalidate_required.ko.action); assert.ok(!/r_rp 는 서비스만/.test(ui.user_flow_desc.ko), 'r_rp 는 브라우저도 안다');
+  // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절된 뒤에도 로그인 그대로 — 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인한다
+  assert.ok(R.revalidate_required.ko.action.includes('"로그아웃"') && !/세션 복구|Restore session/.test(R.revalidate_required.ko.action + R.revalidate_required.en.action), R.revalidate_required.ko.action); assert.ok(!/r_rp 는 서비스만/.test(ui.user_flow_desc.ko), 'r_rp 는 브라우저도 안다');
   assert.match(ui.admin_rcl_title.ko, /등록부/);
   assert.equal(/설계 §/.test(ui.admin_rcl_desc.ko), false, '화면 밖 문서 번호를 싣지 않는다');
   assert.equal(/동기화 생략/.test(R.stale_root.ko.action), false); assert.match(R.stale_root.ko.action, /다시 로그인/);
@@ -921,12 +925,13 @@ t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그�
 t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸 세션의 사라지는 때·되돌린 값의 상태 줄이 글자 그대로 — 만료를 말하지 않는다; 다른 방식은 그대로', () => {
   const ui = S.ui, R = S.reasons;
   // fix round 1 M4: 같은 패스키의 다른 기기에서 그 서비스에 로그인했거나 zkLogin 방식으로 로그인해 서비스가 그 세션을 잊은 경우도 말한다
-  const noSession = { ko: ['그 세션이 이 브라우저에 없습니다', '이 브라우저에서 지워진 세션입니다 — 그 세션의 거래·요청이 거절됐거나, 그 서비스에서 로그아웃했거나, 그 서비스에 (이 기기나 같은 패스키의 다른 기기에서) 다시 로그인하거나 zkLogin 방식으로 로그인해 바뀌었거나, 이 브라우저의 저장소를 지웠거나("모두 지우기" 포함) 내 계정을 폐기했을 때 그렇습니다(다른 서비스의 세션일 때도 납니다).', '서비스 페이지에서 다시 로그인하세요.'],
-    en: ['This browser does not have that session', 'The session was removed from this browser — one of its transactions or requests was rejected, you signed out of that service, it was replaced by signing in to that service again (on this or another device with the same passkey) or by signing in the zkLogin way, the storage of this browser was cleared (including "Erase everything"), or you revoked your account (also happens when it belongs to another service).', 'Sign in again on the service page.'] };
+  // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절된 거래·요청은 지갑의 세션을 지우지 않는다 — 원인에서 뺐고, 할 일은 "로그아웃" 부터
+  const noSession = { ko: ['그 세션이 이 브라우저에 없습니다', '이 브라우저에서 지워진 세션입니다 — 그 서비스에서 로그아웃했거나, 그 서비스에 (이 기기나 같은 패스키의 다른 기기에서) 다시 로그인하거나 zkLogin 방식으로 로그인해 바뀌었거나, 이 브라우저의 저장소를 지웠거나("모두 지우기" 포함) 내 계정을 폐기했을 때 그렇습니다(다른 서비스의 세션일 때도 납니다).', '서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요.'],
+    en: ['This browser does not have that session', 'The session was removed from this browser — you signed out of that service, it was replaced by signing in to that service again (on this or another device with the same passkey) or by signing in the zkLogin way, the storage of this browser was cleared (including "Erase everything"), or you revoked your account (also happens when it belongs to another service).', 'Press "Log out" at the top of the service page and sign in again.'] };
   // fix round 1 M1: 자격증명 기록이 바뀌었는데 그 세션의 자격증명은 등록부에 살아 있다 — 지금은 이 세션으로 증명할 수 없다(세션은 남는다). "등록부에 없습니다" 라 하지 않는다
   const credPending = { ko: ['지금은 이 세션으로 증명할 수 없습니다', '저장한 속성이 다음 로그인을 기다리는 동안 이 브라우저는 이 세션을 만든 자격증명으로 증명하지 못합니다 — 아무것도 보내지 않았고 잔액은 그대로입니다.', '그 서비스에서 로그아웃한 뒤 다시 로그인하세요 — 지금의 속성이 그 서비스의 조건에 맞으면 새 세션을 만듭니다.'],
     en: ['This session cannot make a proof right now', 'While the saved attributes wait for your next sign-in, this browser cannot prove with the credential this session was made with — nothing was sent and the balance is unchanged.', 'Log out of that service and sign in again — if the current attributes meet the conditions of that service, a new session is opened.'] };
-  const stays = { ko: '이 세션은 목록에 남아 있다가, 그 서비스에서 거래나 요청이 거절되거나 로그아웃하거나 다시 로그인하면 사라집니다.', en: 'This session stays in the list until a transaction or request of it is rejected at that service, or you sign out of that service or sign in to it again.' };
+  const stays = { ko: '이 세션은 목록에 남아 있다가, 그 서비스에서 로그아웃하거나 다시 로그인하면 사라집니다.', en: 'This session stays in the list until you sign out of that service or sign in to it again.' };   // 2026-12-18: 거절은 지우지 않는다
   const next = { ko: '마지막으로 로그인한 값과 같습니다 — 다음 로그인부터 씁니다.', en: 'Same as your last sign-in — your next sign-in uses it.' };
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };
   try {
@@ -1057,6 +1062,37 @@ t('문서: 감사자가 요청을 보면 바로 응답한다고 단정하지 않
   for (const [name, src] of [['시연 문서', demo], ['스펙', spec]]) assert.equal(/감사자는 \*\*(?:한 프로세스가 셋을 흉내 내고 )?요청을 보면 바로 응답한다\*\*/.test(src), false, `${name}: 바로 응답한다고 단정한다`);
   assert.equal(/잠시 뒤 \[1, 2\]$/m.test(demo), false, '시연 문서의 콘솔 주석이 잠시 뒤 [1, 2] 라고 한다');
   assert.match(demo, /\/auditor/); assert.match(spec, /\/auditor/);
+});
+// 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지 … 출금을 초과해서 하면 … 실제로 내고 거절당하는 걸로"):
+// 거절된 뒤에도 서비스 화면은 로그인 그대로 — 서비스 화면에 뜨는 세션 사유(래퍼)의 할 일은 "로그아웃" 부터, 미리 막던 잔액 사유(insufficient_eth·insufficient_gas)는 없고,
+// 보관 계정의 잔액 초과는 "냈지만 노드가 받지 않았다", PPID 계정의 잔액 초과는 "블록에 실렸지만 계정 안 송금이 실패, 잔액 그대로". 영어에 아포스트로피 없음
+t('로그인 유지·실제 거래의 거절(2026-12-18): 래퍼 서비스 화면의 세션 사유는 "로그아웃" 부터, 잔액 사전 사유 없음, 노드 거절·송금 실패 문장이 참', () => {
+  const ui = S.ui, R = S.reasons;
+  for (const k of ['insufficient_eth', 'insufficient_gas']) assert.equal(k in R, false, `미리 막던 사유가 남았다: ${k}`);
+  const save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    S.wrapper = true; S.page = 'rp'; S.noSnap = true;
+    for (const k of ['expired', 'revoked_session', 'no_rp_session', 'revoked', 'stale_credential', 'login_predicate_missing', 'no_session']) for (const l of ['ko', 'en']) {
+      const r = S.reasonText(R[k], l);
+      assert.match(r.action, l === 'ko' ? /"로그아웃"/ : /"Log out"/, `${k}.${l}.action: ${r.action}`);
+      assert.equal(/로그아웃(됐|된|되었)|(?<!you )(logged|signed) out/i.test(`${r.title} ${r.cause}`), false, `${k}.${l}: 화면이 로그아웃됐다고 말한다`);   // "you logged out"(사용자가 다른 탭에서 한 일)은 참이다
+    }
+    for (const l of ['ko', 'en']) assert.match(S.text(ui.tx_rejected_relogin, l), l === 'ko' ? /"로그아웃"/ : /"Log out"/);
+    const ic = S.reasonText(R.insufficient_custody, 'ko'), ie = S.reasonText(R.insufficient_custody, 'en');
+    assert.equal(ic.cause, '서비스가 거래를 체인에 냈지만 노드가 받지 않았습니다 — 서비스가 보관하는 내 계정의 잔액이 금액과 수수료를 합한 것보다 적습니다. 블록에 실린 거래는 없고 잔액은 그대로입니다.');
+    assert.match(ie.cause, /did not accept/); assert.match(ie.cause, /No transaction was included in a block and the balance is unchanged/);
+    const tf = S.reasonText(R.transfer_failed, 'ko'), tfe = S.reasonText(R.transfer_failed, 'en');
+    assert.equal(tf.cause, '거래는 블록에 실렸지만 계정 안의 송금이 실패했습니다 — 보내려는 금액이 내 계정의 ETH 잔액보다 클 때 그렇습니다. 내 계정의 잔액은 그대로입니다(수수료는 서비스가 냈습니다).');
+    assert.match(tfe.cause, /included in a block/); assert.match(tfe.cause, /balance is unchanged/);
+    S.page = 'wallet';
+    assert.equal(S.text(ui.user_tx_transfer_failed, 'ko'), '거래는 블록에 실렸지만 계정 안 송금이 실패했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  // 서비스 화면(rp.html)이 그 사유를 더 쓰지 않는다
+  const rp = fs.readFileSync(new URL('../mode3/rp.html', import.meta.url), 'utf8');
+  for (const w of ['insufficient_eth', 'endedByRefusal(', 'sessionOver(', 'RECHECK_ENDED.has']) assert.equal(rp.includes(w), false, `rp.html 에 ${w}`);
+  const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
+  for (const o of [{ en_wr: R.expired.en_wr }, { en_wr: R.revoked_session.en_wr }, { en_wr: R.no_rp_session.en_wr }, { en_wr: R.login_predicate_missing.en_wr }, { en_wr: R.transfer_failed.en_wr }, R.insufficient_custody, ui.tx_rejected_relogin, ui.user_tx_transfer_failed, ui.tx_rejected_stale_action])
+    for (const [where, v] of en(o)) assert.equal(/['’]/.test(v), false, `${where} 에 아포스트로피: ${v}`);
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

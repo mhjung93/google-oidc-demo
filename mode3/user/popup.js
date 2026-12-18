@@ -935,9 +935,10 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         step('영수증 대기…'); if (WRAP) say('user_tx_waiting', '거래를 보냈습니다 — 블록에 실리기를 기다리는 중입니다…');
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };
         for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await core.recordTx({ r_s: req.r_s, txHash: relay.txHash }); if (rec.status === 202) await new Promise((res) => setTimeout(res, 700)); }
-        // 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 체인에 실패한 거래로 남았다. 서비스 화면이 거절 문장과 거래 링크를 보이고
-        // 그때 세션이 끝난 화면으로 바뀐다(그 화면의 결과 칸이 정본). 사유는 지갑이 체인에서 가린 것(recordTx 의 영수증 status 0 — 그 세션을 지웠다)이다.
-        // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)이고 그 세션은 이미 지워졌다.
+        // 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 체인에 실패한 거래로 남았다. 서비스 화면이 거절 문장과 거래 링크를 보인다
+        // (그 화면의 결과 칸이 정본). 2026-12-18(사용자 지시 "로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 서비스 화면은 로그인 그대로이고 지갑도 그 세션을 지우지 않는다 —
+        // 다시 누르면 중계가 처음 거절 거래의 해시로 답하고(repeat) recordTx 가 그 영수증으로 같은 사유를 가린다. 사유는 지갑이 체인에서 가린 것(recordTx 의 영수증 status 0)이다.
+        // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)인데 그 사이 그 세션이 이 브라우저에서 지워졌다(다른 탭의 로그아웃 등).
         // 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않는다(지갑이 체인에서 확인하지 않았다 — 2026-12-10 검토) — 아래의 tx_pending·기록 실패로 간다.
         // reason 은 같은 뜻의 세션 사유(revoked_session·expired)다 — 서비스 화면이 rejected 를 모르는 옛 빌드여도 끝난 세션으로 읽는다.
         // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기). reason 은 stale_credential.
@@ -958,9 +959,13 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           return reply({ ok: false, reason: 'tx_reverted', detail: relay.expectRevert ?? null, txHash: relay.txHash, wallet: pub.wallet ?? null, blockNumber: rec.body.blockNumber ?? null, ...(p.body.race ? { race: p.body.race } : {}) });
         }
         await postPresence(core);
-        step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.');
+        // 2026-12-18(사용자 지시 "출금을 초과해서 하면 … 실제로 내고 거절당하는 걸로"): 블록에 실렸지만 계정 안 송금이 실패한 거래(잔액보다 큰 금액 등 — 영수증 status 1·Executed(success=false))는
+        // 사유 transfer_failed 로 돌려준다(그전에는 사유 없이 ok:false 라 서비스 화면이 "예상치 못한 오류" 였다). 이 창도 "보냈습니다" 라 하지 않는다
+        const xferFailed = rec.body.ok === false;
+        if (xferFailed) { step('계정 안 송금 실패 — 창을 닫는다.'); if (WRAP) say('user_tx_transfer_failed', '거래는 블록에 실렸지만 계정 안 송금이 실패했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.'); }
+        else { step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.'); }
         // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 선택 공개는 이 요청에 없다(사용자 페이지 쪽).
-        return reply({ ok: rec.body.ok !== false, ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
+        return reply({ ok: !xferFailed, ...(xferFailed ? { reason: 'transfer_failed' } : {}), ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
       }
 
       if (req.type === 'mode3-request') {

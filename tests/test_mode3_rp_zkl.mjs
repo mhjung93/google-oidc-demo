@@ -320,7 +320,7 @@ try {
     assert.deepEqual([ln.status, ln.body.reason], [409, 'zkl_no_link'], j(ln.body));
     assert.equal(accountsFile('rp').accounts[firstAccount].zkid, null);
   });
-  await t('⑨ 쿠키 장부: 입금 → 구매(ETH 가 보관 주소에 실제로 들어가고 computeAddress(ppid) 의 잔액은 0) → 보관 출금; /api/mode3/ledger(zk 세션 전용)는 401 no_session', async () => {
+  await t('⑨ 쿠키 장부: 입금 → 구매(ETH 가 보관 주소에 실제로 들어가고 computeAddress(ppid) 의 잔액은 0) → 잔액보다 큰 보관 출금은 서비스가 내고 노드가 받지 않음(400 insufficient_custody·잔액·로그인 그대로, 2026-12-18) → 보관 출금; /api/mode3/ledger(zk 세션 전용)는 401 no_session', async () => {
     const B = jar();
     const ch = await challenge(); const x = await zklToken(zoe, A.arid, ch.r_s);
     assert.equal((await zklLogin(B, rp, { id_token: x.token, ppid: firstPpid, r_s: ch.r_s })).status, 200);
@@ -340,6 +340,17 @@ try {
     const shadow = await factoryAt(A.factoryAddress, provider).computeAddress(BigInt(firstPpid));
     assert.equal(await provider.getBalance(shadow), 0n, 'PPID\' 의 계정 주소에 ETH 가 갔다');
     const to = ethers.Wallet.createRandom().address;
+    // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액보다 큰 금액(1 ETH)·잔액과 같은 금액(수수료가 모자람)은 서비스가 미리 막지 않고
+    // 그대로 낸다 — 노드가 받지 않아 400 insufficient_custody, 블록에 실린 거래는 없고 잔액·로그인 그대로. 다시 눌러도(새 시각) 같은 답
+    const held1 = await provider.getBalance(custody), block1 = await provider.getBlockNumber();
+    for (const amount of [ethers.parseEther('1'), held1, ethers.parseEther('1')]) {
+      const over = await B.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:${amount}:${Date.now()}` });
+      assert.deepEqual([over.status, over.body.reason], [400, 'insufficient_custody'], j(over.body));
+      assert.equal(over.body.balance?.ledger?.ETH_CUSTODY, '0.01', j(over.body.balance));
+      await new Promise((r) => setTimeout(r, 5));   // 본문의 시각이 달라야 "쓴 본문" 에 걸리지 않는다
+    }
+    assert.equal(await provider.getBalance(custody), held1, '노드가 받지 않은 출금인데 잔액이 바뀌었다'); assert.equal(await provider.getBlockNumber(), block1, '노드가 받지 않은 출금인데 블록이 생겼다');
+    assert.equal((await B.get(rp, '/api/rp/me')).status, 200, '받지 않은 출금 뒤 로그인이 풀렸다');
     const wei = ethers.parseEther('0.001');
     const wd = (await B.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:${wei}:${Date.now()}` })).body;
     assert.equal(wd.ok, true, j(wd));
