@@ -2064,7 +2064,8 @@ try {
       else { await popup.close(); await waitText(rpPage, '#verdict', '닫혔습니다', 15_000); const [p2] = await Promise.all([V.ctx.waitForEvent('page'), clickLogin(rpPage)]); await p2.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await p2.click('#authWrapPasskeyBtn'); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); }
       assert.equal((await accounts()).length - n0, 1, '계정이 하나가 아니다');
       await rpPage.close();
-      // ② 로그인 도중(승인 창이 Google 로그인 화면에 있다) /user 에서 다른 Google 왕복을 시작했다가 그만둔다 → 먼저 시작한 로그인은 "이어받을 수 없습니다"
+      // ② 로그인 도중(승인 창이 Google 로그인 화면에 있다) /user 에서 다른 Google 왕복을 시작했다가 그만둔다 → 먼저 시작한 로그인은 그대로 된다
+      // (2026-12-19 점검 B#3 — 판정 P7: 요청 키가 요청마다 제 칸이다. 그전에는 나중 시작이 한 칸을 덮어 먼저 것이 "이어받을 수 없습니다" 였다)
       google.setSignedIn(false);
       ({ rpPage, popup } = await startLogin(V.ctx, rp)); await popup.waitForSelector('#stubNext', { timeout: 30_000 });
       const page = await openUser(await V.ctx.newPage());
@@ -2075,10 +2076,9 @@ try {
       await popup.bringToFront(); await popup.click('#stubNext');
       await rpPage.waitForFunction(() => { const v = document.getElementById('verdict'); return v.classList.contains('bad') || v.classList.contains('ok'); }, null, { timeout: 60_000 });
       NOTE(`다른 왕복이 끼어든 로그인 → ${(await text(rpPage, '#verdict')).replace(/\s+/g, ' ').slice(0, 200)}`);
-      assert.ok(!(await text(rpPage, '#verdict')).includes('로그인 성공') && (await text(rpPage, '#verdict')).includes('이어받을 수 없습니다'), await text(rpPage, '#verdict'));
+      assert.ok((await text(rpPage, '#verdict')).includes('로그인 성공'), await text(rpPage, '#verdict'));
       await shot(rpPage, 'odd_key_replaced');
       google.setSignedIn(true);
-      { const [p3] = await Promise.all([V.ctx.waitForEvent('page'), clickLogin(rpPage)]); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await p3.close().catch(() => {}); }
       await rpPage.close();
       // /user 의 보내기: 칸의 모양이 틀리면 패스키를 묻기 전에 까닭을 말한다
       await page.bringToFront(); await page.waitForFunction(() => [...document.querySelectorAll('#txSession option')].some((o) => o.value), null, { timeout: 15_000 });
