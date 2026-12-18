@@ -820,7 +820,10 @@
      * 지갑 오리진의 팝업에 요청 하나를 보내고 결과를 기다린다. type 은 메시지 종류('mode3-authorize' — snap·web 로그인,
      * web 모드에서는 'mode3-revalidate'·'mode3-request' 도)이고, 팝업은 `${type}-result` 로 답한다.
      */
-    function popupCall(type, request) {
+    // 출금 창의 진행 알림(2026-12-19 점검 A#3·A#5 — 판정 P1·P2): 승인 창(mode3/user/popup.js)이 중계에 보내기 직전 { type: 'mode3-tx-progress', r_s, stage: 'sending' },
+    // 중계가 해시를 돌려준 뒤 { …, stage: 'sent', txHash } 를 보낸다. 창이 결과 없이 끝나면(닫힘·새로 고침·시간 초과) 그 알림이 있었는지로 "아무것도 보내지 않았다" 와
+    // "이미 보냈을 수 있다" 를 가른다 — 오류에 progress 로 싣는다. 같은 출금 창이 새로 고쳐져 다시 "준비됨" 을 보내면 요청을 다시 건네지 않고 창을 닫는다(popup_reloaded)
+    function popupCall(type, request, { onProgress = null } = {}) {
       const walletOrigin = info.walletAgentOrigin;
       // 창 이름은 종류·r_s 로 가른다 — 이름이 고정이면 로그인 팝업이 떠 있는 동안 다른 세션의 재승인(409)이 그 창을 재사용한다.
       // 'mode3-authorize' 의 창 이름은 예전과 같은 `mode3-authorize-${r_s}` 다.
@@ -828,7 +831,8 @@
       activePopup = popup;   // 처리 중에 버튼을 다시 누르면 이 창을 앞으로 가져온다(뒤에 숨어 있으면 아무 일도 없는 것처럼 보였다 — 2026-11-29)
       if (!popup) return Promise.reject(popupError('popup_blocked', '팝업이 차단됐다 — 이 사이트의 팝업을 허용한 뒤 다시 시도하세요.'));
       return new Promise((resolve, reject) => {
-        let done = false;
+        let done = false, handed = false, progress = null;
+        const failWith = (reason, message) => Object.assign(popupError(reason, message), { progress });
         const finish = (fn, v) => {
           if (done) return;
           done = true;
@@ -840,7 +844,18 @@
           // 지갑 오리진이, 그것도 우리가 연 그 창이 보낸 것만 본다(ev.source 는 심층 방어 — 같은 오리진의 다른 창·프레임
           // 이 끼어들지 못하게 한다). ready 는 오리진을 모른 채 '*' 로 오지만, 우리는 보낸 쪽을 보고 거른다.
           if (ev.origin !== walletOrigin || ev.source !== popup || !ev.data) return;
-          if (ev.data.type === 'mode3-authorize-ready') { popup.postMessage({ type, ...request }, walletOrigin); return; }
+          if (ev.data.type === 'mode3-authorize-ready') {
+            // 출금 요청은 한 번만 건넨다(판정 P2) — 같은 창이 다시 "준비됨" 을 보내면(새로 고침) 창을 닫고 끝낸다. 로그인·다시 확인은 지금처럼 다시 건넨다(처음부터 다시 한다)
+            if (type === 'mode3-tx' && handed) { try { popup.close(); } catch { /* 이미 닫혔다 */ } finish(reject, failWith('popup_reloaded', '승인 창을 새로 고쳤다 — 같은 출금 요청을 다시 건네지 않는다.')); return; }
+            handed = true; popup.postMessage({ type, ...request }, walletOrigin); return;
+          }
+          if (ev.data.type === `${type}-progress`) {
+            if (ev.data.r_s !== request.r_s) return;
+            const h = typeof ev.data.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(ev.data.txHash) ? ev.data.txHash : null;
+            progress = { stage: ev.data.stage === 'sent' ? 'sent' : 'sending', txHash: h ?? progress?.txHash ?? null };
+            onProgress?.(progress);
+            return;
+          }
           if (ev.data.type !== `${type}-result`) return;
           if (ev.data.r_s !== request.r_s) return;      // 다른 요청의 결과는 무시한다
           finish(resolve, ev.data.result ?? { ok: false, reason: 'bad_result' });
@@ -848,12 +863,12 @@
         window.addEventListener('message', onMessage);
         const timer = setTimeout(() => {
           try { popup.close(); } catch { /* 이미 닫혔을 수 있다 */ }
-          finish(reject, popupError('timeout', `승인 창이 ${POPUP_TIMEOUT_MS / 1000}초 안에 끝나지 않았다.`));
+          finish(reject, failWith('timeout', `승인 창이 ${POPUP_TIMEOUT_MS / 1000}초 안에 끝나지 않았다.`));
         }, POPUP_TIMEOUT_MS);
         const closedPoll = setInterval(() => {
           if (!popup.closed) return;
           clearInterval(closedPoll);
-          setTimeout(() => finish(reject, popupError('popup_closed', '승인 창이 결과 없이 닫혔다.')), POPUP_RESULT_GRACE_MS);
+          setTimeout(() => finish(reject, failWith('popup_closed', '승인 창이 결과 없이 닫혔다.')), POPUP_RESULT_GRACE_MS);
         }, POPUP_CLOSED_POLL_MS);
       });
     }
@@ -1869,10 +1884,15 @@
       if (!WEB() && walletCfg.secrets !== 'snap' && walletCfg.secrets !== 'passkey') { setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: tt('rp_tx_web_only') || '온체인 출금은 스냅 승인 창(스냅·web 모드)에서 합니다' })); return; }
       btn.dataset.tourBusy = '1'; $('txLog').textContent = ''; $('txHashRow').hidden = true; renderRaceRoots(null);
       const run = beginWindowRun('tx', $('txVerdict'));
+      // 결과를 그릴 칸(2026-12-19 점검 A#8): 출금 중에 로그아웃했으면 출금 칸은 숨었다 — 그 뒤의 결과는 로그인 카드의 결과 칸에(링크와 함께)
+      const rsAtStart = currentSession, out = () => (currentSession === rsAtStart ? $('txVerdict') : $('verdict')), away = () => currentSession !== rsAtStart;
       pendingVerdict($('txVerdict'), info?.walletKind === 'zkwrapper' ? 'rp_tx_in_popup' : 'working');   // 증명·릴레이·영수증까지 수 초 — 처리 중임을 보인다. 래퍼는 승인 버튼이 없으니 패스키 확인이 곧 승인임을 말한다
       const log = (s) => { $('txLog').textContent += s + '\n'; };
+      const showHash = (h) => { if (!h) return; lastTxHash = h; $('txHashCode').textContent = Demo.short(h); $('txHashCode').title = h; $('txHashRow').hidden = false; };
       try {
-        const to = $('txTo').value.trim(), value = ethToWei($('txValue').value.trim() || '0');   // 2026-11-05: 입력 단위는 ETH, 요청은 wei
+        // 금액은 누를 때의 글자로(2026-12-19 점검 A#13) — 결과 문장이 승인 창이 열린 동안·끝난 뒤 바뀐 칸의 값을 말하지 않게
+        const ethText = $('txValue').value.trim() || '0';
+        const to = $('txTo').value.trim(), value = ethToWei(ethText);   // 2026-11-05: 입력 단위는 ETH, 요청은 wei
         if (value === null) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         // 주소 모양은 승인 창을 열기 전에 본다(2026-12-02) — 그전에는 창이 열리고 패스키까지 간 뒤 "요청 형식이 잘못됐습니다" 로 끝났다
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
@@ -1883,22 +1903,41 @@
         let result;
         const hold = raceHoldOn();
         if (hold) log('   시연 Race (2): 스냅 창이 증명·서명 뒤 멈춥니다 — 2블록 뒤·5블록 뒤 보내기 중에서 고르세요.');
-        try { result = await viaWindow(run, () => popupCall('mode3-tx', authorizeRequest({ r_s: currentSession, to, value, data: '0x', ...(hold ? { hold: true } : {}) }))); }
+        try { result = await viaWindow(run, () => popupCall('mode3-tx', authorizeRequest({ r_s: currentSession, to, value, data: '0x', ...(hold ? { hold: true } : {}) }), { onProgress: (p) => { run.progress = p; } })); }
         catch (e) {
           log(`팝업 ${ms(t0)}: ${e.reason ?? ''} ${e.message}`);
-          setVerdict($('txVerdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'tx_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
+          // 판정 P1(2026-12-19 점검 A#3·A#5): 창이 중계에 보낸 뒤(진행 알림이 왔다) 결과 없이 끝났으면 — 닫힘·새로 고침·시간 초과 — 거래는 이미 나갔을 수 있다.
+          // "아무것도 바뀌지 않았다" 가 아니라 그렇게 말하고, 해시를 알면 링크를 보이고, 잔액을 다시 읽는다. 보내기 전에 끝났으면 보내지 않았다고 말한다
+          if (e.progress) {
+            showHash(e.progress.txHash);
+            setVerdict(out(), null, 'tx_unconfirmed', () => ({ pending: true, reason: 'tx_maybe_sent', ...txLinkArgs(e.progress.txHash), detail: e.message }));
+            refreshLedger(); return;
+          }
+          if (run.stoppedByLogout) { setVerdict($('verdict'), false, 'tx_failed', () => ({ summary: tt('rp_tx_logout_stopped') || '로그아웃하며 진행 중이던 출금 창을 닫았습니다 — 거래를 보내기 전이라 아무것도 보내지 않았습니다.' })); return; }
+          if (e.reason === 'popup_closed' || e.reason === 'popup_reloaded') {
+            const k = e.reason === 'popup_reloaded' ? 'rp_tx_reloaded_unsent' : 'rp_tx_closed_unsent';
+            setVerdict(out(), false, 'tx_failed', () => ({ summary: tt(k) || '승인 창이 거래를 보내기 전에 끝났습니다 — 아무것도 보내지 않았습니다.', detail: e.message }));
+            return;
+          }
+          setVerdict(out(), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'tx_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
           return;
         }
         if (!result.ok) {
           log(`팝업 ${ms(t0)}: ${result.reason ?? ''} ${result.detail ?? ''}`);
           // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록) — 체인에 실패한 거래로 남았다. 이때 처음으로 세션이 끝났다고 말한다.
           // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기)
-          if (REJECTED_REASONS.has(result.rejected)) { showTxRejected(result); return; }
+          if (REJECTED_REASONS.has(result.rejected)) { showTxRejected(result, out()); return; }
+          // 보냈지만 영수증을 아직 못 받았다(2026-12-19 점검 A#14 — 판정 P1): "전송 실패" 가 아니다 — 보냈다고 말하고 거래 링크를 보이고 잔액을 다시 읽는다
+          if ((result.reason === 'tx_pending' || result.reason === 'tx_record_failed') && result.txHash) {
+            showHash(result.txHash);
+            setVerdict(out(), null, 'tx_sent_unconfirmed', () => ({ pending: true, reason: result.reason, ...txLinkArgs(result.txHash), detail: result }));
+            refreshLedger(); return;
+          }
           // 시연 Race (2)에서 세션 검사는 통과했는데 계정 안 송금만 실패한 경우(잔액 부족 등) — 통과한 사실을 함께 말한다(2026-11-15)
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
           // 블록에 실렸다가 되돌려진 거래는 해시를 함께 보인다. 2026-12-18: 결과 칸에도 그 거래의 탐색기 링크(계정 안 송금이 실패한 거래 — 잔액보다 큰 금액 등)
-          if (result.txHash) { lastTxHash = result.txHash; $('txHashCode').textContent = Demo.short(result.txHash); $('txHashCode').title = result.txHash; $('txHashRow').hidden = false; }
-          setVerdict($('txVerdict'), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', ...txLinkArgs(result.txHash), detail: result }));
+          showHash(result.txHash);
+          setVerdict(out(), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', ...txLinkArgs(result.txHash), detail: result }));
           renderRaceRoots(result.race ?? null);
           // 체인에 가기 전에 지갑이 그 세션을 더 쓸 수 없다고 답해도(revoked 등) 로그인 그대로 — 결과 칸의 사유만(2026-12-18, 그전에는 로그아웃된 화면으로 갔다)
           refreshLedger(); return;
@@ -1906,8 +1945,9 @@
         log(`2. 전송 ${ms(t0)}: txHash=${result.txHash}${result.deployTxHash ? `  배포 txHash=${result.deployTxHash}` : ''}  PPID 계정=${result.wallet ?? ''}`);
         // 시연 Race (2): 팝업이 보내기 전에 이 세션을 폐기했는데 통과했으면(거울 반영 전) 그 사실을 함께 보인다.
         const okKey = result.raceRevoked ? 'rp_tx_ok_race' : 'rp_tx_ok';
-        setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: $('txValue').value.trim() || '0' }) || `${$('txValue').value.trim() || '0'} ETH 를 보냈습니다.`, detail: result }));   // 해시는 아래 #txHashRow 한 곳에만(2026-11-05)
-        lastTxHash = result.txHash; $('txHashCode').textContent = Demo.short(result.txHash); $('txHashCode').title = result.txHash; $('txHashRow').hidden = false;
+        // 해시는 아래 #txHashRow 한 곳에만(2026-11-05) — 출금 중에 로그아웃했으면 그 줄이 숨었으므로 결과 칸에 링크를 함께(A#8)
+        setVerdict(out(), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: ethText }) || `${ethText} ETH 를 보냈습니다.`, ...(away() ? txLinkArgs(result.txHash) : {}), detail: result }));
+        showHash(result.txHash);
         renderRaceRoots(result.race ?? null);
         progress.used = true; renderGuide();
         refreshLedger();   // 보낸 만큼 ETH 가 줄어든 것을 바로 보인다(2026-11-05)
@@ -1927,19 +1967,23 @@
     function rejectedVerdict(result) {
       return () => {
         const link = txLinkArgs(result.txHash);
+        // 다시 누른 거절(repeat — 2026-12-19 점검 A#15): 중계는 (계정, 세션 키)마다 거절될 거래를 한 번만 보내고 다시 오면 처음 거래의 해시로 답한다 — 이번 누름은 체인에 나가지 않았다.
+        // 링크의 앞말을 "처음 거절된 거래:" 로 바꾸고 그 사실을 한 문장 덧붙인다
+        if (result.repeat && link.link) link.link.label = tt('tx_rejected_first_tx') || '처음 거절된 거래:';
+        const again = result.repeat ? [tt('tx_rejected_repeat') || '이번 누름은 체인에 다시 보내지 않았습니다 — 아래 링크는 이 세션의 처음 거절된 거래입니다.'] : [];
         if (result.rejected === 'StaleRegistryRoot') {
-          return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: result };
+          return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), ...again, tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: result };
         }
         const bounded = result.rejected === 'SessionBounded', n = result.atNonce ?? null, h = result.maxHeight ?? null;
         const why = bounded ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
-        return { summary: [why, tt('tx_rejected_unchanged'), tt('tx_rejected_relogin')].filter(Boolean).join(' '), ...link, detail: result };
+        return { summary: [why, ...again, tt('tx_rejected_unchanged'), tt('tx_rejected_relogin')].filter(Boolean).join(' '), ...link, detail: result };
       };
     }
     /** 출금이 체인에서 거절됐다(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot). 화면이 세션이 끝났다고 처음 말하는 때다:
      *  결과 칸에 거절 문장 + 거래 링크. 2026-12-18(사용자 지시): 화면은 로그인 그대로다(그전에는 서비스에 그 세션을 잊으라고 알리고 로그아웃된 화면으로 갔다 — endedByRefusal).
      *  서비스·지갑도 그 세션을 지우지 않으므로 다시 누르면 같은 거절이다(중계가 처음 거절 거래의 해시로 답한다 — repeat). 다시 하려면 "로그아웃" → "로그인". */
-    function showTxRejected(result) {
-      setVerdict($('txVerdict'), false, 'tx_rejected', rejectedVerdict(result));
+    function showTxRejected(result, el = $('txVerdict')) {
+      setVerdict(el, false, 'tx_rejected', rejectedVerdict(result));
     }
 
     // 로그아웃(2026-10-16): RP 서버의 세션을 지우고(POST /api/mode3/logout) 화면 상태를 비운다. 지갑은 다음 상태 새로고침(2초)에 이 RP 에 물어 그 세션을 목록에서 뺀다.
@@ -1947,6 +1991,9 @@
     $('cardLoginBtn').addEventListener('click', () => $('loginBtn').click());   // 로그인 카드 안의 버튼 = 상단 버튼(2026-11-05)
     $('logoutBtn').addEventListener('click', async () => {
       meGen++;   // 앞서 나간 /api/rp/me 응답을 버린다(refreshMe)
+      // 출금 창이 열려 있으면(2026-12-19 점검 A#8): 아직 중계에 보내지 않았으면 창을 닫아 멈춘다(그 결과는 로그인 카드에 "보내지 않았습니다"). 이미 보냈으면 창을 그대로 두어
+      // 영수증까지 마치게 하고 그 결과를 로그인 카드에 그린다(sendZkTx 의 out) — 그전에는 승인 창이 로그아웃 뒤에도 출금을 보내고 결과가 숨은 칸에 그려졌다
+      if (windowRun?.kind === 'tx' && windowRun.open && !windowRun.progress) { windowRun.stoppedByLogout = true; try { activePopup?.close(); } catch { /* 이미 닫혔다 */ } }
       const r_s = currentSession; rpMe = null; setSession(null);
       // 서버에 닿지 못했으면(2026-12-19 점검 A#4): 화면은 로그아웃하되 서비스가 아직 이 로그인을 기억할 수 있다고 말한다 — 새로 고치면 쿠키의 세션으로 되살아난다(adoptCookieSession)
       let reached = true;

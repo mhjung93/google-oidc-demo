@@ -921,12 +921,16 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // 바뀌었는데 응용 체인의 거울이 아직 옛 root 라 옛 증명을 보내면 실행돼 버린다 — 면 2초 간격으로 최대 15번 다시 준비, 끝내 따라오지 않으면 래퍼는 사유 mirror_lag(M-1 — 세션은 남아 있다)),
         // 정직한 경합의 한 번 자동 다시(D10 — 표시 없이 보낸 거래의 relay_gas + StaleRegistryRoot), 한 번의 승인(패스키 확인) 안에서 다시 준비하는 동안 패스키를 다시 묻지 않는 withSalt 범위(R-8).
         // 범위는 준비·전송까지다 — 영수증을 기다리는 동안에는 열쇠를 들고 있지 않다.
+        // 진행 알림(2026-12-19 점검 A#3·A#5 — 판정 P1, 1부 서비스 화면): 중계에 보내기 직전 'sending', 중계가 해시를 돌려준 뒤 'sent'(txHash) 를 서비스 화면에 알린다 —
+        // 이 창이 결과를 알리기 전에 닫히거나 새로 고쳐져도 서비스 화면이 "보내지 않았다" 와 "이미 보냈을 수 있다" 를 가른다. 결과(-result)와 같은 통로·같은 대상 오리진
+        const txProgress = (stage, txHash = null) => { try { window.opener?.postMessage({ type: 'mode3-tx-progress', r_s: req.r_s ?? null, stage, ...(txHash ? { txHash } : {}) }, target); } catch { /* 서비스 창이 닫혔다 */ } };
         const { outcome, p, relay } = await prepareAndRelay(core, {
           prepareOnce, send: sendRelay, retry: true, lagReason: WRAP ? 'mirror_lag' : null,
           onWait: (i) => { step(`등록부 반영을 기다리는 중 (${i + 1}/15)`); if (WRAP) say('user_tx_registry_wait', '등록부 반영을 기다리는 중…'); },
-          onSending: () => { step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…'); },
+          onSending: () => { txProgress('sending'); step('RP 릴레이로 보내는 중…'); if (WRAP) say('user_tx_sending', '증명을 만들었습니다 — 서비스가 거래를 보내는 중입니다…'); },
           onReprove: () => { step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…'); },
         });
+        if (relay?.txHash) txProgress('sent', relay.txHash);
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }

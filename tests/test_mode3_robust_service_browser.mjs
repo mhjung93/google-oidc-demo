@@ -77,8 +77,56 @@ async function loggedInPage(B) {
 }
 const savedRs = (page) => page.evaluate((k) => { try { return JSON.parse(localStorage.getItem(k) ?? 'null')?.r_s ?? null; } catch { return null; } }, SESSION_KEY);
 const serverHas = async (rs) => (await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${String(rs).slice(0, 8)}…`);
+/** 로그아웃한 뒤 새로 로그인한 서비스 화면 — 앞 사례가 세션을 끝냈어도 새 세션으로 시작한다. */
+async function freshLogin(B) {
+  const page = await openPage(B.ctx);
+  if (await loggedIn(page)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
+  await loginOn(B, page);
+  return page;
+}
+const relayPosts = (B, n0) => B.reqs.slice(n0).filter((r) => r.method === 'POST' && r.url.endsWith('/api/mode3/relay')).length;
+const TO = '0x00000000000000000000000000000000000000a1';
+let CHAIN_URL = null;
+/** 이 브라우저의 체인 읽기(승인 창·/user 가 부르는 chainRpcUrl)에 장치를 건다. mode 'receipt' — 영수증 조회만 "아직 없음"(null) 으로, 'hold' — 모든 호출을 붙잡아 둔다(풀 때까지). 푸는 함수를 돌려준다. */
+async function chainTrap(B, mode) {
+  let release = null; const gate = new Promise((r) => { release = r; });
+  const match = (u) => u.href.startsWith(CHAIN_URL);
+  const handler = async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.continue();
+    if (mode === 'hold') { await gate; return route.continue().catch(() => {}); }
+    let body; try { body = JSON.parse(req.postData() ?? 'null'); } catch { return route.continue(); }
+    const list = Array.isArray(body) ? body : [body];
+    if (!list.some((m) => m?.method === 'eth_getTransactionReceipt')) return route.continue();
+    try {
+      const resp = await route.fetch(); const out = await resp.json();
+      const fix = (o) => (list.find((x) => x?.id === o?.id)?.method === 'eth_getTransactionReceipt' ? { ...o, result: null } : o);
+      await route.fulfill({ response: resp, body: JSON.stringify(Array.isArray(out) ? out.map(fix) : fix(out)) });
+    } catch { /* 창이 닫혔다 */ }
+  };
+  await B.ctx.route(match, handler);
+  return async () => { release(); await B.ctx.unroute(match, handler); };
+}
+/** 출금을 누르고 승인 창을 돌려준다. */
+async function clickTx(B, page, value, to = TO) {
+  await page.fill('#txTo', to); await page.fill('#txValue', value);
+  const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#txBtn')]);
+  return popup;
+}
+const popupSays = (popup, needle, timeout = 60_000) => popup.waitForFunction((n) => (document.body?.innerText ?? '').includes(n), needle, { timeout });
+/** /user 를 열어 둔다(처음이면 잠금 카드 → 패스키로 열기). */
+async function openUser(ctx) {
+  const page = await ctx.newPage();
+  await page.goto(`${wallet.base}/user`); await page.waitForSelector('#mainView:not([hidden])');
+  await page.waitForFunction(() => ['locked', 'open'].includes(document.body.dataset.wrapView), null, { timeout: 15_000 });
+  await page.waitForFunction(() => ['userLockCard', 'sessionsCard'].some((id) => document.getElementById(id)?.checkVisibility() === true), null, { timeout: 15_000 });
+  if (await page.evaluate(() => document.getElementById('userLockCard')?.checkVisibility() === true)) await page.click('#userUnlockBtn');
+  await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+  return page;
+}
 try {
   const A = await newBrowserWith('b3'.repeat(32));
+  CHAIN_URL = (await wallet.get('/user/config')).body.chainRpcUrl; assert.ok(CHAIN_URL, '시험 전제: 지갑 설정에 chainRpcUrl 이 없다');
 
   await t('A#1 래퍼 서비스 주소에 ?social=ok(·via=zkoidc)·?linked=naver·?social_error= 를 붙여 열어도 로그인이 끝나지 않고 성공·실패 문장도 없다 — 쿼리는 지운다', async () => {
     const page = await loggedInPage(A);
@@ -141,6 +189,115 @@ try {
     await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])');
     await page.reload(); await page.waitForTimeout(1500);
     assert.equal(await loggedIn(page), false, '로그아웃했는데 되살아났다');
+    await page.close();
+  });
+
+  // ---- 판정 P1·P2: 이미 나간 거래 · 같은 거래 요청은 한 번만 ----
+  await t('A#3 출금 승인 창을 "블록에 실리기를 기다리는 중" 에 닫으면 "보냈을 수 있습니다" + 거래 링크(실제로 체인에 있다) — "아무것도 바뀌지 않았습니다" 가 아니다; 보내기 전에 닫으면 "보내지 않았습니다"(중계 0)', async () => {
+    const page = await freshLogin(A);
+    const untrap = await chainTrap(A, 'receipt');
+    try {
+      const n0 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await popupSays(popup, '블록에 실리기를');
+      await popup.close();
+      await waitText(page, '#txVerdict', '보냈을 수 있습니다', 15_000);
+      const v = await flat(page, '#txVerdict'); assert.ok(!v.includes('아무것도 바뀌지') && !v.includes('아무것도 보내지 않았'), v);
+      const hash = await page.$eval('#txVerdict a', (a) => a.title); assert.match(hash, /^0x[0-9a-f]{64}$/);
+      assert.ok(await chainRead.getTransactionReceipt(hash), '링크의 거래가 체인에 없다');
+      assert.equal(relayPosts(A, n0), 1);
+      assert.equal(await page.evaluate(() => document.getElementById('txBtn').dataset.tourBusy ?? null), null, '버튼이 풀리지 않았다');
+    } finally { await untrap(); }
+    const n1 = A.reqs.length;
+    const popup2 = await clickTx(A, page, '0.0001');
+    await popup2.close();
+    await waitText(page, '#txVerdict', '아무것도 보내지 않았', 15_000);
+    assert.equal(relayPosts(A, n1), 0);
+    await page.close();
+  });
+
+  await t('A#5 출금 승인 창을 새로 고치면 같은 요청을 다시 건네지 않는다 — 보낸 뒤면 "보냈을 수 있습니다"(중계 1번), 보내기 전이면 "새로 고쳐 멈췄습니다"(중계 0)', async () => {
+    const page = await freshLogin(A);
+    let untrap = await chainTrap(A, 'receipt');
+    try {
+      const n0 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await popupSays(popup, '블록에 실리기를');
+      await popup.reload().catch(() => {});
+      await waitText(page, '#txVerdict', '보냈을 수 있습니다', 15_000);
+      await page.waitForTimeout(1500);
+      assert.equal(relayPosts(A, n0), 1, '새로 고친 창이 같은 출금을 한 번 더 보냈다');
+      assert.equal(popup.isClosed(), true, '새로 고친 창이 열려 있다');
+    } finally { await untrap(); }
+    untrap = await chainTrap(A, 'hold');   // 증명 준비가 체인 읽기에서 멈춘다 — 중계에 보내기 전
+    try {
+      const n1 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await popupSays(popup, 'ETH', 30_000);
+      await page.waitForTimeout(1000);
+      await popup.reload().catch(() => {});
+      await waitText(page, '#txVerdict', '새로 고쳐', 15_000);
+      const v = await flat(page, '#txVerdict'); assert.ok(v.includes('보내지 않았'), v);
+      assert.equal(relayPosts(A, n1), 0);
+    } finally { await untrap(); }
+    await page.close();
+  });
+
+  await t('A#8 출금 창이 열린 채(보내기 전) "로그아웃" — 창이 닫히고 로그인 카드에 "보내지 않았습니다", 중계 0', async () => {
+    const page = await freshLogin(A);
+    const untrap = await chainTrap(A, 'hold');
+    try {
+      const n0 = A.reqs.length;
+      const popup = await clickTx(A, page, '0.0001');
+      await popupSays(popup, 'ETH', 30_000);
+      await page.click('#logoutBtn');
+      await waitText(page, '#verdict', '보내지 않았습니다', 15_000);
+      assert.equal(popup.isClosed(), true, '출금 창이 열려 있다');
+      assert.equal(relayPosts(A, n0), 0);
+      assert.equal(await loggedIn(page), false);
+    } finally { await untrap(); }
+    await page.close();
+  });
+
+  await t('A#14 영수증을 제한 시간 안에 못 받은 출금: 제목 "거래를 보냈습니다 — 결과는 아직 확인하지 못했습니다" + 거래 링크 — "전송 실패" 가 아니다', async () => {
+    const page = await freshLogin(A);
+    const untrap = await chainTrap(A, 'receipt');
+    try {
+      await clickTx(A, page, '0.0001');
+      await waitText(page, '#txVerdict', '결과는 아직 확인하지 못했습니다', 90_000);
+      const v = await flat(page, '#txVerdict'); assert.ok(!v.includes('전송 실패'), v);
+      assert.match(await page.$eval('#txVerdict a', (a) => a.title), /^0x[0-9a-f]{64}$/);
+    } finally { await untrap(); }
+    await page.close();
+  });
+
+  await t('A#13 출금 결과 문장의 금액은 누른 때의 값이다 — 승인 창이 열린 동안 칸을 5 로 바꿔도 "0.0001 ETH 를 보냈습니다"', async () => {
+    const page = await freshLogin(A);
+    await page.click('#depositBtn'); await waitText(page, '#ledgerVerdict', '입금', 30_000);
+    await page.fill('#buyAmount', '0.001'); await page.click('#buyBtn'); await waitText(page, '#ledgerVerdict', '구매', 90_000);
+    const popup = await clickTx(A, page, '0.0001');
+    await page.fill('#txValue', '5');
+    await waitText(page, '#txVerdict', '보냈습니다', 120_000);
+    const v = await flat(page, '#txVerdict'); assert.ok(v.includes('0.0001 ETH') && !v.includes('5 ETH'), v);
+    await popup.close().catch(() => {}); await page.close();
+  });
+
+  await t('A#15 끝낸 세션으로 두 번 출금 — 둘째는 "이번 누름은 체인에 다시 보내지 않았습니다" 와 "처음 거절된 거래:" 링크(첫째와 같은 해시)', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    await up.waitForFunction(() => [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
+    await up.evaluate(() => [...document.querySelectorAll('#sessionActions button')].find((b) => /세션 끝내기/.test(b.textContent)).click());
+    await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
+    await up.close();
+    const p1 = await clickTx(A, page, '0.0001');
+    await waitText(page, '#txVerdict', '거절', 120_000);
+    if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 });   // 실패한 창은 3초 뒤 스스로 닫힌다 — 같은 이름의 창이라 그 전에 누르면 그 창을 다시 쓴다
+    const h1 = await page.$eval('#txVerdict a', (a) => a.title);
+    assert.ok(!(await flat(page, '#txVerdict')).includes('다시 보내지 않았'), '첫 거절이 다시 보낸 것이라 한다');
+    await clickTx(A, page, '0.0002', '0x00000000000000000000000000000000000000b2');
+    await waitText(page, '#txVerdict', '다시 보내지 않았습니다', 120_000);
+    const v = await flat(page, '#txVerdict'); assert.ok(v.includes('처음 거절된 거래:'), v);
+    assert.equal(await page.$eval('#txVerdict a', (a) => a.title), h1);
     await page.close();
   });
 } finally {
