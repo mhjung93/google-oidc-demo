@@ -1050,4 +1050,13 @@ t('감사자 페이지 문구: 키·사유가 ko·en 에 있고 아포스트로�
   assert.match(ui.auditor_demo_note.ko, /한 프로세스/); assert.match(ui.auditor_demo_note.ko, /서로 다른 기관/);
   assert.match(ui.auditor_desc.ko, /신원/); assert.match(ui.auditor_state_ready.ko, /zkIdP 관리자가 열 수 있습니다/); assert.equal(/열 수 있습니다/.test(ui.auditor_state_waiting.ko), false);
 });
+// 2026-12-18: 감사자가 "바로·자동으로" 응답한다는 문서 문장은 두 방식(수동이 분리 데모의 기본)에서 모두 참이어야 한다
+t('문서: 감사자가 요청을 보면 바로 응답한다고 단정하지 않는다(시연 문서·추적 기록 스펙) — 감사자 페이지 단계가 시연 문서에 있다', () => {
+  const root = new URL('../', import.meta.url);
+  const demo = fs.readFileSync(new URL('docs/MODE3_DEMO_SCRIPT.md', root), 'utf8'), spec = fs.readFileSync(new URL('docs/superpowers/specs/2026-11-26-mode3-ppid-account-trace-design.md', root), 'utf8');
+  for (const [name, src] of [['시연 문서', demo], ['스펙', spec]]) assert.equal(/감사자는 \*\*(?:한 프로세스가 셋을 흉내 내고 )?요청을 보면 바로 응답한다\*\*/.test(src), false, `${name}: 바로 응답한다고 단정한다`);
+  assert.equal(/잠시 뒤 \[1, 2\]$/m.test(demo), false, '시연 문서의 콘솔 주석이 잠시 뒤 [1, 2] 라고 한다');
+  assert.match(demo, /\/auditor/); assert.match(spec, /\/auditor/);
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

@@ -134,7 +134,7 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 
 **설계와 다른 것**
 1. **계정 배포(`Mode3WalletFactory.deploy`)는 기록을 요구하지 않는다.** 기록을 강제하는 곳은 서비스의 로그인 검사뿐이다(§4.3 은 팩토리도 요구한다고 적었다). 팩토리·지갑 컨트랙트를 바꾸면 주소 계산·참조 코드 대조·기존 테스트가 모두 바뀌어 이번에는 손대지 않았다 — 서비스를 거치지 않고 팩토리를 직접 부르면 기록 없는 계정이 생길 수 있다.
-2. **개봉 요청(`requestOpen`)은 아무나 낼 수 있다.** 서비스에는 체인 위의 신원이 없어 컨트랙트가 가르지 않는다 — 요청자 주소와 사유의 해시가 이벤트에 남고, 받아들일지는 감사자의 몫이다. 데모의 감사자는 **요청을 보면 바로 응답한다**(`MODE3_AUDITOR_AUTO=0` 이면 사람이 승인).
+2. **개봉 요청(`requestOpen`)은 아무나 낼 수 있다.** 서비스에는 체인 위의 신원이 없어 컨트랙트가 가르지 않는다 — 요청자 주소와 사유의 해시가 이벤트에 남고, 받아들일지는 감사자의 몫이다. 데모의 감사자는 `MODE3_AUDITOR_AUTO=1`(감사자 프로세스의 기본값)이면 요청을 보면 바로 응답하고, `0` 이면 사람이 승인할 때만 응답한다 — 분리 데모의 시작 스크립트는 2026-12-18 부터 `0` 을 넘긴다(§13 감사자 페이지, 자동이 필요하면 `AUDITOR_AUTO=1`).
 3. **감사자는 한 프로세스다.** 조각 파일 셋을 한 디렉터리(`.local/auditors`)에 두고 한 프로세스가 셋을 흉내 낸다 — "둘이 담합하면 알림 없이 연다" 를 데모가 막아 주지는 않는다. 기본은 1·2번만 응답한다(셋 중 둘이면 열린다는 것을 보이려고).
 4. **발급 기록 방식의 개봉은 등록부가 켜지면 꺼진다(2026-11-26 사용자 결정 — §7 의 첫 항목).** 래퍼 방식이고 `MODE3_TRACE_REGISTRY` 가 있으면(`cia.js` `TRACE_ONLY`):
    zkWrapper 는 발급 때 본 가명을 계정에 **남기지 않는다** — 기록(`auidSLog`)도, 관리자 화면 표시용이던 최신 값(`lastAuidS`·`lastAridS`·`lastIssue`)도. 그래서 계정당 5,000개 상한(`auid_log_full`)이 없고,
@@ -219,3 +219,30 @@ noteShare(id, auditorIndex, shareHash)   감사자가 부분 복호를 냈다는
 - 사용자 화면은 결과가 전달됐는지 보이지 않는다.
 
 **테스트**: `tests/test_mode3_opening.js`(메시지 형식·영역 분리), `tests/test_mode3_trace_browser.mjs`(서명 없음 400·깨진·등록 안 된·옛 메시지·다른 등록부의 서명 401·오래된 ts 401·남의 서비스 403(상태 없음)·없는 번호 404 — 셋째 서비스를 zkIdP 에 등록해 그 키로 흉내 낸다; 서비스 목록의 requested → ready → opened(email·uid), 받아 간 시각이 남의 서비스 조회로는 생기지 않고 처음 시각 그대로; 서비스 관리자 화면 목록의 바뀜; zkIdP 관리자의 확인 창·연 뒤 문장), `tests/test_cia_wrapper.mjs`(등록부 없는 래퍼 → `404 trace_disabled`), `tests/test_mode3_rp_relay.mjs`(등록부 없는 서비스 → 401 / `404 trace_disabled`), `tests/test_mode3_demo_strings.js`(새 문구·사유). 감사자 프로세스는 이 브라우저 시험에서 수동(`MODE3_AUDITOR_AUTO=0`)으로 띄워 "요청됨" 을 본다. 2026-12-18 검토 반영으로 더한 시험: 번호+계정 대조·다시 열 때 시각 잇기(`tests/test_mode3_opening.js` — 등록부를 다시 올리는 장면은 브라우저 시험에 없어 도우미를 단위로 본다), 다시 열어도 보낸 시각 그대로·서비스가 아닌 주체(콘솔 계정)가 낸 요청은 서비스 목록에 없고 zkIdP 줄이 그렇게 말함·zkIdP 를 내린 동안 서비스 목록이 `trace_cia_unreachable` 로 체인의 줄만 냄(브라우저 시험).
+
+## 13. 감사자 페이지 — 버튼을 눌러야 응답 (2026-12-18, 사용자 승인 "감사자별로 해줘")
+
+사용자 요청 "감시자 자동응답 대신 5100 하위의 별도 페이지(암호는 auditor)에서 버튼 눌러야 응답하도록 할 수 있나?" 에 설계를 보인 뒤 고른 것: **감사자별로**(감사자 1·2·3 버튼을 따로).
+
+**주소와 비밀번호**
+- 페이지 `GET /auditor`(`mode3/auditor.html`) — zkIdP 서버(사용자 앱이 붙은 5100, 분리 데모의 `https://zkwrapper.zkd.test:5100/auditor`)에서만 낸다. 관리자·운영자 화면과 같은 CSP(인라인 스크립트 해시, `adminPageCsp`)와 `Cache-Control: no-cache`.
+- 비밀번호는 환경 변수 `MODE3_AUDITOR_PAGE_SECRET` — 코드에는 없다. 분리 데모의 시작 스크립트가 기본값 `auditor` 를 넘긴다(관리자의 `idp` 와 같은 모양, 환경 변수로 바꾼다). 없으면 감사자 API 가 `503 auditor_page_disabled`.
+  **관리자 비밀번호와 같으면 zkIdP 가 감사자 페이지를 켜지 않는다**(같은 503 — 역할이 섞이지 않게). 헤더는 `X-CIA-Auditor-Secret`(관리자의 `X-CIA-Admin-Secret` 과 따로) — 관리자 비밀번호로는 감사자 API 가, 감사자 비밀번호로는 관리자 API 가 열리지 않는다(둘 다 401). 비교는 `secretMatches`(길이 + `timingSafeEqual`). 관리자 데모 설정 `CIA_ADMIN_OPEN=1` 과 상관없이 늘 묻는다.
+- 감사자 토큰(`MODE3_AUDITOR_TOKEN`)은 zkIdP 서버 안에만 있다 — 페이지는 zkIdP 에 묻고, zkIdP 가 토큰을 실어 감사자 프로세스를 부른다.
+
+**API**(`cia.js`)
+- `GET /cia/auditor/requests` → `{ enabled, auto, active, requests: [{ id, account, requester, block, shares, responded }] }`. `auto`·`active` 는 감사자 프로세스의 `/health`, 요청은 감사자 프로세스의 `/requests`(그 프로세스가 **자기 노드**에서 읽은 체인의 요청) 가운데 정한 칸만 옮긴다. `shares` = 체인의 응답 표시(shareBits), `responded` = 감사자 프로세스가 부분 복호를 쥔 감사자.
+- `POST /cia/auditor/respond/:id/:i` → 감사자 프로세스의 `POST /respond/:id/:i`. 거절은 정한 사유 이름만 옮긴다(`trace_bad_request`·`trace_bad_auditor`·`trace_auditor_inactive`·`trace_unknown_request`·`trace_not_final`·`trace_respond_failed`·`trace_unavailable`).
+- 등록부가 꺼진 구성이면 두 길 모두 `404 trace_disabled`(비밀번호 확인 뒤), 감사자 프로세스에 닿지 못하면 `502 trace_auditors_unavailable`. 모든 4xx·5xx 에 `reason`.
+
+**감사자 프로세스**(`mode3_auditors.js`): `POST /respond/:id/:i`(토큰 필요) — 이미 있던 `respond(id, i)` 를 같은 줄(`busy`)에 세워 부른다. 이미 응답한 감사자를 다시 눌러도 같은 결과이고 체인에 두 번 표시하지 않는다(`shareBits` 검사 — 프로세스를 다시 띄워 메모리의 부분 복호를 잃었으면 다시 만들되 거래는 내지 않는다). 없는 요청 404, 꺼진 감사자(`MODE3_AUDITOR_ACTIVE` 밖) 409, 잘못된 번호 400. 기존 `POST /respond/:id`(켜진 감사자 모두)와 자동 방식은 그대로다.
+
+**무엇이 보이고 무엇이 안 보이는가**: 요청마다 번호·계정 주소·요청자·블록·감사자별 응답 여부(1·2·3)와 "응답 n/3"(체인의 표시 수), 둘 이상(체인 표시와 부분 복호가 함께 있는 감사자)이면 "zkIdP 관리자가 열 수 있습니다". **신원·개봉 결과·PPID·서비스 이름은 없다** — 감사자는 혼자서는 결과를 모른다. 서비스 이름은 zkIdP 관리자 목록이 계정 기록의 arid 를 zkIdP 의 등록표에서 찾아 붙이는 값이라(체인에는 arid 만 있다) 싣지 않았다. 사유는 체인에 해시만 있어 보이지 않는다.
+
+**한 명씩 응답**: 수동 방식이면 줄마다 "감사자 1" "감사자 2" 빨간 버튼(켜지 않은 감사자는 "꺼져 있음") — 누르면 확인 창("이 감사자의 조각으로 부분 복호를 만들어 zkIdP 가 가져갈 수 있게 두고, 응답했다는 표시를 체인에 남깁니다. 이 화면에서 되돌릴 수 없습니다") 뒤 응답하고 그 칸이 "응답함" 이 된다. 자동 방식이면 버튼 대신 "감사자 프로세스가 요청을 보면 자동으로 응답하도록 띄워져 있습니다" 와 감사자별 "응답함/아직". 목록은 비밀번호·응답·탭 복귀·"새로고침" 때 읽고, 그때부터 10분 동안 3초마다 다시 읽는다(한 번에 하나, 바뀐 것이 없으면 다시 그리지 않는다, 잠근 뒤 늦게 온 답으로 다시 그리지 않는다 — 서비스 관리자 화면의 개봉 요청 목록과 같은 규칙).
+
+**수동이 기본**: 분리 데모의 시작 스크립트가 감사자 프로세스에 `MODE3_AUDITOR_AUTO="${AUDITOR_AUTO:-0}"` 를 넘긴다 — 자동이 필요하면 `AUDITOR_AUTO=1`. 프로세스 자체의 기본값(환경 변수가 없을 때 자동)은 그대로다.
+
+**데모의 단순화**: 한 프로세스가 감사자 셋을 흉내 내고(§10 의 3), 이 페이지도 zkIdP 서버 아래에 있으며 비밀번호 하나로 셋을 모두 누른다 — 실제로는 서로 다른 기관이 각자 자기 조각·자기 화면·자기 노드로 따로 응답한다. 페이지도 이렇게 말한다. zkIdP 관리자 화면의 개봉 요청 카드에 이 페이지로 가는 링크(새 탭)가 하나 있다.
+
+**테스트**: `tests/test_mode3_trace_flow.mjs`(감사자 프로세스의 한 명씩 응답 — 잘못된 번호·꺼진 감사자·없는 요청, 다시 눌러도 거래 없음, 수동은 스스로 응답하지 않음), `tests/test_cia_wrapper.mjs`(비밀번호 없음·틀림·관리자 비밀번호 401, 감사자 비밀번호로 관리자 API 401, 등록부 없는 구성 404 `trace_disabled`), `tests/test_mode3_trace_browser.mjs`(목록의 칸이 정한 것뿐이고 신원·결과·토큰이 없음, 감사자 1 만 → 응답 여부 [1]·체인 비트 1·그때 열면 `trace_shares_short`, 감사자 2 까지 → zkIdP 관리자의 열기 성공, 화면에서 관리자 비밀번호로 열리지 않고 감사자 1·2 를 눌러(확인 창 취소 포함) "응답함" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 감, 자동 방식 문장, 비밀번호 없음·관리자와 같음 503·감사자에 닿지 못함 502), `tests/test_demo_split_zkwrapper.mjs`(시작 스크립트의 두 변수), `tests/test_mode3_demo_strings.js`(문구·사유).
