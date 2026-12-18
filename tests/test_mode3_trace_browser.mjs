@@ -478,6 +478,21 @@ try {
     } finally { await cia.restart({ MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}` }); }
     assert.equal((await audGet()).status, 200);
   });
+  await t('개봉 알림은 세션이 지워진 뒤에도 온다 — 한 번만 로그인한 브라우저도 그 계정 주소를 적어 둔다(2026-12-18: 체인이 거래를 거절해 세션이 지워지면 알림이 오지 않았다)', async () => {
+    const C = await newBrowser('c3'.repeat(32));
+    try {
+      const r = await login(C, 'google-user-C', 'cee@example.com', { first: true });
+      assert.ok(r.verdict.includes('로그인 성공'), r.verdict); assert.ok(r.PPID, 'PPID');
+      // 세션을 지운다 — 체인이 거래를 거절한 뒤(지난 유효 블록 등) 지갑이 하는 일과 같은 결과. 앱이 돌지 않는 같은 오리진의 쪽에서 저장소만 고친다
+      const p0 = await C.ctx.newPage(); await p0.goto(`${wallet.base}/user/config`);
+      await p0.evaluate(() => new Promise((ok, no) => { const o = indexedDB.open('mode3-user', 1); o.onerror = () => no(o.error); o.onsuccess = () => { const tx = o.result.transaction('kv', 'readwrite'); tx.objectStore('kv').put({}, 'sessions'); tx.oncomplete = () => { o.result.close(); ok(); }; tx.onerror = () => no(tx.error); }; }));
+      await p0.close();
+      const q = await rp.post('/api/mode3/trace/open', { PPID: r.PPID, reason: '세션이 지워진 뒤의 요청' }, rp.adminHeaders); assert.equal(q.status, 200, j(q.body));
+      const up = await openUser(C);
+      await up.waitForFunction((n) => [...document.querySelectorAll('#traceList li')].some((li) => li.dataset.id === String(n)), q.body.id, { timeout: 40_000 });
+      await up.close();
+    } finally { await C.ctx.close(); }
+  });
   if (userPage) await userPage.close();
   await A.ctx.close();
 } catch (e) { fails++; console.log('FAIL (준비)', e.stack ?? e.message); } finally {

@@ -518,13 +518,17 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const chainid = await chain.chainId();
       const PPID = await ppid({ s_u: BigInt(s_u), arid: BigInt(arid), chainid });
       const noted = (await kv.get('tracePpids')) ?? {};
-      if (noted[PPID.toString()]?.account) return { trace: null };
+      if (noted[PPID.toString()]?.account && !noted[PPID.toString()].pending) return { trace: null };
       const account = factoryAddress ? await chain.accountAddressOf(factoryAddress, PPID.toString()) : null;
       if (!account) return { err: R(503, { reason: 'trace_unavailable', detail: 'account' }) };
+      const note = { arid: String(arid), origin: origin ?? null, serviceName, account, at: new Date(now()).toISOString() };
       if (await traceRegistryAt(addr, provider).has(account)) {
-        await kv.set('tracePpids', { ...noted, [PPID.toString()]: { arid: String(arid), origin: origin ?? null, serviceName, account, at: new Date(now()).toISOString() } });
+        await kv.set('tracePpids', { ...noted, [PPID.toString()]: note });
         return { trace: null };
       }
+      // 2026-12-18: 기록을 싣는 첫 로그인에서도 계정 주소를 적어 둔다(pending — 체인의 기록은 아직 확인 전이라 다음 로그인이 다시 묻는다). 그전에는 두 번째 로그인에야 적어서,
+      // 한 번만 로그인한 세션이 지워지면(체인이 거래를 거절한 뒤 등) 그 주소로 온 개봉 요청의 알림이 오지 않았다. 개봉 알림(traceAlerts)은 pending 이어도 지켜본다.
+      await kv.set('tracePpids', { ...noted, [PPID.toString()]: { ...note, pending: true } });
       const pin = config.trace.pk;
       if (!pin || !/^[0-9]+$/.test(String(pin.x)) || !/^[0-9]+$/.test(String(pin.y))) return { err: R(503, { reason: 'trace_unavailable', detail: 'pk_aud' }) };
       if (typeof fullProve?.trace !== 'function') return { err: R(503, { reason: 'zk_assets_unavailable', detail: 'pi_trace' }) };
