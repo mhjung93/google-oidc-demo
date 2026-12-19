@@ -338,7 +338,7 @@ try {
   await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(확인 창 없이) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션은 이미 nonce … 에서 끝났습니다." + 거래 링크(영수증 status 0)', async () => {
     const page = await freshLogin(A);
     const up = await openUser(A.ctx);
-    const endBtn = () => up.evaluate(() => [...document.querySelectorAll('#sessionActions button')].find((b) => /세션 끝내기/.test(b.textContent))?.click() ?? false);
+    const endBtn = () => up.evaluate(() => { const b = [...document.querySelectorAll('#sessionActions button')].find((x) => /세션 끝내기/.test(x.textContent)); if (!b) return false; b.click(); return true; });
     await up.waitForFunction(() => [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
     await endBtn();
     await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
