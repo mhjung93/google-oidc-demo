@@ -67,8 +67,13 @@ try {
     // "로그인" → 선택 창의 "zkIdP 로 로그인"(2026-12-10 스펙 zklogin-comparison-login §5 — 그전에는 선택 창 없이 바로였다)
     await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
     // first(2026-12-19): 승인 창이 만들기·고르기를 묻지 않는다 — 처음 로그인도 누를 것이 없다(이름만 남긴다)
-    void first; await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
-    await page.waitForFunction(() => /로그인 성공|로그인 실패|없습니다|못했습니다|않습니다/.test(document.getElementById('verdict')?.textContent ?? ''), null, { timeout: 120_000 });
+    void first; const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
+    // 2026-12-20(9부 끝 실행 지침): 8부에서 "둘째 로그인 120초 초과" 가 간헐로 났다 — 넘기면 서비스 결과 칸과 승인 창의 화면 글자를 오류에 싣는다(원인을 남기려고)
+    try { await page.waitForFunction(() => /로그인 성공|로그인 실패|없습니다|못했습니다|않습니다/.test(document.getElementById('verdict')?.textContent ?? ''), null, { timeout: 120_000 }); }
+    catch (e) {
+      const sv = await text(page, '#verdict').catch(() => '?'), pv = await popup.evaluate(() => document.body?.innerText ?? '').catch(() => '(승인 창이 닫혔다)');
+      throw new Error(`${e.message} — 서비스 결과 칸: ${String(sv).replace(/\s+/g, ' ').slice(0, 300)} | 승인 창: ${String(pv).replace(/\s+/g, ' ').slice(0, 800)}`);
+    }
     const verdict = await text(page, '#verdict');
     const me = await page.evaluate(() => fetch('/api/rp/me').then((r) => (r.ok ? r.json() : null)).catch(() => null));
     await page.close();
