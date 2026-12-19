@@ -191,6 +191,22 @@ try {
     } finally { proxy.fail = null; }
   });
 
+  // L11(남긴 것 5부 — A#23 과 같은 꼴): 구매 직전 계정 주소 계산(체인)이 실패하면 — 원화를 빼기 전이다 — 사유 없는 500 이 아니라 사유 있는 실패, 원화는 그대로
+  await t('L11 구매 직전 계정 주소 계산(체인)이 실패하면 503 chain_unavailable — 원화가 빠지지 않고, 체인이 돌아오면 다시 누른 구매가 된다', async () => {
+    const B = jar();
+    const a = await zkLogin(B, ann, A.arid);
+    assert.equal((await B.post(rp, '/api/mode3/ledger', { body: `deposit:${Date.now()}`, r_s: a.r_s })).status, 200);
+    const krw = async () => (await B.post(rp, '/api/mode3/ledger', { body: 'balance', r_s: a.r_s })).body.balance.ledger.KRW;
+    const krw0 = await krw();
+    proxy.fail = isComputeAddress;
+    let r;
+    try { r = await B.post(rp, '/api/mode3/ledger', { body: `buy:0.001:${Date.now()}`, r_s: a.r_s }); } finally { proxy.fail = null; }
+    assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], j(r.body));
+    assert.equal(await krw(), krw0, '원화가 빠졌다');
+    const ok = await B.post(rp, '/api/mode3/ledger', { body: `buy:0.001:${Date.now()}`, r_s: a.r_s });
+    assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.ok, true);
+  });
+
   // A#10: 서비스 재시작 뒤(계정 주소 캐시가 비었다) 체인이 끊긴 동안 관리자 로그인 기록 — 목록 전체가 500 이 아니라 주소만 비운 목록
   await t('A#10 재시작 뒤 체인(계정 주소 계산)이 끊겨도 GET /api/mode3/logins 는 200 — 줄마다 account null, 목록은 그대로', async () => {
     const n = (await rp.get('/api/mode3/logins', rp.adminHeaders)).body.logins.length; assert.ok(n > 0, '시험 전제: 로그인 기록이 있다');

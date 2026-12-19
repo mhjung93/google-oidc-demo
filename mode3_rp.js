@@ -838,7 +838,9 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     if (have < cost) return bad('insufficient_krw', { detail: { needKrw: fmtKrw(cost), haveKrw: fmtKrw(have) } });
     { const f = freshLedgerBody(account, body, Number(buy[2])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     if (channel === 'signed' && !reg.factoryAddress) return { status: 503, body: { ok: false, reason: 'relay_inactive', detail: 'no_factory' } };
-    const target = channel === 'signed' ? await accountOf(PPID) : custody.addressOf(account);
+    // 2026-12-19(남긴 것 L11 — A#23 과 같은 꼴): 계정 주소 계산(체인의 eth_call)이 실패하면 사유 없는 500 이 아니라 chain_unavailable — 원화를 빼기 전이라 아무것도 바뀌지 않았다(다시 누르면 된다)
+    const target = channel === 'signed' ? await accountOf(PPID).catch(() => null) : custody.addressOf(account);
+    if (!target) return { status: 503, body: { ok: false, reason: 'chain_unavailable' } };
     accountStore.addKrw(account, -cost);
     const r = await sendAndWait(async () => (await provider.getSigner(RELAYER_INDEX)).sendTransaction({ to: target, value: wei }));
     if (r.tx) relayedTxs.push({ at: new Date().toISOString(), txHash: r.tx.hash, account: target, PPID, kind: 'buy', target, value: wei.toString(), deployTxHash: null, status: r.state === 'unknown' ? 'pending' : r.state, blockNumber: r.rc?.blockNumber ?? null });

@@ -1060,6 +1060,7 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
   zkIdP 관리자 화면(`cia_admin.html`) 동작 90초(게시 거래 상한 30초의 두 배·감사자 30초)·읽기 30초 · 운영자 화면(`cia_rp.html`) 20초 · `/user` "트랜잭션 보내기" 의 중계 60초.
   상한을 넘긴 요청 가운데 반영됐을 수 있는 것(입금·구매·출금·로그인 제출·게시·승인·개봉·만들기·가입·로그아웃)은 "실패" 가 아니라 판정 제목 `request_unconfirmed`("처리됐는지 확인하지 못했습니다" — 보관·/user 출금은 `tx_unconfirmed`)과 닿지 못했다는 사유(`rp_unreachable_request`·`cia_unavailable`·`relay_unavailable`)로 끝내고 잔액·목록·로그인 상태를 다시 읽는다. 읽기는 지금처럼 닿지 못한 것과 같은 사유.
   zkIdP 관리자 화면의 uid 칸에서 엔터는 "계정 폐기" 와 같다(확인 창 그대로).
+  구매 직전 PPID 계정 주소 계산(체인)이 실패하면 503 `chain_unavailable`(원화를 빼기 전 — 그전에는 사유 없는 500 `internal`, L11).
 - **zkLogin 방식(2026-12-13, 스펙 `docs/superpowers/specs/2026-12-13-mode3-zkl-style-login-design.md`)**: 서비스 선택 창의 둘째 버튼 "zkLogin 방식으로 로그인" — 같은 승인 창 걸음(Google → 패스키 한 번)으로 zkIdP 의
   `POST /cia/wrapper/zkl_token` 이 aud 를 가리지 않은 세션 토큰(`zkl_style: true`, sub = Poseidon(T, auid))을 내고, 지갑(승인 창 `mode3-zkl`)이 PPID = Poseidon(H(iss), aud, sub, salt) 를 계산해, 서비스의 `POST /api/rp/zkl/login` 이 쿠키 세션(수단 `zkl`, 서비스가 보관하는 계정)을 연다.
   증명은 없다 — 서비스는 PPID 를 검증하지 못한다. 조건 서비스(`MODE3_REQUIRE_DISCLOSURE`)는 세션을 만들지 않는다. 등록부·자격증명·지갑의 세션은 건드리지 않는다. zkIdP 는 계정마다 마지막으로 본 서비스를 메모리에만 남겨 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 보인다.
