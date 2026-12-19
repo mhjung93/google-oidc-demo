@@ -1,0 +1,279 @@
+// tests/test_mode3_robust_zkidp.mjs — zkIdP 서버의 이상행동(2026-12-19 점검 C — "어떤 이상행동을 해도 동작 후 실패"): 키를 잃은 운영자 슬롯·체인이 끊긴 발급·
+// 반쯤 된 첫 가입·관리자 경로의 사유·큰 본문·추적 기록 열기·감사자의 실리지 않는 거래가 사유 있는 실패(또는 다시 쓸 수 있는 상태)로 끝나는지.
+// 격리 zkIdP(래퍼, 추적 기록 등록부 켬) + 감사자 프로세스(수동). zkIdP·감사자의 체인 RPC 는 이 시험의 대리 서버를 거친다 — 체인 호출 일부를 일부러 끊는다.
+// :8545·build/mode3(pi_cred·pi_trace) 필요. (chain)
+//   node tests/test_mode3_robust_zkidp.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { ethers } from 'ethers';
+import * as snarkjs from 'snarkjs';
+import { startIsolatedCia } from './helpers/isolated_cia.mjs';
+import { spawnTied } from './helpers/spawn_tied.mjs';
+import { getProvider } from './helpers/mode3_chain.mjs';
+import { TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
+import { linkKeyOf } from './helpers/mode3_zkl_flow.mjs';
+import { createRegistration, createSessionKey, buildWrapperIssueBody } from '../lib/mode3_wallet.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue } from '../lib/mode3_wrapper_auth.js';
+import { signLinkProof } from '../lib/mode3_link_key.js';
+import { uidOf } from '../lib/mode3_oidc_nonce.js';
+import { randomScalar, ppid as ppidOf } from '../lib/mode3_credential.js';
+import { createShare } from '../lib/mode3_trace.js';
+import { traceWitness } from '../lib/mode3_trace_record.js';
+import { traceRegistryAt, registryPk } from '../lib/mode3_trace_chain.js';
+import { proofToCalldata, deployFactory, FACTORY_ABI } from '../lib/mode3_onchain.js';
+
+const RPC = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
+const WASM = 'build/mode3/pi_trace_js/pi_trace.wasm', ZKEY = 'build/mode3/pi_trace_final.zkey';
+if (!fs.existsSync(ZKEY)) { console.log('BLOCKED: build/mode3/pi_trace_* 가 없다 — bash scripts/build_mode3_circuit.sh pi_trace'); process.exit(1); }
+const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
+let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const provider = getProvider();
+const upRpc = (method, params = []) => fetch(RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((r) => r.json());
+/** 거래가 가는 주소(raw 서명 거래·노드 계정의 거래 모두). */
+const sendTo = (q) => {
+  if (q?.method === 'eth_sendTransaction') return String(q.params?.[0]?.to ?? '').toLowerCase() || null;
+  if (q?.method !== 'eth_sendRawTransaction') return null;
+  try { return ethers.Transaction.from(q.params[0]).to?.toLowerCase() ?? null; } catch { return null; }
+};
+/** 체인 대리 서버 하나. down: 모든 호출을 503 으로 끊는다 · failSel: 그 함수 선택자의 eth_call 만 끊는다 · hold: 그 메서드의 다음 요청을 붙잡는다 ·
+ *  neverMineTo: 그 주소로 가는 다음 거래 하나를 풀에 넣었다가 버린다(해시는 돌려준다 — 영영 블록에 실리지 않는다). */
+async function makeRelay() {
+  const st = { down: false, failSel: null, hold: null, neverMineTo: null, neverMined: [] };
+  const srv = http.createServer(async (req, res) => {
+    let body = ''; for await (const c of req) body += c;
+    if (st.down) { res.writeHead(503, { 'Content-Type': 'text/plain' }).end('chain down (test)'); return; }
+    let qs = []; try { qs = [JSON.parse(body)].flat(); } catch { qs = []; }
+    if (st.failSel && qs.some((q) => q?.method === 'eth_call' && String(q.params?.[0]?.data ?? q.params?.[0]?.input ?? '').startsWith(st.failSel))) { res.writeHead(503, { 'Content-Type': 'text/plain' }).end('call refused (test)'); return; }
+    if (st.hold && qs.some((q) => q?.method === st.hold.method)) { const g = st.hold; st.hold = null; g.seen.resolve(); await g.released.promise; }
+    const lost = st.neverMineTo ? qs.find((q) => sendTo(q) === st.neverMineTo) : null;
+    if (lost) { st.neverMineTo = null; await upRpc('evm_setAutomine', [false]); }
+    try {
+      const up = await fetch(RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const out = await up.text();
+      if (lost) {
+        const ans = [JSON.parse(out)].flat().find((a) => a.id === lost.id);
+        if (ans?.result) { await upRpc('hardhat_dropTransaction', [ans.result]); st.neverMined.push(ans.result); }
+        await upRpc('evm_setAutomine', [true]);
+      }
+      res.writeHead(up.status, { 'Content-Type': 'application/json' }).end(out);
+    } catch (e) { res.writeHead(502).end(String(e.message)); }
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return Object.assign(st, { url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) });
+}
+const ciaRpc = await makeRelay(), audRpc = await makeRelay();
+
+// 추적 기록 등록부 + 기록 하나(tests/test_mode3_trace_flow.mjs 와 같은 꼴 — 실제 π_trace)
+const audDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud-r-'));
+const setup = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: audDir }, encoding: 'utf8' });
+const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
+const registry = traceRegistryAt(REG, provider), chainid = (await provider.getNetwork()).chainId, ARID = 9002n;
+const dummy = await (await provider.getSigner(6)).getAddress();
+const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy });
+const factory = new ethers.Contract(FACTORY, FACTORY_ABI, provider);
+const relayer = await provider.getSigner(3), service = await provider.getSigner(4);
+const traced = await (async () => {
+  const s_u = randomScalar(), account = await factory.computeAddress(await ppidOf({ s_u, arid: ARID, chainid }));
+  const w = await traceWitness({ s_u, arid: ARID, chainid, pk_aud: await registryPk(registry), account });
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(w.input, WASM, ZKEY); const { a, b, c } = await proofToCalldata(proof, publicSignals);
+  await (await registry.connect(relayer).register(account, FACTORY, w.PPID, ARID, w.c1.x, w.c1.y, w.c2, a, b, c)).wait();
+  return { account };
+})();
+const requestOpen = async () => { const n = Number(await registry.requestCount()); await (await registry.connect(service).requestOpen(traced.account, ethers.id('이상행동 시험'))).wait(); return n; };
+
+const AUD_PORT = '5395', AUD_TOKEN = 'test-auditor-token-robust-0123456789abcdef0123';
+let auditors = null;
+/** 감사자 프로세스(수동 응답)를 띄운다 — 조각은 메모리에만 있어 다시 띄우면 낸 부분 복호를 잊는다. */
+const startAuditors = () => new Promise((resolve, reject) => {
+  const p = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: audDir, MODE3_AUDITOR_RPC: audRpc.url, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN, MODE3_AUDITOR_AUTO: '0', MODE3_AUDITOR_TX_WAIT_MS: '3000' }, out: 'pipe' });
+  let out = ''; const on = (d) => { out += d; if (/up :\d+/.test(out)) resolve(p); };
+  p.stdout.on('data', on); p.stderr.on('data', on); p.on('exit', (c) => reject(new Error(`감사자 프로세스가 끝났다(${c}): ${out}`)));
+});
+const stopAuditors = async () => { if (!auditors || auditors.exitCode !== null) return; const done = new Promise((r) => auditors.once('exit', r)); auditors.kill('SIGTERM'); await done; };
+const audRespond = async (id, i, ms = 20_000) => { const r = await fetch(`http://127.0.0.1:${AUD_PORT}/respond/${id}/${i}`, { method: 'POST', headers: { 'X-Auditor-Token': AUD_TOKEN }, signal: AbortSignal.timeout(ms) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+auditors = await startAuditors();
+
+const cia = await startIsolatedCia({ wrapper: true, env: { CIA_RPC_URL: ciaRpc.url, CIA_CHAIN_RPCS: `31337=${ciaRpc.url}`, CIA_PUBLISH_TX_WAIT_MS: '4000', MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}`, MODE3_AUDITOR_TOKEN: AUD_TOKEN } });
+const stub = cia.oidc;
+const AUD = (await cia.get('/.well-known/openid-configuration')).body.issuer;
+/** 쿠키 그릇 하나 = 브라우저 하나(운영자 세션). */
+function jar() {
+  const m = new Map();
+  const call = async (p, init = {}) => {
+    const r = await fetch(`${cia.base}${p}`, { ...init, headers: { ...(init.headers ?? {}), ...(m.size ? { Cookie: [...m].map(([k, v]) => `${k}=${v}`).join('; ') } : {}) } });
+    for (const sc of r.headers.getSetCookie()) { const first = sc.split(';')[0], i = first.indexOf('='); m.set(first.slice(0, i), first.slice(i + 1)); }
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  return { post: (p, body) => call(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }), get: (p) => call(p) };
+}
+async function person(sub) {
+  const uid = BigInt(uidOf(stub.provider, sub));
+  const reg = await createRegistration(uid);
+  return { sub, uid, s_u: reg.s_u, auid: reg.auid, attrs: [...TESTUSER_ATTRS], blind_u: randomScalar() };
+}
+/** 래퍼 발급 한 번(브라우저가 하는 일) — 답을 그대로 돌려준다. */
+async function wrapIssue(who, arid) {
+  const k = await generateRequestKey();
+  const id_token = await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: { email: `${who.sub}@example.com`, email_verified: true } });
+  const max_height = BigInt(await provider.getBlockNumber()) + 300n;
+  const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, linkKey: (await linkKeyOf(who.s_u)).address, blind_u: who.blind_u, attrs: who.attrs, arid: BigInt(arid), r_rp: randomScalar(), r_s: randomScalar(), session: createSessionKey(), chainid: 31337n, allowAgent: 0n, max_height });
+  const sig = await signIssue(k.privateKey, built.body, AUD);
+  const link_sig = await signLinkProof(linkKeyOf(who.s_u), { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
+  return cia.post('/cia/issue', { id_token, pk_e: k.pkE, sig, link_sig, ...built.body });
+}
+const acctOf = async (uid) => ((await cia.adminGet('/cia/accounts')).body.accounts ?? []).find((a) => String(a.uid) === String(uid)) ?? null;
+const hasReason = (r, want) => { assert.equal(typeof r.body?.reason, 'string', `사유 없음: ${r.status} ${j(r.body)}`); if (want) assert.equal(r.body.reason, want, j(r.body)); };
+
+try {
+  const S1 = await cia.registerRp('http://127.0.0.1:3181', 's1');
+
+  // ---- C#1(판정 P11) 키를 잃은 운영자 슬롯 ----
+  await t('C#1: 만든 RP 의 키를 잃어도(새 세션) 같은 이름·같은 주소로 다시 만들면 201 로 새 키 — 옛 키는 등록에 못 쓰고, 다른 이름·다른 운영자는 사유 있는 409', async () => {
+    const A = jar();
+    assert.equal((await A.post('/cia/rp/signup', { id: 'op-lost', pwd: 'operator-lost-1' })).status, 201);
+    assert.equal((await A.post('/cia/rp/login', { id: 'op-lost', pwd: 'operator-lost-1' })).status, 200);
+    const first = await A.post('/cia/rp/create', { name: 'zkLOST', origin: 'http://127.0.0.1:3191' });
+    assert.equal(first.status, 201, j(first.body));
+    const B = jar();   // 새로 고침·재시작 뒤 = 그 키를 모르는 새 세션
+    assert.equal((await B.post('/cia/rp/login', { id: 'op-lost', pwd: 'operator-lost-1' })).status, 200);
+    const again = await B.post('/cia/rp/create', { name: 'zkLOST', origin: 'http://127.0.0.1:3191' });
+    assert.equal(again.status, 201, `다시 만들 길이 없다: ${j(again.body)}`);
+    assert.notEqual(again.body.key, first.body.key); assert.equal(again.body.rekeyed, true, j(again.body));
+    assert.equal(((await B.get('/cia/rp/me')).body.rps ?? []).filter((s) => s.name === 'zkLOST').length, 1, '슬롯이 둘이 됐다');
+    const share = await createShare(), w = ethers.Wallet.createRandom();
+    const reg = (rp_key) => cia.post('/cia/register_rp', { name: 'zkLOST', origin: 'http://127.0.0.1:3191', pk_service: w.address, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() }, rp_key });
+    const old = await reg(first.body.key); assert.equal(old.status, 400, j(old.body)); assert.equal(old.body.reason, 'bad_rp_key');
+    const other = await B.post('/cia/rp/create', { name: 'zkLOST', origin: 'http://127.0.0.1:3192' }); assert.equal(other.status, 409); hasReason(other, 'name_taken');
+    const C = jar();
+    await C.post('/cia/rp/signup', { id: 'op-other', pwd: 'operator-other-1' }); await C.post('/cia/rp/login', { id: 'op-other', pwd: 'operator-other-1' });
+    const taken = await C.post('/cia/rp/create', { name: 'zkLOST', origin: 'http://127.0.0.1:3191' }); assert.equal(taken.status, 409); hasReason(taken, 'origin_taken');
+    // 새 키로 등록 요청이 들어오면(슬롯이 'created' 가 아니다) 다시 만들기는 지금처럼 409
+    const ok = await reg(again.body.key); assert.equal(ok.status, 202, j(ok.body));
+    const late = await B.post('/cia/rp/create', { name: 'zkLOST', origin: 'http://127.0.0.1:3191' }); assert.equal(late.status, 409); hasReason(late, 'name_taken');
+  });
+
+  // ---- C#10 큰 본문·깨진 JSON ----
+  await t('C#10: 256kb 넘는 본문은 413 payload_too_large, 깨진 JSON 은 400 malformed — 둘 다 사유가 있다', async () => {
+    const big = await fetch(`${cia.base}/cia/issue`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pad: 'x'.repeat(300_000) }) });
+    const bb = await big.json().catch(() => null); assert.equal(big.status, 413, j(bb)); assert.equal(bb?.reason, 'payload_too_large', j(bb));
+    const bad = await fetch(`${cia.base}/cia/wrapper/vault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"op":' });
+    const bdy = await bad.json().catch(() => null); assert.equal(bad.status, 400); assert.equal(bdy?.reason, 'malformed', j(bdy));
+  });
+
+  // ---- C#6 관리자 경로의 사유(체인과 무관한 것) ----
+  await t('C#6(d·e·f): 이미 처리된 RP 의 승인·거절·회수·다시 대기, 없는 RP·계정, 활성 자격증명 없는 바꿔치기 — 모두 사유가 있다', async () => {
+    for (const act of ['approve', 'deny', 'reopen']) { const r = await cia.adminPost(`/cia/rps/${S1.arid}/${act}`); assert.equal(r.status, 409, `${act} ${j(r.body)}`); hasReason(r, 'rp_already_decided'); }
+    const none = await cia.adminPost('/cia/rps/123/approve'); assert.equal(none.status, 404); hasReason(none, 'unknown_service');
+    for (const act of ['deny', 'reopen', 'revoke_cert']) { const r = await cia.adminPost(`/cia/rps/123/${act}`); assert.equal(r.status, 404); hasReason(r, 'unknown_service'); }
+    for (const [p, body] of [['/cia/account/delete', { uid: '1' }], ['/cia/account/set_disabled', { uid: '1', disabled: true }], ['/cia/admin/registry/tamper', { uid: '1' }], ['/cia/admin/registry/restore', { uid: '1' }]]) {
+      const r = await cia.adminPost(p, body); assert.equal(r.status, 404, `${p} ${j(r.body)}`); hasReason(r, 'unknown_account');
+    }
+    const ann = await person('g-robust-ann');
+    assert.equal((await wrapIssue(ann, S1.arid)).status, 200);
+    assert.equal((await cia.adminPost('/cia/revoke', { uid: ann.uid.toString(), scope: 'credential' })).status, 200);
+    const tm = await cia.adminPost('/cia/admin/registry/tamper', { uid: ann.uid.toString() }); assert.equal(tm.status, 409); hasReason(tm, 'no_active_credential');
+    const rc = await cia.adminPost('/cia/rps/123/revoke_cert'); hasReason(rc);
+  });
+
+  // ---- C#2·C#14 체인이 끊긴 첫 발급 ----
+  const half = await person('g-robust-half');
+  await t('C#2: 응용 체인에 닿지 못하면 래퍼 발급은 503 chain_unavailable(사유가 있다)', async () => {
+    ciaRpc.down = true;
+    try { const r = await wrapIssue(half, S1.arid); assert.equal(r.status, 503, j(r.body)); hasReason(r, 'chain_unavailable'); }
+    finally { ciaRpc.down = false; }
+  });
+  await t('C#14(판정 P13): 한 번도 발급을 끝내지 못한 계정은 다른 패스키(다른 auid)의 다음 발급이 새 값으로 다시 고정한다 — 그 뒤 옛 패스키는 auid_pinned', async () => {
+    const before = await acctOf(half.uid);
+    assert.equal(before?.auid, half.auid.toString(), '체인 없는 첫 발급이 auid 를 고정하지 않았다(재현 전제가 다르다)');
+    const fresh = await person('g-robust-half');   // 같은 Google 계정, 새 패스키(salt)
+    const r = await wrapIssue(fresh, S1.arid);
+    assert.equal(r.status, 200, `반쯤 된 계정이 다음 가입을 막았다: ${j(r.body)}`);
+    assert.equal((await acctOf(half.uid)).auid, fresh.auid.toString());
+    const old = await wrapIssue(half, S1.arid); assert.equal(old.status, 409, j(old.body)); assert.equal(old.body.reason, 'auid_pinned');
+  });
+
+  // ---- C#6 게시·거울(체인) ----
+  await t('C#6(a): 체인이 끊긴 채 관리자 "게시" 는 사유 chain_unavailable', async () => {
+    ciaRpc.down = true;
+    try { const r = await cia.adminPost('/cia/publish'); assert.ok(r.status >= 500, j(r.body)); hasReason(r, 'chain_unavailable'); }
+    finally { ciaRpc.down = false; }
+  });
+  await t('C#6(b): 다른 게시가 도는 동안 관리자 "게시" 는 기다리지 않고 409 publish_busy — 도는 게시는 그대로 끝난다', async () => {
+    const bo = await person('g-robust-bo');
+    ciaRpc.hold = { method: 'eth_sendRawTransaction', seen: deferred(), released: deferred() };
+    const g = ciaRpc.hold;
+    const inflight = wrapIssue(bo, S1.arid);
+    await g.seen.promise;
+    try { const r = await cia.adminPost('/cia/publish'); assert.equal(r.status, 409, j(r.body)); hasReason(r, 'publish_busy'); }
+    finally { g.released.resolve(); }
+    assert.equal((await inflight).status, 200);
+  });
+  await t('C#6(c): 체인이 끊긴 채 "거울 다시 맞추기" 는 사유가 있는 실패', async () => {
+    ciaRpc.down = true;
+    try { const r = await cia.adminPost('/cia/admin/relay'); assert.ok(r.status >= 500, j(r.body)); hasReason(r); assert.ok(['mirror_relay_failed', 'chain_unavailable'].includes(r.body.reason), j(r.body)); }
+    finally { ciaRpc.down = false; }
+  });
+  await t('C#6(a-2): 게시 거래가 상한 안에 블록에 실리지 않으면 관리자 "게시" 는 사유 publish_pending(거래 해시와 함께) — 다음 게시가 같은 칸을 싣는다', async () => {
+    const cy = await person('g-robust-cy');
+    assert.equal((await wrapIssue(cy, S1.arid)).status, 200);
+    ciaRpc.neverMineTo = cia.logAddress.toLowerCase();
+    const tm = await cia.adminPost('/cia/admin/registry/tamper', { uid: cy.uid.toString() });   // 바꿔치기의 게시가 실리지 않는다 → 게시 대기 칸이 남는다
+    assert.equal(tm.status, 200, j(tm.body)); assert.equal(tm.body.published, false, j(tm.body));
+    ciaRpc.neverMineTo = cia.logAddress.toLowerCase();
+    const r = await cia.adminPost('/cia/publish');
+    assert.ok(r.status >= 500, j(r.body)); hasReason(r, 'publish_pending'); assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-f]{64}$/, j(r.body));
+    const ok = await cia.adminPost('/cia/publish'); assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.published, true, j(ok.body));
+    assert.equal((await cia.adminPost('/cia/admin/registry/restore', { uid: cy.uid.toString() })).status, 200);
+  });
+
+  // ---- C#3·C#5·C#12 추적 기록 "열기" ----
+  const id0 = await requestOpen();
+  await t('C#3: 없는 번호는 404 trace_unknown_request, 체인에 닿지 못하면 502 trace_unavailable — 감사자 키(등록부의 pk)를 못 읽어도 502 trace_unavailable', async () => {
+    const none = await cia.adminPost('/cia/admin/trace/999/open'); assert.equal(none.status, 404, j(none.body)); hasReason(none, 'trace_unknown_request');
+    ciaRpc.down = true;
+    try { const r = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(r.status, 502, j(r.body)); hasReason(r, 'trace_unavailable'); }
+    finally { ciaRpc.down = false; }
+    ciaRpc.failSel = ethers.id('pkAudX()').slice(0, 10);
+    try { const r = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(r.status, 502, j(r.body)); hasReason(r, 'trace_unavailable'); }
+    finally { ciaRpc.failSel = null; }
+  });
+  await t('C#5(서버): 감사자 하나만 응답한 요청을 열면 409 trace_shares_short', async () => {
+    assert.equal((await audRespond(id0, 1)).status, 200);
+    const r = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(r.status, 409, j(r.body)); hasReason(r, 'trace_shares_short');
+  });
+  await t('C#12: 감사자 둘이 응답한 뒤 감사자 프로세스가 다시 뜨면 열기는 409 trace_shares_lost(체인 표시는 둘인데 조각이 없다) — 감사자를 다시 누르면(체인 거래 없음) 열린다', async () => {
+    assert.equal((await audRespond(id0, 2)).status, 200);
+    await stopAuditors(); auditors = await startAuditors();
+    const r = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(r.status, 409, j(r.body)); hasReason(r, 'trace_shares_lost');
+    const h0 = await provider.getBlockNumber();
+    for (const i of [1, 2]) assert.equal((await audRespond(id0, i)).status, 200);
+    assert.equal(await provider.getBlockNumber(), h0, '다시 누른 응답이 체인에 거래를 냈다');
+    const ok = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(ok.status, 200, j(ok.body));
+  });
+
+  // ---- C#11 감사자의 실리지 않는 거래 ----
+  await t('C#11: 응답 표시 거래가 블록에 실리지 않으면 그 응답은 상한 뒤 502 trace_respond_failed — 줄이 풀려 다른 감사자의 응답은 끝난다', async () => {
+    const id1 = await requestOpen();
+    audRpc.neverMineTo = REG.toLowerCase();
+    const t0 = Date.now();
+    const a = await audRespond(id1, 1, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
+    assert.equal(a.status, 502, `실리지 않는 거래를 끝없이 기다렸다(${Date.now() - t0}ms): ${j(a.body)}`); hasReason(a, 'trace_respond_failed');
+    assert.equal(audRpc.neverMined.length, 1, '거래를 버리는 대리가 돌지 않았다');
+    const b = await audRespond(id1, 2, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
+    assert.equal(b.status, 200, j(b.body)); assert.deepEqual(b.body.ready, [2]);
+    const again = await audRespond(id1, 1, 25_000); assert.equal(again.status, 200, `다시 누른 응답: ${j(again.body)}`); assert.deepEqual(again.body.ready?.sort(), [1, 2]);
+  });
+} finally {
+  await stopAuditors().catch(() => {});
+  await cia.stop().catch(() => {});
+  await ciaRpc.close(); await audRpc.close();
+  provider.destroy();
+  fs.rmSync(audDir, { recursive: true, force: true });
+}
+console.log(fails ? `\n${fails} 실패` : '\n모두 통과');
+process.exit(fails ? 1 : 0);

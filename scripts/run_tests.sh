@@ -157,6 +157,8 @@ CHAIN=(
   tests/test_mode3_rp_zkl.mjs
   # 서비스 서버의 이상행동(2026-12-19 점검 A) — 다른 탭의 세션·zkIdP 쿠키 세션의 쿠키 장부·끊긴 체인·직접 요청의 봉투. 격리 zkIdP(래퍼) + 서비스 하나, 체인 RPC 대리 서버
   tests/test_mode3_robust_service.mjs
+  # zkIdP 서버의 이상행동(2026-12-19 점검 C) — 키를 잃은 운영자 슬롯·끊긴 체인의 발급·반쯤 된 첫 가입·관리자 경로의 사유·추적 기록 열기·감사자의 실리지 않는 거래. 격리 zkIdP(래퍼·등록부) + 감사자, 체인 RPC 대리 서버. build/mode3/pi_trace_* 도 필요하다
+  tests/test_mode3_robust_zkidp.mjs
   # web 모드 정적 서버 — 번들을 스스로 만든다(esbuild devDependency)
   tests/test_mode3_user_static.mjs
   # 브라우저 사용자 코어(mode3/user/core)를 Node 에서 — 메모리 kv·진짜 snarkjs, 격리 IdP·RP(릴레이 포함). 2026-12-08: 낡은 4 사례(세션 폐기·29칸)를 세션 끝내기·27칸으로 고쳐 되돌렸다

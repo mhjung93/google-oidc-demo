@@ -537,9 +537,9 @@ function requireAdmin(req, res, next) {
     if (req.method !== 'GET' && typeof req.get('X-CIA-Admin-Secret') !== 'string') return res.status(401).json({ error: 'unauthorized', reason: 'admin_header_required' });
     return next();
   }
-  if (!ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured' });
+  if (!ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured', reason: 'admin_secret_required' });
   const p = req.get('X-CIA-Admin-Secret');
-  if (typeof p !== 'string' || !secretMatches(p, ADMIN_SECRET)) return res.status(401).json({ error: 'unauthorized' });
+  if (typeof p !== 'string' || !secretMatches(p, ADMIN_SECRET)) return res.status(401).json({ error: 'unauthorized', reason: 'admin_unauthorized' });
   next();
 }
 async function headHeight() {
@@ -560,8 +560,10 @@ async function headOf(chainStr) {
   if (!LOG_ADDRESS) throw Object.assign(new Error('CIA_LOG_ADDRESS not configured'), { status: 503 });
   if (!CHAIN_RPCS.has(chainStr)) throw Object.assign(new Error(`bad chainid ${chainStr}: allowed ${[...CHAIN_RPCS.keys()].join(',')}`), { status: 400 });
   try { return BigInt(await providerFor(chainStr).getBlockNumber()); }
-  catch { throw Object.assign(new Error('chain head unavailable'), { status: 503 }); }
+  catch { throw Object.assign(new Error('chain head unavailable'), { status: 503, reason: 'chain_unavailable' }); }   // reason(2026-12-19 점검 C#2): 승인 창이 "체인에 연결할 수 없습니다" 를 보인다
 }
+/** 경로 밖으로 던져진 실패의 사유(2026-12-19 점검 C#2·C#6): 던진 쪽이 정한 reason, 없으면 체인에 닿지 못한 것(503·ethers 의 연결·서버 오류)은 chain_unavailable, 그 밖은 internal. */
+const failReason = (e) => e?.reason ?? (e?.status === 503 || ['NETWORK_ERROR', 'SERVER_ERROR'].includes(e?.code) ? 'chain_unavailable' : 'internal');
 /** 사용자당 활성 자격증명 하나(설계 §3.1). 없으면 null. */
 function activeCred(uid) {
   return (state.accounts[uid]?.creds ?? []).find((c) => !c.revoked) ?? null;
@@ -957,15 +959,15 @@ app.get('/cia/rp_origins', userCors, (req, res) => {
 app.post('/cia/rps/:arid/approve', requireAdmin, async (req, res) => {
   try {
     const e = state.rps[req.params.arid];
-    if (!e) return res.status(404).json({ error: 'unknown service' });
-    if (e.status !== 'pending') return res.status(409).json({ error: `already ${e.status}` });
-    if (!e.X_svc) return res.status(409).json({ error: 'no service key registered' });
+    if (!e) return res.status(404).json({ error: 'unknown service', reason: 'unknown_service' });
+    if (e.status !== 'pending') return res.status(409).json({ error: `already ${e.status}`, reason: 'rp_already_decided' });   // 다른 탭에서 먼저 처리했다(2026-12-19 점검 C#6)
+    if (!e.X_svc) return res.status(409).json({ error: 'no service key registered', reason: 'rp_not_registered' });
     // 조각을 먼저 만들고, 성공한 **뒤에** status 를 바꾼다(2026-09-25 리뷰 B-6). 순서가 반대면 makeShare 가 던졌을 때
     // pk_trace = null 인 approved 로 굳는다 — 재승인은 409(already approved)고, 재등록도 status 가 pending 이 아니라
     // 조각을 다시 만들지 않는다. 그 RP 는 영영 조합 키를 못 받는다.
     await approveRp(req.params.arid);
     res.json({ arid: req.params.arid, status: e.status });
-  } catch (err) { res.status(err.status ?? 500).json({ error: err.message, ...(err.reason ? { reason: err.reason } : {}) }); }
+  } catch (err) { res.status(err.status ?? 500).json({ error: err.message, reason: failReason(err) }); }
 });
 // 2026-11-06(사용자 요청): 인증서 회수 — 승인된 RP 를 다시 pending 으로 돌려 "요청 → 승인" 과정을 다시 보일 수 있게 한다. 조합 키(x_AA·pk_trace)는
 // 그대로 두어 재승인 때 조각을 새로 만들지 않는다(RP 의 팩토리·계정 주소가 바뀌지 않는다). 운영자의 발급 요청 표시(certRequestedAt)는 지운다.
@@ -973,8 +975,8 @@ app.post('/cia/rps/:arid/approve', requireAdmin, async (req, res) => {
 // RP 서버는 주기 재확인(mode3_rp.js MODE3_RP_RECHECK_MS)으로 202 를 보면 스스로 비활성이 되어 다시 폴링한다.
 app.post('/cia/rps/:arid/revoke_cert', requireAdmin, (req, res) => {
   const e = state.rps[req.params.arid];
-  if (!e) return res.status(404).json({ error: 'unknown service' });
-  if (e.status !== 'approved') return res.status(409).json({ error: `not approved (${e.status})` });
+  if (!e) return res.status(404).json({ error: 'unknown service', reason: 'unknown_service' });
+  if (e.status !== 'approved') return res.status(409).json({ error: `not approved (${e.status})`, reason: 'rp_already_decided' });
   e.status = 'pending'; e.decidedAt = null; e.certRequestedAt = null; e.certRevokedAt = new Date().toISOString();
   persist();
   res.json({ arid: req.params.arid, status: e.status });
@@ -983,16 +985,16 @@ app.post('/cia/rps/:arid/revoke_cert', requireAdmin, (req, res) => {
 // 거절한 RP 를 되살릴 길이 필요했다(2026-11-06 12:23 zkONE·zkTWO 거절 사고). 키·조각은 그대로 두고 상태만 pending 으로; RP 서버는 재기동(또는 재확인)으로 폴링을 재개한다.
 app.post('/cia/rps/:arid/reopen', requireAdmin, (req, res) => {
   const e = state.rps[req.params.arid];
-  if (!e) return res.status(404).json({ error: 'unknown service' });
-  if (e.status !== 'denied') return res.status(409).json({ error: `not denied (${e.status})` });
+  if (!e) return res.status(404).json({ error: 'unknown service', reason: 'unknown_service' });
+  if (e.status !== 'denied') return res.status(409).json({ error: `not denied (${e.status})`, reason: 'rp_already_decided' });
   e.status = 'pending'; e.decidedAt = null; e.certRequestedAt = null; e.reopenedAt = new Date().toISOString();
   persist();
   res.json({ arid: req.params.arid, status: e.status });
 });
 app.post('/cia/rps/:arid/deny', requireAdmin, (req, res) => {
   const e = state.rps[req.params.arid];
-  if (!e) return res.status(404).json({ error: 'unknown service' });
-  if (e.status !== 'pending') return res.status(409).json({ error: `already ${e.status}` });
+  if (!e) return res.status(404).json({ error: 'unknown service', reason: 'unknown_service' });
+  if (e.status !== 'pending') return res.status(409).json({ error: `already ${e.status}`, reason: 'rp_already_decided' });
   e.status = 'denied'; e.decidedAt = new Date().toISOString(); persist();
   res.json({ arid: req.params.arid, status: e.status });
 });
@@ -1095,7 +1097,16 @@ app.post('/cia/rp/create', requireOperator, (req, res) => {
   const origin = canonicalOrigin(originIn);
   if (!origin) return res.status(400).json({ error: 'origin 은 정규형 http(s)://host[:port] (소문자 호스트, 기본 포트 생략, 경로 없음, IPv6 리터럴 불가)', reason: 'bad_origin' });
   const opId = req.session.operator;
-  if (Object.values(state.rpSlots).some((s) => s.opId === opId && s.name === name)) return res.status(409).json({ error: 'name_taken', reason: 'name_taken' });
+  // 키를 잃은 슬롯(2026-12-19 점검 C#1, 판정 P11): 키는 이 응답에만 있다 — 복사하기 전에 새로 고치거나 로그아웃하면 그 이름·주소로 다시 만들 길이 없었다(409).
+  // 같은 운영자가 같은 이름·같은 주소로 다시 만들면, 그 슬롯이 아직 'created'(등록 요청이 한 번도 없다)일 때만 키를 새로 낸다 — 옛 키는 해시가 바뀌어 더 쓰이지 않는다.
+  const mine = Object.values(state.rpSlots).find((s) => s.opId === opId && s.name === name);
+  if (mine && mine.origin === origin && mine.status === 'created' && !mine.arid) {
+    const key = randomBytes(32).toString('hex');
+    Object.assign(mine, newPw(key), { keyTag: rpKeyTag(key), rekeyedAt: new Date().toISOString() });
+    persist();
+    return res.status(201).json({ name, origin, key, command: rpStartCommand(name, origin, key), status: 'created', arid: null, rekeyed: true });
+  }
+  if (mine) return res.status(409).json({ error: 'name_taken', reason: 'name_taken' });
   // 주소는 운영자를 넘어 슬롯 하나에만 — 누가든 그 주소로 만든(거부되지 않은) 슬롯이 있거나, 다른 운영자에게 이미 묶인 등록이 있으면 409.
   const slotStatus = (sl) => (sl.arid ? state.rps[sl.arid]?.status : sl.status);
   if (Object.values(state.rpSlots).some((sl) => sl.origin === origin && !['denied', 'retired'].includes(slotStatus(sl)))) return res.status(409).json({ error: 'origin_taken', reason: 'origin_taken' });
@@ -1653,6 +1664,9 @@ async function wrapperAuth(body, digestOf, { consume = false } = {}) {
  *  본인 확인은 셋이다: Google 토큰(어느 계정인가) + 요청 키의 서명(이 본문) + 연결 열쇠의 서명 link_sig(패스키를 지금 갖고 있다 — 2026-11-29).
  *  π_IdP 가 없다 — 가명·커밋먼트가 제대로 만들어졌는지는 서비스에 내는 π_RP 가 증명한다(pi_cred ②⑤⑦·등록부 리프 H(auid, Cf_u)). 발급자가 지키는 것은 발급의 부수효과다:
  *  계정당 auid 고정(첫 발급), 한 auid 는 한 계정(R11 — registerAccount), auid_s 전역 유일·남의 C_u 거절(finishIssue), 토큰 1회 소비. */
+/** 한 번도 발급을 끝내지 못한 계정(2026-12-19 C#14): auid 는 고정됐지만 자격증명(활성·은퇴)·봉투·사본·초안·연결한 계정·접수증이 하나도 없다. */
+const neverIssued = (a) => Boolean(a?.auid) && !a.disabled && !(a.creds?.length) && !(a.envelopes?.length) && !a.vault && !a.draft && !(a.logins?.length) && !a.receipt;
+const wrapIssuing = new Map();   // uid → 지금 도는 래퍼 발급 수(응답이 닫히면 뺀다) — 반쯤 된 가입의 다시 고정은 그 계정의 다른 발급이 없을 때만
 async function issueWrapper(req, res) {
   const { auid, auid_s, arid_s, C_u_pt, C_s_pt, chainid, allowAgent, max_height, envelope, link_key, link_sig, vault } = req.body ?? {};
   if (vault !== undefined && !isVaultCt(vault)) return res.status(400).json({ error: 'vault must be a base64url ciphertext', reason: 'vault_bad' });
@@ -1670,12 +1684,17 @@ async function issueWrapper(req, res) {
   const uid = au.uid, auidStr = BigInt(auid).toString();
   let acct = state.accounts[uid] ?? null;
   if (acct?.disabled) return res.status(403).json({ error: 'account disabled', reason: 'account_disabled' });
+  // 반쯤 된 첫 가입(2026-12-19 점검 C#14, 판정 P13): 등록(auid·연결 열쇠의 고정)은 발급보다 먼저 저장된다 — 그 첫 발급이 끝나지 못했으면(체인 끊김 등) 자격증명·봉투·사본 없이
+  // auid 만 남아, 그 패스키를 잃으면 다른 패스키의 가입이 auid_pinned(되찾을 봉투 없음)로 막혔다. 한 번도 발급을 끝내지 못한 계정은, 그 계정의 다른 발급이 돌고 있지 않을 때 이 요청이 새로 고정한다.
+  const repin = Boolean(acct?.auid) && acct.auid !== auidStr && neverIssued(acct) && !(wrapIssuing.get(uid) > 0);
+  wrapIssuing.set(uid, (wrapIssuing.get(uid) ?? 0) + 1);
+  res.once('close', () => { const n = (wrapIssuing.get(uid) ?? 1) - 1; if (n <= 0) wrapIssuing.delete(uid); else wrapIssuing.set(uid, n); });
   // 계정당 auid 는 첫 발급 때 고정한다 — 다른 auid(다른 salt)로는 발급하지 않는다. "Google 계정 하나 = salt 하나 = 서비스마다 PPID 하나".
-  if (acct?.auid && acct.auid !== auidStr) return await auidPinned(res, uid);
+  if (acct?.auid && acct.auid !== auidStr && !repin) return await auidPinned(res, uid);
   // 패스키(R1 "로그인 = Google + 패스키", 2026-11-29 점검 M2): auid 는 바뀌지 않는 공개값이라 Google 계정과 auid 만으로 발급을 낼 수 있었다 — 서비스에는 못 들어가도(π_RP 를 못 만든다)
   // 그 발급이 속성 사본을 덮고 C_u 를 바꿔 다른 기기의 세션을 끊었다. 다른 길과 같게 연결 열쇠(패스키의 재료에서 유도)의 서명을 본다: 등록된 계정은 고정한 열쇠로, 첫 발급은 지금 고정할 열쇠로.
   // 서명은 이 발급의 1회용 요청 키에 묶인다(그 키의 서명이 본문 전체를 덮는다). 토큰을 쓰기 전에 본다 — 거절된 요청의 토큰은 남는다.
-  const lk = acct?.auid ? acct.linkKey : link_key;
+  const lk = acct?.auid && !repin ? acct.linkKey : link_key;
   if (!isLinkKey(lk)) return res.status(409).json({ error: 'this account has no link key', reason: 'link_key_missing' });
   if (!linkProofOk(lk, { op: 'issue', auid: auidStr, key: au.nonce.slice(WRAPPER_PREFIX.length) }, PUBLIC_URL, link_sig)) return res.status(409).json({ error: 'passkey proof does not match this account', reason: 'link_salt_proof' });
   const chainStr = BigInt(chainid).toString();
@@ -1686,9 +1705,16 @@ async function issueWrapper(req, res) {
   if (!(await isValidPoint(cupt))) return res.status(400).json({ error: 'C_u_pt is not a valid subgroup point', reason: 'wrapper_bad_request' });
   if (!(await isValidPoint(cspt))) return res.status(400).json({ error: 'C_s_pt is not a valid subgroup point', reason: 'wrapper_bad_request' });
   if (wrapperNonceUsed(au.nonce)) return res.status(TOKEN_USED.status).json(TOKEN_USED.body);   // 위 await 사이에 같은 토큰의 다른 요청이 먼저 끝났다
-  if (!acct?.auid) {
+  if (!acct?.auid || repin) {
+    // 다시 고정(C#14): 위 await 사이에 그 계정의 다른 발급이 시작됐거나 첫 발급이 끝났으면 하지 않는다 — 이 검사와 아래 등록은 같은 동기 구간이다(registerAccount 의 verified 길에는 await 가 없다)
+    let prevPin = null;
+    if (repin) {
+      if (wrapIssuing.get(uid) !== 1 || !neverIssued(acct) || acct.auid === auidStr) return await auidPinned(res, uid);
+      prevPin = { auid: acct.auid, linkKey: acct.linkKey ?? null }; acct.auid = null;
+    }
     // 연결 열쇠(lib/mode3_link_key.js): 등록 때만 고정한다 — 그 뒤의 발급에 실린 값으로는 바꾸지 않는다(Google 계정과 auid 만으로 열쇠를 갈아 끼우지 못하게).
     const made = await registerAccount({ uid, provider: OIDC.provider, auid: auidStr, verified: true, fields: { linkKey: link_key ?? null } });
+    if (made.error && prevPin && !state.accounts[uid]?.auid) Object.assign(state.accounts[uid], prevPin);   // 다시 고정하지 못했으면(남의 auid 등) 옛 고정을 그대로 둔다
     // 최종 검토 M-2: 같은 계정의 첫 발급이 다른 auid 로 동시에 오면 늦은 쪽은 위 검사를 지난 뒤 여기서 "already registered" 가 된다 — 위와 같은 사유로 답한다.
     if (made.error?.body?.error === 'already registered' && state.accounts[uid]?.auid !== auidStr) return await auidPinned(res, uid);
     if (made.error) return res.status(made.error.status).json(made.error.body);
@@ -1965,8 +1991,12 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
     const registry = traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN));
-    let q, rec;
-    try { q = await registry.requestOf(id); rec = await registry.recordOf(q.account); } catch { return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' }); }
+    // 없는 번호(404)와 체인에 닿지 못한 것(502)을 가른다 — 결과 조회(/cia/trace/result/:id)와 같은 순서(2026-12-19 점검 C#3). 감사자 키(registryPk)도 여기서 읽는다
+    let q, rec, pk;
+    try {
+      if (id >= Number(await registry.requestCount())) return res.status(404).json({ error: 'unknown request', reason: 'trace_unknown_request' });
+      q = await registry.requestOf(id); rec = await registry.recordOf(q.account); pk = await registryPk(registry);
+    } catch { return res.status(502).json({ error: 'could not read the trace registry', reason: 'trace_unavailable' }); }
     let pkj, sh;
     try {
       const a = await auditorGet('/pk'), b = await auditorGet(`/shares/${id}`);
@@ -1977,8 +2007,11 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     try {
       // 체인에 "냈다" 고 표시한 감사자의 조각만 쓴다(shareBits) — 체인의 응답 기록과 실제 조합이 어긋나지 않게. DLEQ 는 이 요청(체인·등록부·번호)에 묶여 있다(검토 M-3).
       const noted = (p) => Number.isInteger(p?.index) && p.index >= 1 && p.index <= 3 && ((Number(q.shareBits) >> (p.index - 1)) & 1) === 1;
-      opened = await openFromParts({ pk: await registryPk(registry), shareXs: Object.fromEntries((pkj.shares ?? []).map((s) => [s.index, ptFromJson(s.X)])), c1: { x: rec.c1x, y: rec.c1y }, c2: rec.c2,
-        parts: (sh.parts ?? []).filter(noted).map(partFromJson), ctx: traceCtx({ chainId: TRACE_CHAIN, registry: TRACE_REGISTRY, id }) });
+      const parts = (sh.parts ?? []).filter(noted);
+      // 체인에는 둘 넘게 응답했다고 남았는데 감사자 프로세스가 그 조각을 갖고 있지 않다(다시 떴다 — 조각은 메모리에만 있다, 2026-12-19 점검 C#12): "아직 응답하지 않았다" 가 아니다
+      if ([1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1).length >= 2 && parts.length < 2) return res.status(409).json({ error: 'auditor partial decryptions are gone', reason: 'trace_shares_lost' });
+      opened = await openFromParts({ pk, shareXs: Object.fromEntries((pkj.shares ?? []).map((s) => [s.index, ptFromJson(s.X)])), c1: { x: rec.c1x, y: rec.c1y }, c2: rec.c2,
+        parts: parts.map(partFromJson), ctx: traceCtx({ chainId: TRACE_CHAIN, registry: TRACE_REGISTRY, id }) });
     } catch (e) { if (e?.reason) return res.status(409).json({ error: e.reason, reason: e.reason }); throw e; }
     const auid = opened.auid.toString();
     const hit = Object.entries(state.accounts).find(([, a]) => a.auid === auid);
@@ -1989,7 +2022,7 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     (state.traceOpenings ??= {})[id] = kept;
     persist();
     res.json(kept);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 // ---- 감사자 페이지의 API(2026-12-18) — 비밀번호는 X-CIA-Auditor-Secret(관리자의 X-CIA-Admin-Secret 과 따로). 관리자 데모 설정(CIA_ADMIN_OPEN)과 상관없이 늘 묻는다 ----
 // 감사자가 체인과 자기 응답 상태에서 알 수 있는 것만 낸다: 요청 번호·계정 주소·요청자·블록·체인의 응답 표시(shares)·감사자 프로세스가 낸 부분 복호(responded).
@@ -2154,7 +2187,7 @@ app.post('/cia/issue', userCors, async (req, res) => {
     // 인증을 지난 뒤의 처리(등록부 갱신·서명·발급 기록)는 래퍼 방식과 함께 쓴다 — finishIssue(2026-11-20).
     return await finishIssue(res, { uid, acct, cupt, cspt, auidS, aridS, mh, chainStr, agent,
       consume: needsAuthCode ? () => consumeCode(auth_code, { uid, purpose: 'issue', auid: acct.auid }) : null, consumeFail: { status: 401, body: { error: 'bad_code', reason: 'bad_code' } } });
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, ...(WRAPPER ? { reason: failReason(e) } : {}) }); }   // 래퍼 방식의 실패에는 늘 사유(2026-12-19 점검 C#2)
 });
 
 // §6.5 계정 전체 폐기: 활성 사용자 자격증명의 슬롯을 0 으로 비우고 즉시 게시 + disabled. 관리자 폐기(/cia/revoke scope=account)와
@@ -2190,8 +2223,8 @@ app.post('/cia/revoke', userCors, async (req, res) => {
     // requireAdmin 과 같은 응답을 그대로 유지한다(시크릿 미설정 503, 틀린 시크릿 401). CIA_ADMIN_OPEN 이면 헤더가 있는 요청(관리자 페이지)만 관리자로 본다.
     const hdr = req.get('X-CIA-Admin-Secret');
     const isAdmin = ADMIN_OPEN ? typeof hdr === 'string' : Boolean(ADMIN_SECRET) && typeof hdr === 'string' && secretMatches(hdr, ADMIN_SECRET);
-    if (!ADMIN_OPEN && !ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured' });
-    if (!isAdmin) return res.status(401).json({ error: 'unauthorized' });
+    if (!ADMIN_OPEN && !ADMIN_SECRET) return res.status(503).json({ error: 'admin endpoints disabled: CIA_ADMIN_SECRET is not configured', reason: 'admin_secret_required' });
+    if (!isAdmin) return res.status(401).json({ error: 'unauthorized', reason: 'admin_unauthorized' });
     if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     // 수정 라운드 1: scope=account 는 가입만 하고 등록 전인 계정(auid:null)도 404 — 아니면 등록된 적 없는 자리에 disabled·
     // slotRetired 플래그를 박아 버린다(self_revoke 와 같은 기준). credential 은 그대로(등록 전 계정엔 자격증명이 없어 retired:0).
@@ -2205,7 +2238,7 @@ app.post('/cia/revoke', userCors, async (req, res) => {
     // 사용자가 강제할 요청이 없고, 접수증이 있으면 같은 슬롯을 다시 채운 뒤에도 누구든 그 슬롯을 강제 은퇴시킬 수 있다.
     const pub = retired ? await publishSafely() : { published: false };
     res.json({ retired, slot: state.accounts[uid].slot, regRoot: registry.root().toString(), published: Boolean(pub.published) });
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, reason: failReason(e) }); }
 });
 
 // §6.5 게시. 서명이 슬롯 배열까지 덮는다 — 릴레이어의 calldata 오염 방지. 로그 주소도 덮는다 —
@@ -2230,7 +2263,7 @@ let publishing = null;
  *    (publishSafely·heartbeatTick·릴레이 — 409 를 맞고 { published:false } 로 끝나면 A2 리뷰의 유실이 되살아난다).
  *  - factory 는 동기 구간 안에서 불려 promise 를 돌려줘야 한다(async 함수 호출이면 된다). 먼저 가던 쪽의 실패는 그쪽 책임 — 삼킨다. */
 async function withPublishLock(factory, { wait }) {
-  if (publishing && !wait) throw Object.assign(new Error('publish already in progress'), { status: 409 });
+  if (publishing && !wait) throw Object.assign(new Error('publish already in progress'), { status: 409, reason: 'publish_busy' });
   while (publishing) { try { await publishing; } catch { /* 그쪽 catch 가 이미 경고를 냈다 */ } }
   const mine = factory();
   publishing = mine;
@@ -2257,7 +2290,7 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     // (epoch 어긋남 또는 pendingSlots 가 빈 채로 root 가 다름) 0..next-1 전 칸을 다시 싣는다 — 거부하지 않는다(reconcileWithChain).
     let chain;
     try { chain = await readChain(); }
-    catch (e) { throw Object.assign(new Error(`chain unavailable: ${e.message}`), { status: 503 }); }
+    catch (e) { throw Object.assign(new Error(`chain unavailable: ${e.message}`), { status: 503, reason: 'chain_unavailable' }); }
     await reconcileWithChain(chain);
     const log = new ethers.Contract(LOG_ADDRESS, MODE3_LOG_ABI, ethWallet);
     // V10(§4.3·§4.4) 접수증 대기열 따르기. 로그는 pending 슬롯마다 이번 slotIdx 의 그 슬롯 항목이 **전부** 0 이고 하나 이상
@@ -2340,9 +2373,10 @@ function scheduleRelayAfterPublish() {
   if (!MIRROR_RELAY_ON_PUBLISH || MIRROR_HEARTBEAT_BLOCKS === 0n || MIRRORS.length === 0) return;
   setImmediate(() => { relayAll({ behindOnly: true }).catch((e) => console.warn(`[cia] 게시 직후 거울 중계 실패(주기 틱이 다시 본다): ${e.message}`)); });
 }
+// 관리자 게시는 기다리지 않는다(진행 중이면 409 publish_busy — 2026-12-19 판정 P12). 상한 안에 실리지 않은 거래는 publish_pending(나중에 실릴 수 있다), 체인에 닿지 못하면 chain_unavailable.
 app.post('/cia/publish', requireAdmin, async (req, res) => {
   try { res.json(await publishNow()); }
-  catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  catch (e) { res.status(e.status || 500).json({ error: e.message, reason: e?.pendingTx ? 'publish_pending' : failReason(e), ...(e?.pendingTx ? { txHash: e.pendingTx } : {}) }); }
 });
 /** 하트비트 틱(설계 §4.5): 마지막 게시에서 HEARTBEAT_BLOCKS 이상 지났으면 재게시. pendingSlots 가 있으면 그것도 같이 나간다.
  *  (2026-12-07 RCL 제거: 앞에서 돌던 만료 세션 기록 정리는 세션 기록과 함께 없어졌다.) */
@@ -2480,11 +2514,12 @@ async function relayTick() {
 // 주의: 거울이 이미 캐노니컬 epoch 를 따라잡았으면 force 는 캐노니컬 하트비트를 하나 더 올린다 — 캐노니컬 체인의 블록·epoch
 // 하나와 가스를 쓴다(거울은 같은 epoch 를 두 번 받지 않으므로). 운영 경로가 아니라 데모·관리자용이다.
 app.post('/cia/admin/relay', requireAdmin, async (req, res) => {
-  if (!LOG_ADDRESS) return res.status(503).json({ error: 'CIA_LOG_ADDRESS not configured' });
+  if (!LOG_ADDRESS) return res.status(503).json({ error: 'CIA_LOG_ADDRESS not configured', reason: 'chain_unavailable' });
   try {
     const mirrors = await relayAll({ force: true });
-    res.status(mirrors.some((m) => m.error) ? 502 : 200).json({ mirrors });
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+    const bad = mirrors.some((m) => m.error);
+    res.status(bad ? 502 : 200).json({ mirrors, ...(bad ? { reason: 'mirror_relay_failed' } : {}) });   // 사유(2026-12-19 점검 C#6): 화면이 "HTTP 502" 를 사유로 보였다
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, reason: failReason(e) }); }
 });
 /** 건강 정보용 거울 읽기. 실패한 거울은 빼지 않고 null 로 낸다 — "거울이 안 보인다" 자체가 알려야 할 상태다. */
 async function readMirrorsHealth() {
@@ -2500,7 +2535,7 @@ async function readMirrorsHealth() {
 
 app.post('/cia/account/set_disabled', requireAdmin, (req, res) => {
   const { uid, disabled } = req.body ?? {};
-  if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account' });
+  if (!isDec(uid) || !state.accounts[uid]) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
   // 되살리기: 같은 스냅(auid)을 다른 계정이 쥐고 있으면 되살리지 않는다(R11). 2026-11-21 부터는 폐기된 계정도 auid 를 쥐어 새로 생길 수 없지만, 그 전의 상태 파일에는 있을 수 있다.
   const acct = state.accounts[uid];
   if (!disabled && acct.disabled && acct.auid && auidHeldByOther(uid, acct.auid)) return res.status(409).json({ error: 'auid taken', reason: 'auid_taken' });
@@ -2519,9 +2554,9 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
   try {
     const { uid } = req.body ?? {};
     const acct = isDec(uid) ? state.accounts[uid] : null;
-    if (!acct) return res.status(404).json({ error: 'unknown account' });
+    if (!acct) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     const revoked = acct.auid ? await revokeAccount(uid) : null;
-    if (!state.accounts[uid]) return res.status(409).json({ error: 'account vanished during revocation' });   // await 사이에 다른 삭제가 끼었다
+    if (!state.accounts[uid]) return res.status(409).json({ error: 'account vanished during revocation', reason: 'unknown_account' });   // await 사이에 다른 삭제가 끼었다(다른 탭의 삭제가 먼저 끝났다)
     const loginId = acct.loginId ?? null;
     delete state.accounts[uid];
     zklSeen.delete(uid);   // zkLogin 방식의 메모리 기록(2026-12-13) — 같은 uid 로 다시 만든 계정에 옛 기록이 보이지 않게
@@ -2529,7 +2564,7 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
     for (const [k, v] of Object.entries(state.codes)) if (v.uid === uid) delete state.codes[k];
     persist();
     res.json({ uid, id: loginId, deleted: true, revoked });
-  } catch (err) { res.status(err.status ?? 500).json({ error: err.message }); }
+  } catch (err) { res.status(err.status ?? 500).json({ error: err.message, reason: failReason(err) }); }
 });
 
 // 관리자 계정 목록(관리 페이지의 계정 목록용). activeCred 는 위의 기존 헬퍼(사용자당 활성 자격증명 하나).
@@ -2560,25 +2595,25 @@ app.post('/cia/admin/registry/tamper', requireAdmin, async (req, res) => {
   try {
     const { uid } = req.body ?? {};
     const acct = state.accounts[uid];
-    if (!isDec(uid) || !acct) return res.status(404).json({ error: 'unknown account' });
-    if (!activeCred(uid)) return res.status(409).json({ error: 'no_active_credential' });
+    if (!isDec(uid) || !acct) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
+    if (!activeCred(uid)) return res.status(409).json({ error: 'no_active_credential', reason: 'no_active_credential' });
     const fake = (await registryLeaf(BigInt(acct.auid), randomScalar())).toString();
     setSlot(uid, fake); acct.tampered = true; persist();
     const pub = await publishSafely();
     res.json({ slot: acct.slot, leaf: fake, regRoot: registry.root().toString(), published: Boolean(pub.published) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { res.status(500).json({ error: e.message, reason: failReason(e) }); }
 });
 app.post('/cia/admin/registry/restore', requireAdmin, async (req, res) => {
   try {
     const { uid } = req.body ?? {};
     const acct = state.accounts[uid];
-    if (!isDec(uid) || !acct) return res.status(404).json({ error: 'unknown account' });
+    if (!isDec(uid) || !acct) return res.status(404).json({ error: 'unknown account', reason: 'unknown_account' });
     const cur = activeCred(uid);
     const leaf = cur ? (await registryLeaf(BigInt(acct.auid), BigInt(cur.Cf_u))).toString() : '0';
     setSlot(uid, leaf); acct.tampered = false; persist();
     const pub = await publishSafely();
     res.json({ slot: acct.slot, leaf, regRoot: registry.root().toString(), published: Boolean(pub.published) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { res.status(500).json({ error: e.message, reason: failReason(e) }); }
 });
 
 // §6.5.1 사용자 개시 폐기. 인증은 계정 비밀번호다 — 지갑 키가 아니다. 장치를 잃은 사용자에게 지갑 비밀(s_u)은 없고
@@ -2753,9 +2788,12 @@ scheduleRelayAfterPublish();   // 기동 게시(loadState 의 대조·자동 게
 // { error } 봉투. 처리되지 않은 rejection(백그라운드 루프 등)은 기록만 하고 프로세스를 살려 둔다 — 하트비트·중계가 멈추는 쪽이 더 나쁘다.
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
-  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'malformed' });
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'malformed', reason: 'malformed' });
+  // 본문 파서의 다른 4xx(256kb 를 넘는 본문 413·모르는 문자 집합 415 등, 2026-12-19 점검 C#10) — 500 이 아니라 그 상태와 사유로. 서비스 서버(mode3_rp.js)와 같은 이름이다
+  if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'payload too large', reason: 'payload_too_large' });
+  if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'malformed', reason: 'malformed' });
   console.error(`[cia] 처리되지 않은 라우트 오류 ${req.method} ${req.path}: ${err?.stack ?? err}`);
-  res.status(500).json({ error: 'internal' });
+  res.status(500).json({ error: 'internal', reason: 'internal' });
 });
 process.on('unhandledRejection', (e) => console.error(`[cia] unhandledRejection: ${e?.stack ?? e}`));
 listenMaybeTls(app, { port: PORT, host: BIND_HOST, onListening: (scheme) => {

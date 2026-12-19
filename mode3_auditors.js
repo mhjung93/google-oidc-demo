@@ -9,6 +9,7 @@
 //   MODE3_AUDITOR_TOKEN    (필수, 32자 이상) 조합자(zkWrapper)와 나눠 갖는 토큰 — /health 말고는 X-Auditor-Token 헤더가 맞아야 답한다(2026-11-26 검토 I-3:
 //                          부분 복호 둘과 /pk 가 있으면 누구나 조합할 수 있으므로, 같은 PC 의 다른 프로세스·브라우저가 연 페이지가 읽거나 승인을 누르지 못하게 한다)
 //   MODE3_AUDITOR_CONFIRMATIONS  요청이 실린 블록 뒤로 이만큼 더 쌓인 뒤에만 응답한다(기본 0 — 데모 체인은 거래가 있을 때만 블록이 생긴다. 운영이라면 확정을 기다린다)
+//   MODE3_AUDITOR_TX_WAIT_MS     응답 표시 거래(noteShare)를 보내고 블록에 실리기까지 기다리는 상한(기본 20000 — zkIdP 가 감사자를 기다리는 30초 안에 답하게) — 넘기면 그 응답은 trace_respond_failed
 // 127.0.0.1 에만 듣는다. 조각의 값은 로그·응답 어디에도 내지 않는다.
 // 전제(검토 I-4·M-6): 감사자는 **자기 노드가 보여 주는 체인**을 믿는다 — 노드가 요청·기록을 꾸미면 알림 없는 부분 복호가 나간다. 운영이라면 감사자마다 자기 노드를 쓰고 확정을 기다린다.
 // 데모는 노드의 개발 계정으로 거래를 낸다(노드의 RPC 에 닿는 누구나 그 계정으로 낼 수 있다).
@@ -48,6 +49,10 @@ for (const i of [1, 2, 3]) { const want = await registry.auditors(i - 1), have =
 
 const parts = new Map();   // id → { [index]: part(JSON) }
 const log = (s) => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`);
+// 응답 표시 거래의 상한(2026-12-19 점검 C#11): 블록에 실리지 않는 거래(노드 재시작·풀에서 사라짐) 하나가 한 줄(busy)에 선 뒤의 모든 응답을 막았다 — 넘기면 그 응답만 실패로 끝내고 줄을 푼다.
+// 노드 계정의 거래는 ethers 가 해시를 받은 뒤 그 거래가 보일 때까지 따로 기다리므로(보내기 자체가 끝나지 않는다) 보내기와 기다림을 함께 묶는다. 다시 누르면 체인의 표시를 다시 읽는다.
+const TX_WAIT_MS = Math.max(1000, Number(process.env.MODE3_AUDITOR_TX_WAIT_MS || 20_000) | 0);
+const bounded = (p, ms) => new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('note tx timeout')), ms); p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); }); });
 let busy = Promise.resolve();
 /** 그 요청에 감사자 i 가 응답한다 — 체인에 요청이 있어야 하고(여기서 다시 읽는다), 이미 냈으면 그대로. */
 async function respond(id, i) {
@@ -57,7 +62,7 @@ async function respond(id, i) {
   if (CONF > 0 && Number(q.requestedAt) + CONF > await provider.getBlockNumber()) throw new Error('not final yet');
   const r = await registry.recordOf(q.account);   // 2026-12-04: 요청·기록의 키는 계정 주소
   const part = partToJson(await partialDecryptTrace(shares[i], { x: r.c1x, y: r.c1y }, traceCtx({ chainId: CHAIN_ID, registry: REGISTRY, id })));
-  if (!((Number(q.shareBits) >> (i - 1)) & 1)) { const tx = await registry.connect(await signerOf(i)).noteShare(id, ethers.id(JSON.stringify(part))); await tx.wait(); }
+  if (!((Number(q.shareBits) >> (i - 1)) & 1)) await bounded((async () => { const tx = await registry.connect(await signerOf(i)).noteShare(id, ethers.id(JSON.stringify(part))); await tx.wait(1, TX_WAIT_MS); })(), TX_WAIT_MS);
   have[i] = part; parts.set(id, have);
   log(`요청 ${id}: 감사자 ${i} 가 부분 복호를 냈다`);
   return part;
