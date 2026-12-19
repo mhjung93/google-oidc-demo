@@ -927,8 +927,9 @@ try {
       assertStillLoggedIn(rj, '유효 블록이 지난 세션의 출금 뒤');
       assert.equal(rj.popupSaw, true, '승인 창이 거절을 말하지 않았다');
       await reloadStaysLoggedIn(rpPage, '유효 블록이 지난 세션의 출금 뒤');
-      // 다시 누르면 같은 거절(같은 거래 해시)
-      { const rj2 = await withdrawRejected(rpPage, X.ctx); assert.equal(rj2.link?.title, rj.link.title, j(rj2.link)); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
+      // 다시 누르면 같은 거절 — 2026-12-20(9부 M3) 부터 새 거래(다른 해시)로 나가 계정이 다시 Expired 로 거절한다(그전에는 같은 거래 해시의 repeat)
+      { const rj2 = await withdrawRejected(rpPage, X.ctx); assert.match(rj2.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj2)); assert.notEqual(rj2.link.title, rj.link.title, j(rj2.link));
+        assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
       // 입금(체인에 가지 않는 동작): 만료 문장, 로그인 그대로 — 다시 눌러도 같다(서비스가 세션을 잊지 않는다)
       for (let i = 0; i < 2; i++) {
         await rpPage.evaluate(() => { const v = document.getElementById('ledgerVerdict'); v.__verdictArgs = null; v.className = ''; v.textContent = ''; });
