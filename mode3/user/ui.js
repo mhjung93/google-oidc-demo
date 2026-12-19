@@ -279,6 +279,28 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const profile = Object.fromEntries(attrCardSlots().map((s) => [s.name, $(`wa_${s.name}`).value.trim()]));
       // 앞날의 출생연도는 스키마(1900~2100)는 받지만 값으로는 말이 안 된다 — 저장 전에 말한다(2026-12-02)
       if (/^[0-9]{4}$/.test(profile.birthYear ?? '') && Number(profile.birthYear) > new Date().getFullYear()) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'attr_future_year' }); return; }
+      // 새로 고침으로 열린 화면의 첫 저장(2026-12-19 L8 — 점검 B#4 나머지): 서버의 저장값과 아직 맞춰 보지 않았다. 패스키를 물은 뒤(그 salt 를 이 화면이 든다 — 저장은 다시 묻지 않는다)
+      // 서버 사본을 먼저 읽어, 이 화면이 바탕으로 삼은 값보다 더 새 값(R3 과 같은 기준 — 저장만 해 둔 더 새 값)이 있으면 저장하지 않고 그 값을 칸에 불러온다. 사본을 못 읽으면 저장하지 않는다
+      if (document.body.dataset.wrapView === 'open' && !serverAttrSeen) {
+        const o = await core.wrapperOpen({});
+        if (o.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: o.body?.reason ?? `HTTP ${o.status}`, detail: safeDetail(o.body ?? {}) }); return; }
+        if (o.body.attrError) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: o.body.attrError }); return; }
+        serverAttrSeen = true;
+        await loadAttrRec();
+        const attr = o.body.attr ?? null;
+        const mine = attrRec && String(attrRec.auid ?? '') === String(o.body.auid ?? '') ? attrRec : null;
+        const base = mine?.profile ?? (lastStatus?.registered ? lastStatus.profile ?? {} : {});
+        const newer = Boolean(attr?.record) && (!mine || (attr.pending && Number.isFinite(attr.at) && Number.isFinite(mine.at) && attr.at > mine.at));
+        if (newer && !sameProfile(base, attr.record.profile)) {
+          writeAttrRecord(localStorage, attr.record, attr.at, attr.pending ? 'stored' : 'applied');
+          await loadAttrRec(); attrCardDirty = false;
+          for (const slot of attrCardSlots()) { const el = $(`wa_${slot.name}`); if (el) el.value = attr.record.profile?.[slot.name] ?? ''; }   // 엔터로 저장했으면 칸에 초점이 있다 — renderAttrCard 는 그 칸을 건너뛰므로 여기서 채운다
+          renderAttrCard();
+          setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'attr_newer_elsewhere' });
+          return;
+        }
+        renderAttrCard();
+      }
       const r = await core.wrapperAttrRecord({ profile });
       if (r.status !== 200) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: r.body?.reason ?? `HTTP ${r.status}`, detail: safeDetail(r.body) }); return; }
       await loadAttrRec();   // 데모 리셋 표시를 먼저 맞춘다 — 처음 보는 리셋이면 readAttrRecord 가 기록을 비우므로, 쓴 뒤에 맞추면 방금 쓴 기록이 지워진다

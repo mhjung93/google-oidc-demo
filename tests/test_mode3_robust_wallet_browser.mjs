@@ -434,6 +434,54 @@ try {
     } finally { await P1.ctx.close(); await P2.ctx.close(); }
   });
 
+  await t('L8 새로 고친 /user 의 첫 "속성 저장": 패스키 뒤 서버 사본을 먼저 읽어, 다른 기기가 더 새 값을 저장했으면 저장하지 않고 그 값을 칸에 불러와 "다른 곳에서 저장한 더 새 값" — 다시 누르면 저장되고, 같으면 바로 저장된다', async () => {
+    const SEC = 'dc'.repeat(32), P1 = await newBrowserWith(SEC, 'google-user-l8'), P2 = await newBrowserWith(SEC, 'google-user-l8');
+    try {
+      await (await freshLogin(P1)).close();
+      const u1 = await openUser(P1.ctx);
+      await u1.waitForSelector('#wa_country');
+      await u1.fill('#wa_birthYear', '1990'); await u1.selectOption('#wa_country', 'KR'); await u1.click('#attrSaveBtn');
+      await waitText(u1, '#attrCardVerdict', '저장했습니다', 120_000);
+      const u2 = await P2.ctx.newPage(); await u2.goto(`${wallet.base}/user`); await u2.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await u2.click('#lockPkExistingBtn'); await u2.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      await u2.waitForFunction(() => document.getElementById('wa_country')?.value === 'KR', null, { timeout: 15_000 });
+      await u2.fill('#wa_birthYear', '1985'); await u2.selectOption('#wa_country', 'JP'); await u2.click('#attrSaveBtn');
+      await waitText(u2, '#attrCardVerdict', '저장했습니다', 120_000);
+      await u2.close();
+      // 새로 고친 기기 1: 옛 값(KR)을 보고 고쳐 저장한다 → 저장하지 않고 더 새 값(JP)을 불러온다
+      await u1.reload();
+      await u1.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 });
+      await waitText(u1, '#attrState', '아직 맞춰 보지 않았습니다', 10_000);
+      await u1.waitForFunction(() => document.getElementById('wa_country')?.value === 'KR', null, { timeout: 15_000 });
+      const g0 = P1.hits.get;
+      await u1.fill('#wa_birthYear', '2001'); await u1.click('#attrSaveBtn');
+      await waitText(u1, '#attrCardVerdict', '다른 곳에서 저장한 더 새 값이 있어 저장하지 않았습니다', 60_000);
+      assert.equal(await u1.$eval('#wa_country', (e) => e.value), 'JP'); assert.equal(await u1.$eval('#wa_birthYear', (e) => e.value), '1985');
+      assert.ok(!(await text(u1, '#attrState')).includes('아직 맞춰 보지 않았습니다'), await text(u1, '#attrState'));
+      await u1.waitForFunction(() => document.getElementById('attrSaveBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+      await u1.click('#attrSaveBtn');
+      await waitText(u1, '#attrCardVerdict', '저장했습니다', 120_000);
+      assert.equal(P1.hits.get - g0, 1, `패스키는 첫 저장에서 한 번: ${j(P1.hits)}`);
+      // 다시 새로 고침 — 사본을 읽지 못하면(zkIdP 에 닿지 못함) 저장하지 않고 닿지 못했다는 사유
+      await u1.reload();
+      await u1.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 });
+      await u1.waitForFunction(() => document.getElementById('wa_country')?.value === 'JP', null, { timeout: 15_000 });
+      const VAULT = (u) => u.pathname === '/cia/wrapper/vault';
+      await P1.ctx.route(VAULT, (r) => r.abort());
+      const n0 = P1.reqs.length;
+      try {
+        await u1.fill('#wa_birthYear', '1986'); await u1.click('#attrSaveBtn');
+        const v = await settled(u1, '#attrCardVerdict', 60_000);
+        assert.ok(v.includes('저장하지 못했습니다') && v.includes('닿지 못했습니다'), v);
+        assert.equal(P1.reqs.slice(n0).filter((x) => VAULT(new URL(x.url)) && /"op":"(put|retire)"/.test(x.body)).length, 0, '사본을 못 읽었는데 저장을 보냈다');
+      } finally { await P1.ctx.unroute(VAULT); }
+      // 이번에는 서버 사본이 이 화면의 기록과 같다: 바로 저장된다
+      await u1.click('#attrSaveBtn');
+      await waitText(u1, '#attrCardVerdict', '저장했습니다', 120_000);
+      await u1.close();
+    } finally { await P1.ctx.close(); await P2.ctx.close(); }
+  });
+
   // ---- 무반응 자리(B#6) ----
   await t('B#6 세션 없는 /user: "조건 증명 보내기"·받는 주소 칸의 엔터는 "보낼 세션이 없습니다", "출생연도를 내 값으로" 는 까닭 한 줄(체크 안 함·값 없음)', async () => {
     const X = await newBrowserWith('d6'.repeat(32));
