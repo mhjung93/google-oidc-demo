@@ -235,7 +235,7 @@ try {
     } finally { await Y.ctx.close(); }
   });
 
-  await t('B#8 만들 때 값을 주지 않는 인증기에서 둘째 확인을 취소하면 "방금 만든 패스키는 인증기에 남았을 수 있습니다 — 이미 있는 패스키로 로그인" 안내 — 그 버튼으로 그 패스키를 고르면 로그인된다', async () => {
+  await t('B#8 만들 때 값을 주지 않는 인증기에서 둘째 확인을 취소하면 "방금 만든 패스키는 인증기에 남아 있습니다" 안내 — "이미 있는 패스키로 로그인" 으로 그 패스키를 골라도 로그인된다(L2 로 문장을 고쳤다)', async () => {
     const Z = await newBrowserWith('da'.repeat(32));
     try {
       await Z.ctx.addInitScript(() => {
@@ -246,7 +246,7 @@ try {
       const page = await loggedOutPage(Z);
       const popup = await clickLogin(Z, page);
       await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
-      await popupSays(popup, '인증기에 남았을 수 있습니다', 30_000);
+      await popupSays(popup, '인증기에 남아 있습니다', 30_000);
       await popup.click('#authWrapExistingBtn');
       await waitText(page, '#verdict', '로그인 성공', 120_000);
       assert.equal(Z.hits.create, 1, `패스키를 하나 더 만들었다: ${j(Z.hits)}`);
@@ -286,6 +286,43 @@ try {
       await waitText(page, '#verdict', '로그인 성공', 120_000);
       await page.close();
     } finally { await P.ctx.close(); await Q.ctx.close(); }
+  });
+
+  /** 만들 때 PRF 값을 주지 않는 인증기 + 이 창의 첫 확인만 취소(B#8·L2 의 인증기). */
+  const noPrfAtCreateFirstGetDenied = () => {
+    const c = navigator.credentials, oc = c.create.bind(c), og = c.get.bind(c); let denied = false;
+    c.create = async (o) => { const r = await oc(o); return { ...r, rawId: r.rawId, response: r.response, getClientExtensionResults: () => ({ prf: { enabled: true } }) }; };
+    c.get = async (o) => { if (!denied) { denied = true; throw new DOMException('cancelled (test)', 'NotAllowedError'); } return og(o); };
+  };
+  await t('L2 승인 창: 만든 직후의 둘째 확인을 취소한 뒤 같은 화면에서 다시 누르면 새로 만들지 않고 그 패스키로 확인만 한다 — 로그인 성공, 만들기 1번', async () => {
+    const Z = await newBrowserWith('e3'.repeat(32));
+    try {
+      await Z.ctx.addInitScript(noPrfAtCreateFirstGetDenied);
+      const page = await loggedOutPage(Z);
+      const popup = await clickLogin(Z, page);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
+      await popupSays(popup, '새로 만들지 않고', 30_000);
+      assert.ok((await popup.$eval('#authWrapPasskeyBtn', (b) => b.textContent)).includes('방금 만든 패스키'), await popup.$eval('#authWrapPasskeyBtn', (b) => b.textContent));
+      await popup.click('#authWrapPasskeyBtn');
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      assert.equal(Z.hits.create, 1, `패스키를 하나 더 만들었다: ${j(Z.hits)}`);
+      await page.close();
+    } finally { await Z.ctx.close(); }
+  });
+  await t('L2 /user 잠금 카드: "패스키 만들기" 의 둘째 확인을 취소한 뒤 다시 누르면 새로 만들지 않고 그 패스키로 확인만 한다 — 열린다, 만들기 1번', async () => {
+    const X = await newBrowserWith('e4'.repeat(32));
+    try {
+      await X.ctx.addInitScript(noPrfAtCreateFirstGetDenied);
+      const up = await X.ctx.newPage();
+      await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await up.click('#lockPkNewBtn');
+      const v = await settled(up, '#userLockVerdict', 30_000); assert.ok(v.includes('새로 만들지 않고'), v);
+      assert.ok((await up.$eval('#lockPkNewBtn', (b) => b.textContent)).includes('방금 만든 패스키'), await up.$eval('#lockPkNewBtn', (b) => b.textContent));
+      await up.click('#lockPkNewBtn');
+      await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
+      assert.equal(X.hits.create, 1, `패스키를 하나 더 만들었다: ${j(X.hits)}`);
+      await up.close();
+    } finally { await X.ctx.close(); }
   });
 
   // ---- 판정 P1(지갑 쪽): 이미 나간 거래 ----

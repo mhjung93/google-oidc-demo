@@ -1507,6 +1507,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let openWrapView = null;        // 래퍼의 /user 를 연다(setupWrapView 가 채운다) — salt 를 주면 방금 얻은 그 값으로(패스키를 다시 묻지 않는다)
   let wrapLoaded = false, wrapResultEl = null;   // 첫 상태를 그렸는가 · 그때 스크롤해 갈 결과 칸(카드가 보인 뒤에야 스크롤이 된다)
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
+  // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8, 래퍼만): { credentialId, info }. 있으면 "패스키 만들기" 두 버튼이 새로 만들지 않고 그 패스키로 확인만 한다(버튼 이름도 그렇게)
+  let madeLeft = null;
+  const labelMade = () => { for (const id of ['pkNewBtn', 'lockPkNewBtn']) { const b = $(id); if (!b) continue; const k = madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn'; if (b.dataset.i18n !== k) { b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; } } };
+  /** "패스키 만들기" 의 get — 만든 패스키가 확인 전에 남아 있으면 그것으로 확인만(derive), 아니면 만든다. */
+  const makeOrVerify = (extra = {}) => (o) => (WRAP && madeLeft
+    ? passkey.derive({ ...o, credentialId: madeLeft.credentialId, transports: madeLeft.info?.transports ?? null }).then((d) => ({ ...d, info: madeLeft?.info ?? d.info ?? null }))
+    : passkey.create({ ...o, ...extra }));
   async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
     // 패스키를 쓸 수 없는 주소(2026-12-18 — 그전에는 버튼을 잠갔다): 누르면 그 까닭(passkey_wrong_origin)을 이 결과 칸에 말한다
     if (!pkOriginOk) { setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: 'passkey_wrong_origin' }); return; }
@@ -1518,20 +1525,23 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-20(사용자 결정): "휴대폰 (QR)" 선택지를 화면에서 뺐다 — 힌트 없이 Chrome 의 기본 창으로 만든다(hint 는 늘 null). 인증기가 알려 준 공개 정보(붙는 방식·transports·동기화)는 그대로 연결에 둔다.
       const { credentialId, s_u, info = null, vaultKey = null, copyKey = null, copyMat = null } = await get({});
       const r = await core.passkeyConnect({ credentialId, s_u, info: { ...(info ?? {}), hint: null } });
+      if (r.status === 200) { madeLeft = null; labelMade(); }
       // 잠금 화면에서 만들거나 고른 패스키면 그 값으로 바로 연다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다)
       if (r.status === 200 && openWrapView && document.body.dataset.wrapView === 'locked') { await refresh(); await openWrapView(s_u, { vaultKey, copyKey, copyMat }); }
       else if (r.status === 200) setVerdict(out, true, 'user_pk_connected');
       else setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
     } catch (e) {
       // 브라우저(WebAuthn) 오류는 passkey_store 가 이미 사유를 붙인다 — 사유 없는 오류는 예상하지 못한 것이다(passkey_unsupported 로 뭉뚱그리지 않는다).
-      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: e?.reason ?? 'internal', detail: e?.message });
+      // 만든 뒤의 확인에서 멈췄다(L2): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 새로 만들지 않고 그것으로 확인한다(결과 칸이 그렇게 말한다)
+      if (WRAP && typeof e?.credentialId === 'string') { madeLeft = { credentialId: e.credentialId, info: e.info ?? null }; labelMade(); }
+      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: e?.reason ?? 'internal', detail: e?.message, ...(WRAP && madeLeft ? { summary: tt('user_pk_made_unverified') || '방금 만든 패스키는 인증기에 남아 있습니다 — "방금 만든 패스키로 확인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.' } : {}) });
     } finally { btns.forEach((b) => { delete b.dataset.busy; }); refresh().finally(() => applyWrapView()); }
   }
   if (PK) {
-    $('pkNewBtn').addEventListener('click', () => linkPasskey((o) => passkey.create(o)));
+    $('pkNewBtn').addEventListener('click', () => linkPasskey(makeOrVerify()));
     $('pkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o)));
     // 만들 때 값을 주지 않는 인증기는 한 번 더 묻는다 — 그 까닭을 잠금 카드에 말한다(승인 창과 같은 문장)
-    $('lockPkNewBtn').addEventListener('click', () => linkPasskey((o) => passkey.create({ ...o, ...(WRAP ? { beforeVerify: () => pendingVerdict($('userLockVerdict'), 'user_wrap_passkey_verify') } : {}) }), $('userLockVerdict')));
+    $('lockPkNewBtn').addEventListener('click', () => linkPasskey(makeOrVerify(WRAP ? { beforeVerify: () => pendingVerdict($('userLockVerdict'), 'user_wrap_passkey_verify') } : {}), $('userLockVerdict')));
     $('lockPkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o), $('userLockVerdict')));
     // salt 보기(스펙 §2 4단계): 누를 때마다 패스키에서 얻는다. 창에만 보이고 닫으면 지운다 — 저장·전송하지 않는다.
     $('pkShowSaltBtn').addEventListener('click', async () => {

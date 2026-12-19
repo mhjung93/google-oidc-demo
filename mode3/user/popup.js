@@ -684,6 +684,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
        *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
       // 2026-11-26(피드백 "휴대폰 인증도 될 수 있게"): 길이 둘이다 — 처음이면 만들고, 이미 계정이 있으면(다른 기기·휴대폰·동기화된 패스키) 그 패스키를 고른다. 고르기 창은 브라우저의 것이다(다른 기기는 QR 로 잇는다).
       const connectPasskey = async (note = null, { onlyExisting = false } = {}) => {
+        // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8): { credentialId, info }. 있으면 "만들기" 자리의 버튼이 새로 만들지 않고 그 패스키로 확인만 한다
+        let madeLeft = null;
         for (;;) {
           const choice = await new Promise((resolve) => {
             const e = statusEl();
@@ -694,7 +696,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted'; who.style.overflowWrap = 'anywhere';   // 긴 이메일이 창을 옆으로 밀지 않게(2026-12-02)
             who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
             e.replaceChildren(document.createTextNode(note ?? (tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.')), document.createElement('br'),
-              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', tt('user_wrap_make_passkey') || '패스키 만들고 로그인', 'new'), ' ', existing]), document.createElement('br'), who);
+              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', madeLeft ? (tt('user_wrap_verify_made_passkey') || '방금 만든 패스키로 확인하고 로그인') : (tt('user_wrap_make_passkey') || '패스키 만들고 로그인'), 'new'), ' ', existing]), document.createElement('br'), who);
             e.hidden = false;
           });
           if (choice === 'google') {
@@ -708,14 +710,21 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             return new Promise(() => {});   // 이 화면은 떠난다
           }
           const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
+          const useMade = !useExisting && madeLeft !== null && typeof passkey.derive === 'function';
           if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
+          else if (useMade) say('user_wrap_verifying_made', '방금 만든 패스키로 확인하는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
           else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-          let made, madeUnverified = false;   // 만들었는데 둘째 확인에서 멈췄다(B#8) — 그 패스키는 인증기에 이미 있다
-          try { made = useExisting ? await passkey.derive({}) : await passkey.create({ beforeVerify: () => { madeUnverified = true; say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } }); }
-          catch (e) {
+          let made;
+          try {
+            if (useExisting) made = await passkey.derive({});
+            // 만든 패스키로 확인만(L2): 새로 만들지 않는다 — 연결의 공개 정보(붙는 방식·transports)는 만들 때 받은 것
+            else if (useMade) { const d = await passkey.derive({ credentialId: madeLeft.credentialId, transports: madeLeft.info?.transports ?? null }); made = { ...d, info: madeLeft.info ?? d.info ?? null }; }
+            else made = await passkey.create({ beforeVerify: () => { say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } });
+          } catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
-            // 2026-12-19(점검 B#8 — 판정 P10 의 참인 안내 한 줄): 만든 뒤의 확인을 취소했으면 그 패스키가 인증기에 남았다 — 다시 만들면 하나가 더 생긴다. 웹에서는 지울 수 없어 고르는 길을 말한다
-            if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = madeUnverified ? (tt('user_wrap_pick_cancelled_made') || '패스키 창이 닫혔습니다. 방금 만든 패스키는 인증기에 남았을 수 있습니다 — 다시 만들면 하나가 더 생기니 "이미 있는 패스키로 로그인" 으로 그 패스키를 고르세요.') : (tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'); continue; }
+            // 만든 뒤의 확인에서 멈췄다(2026-12-19 L2 — 점검 B#8): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 그것으로 확인만 한다(하나 더 만들지 않는다)
+            if (!useExisting && !useMade && typeof e?.credentialId === 'string') madeLeft = { credentialId: e.credentialId, info: e.info ?? null };
+            if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = madeLeft ? (tt('user_wrap_pick_cancelled_made') || '패스키 창이 닫혔습니다. 방금 만든 패스키는 인증기에 남아 있습니다 — 아래의 "방금 만든 패스키로 확인하고 로그인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.') : (tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'); continue; }
             return { fail: { ok: false, reason: e.reason, detail: e?.message ?? null } };
           }
           const c = await core.passkeyConnect({ credentialId: made.credentialId, s_u: made.s_u, info: made.info ?? null });

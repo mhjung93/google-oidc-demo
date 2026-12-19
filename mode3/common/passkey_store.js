@@ -146,7 +146,10 @@
     // 만들 때의 값으로 끝내려면(verify:false) 래퍼는 둘째 출력도 함께 와야 한다 — 없으면 아래에서 한 번 더 확인해 두 값을 받는다
     if (verify === false && atCreate !== null && (!vault || ext.prf?.results?.second)) return { credentialId, s_u: atCreate, envKey: await envKeyFromPrf(ext.prf.results.first), ...(vault ? await keysFromPrf2(ext.prf.results.second) : {}), info, prompts: 1 };
     if (verify === false && typeof beforeVerify === 'function') { try { beforeVerify(); } catch { /* 안내를 못 그려도 계속한다 */ } }
-    const d = await derivePrf({ credentialId, rpId, hints, transports: info.transports, vault });
+    // 둘째 확인이 실패해도 패스키는 이미 인증기에 있다(2026-12-19 L2 — 점검 B#8): 오류에 그 credentialId·info 를 싣는다 — 화면이 다시 누를 때 새로 만들지 않고 그것으로 확인만 한다
+    let d;
+    try { d = await derivePrf({ credentialId, rpId, hints, transports: info.transports, vault }); }
+    catch (e) { throw Object.assign(e, { credentialId, info }); }
     if (atCreate !== null && atCreate !== d.s_u) fail('passkey_unstable', '만들 때와 다시 계산할 때 PRF 값이 다르다');
     return { credentialId, s_u: d.s_u, envKey: d.envKey, ...(vault ? { vaultKey: d.vaultKey, copyKey: d.copyKey, copyMat: d.copyMat } : {}), info };
   }
