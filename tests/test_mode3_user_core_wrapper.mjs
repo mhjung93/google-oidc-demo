@@ -1940,12 +1940,16 @@ try {
     const HA = browser(undefined, 'Y2lkLUhBQQ');
     const tok = await tokenFor(HA, 'g-has-core');
     const q = await HA.core.wrapperHasAccount({ idToken: tok });
-    assert.equal(q.status, 200, j(q.body)); assert.deepEqual(q.body, { exists: false });
+    assert.equal(q.status, 200, j(q.body)); assert.deepEqual(q.body, { exists: false, backup: false });
     assert.ok(await reqKeyOf(HA), '묻기만 했는데 요청 키를 지웠다');
     await HA.core.passkeyConnect({ credentialId: HA.cid, s_u: HA.salt });
     const r = await HA.core.wrapperLogin(loginBody(await challenge()), { idToken: tok, verifiedOrigin: info.origin, googleMs: 1 });
     assert.equal(r.status, 200, `물은 뒤 같은 토큰의 로그인: ${j(r.body)}`);
-    assert.deepEqual((await HA.core.wrapperHasAccount({ idToken: await tokenFor(HA, 'g-has-core') })).body, { exists: true });
+    assert.deepEqual((await HA.core.wrapperHasAccount({ idToken: await tokenFor(HA, 'g-has-core') })).body, { exists: true, backup: false });
+    // 2026-12-19 2차(K8): backup 이 불린이 아닌 답은 exists 가 없는 답과 같이 502 cia_unavailable
+    HA.rewrite = (u, b2) => (u.endsWith('/cia/wrapper/has_account') && typeof b2?.exists === 'boolean' ? { exists: b2.exists } : null);
+    const bad = await HA.core.wrapperHasAccount({ idToken: await tokenFor(HA, 'g-has-core') }); HA.rewrite = null;
+    assert.equal(bad.status, 502, j(bad)); assert.equal(bad.body.reason, 'cia_unavailable');
     HA.hangPath = '/cia/wrapper/has_account';
     const tok3 = await tokenFor(HA, 'g-has-core'), t0 = Date.now();
     const out = await Promise.race([HA.core.wrapperHasAccount({ idToken: tok3 }), sleep(45_000).then(() => ({ status: 'timeout', body: null }))]);

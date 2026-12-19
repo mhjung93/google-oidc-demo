@@ -1625,13 +1625,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     },
     /** 이 Google 계정에 zkIdP 계정이 있는가(2026-12-19 사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데") — 연결된 패스키가 없는 승인 창이 묻지 않고 만들기·고르기를 정한다.
      *  POST /cia/wrapper/has_account(요청 키에 묶인 Google 토큰 + accountDigest 서명). 토큰·요청 키를 쓰지도 지우지도 않는다 — 바로 뒤의 로그인(wrapperLogin)이 같은 것으로 발급받는다.
-     *  200 { exists }, 실패는 사유 그대로(닿지 못하거나 상한을 넘기면 502 cia_unavailable — 묻기만 하는 요청이라 처리됐을 수 있는 일이 없다). */
+     *  200 { exists, backup }, 실패는 사유 그대로(닿지 못하거나 상한을 넘기면 502 cia_unavailable — 묻기만 하는 요청이라 처리됐을 수 있는 일이 없다).
+     *  backup(2026-12-19 2차 K8): 다른 패스키로 발급을 청하면 복구 화면(백업)이 뜨는가 — 승인 창이 "패스키를 잃었나요" 링크를 둘지 정한다. */
     async wrapperHasAccount({ idToken = null } = {}) {
       if (!WRAP) return R(409, { reason: 'not_wrapper_mode' });
       const p = await wrapperPre(idToken); if (p.err) return p.err;
       const sig = await signDigest(p.wk.privateKey, accountDigest(p.pub.wrapperAud));
       const q = await wrapperPost('/cia/wrapper/has_account', { id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
-      return typeof q.r.body?.exists === 'boolean' ? R(200, { exists: q.r.body.exists }) : R(502, { reason: 'cia_unavailable', detail: 'exists 가 없는 답' });
+      const { exists, backup } = q.r.body ?? {};
+      return typeof exists === 'boolean' && typeof backup === 'boolean' ? R(200, { exists, backup }) : R(502, { reason: 'cia_unavailable', detail: 'exists·backup 이 없는 답' });
     },
     /** zkLogin 방식의 1단계(승인 창이 Google 로 가기 전) — zklFront 의 검사만. 패스키를 묻지 않는다. 통과면 200 { ok: true }. */
     async zklPrecheck(body, { verifiedOrigin = null } = {}) {

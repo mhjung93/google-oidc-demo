@@ -1817,9 +1817,9 @@ async function linkWrapper(req, res) {
   persist();
   return res.json({ logins: loginsPublic(au.uid) });
 }
-/** 계정이 있는가(POST /cia/wrapper/has_account, 래퍼 방식만 — 2026-12-19 사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"): { id_token, pk_e, sig } → { exists }.
+/** 계정이 있는가(POST /cia/wrapper/has_account, 래퍼 방식만 — 2026-12-19 사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"): { id_token, pk_e, sig } → { exists, backup }.
  *  연결된 패스키가 없는 승인 창이 사용자에게 묻지 않고 패스키를 만들지(없다) 고를지(있다) 정한다. 본인 확인은 다른 래퍼 경로와 같다 — Google 토큰(서명·aud) + 요청 키에 묶인 nonce +
- *  그 키의 서명(accountDigest — 목적 칸이 달라 다른 요청의 서명과 바꿔 쓰지 못한다). 읽기만 한다: 토큰을 쓰지 않는다(바로 뒤의 발급이 같은 토큰으로 된다). 답은 이 한 가지뿐이다.
+ *  그 키의 서명(accountDigest — 목적 칸이 달라 다른 요청의 서명과 바꿔 쓰지 못한다). 읽기만 한다: 토큰을 쓰지 않는다(바로 뒤의 발급이 같은 토큰으로 된다). 답은 이 두 가지뿐이다.
  *  있다 = 그 Google 계정(연결한 로그인 계정 포함 — wrapperAuth 의 uid 가 신원)에 auid 가 고정돼, 다른 패스키(다른 auid)의 발급이 auid_pinned 로 갈린다(issueWrapper 의 repin 과 같은 조건).
  *  폐기된 계정도 있다 — 그 뒤의 로그인이 account_disabled 로 끝난다. 한 번도 발급을 끝내지 못한 계정(C#14)은 없다 — 새 패스키의 발급이 다시 고정한다. */
 async function hasAccountWrapper(req, res) {
@@ -1827,7 +1827,11 @@ async function hasAccountWrapper(req, res) {
   if (au.error) return res.status(au.error.status).json(au.error.body);
   const acct = state.accounts[au.uid] ?? null;
   const repinnable = neverIssued(acct) && !(wrapIssuing.get(au.uid) > 0);
-  return res.json({ exists: Boolean(acct?.auid) && !repinnable });
+  const exists = Boolean(acct?.auid) && !repinnable;
+  // backup(2026-12-19 2차 K8): 다른 패스키의 발급이 받을 auid_pinned 답(auidPinned)에 복구 목록이 비지 않고 실리는가 — 승인 창은 그 목록이 있을 때만 복구 화면을 띄운다.
+  // 폐기된 계정의 발급은 그보다 먼저 account_disabled 로 끝나므로 거짓이다. 봉투의 종류·내용은 싣지 않는다
+  const backup = exists && !acct.disabled && (acct.envelopes ?? []).length > 0;
+  return res.json({ exists, backup });
 }
 // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5, 래퍼 방식만) ----
 // 비교용 변형: 흐름은 우리 것 그대로인데 토큰의 aud 를 가리지 않는다 — zkIdP 가 어느 서비스의 로그인인지 안다(그것이 비교의 요점이다). 발급(/cia/issue)을 거치지 않는다(D8):

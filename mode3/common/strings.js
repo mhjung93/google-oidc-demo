@@ -595,6 +595,12 @@ window.DemoStrings = {
     // 2026-12-19(사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"): 연결된 패스키가 없는 승인 창은 고르게 하지 않는다 — zkIdP 에 계정이 있는지 묻고, 없으면 만들고 있으면 고르기 창을 연다
     user_wrap_checking_account: { ko: '이 Google 계정의 zkIdP 계정이 있는지 확인하는 중입니다…', en: 'Checking whether this Google account has a zkIdP account…' },
     user_wrap_google_who: { ko: 'Google 이 확인한 계정: {who} ·', en: 'Account confirmed by Google: {who} ·' },
+    // 2026-12-19 2차(K9): 곧바로 연 패스키 창이 떠 있는 동안의 같은 줄 — 글로만(링크가 없어 "·" 도 없다)
+    user_wrap_google_who_now: { ko: 'Google 이 확인한 계정: {who}', en: 'Account confirmed by Google: {who}' },
+    // 2026-12-19 2차(K8): 계정이 있다고 들은 뒤 곧바로 연 고르기 창이 닫혔을 때 — 백업이 있는 계정이면 새 패스키를 만들어 복구 화면으로 가는 링크,
+    // 백업이 없으면 둘째 취소부터 이 안내와 "그만두기"(고르기 창은 다른 기기(QR)의 패스키도 고를 수 있다 — 그 길은 남는다)
+    user_wrap_lost_passkey: { ko: '이 계정의 패스키를 잃었나요? 새 패스키를 만들어 백업으로 되찾기', en: 'Lost the passkey of this account? Create a new passkey and recover it with a backup' },
+    user_wrap_pick_cancelled_again: { ko: '패스키 창이 또 닫혔습니다. 이 Google 계정의 패스키가 이 기기에 없으면 패스키 창에서 휴대폰 같은 다른 기기를 골라(QR 코드) 그 기기의 패스키를 쓸 수 있습니다. 그 패스키를 모두 잃었다면 이 계정에는 백업이 없어 되찾을 수 없습니다.', en: 'The passkey window was closed again. If the passkey of this Google account is not on this device, choose another device such as a phone in the passkey window (QR code) and use the passkey there. If every passkey of this account is lost, it cannot be recovered because this account has no backup.' },
     user_wrap_other_google: { ko: '다른 계정으로', en: 'Use another account' },
     user_wrap_to_google_pick: { ko: 'Google 로 이동합니다 — 쓸 계정을 고르세요.', en: 'Going to Google — choose the account to use.' },
     user_wrap_existing_passkey: { ko: '이미 있는 패스키로 로그인', en: 'Sign in with an existing passkey' },

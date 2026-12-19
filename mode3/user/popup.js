@@ -684,9 +684,15 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
        *  물어 정한다(2026-12-19 사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"). 고르기 창은 브라우저의 것이다(다른 기기·휴대폰은 그 창에서 QR 로 잇는다 — 2026-11-26).
        *  패스키 창을 취소하면 같은 자리에서 같은 길을 다시 하는 버튼 하나와 "다른 계정으로" 링크(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
        *  note: 있으면 패스키 창을 열기 전에 그 말과 버튼 하나로 기다린다(auid_pinned 뒤 다시 고르기 — 까닭을 읽고 누른다). 없으면 곧바로 연다. 실패면 { fail: 서비스로 갈 응답 }. */
-      const connectPasskey = async (mode, note = null) => {
+      // backup(2026-12-19 2차 K8): 계정이 있다고 들은 뒤 곧바로 연 고르기 창(note 없음)이 닫혔을 때만 쓴다 — 참이면 "패스키를 잃었나요" 링크(새 패스키를 만들어
+      // 만들기 길을 탄다 → 발급 auid_pinned + 복구 목록 → 복구 화면), 거짓이면 둘째 취소부터 안내와 "그만두기"(B#9 와 같은 모양)
+      const whoNow = () => { const w = document.createElement('span'); w.id = 'authWrapGoogleWhoNow'; w.className = 'muted'; w.style.overflowWrap = 'anywhere'; w.textContent = tt('user_wrap_google_who_now', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 이 확인한 계정: ${tokenEmail(idToken) ?? ''}`; return w; };
+      /** 패스키 창이 떠 있는 동안의 진행 줄 + 그 아래 어느 Google 계정인지(K9 — 글로만: 링크를 누르면 패스키 창이 뜬 채 화면을 떠난다). */
+      const sayWho = (key, fallback) => { say(key, fallback); statusEl().append(document.createElement('br'), whoNow()); };
+      const connectPasskey = async (mode, note = null, { backup = false } = {}) => {
         // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8): { credentialId, info }. 있으면 다시 하는 버튼이 새로 만들지 않고 그 패스키로 확인만 한다
-        let madeLeft = null, tried = false;
+        let madeLeft = null, tried = false, picksClosed = 0;
+        const directPick = mode === 'existing' && note === null;   // 계정이 있다고 들은 뒤 곧바로 여는 고르기 창(auid_pinned 뒤의 다시 고르기가 아니다)
         for (;;) {
           const choice = !tried && note === null ? 'go' : await new Promise((resolve) => {
             const e = statusEl();
@@ -694,13 +700,19 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
               : madeLeft ? (tt('user_wrap_verify_made_passkey') || '방금 만든 패스키로 확인하고 로그인') : (tt('user_wrap_make_passkey') || '패스키 만들고 로그인');
             const btn = mkBtn('authWrapPasskeyBtn', label);
             btn.addEventListener('click', () => resolve('go'), { once: true });
+            const lost = directPick && mode === 'existing' && backup ? (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapLostPasskeyBtn'; a.textContent = tt('user_wrap_lost_passkey') || '이 계정의 패스키를 잃었나요? 새 패스키를 만들어 백업으로 되찾기'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('lost'); }, { once: true }); return a; })() : null;
+            const stop = directPick && mode === 'existing' && !backup && picksClosed >= 2 ? (() => { const b = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); b.addEventListener('click', () => resolve('stop'), { once: true }); return b; })() : null;
             // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다
             const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted'; who.style.overflowWrap = 'anywhere';   // 긴 이메일이 창을 옆으로 밀지 않게(2026-12-02)
             who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
-            e.replaceChildren(document.createTextNode(note ?? ''), document.createElement('br'), btn, document.createElement('br'), who);
+            const n = stop ? (tt('user_wrap_pick_cancelled_again') || '패스키 창이 또 닫혔습니다. 이 Google 계정의 패스키가 이 기기에 없으면 패스키 창에서 휴대폰 같은 다른 기기를 골라(QR 코드) 그 기기의 패스키를 쓸 수 있습니다. 그 패스키를 모두 잃었다면 이 계정에는 백업이 없어 되찾을 수 없습니다.') : note;
+            e.replaceChildren(document.createTextNode(n ?? ''), document.createElement('br'), btn, ...(stop ? [' ', stop] : []), document.createElement('br'), ...(lost ? [lost, document.createElement('br')] : []), who);
             e.hidden = false;
           });
           tried = true;
+          if (choice === 'stop') { step('패스키 고르기를 그만뒀다.'); return { fail: { ok: false, reason: 'user_denied' } }; }
+          // 패스키를 잃었다(K8): 만들기 길로 바꿔 탄다 — 새 패스키 → 발급이 auid_pinned + 복구 목록 → 아래 로그인의 복구 화면(recoverWrapper)
+          if (choice === 'lost') { step('패스키를 잃었다 — 새 패스키를 만들어 백업으로 되찾는다.'); mode = 'new'; }
           if (choice === 'google') {
             // 같은 서비스 요청으로 Google 만 다시 다녀온다 — 새 요청 키, 이번에는 고르기 화면(select_account)
             const o = await wrapperConfig(), b = o ? await core.wrapperBegin() : null;
@@ -713,17 +725,18 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           }
           const useExisting = mode === 'existing' && typeof passkey.derive === 'function';
           const useMade = !useExisting && madeLeft !== null && typeof passkey.derive === 'function';
-          if (useExisting) say('user_wrap_using_passkey', '이 Google 계정의 패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 고르세요. 휴대폰 같은 다른 기기에 있는 패스키는 그 창에서 QR 코드로 이을 수 있습니다.');
-          else if (useMade) say('user_wrap_verifying_made', '방금 만든 패스키로 확인하는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
-          else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+          if (useExisting) sayWho('user_wrap_using_passkey', '이 Google 계정의 패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 고르세요. 휴대폰 같은 다른 기기에 있는 패스키는 그 창에서 QR 코드로 이을 수 있습니다.');
+          else if (useMade) sayWho('user_wrap_verifying_made', '방금 만든 패스키로 확인하는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
+          else sayWho('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
           let made;
           try {
             if (useExisting) made = await passkey.derive({});
             // 만든 패스키로 확인만(L2): 새로 만들지 않는다 — 연결의 공개 정보(붙는 방식·transports)는 만들 때 받은 것
             else if (useMade) { const d = await passkey.derive({ credentialId: madeLeft.credentialId, transports: madeLeft.info?.transports ?? null }); made = { ...d, info: madeLeft.info ?? d.info ?? null }; }
-            else made = await passkey.create({ beforeVerify: () => { say('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } });
+            else made = await passkey.create({ beforeVerify: () => { sayWho('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } });
           } catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
+            if (useExisting && directPick) picksClosed++;
             // 만든 뒤의 확인에서 멈췄다(2026-12-19 L2 — 점검 B#8): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 그것으로 확인만 한다(하나 더 만들지 않는다)
             if (!useExisting && !useMade && typeof e?.credentialId === 'string') madeLeft = { credentialId: e.credentialId, info: e.info ?? null };
             if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = madeLeft ? (tt('user_wrap_pick_cancelled_made') || '패스키 창이 닫혔습니다. 방금 만든 패스키는 인증기에 남아 있습니다 — 아래의 "방금 만든 패스키로 확인하고 로그인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.') : (tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'); continue; }
@@ -746,7 +759,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const ha = await core.wrapperHasAccount({ idToken });
         if (ha.status !== 200) { step('계정 확인 실패'); log(errText(ha.status, ha.body)); return reply(fail(ha, 'login_failed')); }
         if (serviceGone()) return stopGone();   // 묻는 동안 서비스 창이 닫혔다 — 패스키를 묻지 않는다
-        const cp = await connectPasskey(ha.body.exists ? 'existing' : 'new'); if (cp.fail) return reply(cp.fail);
+        const cp = await connectPasskey(ha.body.exists ? 'existing' : 'new', null, { backup: ha.body.backup === true }); if (cp.fail) return reply(cp.fail);
       }
       const rec = await attrRecord();
       let cancels = 0;   // 로그인 패스키 확인이 취소된 횟수(B#9)

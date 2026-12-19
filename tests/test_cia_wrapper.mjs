@@ -164,12 +164,13 @@ try {
   await t('has_account(2026-12-19 — 승인 창이 패스키를 만들지 고를지 정한다): 없는 계정 false·있는 계정 true, 답은 exists 하나 — 물은 토큰·요청 키로 바로 발급 200(쓰지 않는다)', async () => {
     const hal = await person('g-has-hal');
     const q = await hasAcct(hal.sub);
-    assert.equal(q.r.status, 200, j(q.r.body)); assert.deepEqual(q.r.body, { exists: false });
+    // backup(2026-12-19 2차 K8): 다른 패스키의 발급이 받을 auid_pinned 답에 복구 목록이 실리는가 — 없는 계정은 늘 거짓
+    assert.equal(q.r.status, 200, j(q.r.body)); assert.deepEqual(q.r.body, { exists: false, backup: false });
     assert.equal(await acctOf(hal.uid), null, '묻기만 했는데 계정이 생겼다');
-    const again = await hasAcct(hal.sub, { key: q.key, token: q.id_token }); assert.deepEqual(again.r.body, { exists: false }, '같은 토큰으로 두 번 물어도 된다');
+    const again = await hasAcct(hal.sub, { key: q.key, token: q.id_token }); assert.deepEqual(again.r.body, { exists: false, backup: false }, '같은 토큰으로 두 번 물어도 된다');
     const iss = await wrapIssue(hal, S1, { key: q.key, token: q.id_token }); assert.equal(iss.r.status, 200, `물은 뒤 같은 토큰의 발급: ${j(iss.r.body)}`);
-    assert.deepEqual((await hasAcct(hal.sub)).r.body, { exists: true });
-    assert.deepEqual((await hasAcct(alice.sub)).r.body, { exists: true });
+    assert.deepEqual((await hasAcct(hal.sub)).r.body, { exists: true, backup: false }, '백업 없는 계정');
+    assert.deepEqual((await hasAcct(alice.sub)).r.body, { exists: true, backup: false });
     // 발급에 쓴 토큰은 묻는 데에도 쓰지 못한다(다른 래퍼 경로와 같다)
     const used = await hasAcct(hal.sub, { key: q.key, token: q.id_token }); assert.equal(used.r.status, 409, j(used.r.body)); assert.equal(used.r.body.reason, 'wrapper_token_used');
   });
@@ -387,7 +388,8 @@ try {
     const ok = await call(); assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal((await acctOf(hana.uid)).disabled, true);
     const again = await call({ key: ok.k, token: ok.id_token }); assert.equal(again.r.status, 409, j(again.r.body)); assert.equal(again.r.body.reason, 'wrapper_token_used');
     // has_account(2026-12-19): 폐기된 계정도 "있다" — 승인 창은 고르기로 가고 그 뒤 로그인이 account_disabled 로 끝난다
-    assert.deepEqual((await hasAcct(hana.sub)).r.body, { exists: true });
+    // backup 은 거짓이다: 폐기된 계정의 발급은 auid_pinned(복구 목록) 전에 account_disabled 로 끝난다
+    assert.deepEqual((await hasAcct(hana.sub)).r.body, { exists: true, backup: false });
   });
   // ---- salt 봉투(계획 2026-11-24 zkwrapper salt-envelope Task 2) ----
   /** POST /cia/wrapper/envelope — 요청 키·그 키에 묶인 토큰·envelopeDigest 서명. key·token 을 주면 같은 요청 키·토큰을 다시 쓴다.
@@ -412,6 +414,9 @@ try {
     const again = await envCall(ivy, { op: 'add', envelope: mkEnv('code') }, { key: a.k, token: a.id_token });
     assert.equal(again.r.status, 409, j(again.r.body)); assert.equal(again.r.body.reason, 'wrapper_token_used');
     const notReg = await envCall(await person('g-env-nobody'), { op: 'add', envelope: mkEnv('passkey') }); assert.equal(notReg.r.status, 404, j(notReg.r.body));
+    // has_account 의 backup(2026-12-19 2차 K8): 봉투가 있는 계정은 참 — 다른 패스키의 발급이 받는 auid_pinned 에 복구 목록이 실린다(같은 조건)
+    assert.deepEqual((await hasAcct(ivy.sub)).r.body, { exists: true, backup: true });
+    assert.ok((await envelopesOf(ivy)).length > 0, '시험 전제: auid_pinned 에 복구 목록이 있다');
   });
   // 2026-11-24 최종 검토 I-1: Google 계정만 가진 사람은 409 auid_pinned 로 봉투 id 를 알아도 백업을 지우거나 한도를 채우지 못한다 — 추가·삭제는 계정의 auid(salt 를 아는 사람만 안다)를 서명해 싣는다.
   await t('봉투 추가·삭제는 패스키의 서명이 있어야 한다(붙이는 일 = Google + 패스키): 연결 열쇠의 서명이 없거나 다른 salt 의 것이면 409 link_salt_proof — 토큰을 쓰지 않아 같은 토큰으로 제대로 다시 하면 된다; 다른 요청 키에 한 서명은 통하지 않는다', async () => {
@@ -576,7 +581,7 @@ try {
   await t('연결한 계정으로 발급: 같은 계정·같은 슬롯·같은 C_u 로 200 이고 같은 PPID 로 로그인된다 — 응답의 logins 는 둘', async () => {
     const before = await acctOf(oscar.uid);
     const iss = await wrapIssue(oscar2, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
-    assert.deepEqual((await hasAcct(oscar2.sub)).r.body, { exists: true }, 'has_account(2026-12-19): 연결한 로그인 계정도 그 신원의 계정이 있다');
+    assert.deepEqual((await hasAcct(oscar2.sub)).r.body, { exists: true, backup: false }, 'has_account(2026-12-19): 연결한 로그인 계정도 그 신원의 계정이 있다');
     assert.equal(iss.cred.uid, oscar.uid.toString()); assert.equal(iss.cred.slot, oscarFirst.cred.slot); assert.equal(iss.cred.Cf_u, oscarFirst.cred.Cf_u);
     assert.deepEqual(iss.cred.logins.map((l) => l.uid), [oscar.uid.toString(), uid2]);
     const after = await acctOf(oscar.uid); assert.equal(after.activeCf_u, before.activeCf_u, 'C_u 가 바뀌었다'); assert.equal(after.id, 'g-oscar@example.com', '아이디(첫 계정의 이메일)가 바뀌었다');

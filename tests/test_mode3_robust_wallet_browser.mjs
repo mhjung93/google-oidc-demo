@@ -413,7 +413,7 @@ try {
     try {
       const page2 = await loggedOutPage(R2); const popup2 = await clickLogin(R2, page2);
       const asked = await Promise.race([seen, new Promise((_, x) => setTimeout(() => x(new Error('시험 전제: 승인 창이 계정이 있는지 묻지 않았다(30초)')), 30_000))]);
-      assert.deepEqual(JSON.parse(asked), { exists: false }, '시험 전제: 아직 계정이 없다');
+      assert.deepEqual(JSON.parse(asked), { exists: false, backup: false }, '시험 전제: 아직 계정이 없다');
       const p1 = await setupLogin(R1); const ppid1 = await ppidAt(p1); await p1.close();
       release();
       await popupSays(popup2, '다른 패스키와 쓰고 있습니다', 60_000);
@@ -424,6 +424,79 @@ try {
       assert.equal(R2.hits.create, 1, j(R2.hits));
       await page2.close();
     } finally { release(); await R1.ctx.close(); await R2.ctx.close(); }
+  });
+  // ---- 2026-12-19 저녁 7부 2차(판정 K8·K9) ----
+  /** 이 브라우저(P)의 /user 에서 복구 코드 백업을 만든다(백업 카드는 화면에 없다 — 숨은 버튼을 코드로 누른다, L4 와 같다). 코드를 돌려준다. */
+  async function addCodeBackup(P) {
+    const u = await openUser(P.ctx);
+    asUser(P);
+    await u.$eval('#backupCodeBtn', (b) => b.click());
+    await u.waitForSelector('#authBackupCode', { timeout: 60_000 });
+    const code = (await text(u, '#authBackupCode')).trim();
+    await u.click('#authBackupCodeWrittenBtn'); await u.waitForSelector('#authBackupCodeInput', { timeout: 10_000 });
+    await u.fill('#authBackupCodeInput', code); await u.click('#authBackupCodeSaveBtn');
+    await waitText(u, '#backupVerdict', '백업을 더했습니다', 60_000);
+    await u.close();
+    return code;
+  }
+  const statusShown = (popup) => popup.evaluate(() => ({ buttons: [...document.querySelectorAll('#authStatus button')].map((b) => b.id), lost: Boolean(document.getElementById('authWrapLostPasskeyBtn')), text: document.getElementById('authStatus')?.innerText ?? '' }));
+  await t('K8 (가) 백업(복구 코드)이 있는 계정 + 패스키 없는 브라우저: 고르기 창을 닫으면 "패스키를 잃었나요" 링크 → 새 패스키 → 복구 화면 → 복구 코드로 로그인 성공·같은 PPID', async () => {
+    const sub = 'google-user-k8yes', P = await newBrowserWith('a1'.repeat(32), sub), Q = await newBrowserWith('a2'.repeat(32), sub);
+    try {
+      const p1 = await setupLogin(P); const ppid1 = await ppidAt(p1); await p1.close();
+      const code = await addCodeBackup(P);
+      await cancelNextOn(Q); await setCancelNext(Q, 'get');
+      const page = await loggedOutPage(Q), popup = await clickLogin(Q, page);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 60_000 });
+      const s = await statusShown(popup);
+      assert.deepEqual(s.buttons, ['authWrapPasskeyBtn'], j(s)); assert.equal(s.lost, true, `링크가 없다: ${j(s)}`);
+      assert.equal(Q.hits.create, 0, j(Q.hits));
+      await popup.click('#authWrapLostPasskeyBtn');
+      await popup.waitForSelector('#authRecoverList button[data-kind="code"]', { timeout: 120_000 });
+      assert.equal(Q.hits.create, 1, `새 패스키를 만들지 않았다: ${j(Q.hits)}`);
+      await popup.click('#authRecoverList button[data-kind="code"]');
+      await popup.waitForSelector('#authRecoverCode', { state: 'visible', timeout: 10_000 });
+      await popup.fill('#authRecoverCode', code); await popup.click('#authRecoverCodeBtn');
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      assert.equal(await ppidAt(page), ppid1, '복구했는데 PPID 가 다르다');
+      await page.close();
+    } finally { await P.ctx.close(); await Q.ctx.close(); }
+  });
+  await t('K8 (나) 백업 없는 계정 + 패스키 없는 브라우저: 첫 취소는 링크 없이 "패스키 다시 확인", 둘째 취소부터 안내·"그만두기" — 그만두면 서비스 화면에 사유, 로그인 버튼을 다시 쓸 수 있다', async () => {
+    const sub = 'google-user-k8no', P = await newBrowserWith('a3'.repeat(32), sub), Q = await newBrowserWith('a3'.repeat(32), sub);
+    try {
+      await (await setupLogin(P)).close();
+      await cancelNextOn(Q); await setCancelNext(Q, 'get');
+      const page = await loggedOutPage(Q), popup = await clickLogin(Q, page);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 60_000 });
+      let s = await statusShown(popup);
+      assert.deepEqual(s.buttons, ['authWrapPasskeyBtn'], j(s)); assert.equal(s.lost, false, `백업이 없는데 링크가 있다: ${j(s)}`);
+      await setCancelNext(Q, 'get');
+      await popup.click('#authWrapPasskeyBtn');
+      await popup.waitForSelector('#authWrapStopBtn', { timeout: 30_000 });
+      s = await statusShown(popup);
+      assert.deepEqual(s.buttons, ['authWrapPasskeyBtn', 'authWrapStopBtn'], j(s)); assert.equal(s.lost, false, j(s));
+      assert.ok(s.text.includes('또 닫혔습니다') && s.text.includes('백업이 없어'), j(s));
+      await popup.click('#authWrapStopBtn');
+      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v); assert.ok(!/예상치 못한/.test(v), v);
+      assert.equal(await page.$eval('#loginBtn', (b) => b.hidden || b.disabled), false, '로그인 버튼을 다시 쓸 수 없다');
+      assert.equal(Q.hits.create, 0, j(Q.hits));
+      await page.close();
+    } finally { await P.ctx.close(); await Q.ctx.close(); }
+  });
+  await t('K9 곧바로 연 패스키 창이 떠 있는 동안 진행 문장 아래 "Google 이 확인한 계정: <이메일>" 이 글로만 보인다(링크 없음)', async () => {
+    const N = await newBrowserWith('a4'.repeat(32), 'google-user-k9');
+    try {
+      await N.ctx.addInitScript(() => { const c = navigator.credentials, oc = c.create.bind(c); c.create = (o) => new Promise((res, rej) => { const tick = () => (window.__releaseCreate ? oc(o).then(res, rej) : setTimeout(tick, 100)); tick(); }); });
+      const page = await loggedOutPage(N), popup = await clickLogin(N, page);
+      await popup.waitForFunction(() => (document.getElementById('authWrapGoogleWhoNow')?.textContent ?? '').length > 0, null, { timeout: 60_000 });
+      const s = await popup.evaluate(() => ({ who: document.getElementById('authWrapGoogleWhoNow').textContent, links: document.querySelectorAll('#authStatus a').length, buttons: document.querySelectorAll('#authStatus button').length, text: document.getElementById('authStatus').innerText }));
+      assert.ok(s.who.includes('Google 이 확인한 계정') && s.who.includes('google-user-k9@example.com'), j(s));
+      assert.equal(s.links, 0, `링크가 있다: ${j(s)}`); assert.equal(s.buttons, 0, j(s)); assert.ok(s.text.includes('패스키를 만드는 중'), j(s));
+      await popup.evaluate(() => { window.__releaseCreate = true; });
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      await page.close();
+    } finally { await N.ctx.close(); }
   });
   await t('K2 (마) zkIdP 가 계정 묻기에 답하지 않으면 상한(20초) 뒤 서비스 화면은 "zkIdP 서버에 닿지 못했습니다" — 패스키를 묻지 않고 발급하지 않는다', async () => {
     const H = await newBrowserWith('f4'.repeat(32), 'google-user-k2hang');
