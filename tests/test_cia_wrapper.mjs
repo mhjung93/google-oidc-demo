@@ -11,7 +11,7 @@ import { randomScalar } from '../lib/mode3_credential.js';
 import { createRpVerifier } from '../lib/mode3_rp.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { signOpenRequest, signTraceResult } from '../lib/mode3_opening.js';
-import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest, zklTokenDigest } from '../lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, issueDigest, envelopeDigest, linkDigest, zklTokenDigest, accountDigest } from '../lib/mode3_wrapper_auth.js';
 import { zklSub } from '../lib/mode3_zkl.js';
 import { jwtVerify, createLocalJWKSet } from 'jose';
 import { auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from '../lib/mode3_salt_envelope.js';
@@ -107,6 +107,14 @@ async function wrapIssue(who, svc, { key = null, tokenKey = null, token = null, 
   const r = await cia.post('/cia/issue', body);
   return { r, cred: r.body, req: built, session, r_s, r_rp, blind_u, user: who, key: k, id_token };
 }
+/** 계정이 있는가(2026-12-19 — 승인 창이 패스키를 만들지 고를지 정한다): 요청 키 → 그 키의 nonce 로 Google 토큰 → accountDigest 서명 → /cia/wrapper/has_account. digest 로 다른 목적의 글에 서명한다. */
+async function hasAcct(sub, { key = null, tokenKey = null, token = null, sign = true, digest = null } = {}) {
+  const k = key ?? await generateRequestKey();
+  const id_token = token ?? await stub.mint({ sub, nonce: await wrapperNonce((tokenKey ?? k).pkE), extra: { email: `${sub}@example.com`, email_verified: true } });
+  const sig = sign ? await signDigest(k.privateKey, digest ?? accountDigest(AUD)) : undefined;
+  const r = await cia.post('/cia/wrapper/has_account', { id_token, pk_e: k.pkE, ...(sig ? { sig } : {}) });
+  return { r, key: k, id_token };
+}
 try {
   const keys = (await cia.get('/cia/public_keys')).body;
   const pk_CIA = { x: BigInt(keys.pk_CIA.x), y: BigInt(keys.pk_CIA.y) };
@@ -152,6 +160,34 @@ try {
     assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'auid_pinned');
     const after = await acctOf(alice.uid);
     assert.equal(after.auid, before.auid); assert.equal(after.activeCf_u, before.activeCf_u); assert.equal((await cia.get('/cia/state')).body.regRoot, state0.regRoot);
+  });
+  await t('has_account(2026-12-19 — 승인 창이 패스키를 만들지 고를지 정한다): 없는 계정 false·있는 계정 true, 답은 exists 하나 — 물은 토큰·요청 키로 바로 발급 200(쓰지 않는다)', async () => {
+    const hal = await person('g-has-hal');
+    const q = await hasAcct(hal.sub);
+    assert.equal(q.r.status, 200, j(q.r.body)); assert.deepEqual(q.r.body, { exists: false });
+    assert.equal(await acctOf(hal.uid), null, '묻기만 했는데 계정이 생겼다');
+    const again = await hasAcct(hal.sub, { key: q.key, token: q.id_token }); assert.deepEqual(again.r.body, { exists: false }, '같은 토큰으로 두 번 물어도 된다');
+    const iss = await wrapIssue(hal, S1, { key: q.key, token: q.id_token }); assert.equal(iss.r.status, 200, `물은 뒤 같은 토큰의 발급: ${j(iss.r.body)}`);
+    assert.deepEqual((await hasAcct(hal.sub)).r.body, { exists: true });
+    assert.deepEqual((await hasAcct(alice.sub)).r.body, { exists: true });
+    // 발급에 쓴 토큰은 묻는 데에도 쓰지 못한다(다른 래퍼 경로와 같다)
+    const used = await hasAcct(hal.sub, { key: q.key, token: q.id_token }); assert.equal(used.r.status, 409, j(used.r.body)); assert.equal(used.r.body.reason, 'wrapper_token_used');
+  });
+  await t('has_account 거절: 다른 요청 키의 토큰 400 wrapper_nonce_mismatch, 서명 없음·다른 목적(발급)·다른 서버 주소의 서명 400 wrapper_bad_signature, 토큰 없음 400 wrapper_bad_request, 틀린 토큰 4xx — 모두 reason 이 있고 exists 를 싣지 않는다', async () => {
+    const k1 = await generateRequestKey(), k2 = await generateRequestKey();
+    const cases = [
+      ['다른 요청 키', await hasAcct(alice.sub, { key: k1, tokenKey: k2 }), 400, 'wrapper_nonce_mismatch'],
+      ['서명 없음', await hasAcct(alice.sub, { sign: false }), 400, 'wrapper_bad_signature'],
+      ['발급용 서명', await hasAcct(alice.sub, { digest: issueDigest(first.req.body, AUD) }), 400, 'wrapper_bad_signature'],
+      ['다른 서버 주소', await hasAcct(alice.sub, { digest: accountDigest('https://other.example') }), 400, 'wrapper_bad_signature'],
+      ['틀린 토큰', await hasAcct(alice.sub, { token: 'x.y.z' }), null, null],
+    ];
+    for (const [name, { r }, status, reason] of cases) {
+      if (status !== null) assert.equal(r.status, status, `${name}: ${j(r.body)}`); else assert.ok(r.status >= 400 && r.status < 500, `${name}: ${r.status} ${j(r.body)}`);
+      if (reason !== null) assert.equal(r.body.reason, reason, `${name}: ${j(r.body)}`); else assert.equal(typeof r.body.reason, 'string', `${name}: ${j(r.body)}`);
+      assert.equal('exists' in r.body, false, `${name}: ${j(r.body)}`);
+    }
+    const none = await cia.post('/cia/wrapper/has_account', {}); assert.equal(none.status, 400, j(none.body)); assert.equal(none.body.reason, 'wrapper_bad_request');
   });
   await t('토큰이 다른 요청 키의 것이면 400 wrapper_nonce_mismatch, 서명이 없거나 다른 키의 것이면 400 wrapper_bad_signature — 계정이 생기지 않는다', async () => {
     const bob = await person('g-bob'); const k1 = await generateRequestKey(), k2 = await generateRequestKey();
@@ -350,6 +386,8 @@ try {
     assert.equal((await acctOf(hana.uid)).disabled, false, '거절된 요청이 계정을 바꾸면 안 된다');
     const ok = await call(); assert.equal(ok.r.status, 200, j(ok.r.body)); assert.equal((await acctOf(hana.uid)).disabled, true);
     const again = await call({ key: ok.k, token: ok.id_token }); assert.equal(again.r.status, 409, j(again.r.body)); assert.equal(again.r.body.reason, 'wrapper_token_used');
+    // has_account(2026-12-19): 폐기된 계정도 "있다" — 승인 창은 고르기로 가고 그 뒤 로그인이 account_disabled 로 끝난다
+    assert.deepEqual((await hasAcct(hana.sub)).r.body, { exists: true });
   });
   // ---- salt 봉투(계획 2026-11-24 zkwrapper salt-envelope Task 2) ----
   /** POST /cia/wrapper/envelope — 요청 키·그 키에 묶인 토큰·envelopeDigest 서명. key·token 을 주면 같은 요청 키·토큰을 다시 쓴다.
@@ -538,6 +576,7 @@ try {
   await t('연결한 계정으로 발급: 같은 계정·같은 슬롯·같은 C_u 로 200 이고 같은 PPID 로 로그인된다 — 응답의 logins 는 둘', async () => {
     const before = await acctOf(oscar.uid);
     const iss = await wrapIssue(oscar2, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
+    assert.deepEqual((await hasAcct(oscar2.sub)).r.body, { exists: true }, 'has_account(2026-12-19): 연결한 로그인 계정도 그 신원의 계정이 있다');
     assert.equal(iss.cred.uid, oscar.uid.toString()); assert.equal(iss.cred.slot, oscarFirst.cred.slot); assert.equal(iss.cred.Cf_u, oscarFirst.cred.Cf_u);
     assert.deepEqual(iss.cred.logins.map((l) => l.uid), [oscar.uid.toString(), uid2]);
     const after = await acctOf(oscar.uid); assert.equal(after.activeCf_u, before.activeCf_u, 'C_u 가 바뀌었다'); assert.equal(after.id, 'g-oscar@example.com', '아이디(첫 계정의 이메일)가 바뀌었다');
@@ -1100,6 +1139,7 @@ await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token·/
   try {
     const r = await plain.post('/cia/wrapper/envelope', { op: 'add' }); assert.equal(r.status, 404, `${r.status}`); assert.equal((await plain.post('/cia/wrapper/link', { op: 'begin' })).status, 404, '연결 경로');
     assert.equal((await plain.post('/cia/wrapper/zkl_token', { arid: '1', nonce: '1', auid: '1' })).status, 404, 'zkLogin 방식 경로');   // 2026-12-13
+    assert.equal((await plain.post('/cia/wrapper/has_account', {})).status, 404, '계정이 있는지 묻는 경로');   // 2026-12-19
     assert.equal((await plain.get('/cia/auditor/requests')).status, 404, '감사자 API');   // 2026-12-18 — 감사자 페이지는 래퍼 방식에만 있다
     assert.equal((await fetch(`${plain.base}/cia/auditor/respond/0/1`, { method: 'POST', headers: { 'X-CIA-Auditor-Secret': 'x' } })).status, 404, '감사자 응답 API');
     assert.equal(((await plain.adminGet('/cia/accounts')).body.accounts ?? []).some((a) => 'lastZkl' in a && a.lastZkl !== null), false);
