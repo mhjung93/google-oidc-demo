@@ -750,7 +750,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       kvRow(dl, tt('wallet_session_addr') || '세션 주소', shortCode(c.sessionAddress, 20), true);
       kvRow(dl, tt('wallet_session_factory') || '팩토리', shortCode(c.factoryAddress ?? '-', 20), true);
       kvRow(dl, tt('wallet_session_issued') || '발급 시각', String(c.issuedAt), true);
-      // 끝낸 세션(2026-12-10 스펙 §15.5): 목록에 남고 끝낸 사실(끝낸 nonce·그 거래)을 보인다 — 끝내기 버튼은 없다. 그 세션의 거래가 체인에서 거절되면(코어 recordTx) 목록에서 사라진다
+      // 끝낸 세션(2026-12-10 스펙 §15.5): 목록에 남고 끝낸 사실(끝낸 nonce·그 거래)을 보인다. 다른 방식은 끝내기 버튼이 없다.
+      // 래퍼(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다): 버튼이 그대로 있고, 누르면 서비스가 끝내기 거래를 보내 계정이 SessionAlreadyEnded 로 거절한다(결과 칸에 그 거래와 까닭)
+      let endedLine = null;
       if (c.ended) {
         const p = document.createElement('p'); p.className = 'session-ended muted';
         p.textContent = tt('wallet_session_ended_state', { n: String(c.ended.atNonce ?? '-') }) || `끝냄 — 체인에 기록됨(nonce ${c.ended.atNonce ?? '-'})`;
@@ -760,9 +762,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
           if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; }
           p.append(` · ${tt('wallet_session_end_tx') || '거래:'} `, a);
         }
-        box.append(dl, p);
-        acts.appendChild(box);
-        continue;
+        if (!WRAP) {
+          box.append(dl, p);
+          acts.appendChild(box);
+          continue;
+        }
+        endedLine = p;
       }
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -771,7 +776,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
       btn.addEventListener('click', () => endSession(r_s, c, btn));
       if (endingSessions.has(r_s)) markEnding(btn);   // 끝내는 중인 세션 — 2초마다 다시 그려도 잠긴 채로 둔다
-      box.append(dl, btn);
+      if (endedLine) box.append(dl, endedLine, btn); else box.append(dl, btn);
       acts.appendChild(box);
     }
   }
@@ -924,7 +929,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!svc || typeof c?.origin !== 'string' || !/^https?:\/\//.test(c.origin)) { setVerdict(el, false, fail, { reason: 'session_no_origin' }); return; }
     // 계정 주소도 팩토리 주소도 없는 세션도 끝낼 수 없다 — 코어와 같은 사유로 확인 창 전에 멈춘다(2026-12-09 검토. 다시 눌러도 소용없으니 "다시 누르면 된다" 문장을 보이지 않는다)
     if (!c?.account && !c?.factoryAddress) { setVerdict(el, false, fail, { reason: 'session_no_account' }); return; }
-    if (!window.confirm(tt('confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
+    // 확인 창은 되돌릴 수 없는 동작에만(R5) — 이미 끝낸 세션(래퍼, 9부 M6)의 끝내기는 아무것도 바꾸지 않으므로(계정이 거절한다) 묻지 않는다
+    if (!c?.ended && !window.confirm(tt('confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
     if (endingSessions.has(r_s)) return;   // 확인 창이 떠 있는 동안 다른 클릭이 시작했다 — 이 줄은 try 밖이어야 한다(finally 가 그 클릭의 표시를 지우지 않게)
     const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');
     try {
@@ -941,6 +947,17 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         // 2026-12-10(스펙 §15.5): 세션은 목록에 남는다 — 언제 사라지는지 한 문장 덧붙인다(서비스 화면은 이때 아무 말도 하지 않는다)
         setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: [tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.', tt('wallet_session_end_stays')].filter(Boolean).join(' '),
           ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) }));
+      } else if (b?.reason === 'session_end_rejected') {
+        // 체인이 거절한 끝내기(2026-12-20 9부 M6): 서비스가 거래를 보냈고 계정이 되돌렸다 — 결과 칸에 거절 문장(까닭)과 그 거래 링크. 이미 끝난 세션이면 상자를 "끝냄" 으로 다시 그린다
+        $('sessionLog').textContent = `세션 끝내기 거절 (r_s=${r_s.slice(0, 12)}…): rejected=${b.rejected} txHash=${b.txHash ?? '-'} atNonce=${b.atNonce ?? '-'}`;
+        await refresh();
+        const name = String(b.rejected ?? 'unknown'), hash = /^0x[0-9a-fA-F]{64}$/.test(b.txHash ?? '') ? b.txHash : null;
+        setVerdict(el, false, 'tx_rejected', () => {
+          const why = name === 'SessionAlreadyEnded' ? (b.atNonce != null ? tt('tx_revert_SessionAlreadyEnded', { n: String(b.atNonce) }) : tt('tx_revert_SessionAlreadyEnded_plain'))
+            : tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
+          return { ...(svc ? { title: tt('wallet_session_end_rejected_svc', { svc }) || `${svc} 세션 끝내기가 체인에서 거절됐습니다` } : {}), summary: [tt('tx_rejected_chain', { why }), tt('wallet_session_end_rejected_unchanged')].filter(Boolean).join(' '),
+            ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) };
+        });
       } else if (b?.reason === 'rp_unreachable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unreachable') || '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다.' }));
       else if (b?.reason === 'session_end_failed' && b?.detail === 'unconfirmed') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unconfirmed') || '체인에서 아직 확인되지 않았습니다 — 세션은 그대로입니다.' }));
       // 체인을 못 읽었다(2026-12-08): 서비스가 거래를 보낸 뒤일 수도 있어 끝났는지 모른다 — 다시 눌러도 된다는 것까지 말한다(일반 chain_unavailable 문구는 설정을 말한다)
@@ -1250,6 +1267,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const link = txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {};
       // 셋째 사유(2026-12-11 스펙 attr-save-retires-credential §7): 내려간 자격증명 — 서비스 화면과 같은 제목·문장
       if (rejected === 'StaleRegistryRoot') return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
+      // 세 사유 밖의 되돌림(2026-12-20 9부 M7 — 서비스 화면과 같은 문장): "체인(계정 컨트랙트)이 거절했습니다 — <까닭>", 세션이 끝났다고 말하지 않는다
+      if (rejected !== 'SessionBounded' && rejected !== 'Expired') {
+        const name = String(rejected ?? 'unknown');
+        const why = tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
+        return { summary: [tt('tx_rejected_chain', { why }), tt('tx_rejected_unchanged'), tt('tx_rejected_chain_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
+      }
       const why = rejected === 'SessionBounded' ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
       // 2026-12-18: 세션이 남으므로 할 일(그 서비스에서 로그아웃 → 다시 로그인)을 붙인다 — 서비스 화면과 같은 문장
       return { summary: [why, tt('tx_rejected_unchanged'), tt('tx_rejected_relogin')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
@@ -1327,13 +1350,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 2026-12-19(L7): 해시를 받은 그 순간 "보낸 트랜잭션" 에 확인 전 항목을 남긴다 — 영수증을 못 읽고 끝나도 목록에 남고, 다시 읽을 때 결과로 바뀐다
     if (WRAP) { await core.noteSentTx({ r_s: f.r_s, txHash: relay.txHash, wallet: b.walletAddr ?? null, to: f.to, value: f.value }); refresh(); }
     const rec = await recordTx(f.r_s, relay.txHash);
-    // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
+    // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(중계가 거절 거래를 보냈는데
     // 그 사이 세션이 이 브라우저에서 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)
+    // 2026-12-20(9부 M7, 래퍼): 세 사유 밖의 이름(InvalidProof·BadSignature·NonceMismatch·'unknown' …)도 체인이 거절한 거래다 — 같은 결과 칸(일반 문장 + 이름의 까닭)
     // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 래퍼 방식은 거절 뒤 서비스에 그 세션을 잊으라고 알리던 것(/api/mode3/logout)을 뺐다 —
     // 서비스 화면은 로그인 그대로이고 지갑도 세션을 남긴다
     { const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
-      if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
-        txLog(`계정이 거래를 거절했다 — ${rejected}${relay.repeat ? ' (서비스가 처음 거래를 다시 알려 줌)' : ''}`);
+      if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot' || (WRAP && typeof rejected === 'string' && rejected)) {
+        txLog(`계정이 거래를 거절했다 — ${rejected}`);
         showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash);
         // 다른 방식은 지금처럼 서비스에도 그 세션을 잊으라고 알린다(그 방식의 지갑은 거절을 보고 세션을 지웠다 — 흐름을 바꾸지 않는다)
         if (!WRAP && rpOrigin) fetch(`${rpOrigin}/api/mode3/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ r_s: String(f.r_s) }) }).catch(() => { /* 서비스가 받지 못해도 지갑은 이미 지웠다 */ });

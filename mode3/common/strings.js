@@ -322,8 +322,23 @@ window.DemoStrings = {
     tx_rejected_stale: { ko: '이 세션을 만든 자격증명이 등록부에 없습니다 — 그 뒤 속성을 바꿔 저장했거나, 계정이 폐기됐거나, 다른 기기의 로그인이 자격증명을 바꿨습니다.', en: 'The credential this session was made with is no longer in the registry — the attributes were changed and saved after that, the account was revoked, or a sign-in on another device replaced the credential.' },
     // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절된 뒤에도 서비스 화면은 로그인 그대로다 — 할 일은 "로그아웃" → 다시 로그인(서비스 화면·/user 에서 같은 문장)
     tx_rejected_stale_action: { ko: '서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하면 지금의 속성으로 새 세션을 만듭니다.', en: 'Press "Log out" at the top of the service page and sign in again to open a new session with the current attributes.' },
-    tx_rejected_repeat: { ko: '이번 누름은 체인에 다시 보내지 않았습니다 — 아래 링크는 이 세션의 처음 거절된 거래입니다.', en: 'This press was not sent to the chain again — the link below is the first rejected transaction of this session.' },   // 2026-12-19(점검 A#15)
-    tx_rejected_first_tx: { ko: '처음 거절된 거래:', en: 'First rejected transaction:' },
+    // 2026-12-20(스펙 §15.3 9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — 세 사유(끝낸 세션·유효 블록·내려간 자격증명) 밖의 되돌림은 이 틀 + 이름마다의 까닭(tx_revert_<이름>).
+    // 이름에 문장이 없으면 tx_revert_named, 이름을 읽지 못했으면 tx_revert_unknown. 다시 누르면 새 거래가 나간다(그전의 "한 번만"·repeat 문장은 없앴다)
+    tx_rejected_chain: { ko: '체인(계정 컨트랙트)이 거절했습니다 — {why}', en: 'The chain (the account contract) rejected it — {why}' },
+    tx_rejected_chain_action: { ko: '같은 버튼으로 다시 보낼 수 있습니다 — 되풀이되면 서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요.', en: 'You can send again with the same button — if it repeats, press "Log out" at the top of the service page and sign in again.' },
+    tx_revert_InvalidProof: { ko: '거래에 실린 영지식 증명이 검증되지 않았습니다.', en: 'The zero-knowledge proof in the transaction did not verify.' },
+    tx_revert_BadSignature: { ko: '거래의 세션 키 서명이 이 세션 키와 맞지 않습니다.', en: 'The session key signature on the transaction does not match this session key.' },
+    tx_revert_NonceMismatch: { ko: '거래의 nonce 가 계정의 다음 nonce 와 다릅니다 — 같은 거래가 이미 실렸거나 다른 거래가 먼저 실렸습니다.', en: 'The nonce of the transaction differs from the next nonce of the account — the same transaction was already included, or another one came first.' },
+    tx_revert_WrongWallet: { ko: '증명이 이 계정의 것이 아닙니다(PPID·서비스·체인 가운데 하나가 다릅니다).', en: 'The proof is not for this account (its PPID, service or chain differs).' },
+    tx_revert_UntrustedKeys: { ko: '증명의 발급자 키가 이 계정이 믿는 zkIdP 키가 아닙니다.', en: 'The issuer key in the proof is not the zkIdP key this account trusts.' },
+    tx_revert_BadAllowAgent: { ko: '증명의 에이전트 허용 값이 올바르지 않습니다.', en: 'The agent permission value in the proof is invalid.' },
+    tx_revert_BadDisclosure: { ko: '증명의 속성 공개 값이 올바르지 않습니다.', en: 'The attribute disclosure values in the proof are invalid.' },
+    tx_revert_RootTooOld: { ko: '등록부가 너무 오래 게시되지 않아 계정이 거래를 받지 않습니다 — zkIdP 의 다음 게시 뒤에 다시 보내야 합니다.', en: 'The registry has not been published for too long, so the account does not accept transactions — send again after the next zkIdP publication.' },
+    tx_revert_TooFarExpiry: { ko: '증명의 유효 블록이 계정이 허용하는 범위보다 멉니다.', en: 'The valid block of the proof is further away than the account allows.' },
+    tx_revert_SessionAlreadyEnded: { ko: '이 세션은 이미 nonce {n} 에서 끝났습니다.', en: 'This session already ended at nonce {n}.' },
+    tx_revert_SessionAlreadyEnded_plain: { ko: '이 세션은 이미 끝났습니다.', en: 'This session has already ended.' },
+    tx_revert_named: { ko: '되돌림 이름: {name}.', en: 'Revert name: {name}.' },
+    tx_revert_unknown: { ko: '되돌림 사유를 읽지 못했습니다(이름 없는 되돌림이거나, 체인을 다시 읽지 못했습니다).', en: 'The revert reason could not be read (a revert without a name, or the chain could not be read again).' },
     tx_rejected_relogin: { ko: '다시 하려면 서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요 — 새 세션을 만듭니다.', en: 'To try again, press "Log out" at the top of the service page and sign in again — a new session is opened.' },
     tx_status_rejected: { ko: '거절됨({why})', en: 'Rejected ({why})' },   // 거래 목록(사용자 페이지 "보낸 트랜잭션"·서비스 관리자 화면)의 상태 칸
     rp_tx_race_transfer_failed: { ko: '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.', en: 'The revoked session’s transaction went through because the mirror had not received the revocation yet (Race (2)) — but the transfer inside the account failed.' },   // 2026-11-15
@@ -1103,6 +1118,9 @@ window.DemoStrings = {
     // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절은 더 이상 세션을 지우지 않는다 — 로그아웃·다시 로그인만
     wallet_session_end_stays: { ko: '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.', en: 'This session stays in the list until one of its transactions is rejected or you sign in to the same service again.', ko_wr: '이 세션은 목록에 남아 있다가, 그 서비스에서 로그아웃하거나 다시 로그인하면 사라집니다.', en_wr: 'This session stays in the list until you sign out of that service or sign in to it again.' },
     wallet_session_ended_state: { ko: '끝냄 — 체인에 기록됨(nonce {n})', en: 'Ended — recorded on the chain (nonce {n})' },
+    // 2026-12-20(9부 M6): 서비스가 끝내기를 미리 자르지 않는다 — 체인(계정 컨트랙트)이 끝내기 거래를 거절했을 때 세션 카드 결과 칸의 제목·덧말(까닭은 tx_rejected_chain + tx_revert_<이름>)
+    wallet_session_end_rejected_svc: { ko: '{svc} 세션 끝내기가 체인에서 거절됐습니다', en: 'The session end for {svc} was rejected on the chain' },
+    wallet_session_end_rejected_unchanged: { ko: '이 거래는 아무것도 바꾸지 않았습니다 — 계정의 이 세션 키 기록은 그대로입니다.', en: 'This transaction changed nothing — the record of this session key in the account is unchanged.' },
     wallet_session_end_unreachable: { ko: '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다. 다시 시도하거나, 급하면 계정을 폐기합니다.', en: 'The service could not be reached, so the session was not ended — it is unchanged. Try again, or revoke the account if it is urgent.' },
     wallet_session_end_chain_unavailable: { ko: '체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다 — 이 브라우저의 세션은 그대로입니다. 다시 누르면 됩니다: 이미 끝났으면 그것을 확인하고, 아니면 다시 끝냅니다.', en: 'The chain could not be read, so it is not known whether the session ended — the session in this browser is unchanged. Press again: if it already ended, that is confirmed; if not, it is ended now.' },
     wallet_session_end_unconfirmed: { ko: '서비스는 끝냈다고 답했지만 체인에서 아직 확인되지 않았습니다 — 세션은 그대로입니다. 잠시 뒤 다시 시도하세요.', en: 'The service said it ended the session, but the chain does not show it yet — the session is unchanged. Try again in a moment.' },

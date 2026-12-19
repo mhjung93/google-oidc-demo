@@ -853,7 +853,7 @@ try {
     // 세션 상자: "끝냄 — 체인에 기록됨(nonce N)" 과 끝낸 거래의 링크, 끝내기 버튼은 없다
     await page.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions .session-ended')].some((e) => e.closest('div') && [...e.closest('div').querySelectorAll('dd code')].some((c) => c.title === pp)), s.PPID, { timeout: 15_000 });
     { const box = await sessionBox(page, s.PPID);
-      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(nonce ${ss.endedAtNonce})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, false, '끝낸 세션에 끝내기 버튼이 있다');
+      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(nonce ${ss.endedAtNonce})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, true, '끝낸 세션의 끝내기 버튼이 없다(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다. 누르면 계정이 SessionAlreadyEnded 로 거절한다)');
       // 2026-12-11(D11): 유효 블록 줄이 없다 — "끝냄 — 체인에 기록됨" 은 사용자가 스스로 한 일의 기록이라 남는다
       assert.ok(!/블록 \d+까지|남음|유효 블록/.test(box.text), `끝낸 세션에 유효 블록 줄: ${box.text}`); }
     await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
@@ -870,15 +870,17 @@ try {
     assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
     assertStillLoggedIn(rj, '끝낸 세션의 출금 뒤'); assert.equal(rj.loginVerdict.includes('거절'), false, `로그인 카드의 결과 칸에 판정을 복사했다: ${rj.loginVerdict}`);
     assert.equal(rj.popupSaw, true, '승인 창이 거절을 말하지 않았다');
-    // 다시 누르면 같은 거절 — 중계는 (계정, 세션 키)마다 한 번만 보내고 처음 거래의 해시로 답한다(repeat), 화면은 그대로
-    { const rj2 = await withdrawRejected(p2, A.ctx); assert.equal(rj2.link?.title, rj.link.title, `다시 누른 거절이 다른 거래다: ${j(rj2.link)}`); assert.ok(rj2.text.includes(`nonce ${ss.endedAtNonce} 에서 끝났습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
+    // 다시 누르면 같은 거절 — 2026-12-20(9부 M3) 부터 중계가 새 거래로 보내 계정이 다시 거절한다(그전에는 처음 거래의 해시로 repeat), 화면은 그대로
+    let rj2Hash = null;
+    { const rj2 = await withdrawRejected(p2, A.ctx); assert.match(rj2.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj2)); assert.notEqual(rj2.link.title, rj.link.title, `다시 누른 거절이 처음 거래를 보였다: ${j(rj2.link)}`); rj2Hash = rj2.link.title;
+      assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assert.ok(rj2.text.includes(`nonce ${ss.endedAtNonce} 에서 끝났습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
     await reloadStaysLoggedIn(p2, '끝낸 세션의 출금이 거절된 뒤');
     // 지갑·서비스에 그 세션이 남고, "보낸 트랜잭션" 에 사유가 붙는다(한 번만). 다른 서비스(zkONE)의 세션은 그대로
     await page.bringToFront();
     await page.waitForFunction((h) => [...document.querySelectorAll('#txsList tr')].some((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h) && tr.textContent.includes('거절됨(SessionBounded)')), rj.link.title, { timeout: 15_000 });
     { const d = await idbDump(page); assert.ok(d.sessions?.[r_s], '거절된 뒤 지갑이 세션을 지웠다'); assert.ok(Object.values(d.sessions ?? {}).some((x) => String(x.arid) === String(info1.arid)), 'zkONE 세션까지 지워졌다');
       assert.equal(d.txs.filter((x) => x.txHash === rj.link.title).length, 1, '같은 거절 거래가 보낸 거래 기록에 두 번 남았다'); assert.equal(d.txs.find((x) => x.txHash === rj.link.title)?.rejected, 'SessionBounded', j(d.txs.at(-1))); }
-    { const box = await sessionBox(page, s.PPID); assert.ok(box?.ended?.startsWith('끝냄 — 체인에 기록됨'), `거절 뒤 세션 상자: ${j(box)}`); assert.equal(box.endBtn, false); }
+    { const box = await sessionBox(page, s.PPID); assert.ok(box?.ended?.startsWith('끝냄 — 체인에 기록됨'), `거절 뒤 세션 상자: ${j(box)}`); assert.equal(box.endBtn, true); }
     assert.equal((await rp2.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${r_s.slice(0, 8)}…`), true, '서비스가 거절된 세션을 잊었다');
     // 서비스 관리자 화면의 거래 목록: 그 거래의 상태 칸에 사유 — 관리자는 다른 사람이다(따로 띄운 브라우저. 이 사용자 브라우저의 요청 기록에 관리자 화면의 요청이 섞이지 않게)
     { const opCtx = await browser.newContext(), ap = await opCtx.newPage(); await ap.goto(`${rp2.base}/admin`); await ap.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await ap.click('#adminGate .gate-form button[type=submit]');
@@ -950,14 +952,14 @@ try {
   // 2026-12-10(스펙 §15.5): 끝낸 세션의 다른 길 — 체인에 가지 않는 서비스의 장부 동작(입금)은 그 자리에서 거절되고, 사용자 페이지의 "트랜잭션 보내기" 도 체인에 가서
   // 같은 문장으로 거절되고("보낸 트랜잭션" 에 사유) 서비스에도 그 세션을 잊으라고 알린다 — 그래서 서비스 화면을 다시 열면 로그아웃 상태다(12-10 에 있던 띠와 복원 알림 "이 서비스에 이 세션이
   // 더 없습니다" 는 12-11 에 없어졌다 — 아래 D11 줄).
-  // 영수증이 아직 없으면(지갑이 체인에서 확인하지 못함) 서비스의 말만으로 거절이라 하지 않는다. 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)인데 지갑에서 그 세션이 이미 지워졌으면
+  // 영수증이 아직 없으면(지갑이 체인에서 확인하지 못함) 서비스의 말만으로 거절이라 하지 않는다. 서비스가 거절 거래로 답했는데(2026-12-20 9부 전에는 처음 거래의 repeat) 지갑에서 그 세션이 이미 지워졌으면
   // (recordTx 404) 오류가 아니라 거절로 보인다. (2026-12-10 검토 반영: 복원 알림·/user 거절 뒤 서비스 알림·영수증 대기)
   // 2026-12-11(스펙 attr-save-retires-credential D11): 띠와 "세션 복구" 가 없어졌다 — 입금 거절은 결과 칸(로그인 카드)의 사유 + 로그아웃된 화면, 다시 연 서비스 화면은 말없이 로그아웃 상태, 다시 하려면 "로그인"
   // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 입금 거절도 입금 칸(#ledgerVerdict)의 사유 + 로그인 그대로, /user 의 거절도 서비스에
   // 그 세션을 잊으라고 알리지 않는다 — 다시 연 서비스 화면은 로그인 상태다. 다시 하려면 "로그아웃" → "로그인"
-  await t('끝낸 세션: 서비스의 입금은 입금 칸의 거절 사유·로그인 그대로(다시 눌러도 같다) → "로그아웃" → "로그인"; 사용자 페이지의 "트랜잭션 보내기" 도 같은 거절 문장·"보낸 트랜잭션" 에 사유이고 세션은 남는다(서비스도 잊지 않는다) → 다시 연 서비스 화면은 로그인 상태; 영수증이 없으면 거절이라 하지 않는다; 서비스의 답이 repeat 이고 지갑에 세션이 없어도 거절로 보인다', async () => {
+  await t('끝낸 세션: 서비스의 입금은 입금 칸의 거절 사유·로그인 그대로(다시 눌러도 같다) → "로그아웃" → "로그인"; 사용자 페이지의 "트랜잭션 보내기" 도 같은 거절 문장·"보낸 트랜잭션" 에 사유이고 세션은 남는다(서비스도 잊지 않는다) → 다시 연 서비스 화면은 로그인 상태; 영수증이 없으면 거절이라 하지 않는다; 서비스의 답만 있고 지갑에 세션이 없어도 거절로 보인다', async () => {
     const W = await newBrowserWith('e6'.repeat(32)), uidW = uidOf(google.provider, 'google-user-W');
-    /** 지갑 저장소에서 세션 하나를 지운다(시험용 — 서비스가 repeat 로 답할 때 그 세션이 이미 지워진 상태를 만든다). */
+    /** 지갑 저장소에서 세션 하나를 지운다(시험용 — 서비스가 거절 거래로 답할 때 그 세션이 이미 지워진 상태를 만든다). */
     const idbDropSession = (pg, key) => pg.evaluate(async (k) => { const open = indexedDB.open('mode3-user', 1); const db = await new Promise((r, x) => { open.onsuccess = () => r(open.result); open.onerror = () => x(open.error); }); const tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv'); const ss = await new Promise((r) => { const q = st.get('sessions'); q.onsuccess = () => r(q.result ?? {}); }); delete ss[k]; st.put(ss, 'sessions'); st.delete(`sk:${k}`); await new Promise((r) => { tx.oncomplete = r; }); db.close(); }, key);
     const flatC = async (pg, sel) => (await text(pg, sel)).replace(/\s+/g, ' ').trim();
     const listed = async (k) => (await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${String(k).slice(0, 8)}…`);
@@ -1037,16 +1039,18 @@ try {
         // 승인 창은 답한 뒤 3초 있다 닫힌다 — 닫히기 전에 다시 누르면 같은 창을 다시 쓴다(새 창이 열리지 않는다). 닫히기를 기다린다
         { const end = Date.now() + 15_000; while (W.ctx.pages().some((x) => /authorize=1/.test(x.url())) && Date.now() < end) await new Promise((r) => setTimeout(r, 200)); }
       } finally { await W.ctx.unroute(rpcUrl, holdReceipts); }
-      // repeat: 같은 세션 키의 거절 거래는 서비스가 한 번만 보낸다 — 이번 답은 처음 거래와 repeat 이다. 답을 돌려주기 전에 지갑에서 그 세션을 지운다(recordTx 가 404 no_session)
+      // 서비스의 답만 아는 거절: 답을 돌려주기 전에 지갑에서 그 세션을 지운다(recordTx 가 404 no_session) — 승인 창은 서비스의 rejected 로 거절을 보인다.
+      // 2026-12-20(9부 M3): 같은 세션 키의 거절 거래도 서비스가 새 거래로 보낸다(그전에는 처음 거래의 repeat)
       let relayed = 0, realRepeat = null;
-      await W.ctx.route('**/api/mode3/relay', async (route) => { relayed++; const res = await route.fetch(); const b = await res.json(); realRepeat = b.repeat === true; await idbDropSession(up, r_s); await route.fulfill({ response: res, json: { ...b, repeat: true } }); });
+      await W.ctx.route('**/api/mode3/relay', async (route) => { relayed++; const res = await route.fetch(); const b = await res.json(); realRepeat = b.repeat === true; await idbDropSession(up, r_s); await route.fulfill({ response: res, json: b }); });
       try {
         const rj = await withdrawRejected(rpPage, W.ctx);
-        await shot(rpPage, 'rp_tx_rejected_repeat');
-        assert.equal(relayed, 1); assert.equal(realRepeat, true, '서비스가 같은 세션 키의 거절 거래를 다시 보냈다(repeat 가 아니다)');
-        assert.ok(rj.text.includes('계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 끝났습니다.'), `repeat·지갑에 세션 없음이 거절로 보이지 않는다: ${rj.text}`);
+        await shot(rpPage, 'rp_tx_rejected_wallet_gone');
+        assert.equal(relayed, 1); assert.equal(realRepeat, false, '서비스가 처음 거래를 다시 알려 줬다(repeat — 9부에서 없앴다)');
+        assert.ok(rj.text.includes('계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 끝났습니다.'), `지갑에 세션 없음이 거절로 보이지 않는다: ${rj.text}`);
         assert.ok(!/nonce/.test(rj.text) && !/오류|실패/.test(rj.text), rj.text); assert.equal(rj.link?.href, `${EXPLORER}/tx/${rj.link?.title}`, j(rj));
-        assertStillLoggedIn(rj, 'repeat 거절 뒤');
+        assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '새로 나간 거절 거래가 아니다');
+        assertStillLoggedIn(rj, '지갑에 세션이 없는 거절 뒤');
       } finally { await W.ctx.unroute('**/api/mode3/relay'); }
       await rpPage.close(); await up.close();
     } finally { await W.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidW }).catch(() => {}); }
@@ -2386,8 +2390,9 @@ try {
       assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
       assert.equal(await revertNameOf(rj.link.title), 'StaleRegistryRoot', '체인의 되돌림 이름이 StaleRegistryRoot 가 아니다');   // 2026-12-15(셀프 피드백 3 감사 §6): 화면 문장만이 아니라 체인에서
       assertStillLoggedIn(rj, '속성 저장 뒤 zkTWO 출금'); assert.equal(rj.popupSaw, true, '승인 창이 거절을 말하지 않았다');
-      // 다시 누르면 옛 증명 캐시로 같은 길 — 중계가 처음 거절 거래의 해시로 답한다(repeat)
-      { const rj2 = await withdrawRejected(two, H.ctx, STALE); assert.equal(rj2.link?.title, rj.link.title, j(rj2.link)); assertStillLoggedIn(rj2, '속성 저장 뒤 zkTWO 출금 다시'); }
+      // 다시 누르면 옛 증명 캐시로 같은 길 — 2026-12-20(9부 M3) 부터 중계가 새 거래로 보내 계정이 다시 거절한다(그전에는 처음 거래의 repeat)
+      { const rj2 = await withdrawRejected(two, H.ctx, STALE); assert.match(rj2.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj2)); assert.notEqual(rj2.link.title, rj.link.title, j(rj2.link));
+        assert.equal(await revertNameOf(rj2.link.title), 'StaleRegistryRoot'); assertStillLoggedIn(rj2, '속성 저장 뒤 zkTWO 출금 다시'); }
       await reloadStaysLoggedIn(two, '속성 저장 뒤 zkTWO 출금이 거절된 뒤');
       { const pg = await openUser(await H.ctx.newPage()); await pg.waitForFunction((h) => [...document.querySelectorAll('#txsList tr')].some((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h) && tr.textContent.includes('거절됨(StaleRegistryRoot)')), rj.link.title, { timeout: 20_000 });
         assert.ok(Object.values((await idbDump(pg)).sessions ?? {}).some((x) => String(x.arid) === String(info2.arid)), '거절된 뒤 지갑이 zkTWO 세션을 지웠다'); await pg.close(); }

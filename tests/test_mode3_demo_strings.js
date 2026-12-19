@@ -131,6 +131,10 @@ t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없�
   }
   for (const k of ['wallet_session_end_chain_unavailable', 'wallet_session_end_unconfirmed', 'wallet_session_end_unreachable', 'user_proof_old_format', 'rp_tx_content_session_end',
     'tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected',
+    // 2026-12-20(9부 M6·M7): 세 사유 밖의 체인 거절 문장·끝내기 거절
+    'tx_rejected_chain', 'tx_rejected_chain_action', 'tx_revert_InvalidProof', 'tx_revert_BadSignature', 'tx_revert_NonceMismatch', 'tx_revert_WrongWallet', 'tx_revert_UntrustedKeys', 'tx_revert_BadAllowAgent',
+    'tx_revert_BadDisclosure', 'tx_revert_RootTooOld', 'tx_revert_TooFarExpiry', 'tx_revert_SessionAlreadyEnded', 'tx_revert_SessionAlreadyEnded_plain', 'tx_revert_named', 'tx_revert_unknown',
+    'wallet_session_end_rejected_svc', 'wallet_session_end_rejected_unchanged',
     'wallet_session_end_stays', 'wallet_session_ended_state', 'wallet_session_expiry', 'tx_rejected_stale_title', 'tx_rejected_stale', 'tx_rejected_stale_action', 'user_tx_registry_wait', 'user_tx_reproving',
     'user_attr_saving', 'user_attr_saving_plain', 'user_attr_saved_mirror_lag', 'user_attr_saved_not_applied', 'user_attr_saved_not_applied_local', 'user_attr_state_pending']) {
     assert.ok(S.ui[k], k);

@@ -1027,19 +1027,25 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await core.recordTx({ r_s: req.r_s, txHash: relay.txHash }); if (rec.status === 202) await new Promise((res) => setTimeout(res, 700)); }
         // 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired): 체인에 실패한 거래로 남았다. 서비스 화면이 거절 문장과 거래 링크를 보인다
         // (그 화면의 결과 칸이 정본). 2026-12-18(사용자 지시 "로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 서비스 화면은 로그인 그대로이고 지갑도 그 세션을 지우지 않는다 —
-        // 다시 누르면 중계가 처음 거절 거래의 해시로 답하고(repeat) recordTx 가 그 영수증으로 같은 사유를 가린다. 사유는 지갑이 체인에서 가린 것(recordTx 의 영수증 status 0)이다.
-        // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 서비스가 처음 거절 거래를 다시 알려 준 답(repeat)인데 그 사이 그 세션이 이 브라우저에서 지워졌다(다른 탭의 로그아웃 등).
+        // 다시 누르면 중계가 새 거래로 보내고(2026-12-20 9부 M3) recordTx 가 그 영수증으로 같은 사유를 가린다. 사유는 지갑이 체인에서 가린 것(recordTx 의 영수증 status 0)이다.
+        // 서비스의 답(relay.rejected)은 recordTx 가 404 no_session 일 때만 쓴다 — 중계가 거절 거래를 보냈는데 그 사이 그 세션이 이 브라우저에서 지워졌다(다른 탭의 로그아웃 등).
         // 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않는다(지갑이 체인에서 확인하지 않았다 — 2026-12-10 검토) — 아래의 tx_pending·기록 실패로 간다.
         // reason 은 같은 뜻의 세션 사유(revoked_session·expired)다 — 서비스 화면이 rejected 를 모르는 옛 빌드여도 끝난 세션으로 읽는다.
         // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기). reason 은 stale_credential.
-        // 다시 보낸 답(repeat)의 rejected 는 그 (계정, 세션 키)의 처음 거래의 사유다 — 표시를 실었어도 SessionBounded·Expired 일 수 있고, 각자 제 사유로 답한다.
+        // 표시를 실었어도 SessionBounded·Expired 일 수 있고, 각자 제 사유로 답한다.
         const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
         if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
           step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); if (WRAP) say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
-          const base = { ok: false, rejected, txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null, ...(relay.repeat ? { repeat: true } : {}) };
+          const base = { ok: false, rejected, txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null };
           if (rejected === 'StaleRegistryRoot') return reply({ ...base, reason: 'stale_credential' });
           const known = rec.status === 200 && rec.body?.rejected === rejected;
           return reply({ ...base, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null });
+        }
+        // 그 밖의 되돌림(2026-12-20 9부 M7, 래퍼만): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — InvalidProof·BadSignature·NonceMismatch … 또는 이름을 읽지 못한 'unknown'.
+        // 서비스 화면이 "체인(계정 컨트랙트)이 거절했습니다 — <까닭>" 과 거래 링크를 그린다. reason 은 tx_reverted(rejected 를 모르는 옛 화면도 "되돌려졌습니다" 로 읽는다)
+        if (WRAP && typeof rejected === 'string' && rejected) {
+          step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
+          return reply({ ok: false, reason: 'tx_reverted', rejected, txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null });
         }
         // 영수증 단계의 실패(2026-12-19 점검 B#2 — 판정 P1): 거래는 이미 나갔다. 래퍼는 코어의 사유(no_session — 다른 탭이 세션을 지웠다, internal·chain_unavailable — 영수증을 못 읽었다)를
         // 그대로 넘기지 않고 "보냈다" 의 두 사유로 모은다 — 서비스 화면이 보냈다고 말하고 링크를 보인다(그전에는 "그 세션이 없습니다"·"예상치 못한 오류 — 다시 해 보세요" 로 읽혔다)

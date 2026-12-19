@@ -8,6 +8,7 @@ import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack, RP_ADMIN_SECRET } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
+import { walletInterface } from '../lib/mode3_onchain.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -281,7 +282,8 @@ try {
     await popup.close().catch(() => {}); await page.close();
   });
 
-  await t('A#15 끝낸 세션으로 두 번 출금 — 둘째는 "이번 누름은 체인에 다시 보내지 않았습니다" 와 "처음 거절된 거래:" 링크(첫째와 같은 해시)', async () => {
+  // 2026-12-20(9부 M3): 그전(A#15)에는 둘째 누름이 "이번 누름은 체인에 다시 보내지 않았습니다" 와 첫 거래의 링크였다 — "한 번만" 을 없애 누를 때마다 새 거래가 나간다
+  await t('A#15·M3 끝낸 세션으로 두 번 출금 — 둘 다 체인에서 SessionBounded 로 거절된 서로 다른 거래(링크가 다르다), 로그인 그대로', async () => {
     const page = await freshLogin(A);
     const up = await openUser(A.ctx);
     await up.waitForFunction(() => [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
@@ -292,12 +294,65 @@ try {
     await waitText(page, '#txVerdict', '거절', 120_000);
     if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 });   // 실패한 창은 3초 뒤 스스로 닫힌다 — 같은 이름의 창이라 그 전에 누르면 그 창을 다시 쓴다
     const h1 = await page.$eval('#txVerdict a', (a) => a.title);
-    assert.ok(!(await flat(page, '#txVerdict')).includes('다시 보내지 않았'), '첫 거절이 다시 보낸 것이라 한다');
-    await clickTx(A, page, '0.0002', '0x00000000000000000000000000000000000000b2');
-    await waitText(page, '#txVerdict', '다시 보내지 않았습니다', 120_000);
-    const v = await flat(page, '#txVerdict'); assert.ok(v.includes('처음 거절된 거래:'), v);
-    assert.equal(await page.$eval('#txVerdict a', (a) => a.title), h1);
+    const p2 = await clickTx(A, page, '0.0002', '0x00000000000000000000000000000000000000b2');
+    await page.waitForFunction((h) => { const a = document.querySelector('#txVerdict a'); return a && a.title !== h && /^0x[0-9a-f]{64}$/.test(a.title); }, h1, { timeout: 120_000 });
+    const v = await flat(page, '#txVerdict');
+    assert.ok(v.includes('이 세션은 nonce') && !v.includes('다시 보내지 않았') && !v.includes('처음 거절된 거래'), v);
+    const h2 = await page.$eval('#txVerdict a', (a) => a.title);
+    for (const h of [h1, h2]) assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, `${h} 가 체인에서 거절된 거래가 아니다`);
+    assert.equal(await loggedIn(page), true, '거절 뒤 로그아웃됐다');
+    if (!p2.isClosed()) await p2.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
     await page.close();
+  });
+  // ---- 9부(2026-12-20) M1·M7: 중계가 자르지 않는다 — 승인 창이 서비스로 보내는 중계 본문의 증명을 바꿔치기(곡선 위의 다른 점)하면 계정이 InvalidProof 로 거절한다 ----
+  const Q_FIELD = 21888242871839275222246405745257275088696311157297823662689037894645226208583n;
+  await t('9부 M7 출금 요청의 중계 본문에서 증명을 바꿈 — 결과 칸에 "체인(계정 컨트랙트)이 거절했습니다 — 거래에 실린 영지식 증명이 검증되지 않았습니다." + 거래 링크(영수증 status 0), 세션이 끝났다고 말하지 않고 로그인 그대로, 버튼 다시 쓸 수 있음', async () => {
+    const page = await freshLogin(A);
+    let swapped = 0;
+    const handler = async (route) => {
+      const req = route.request();
+      if (req.method() !== 'POST') return route.continue();
+      const b = JSON.parse(req.postData() ?? '{}');
+      const d = walletInterface.decodeFunctionData('execute', b.data);
+      const data = walletInterface.encodeFunctionData('execute', [d[0], d[1], [d[2][0], Q_FIELD - d[2][1]], d[3], d[4], d[5]]);
+      swapped++;
+      await route.continue({ postData: JSON.stringify({ ...b, data }) });
+    };
+    await A.ctx.route('**/api/mode3/relay', handler);
+    let p1;
+    try {
+      p1 = await clickTx(A, page, '0.0001');
+      await waitText(page, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000);
+    } finally { await A.ctx.unroute('**/api/mode3/relay', handler); }
+    assert.equal(swapped, 1, '중계 본문을 바꾸지 못했다');
+    const v = await flat(page, '#txVerdict');
+    assert.ok(v.includes('거래에 실린 영지식 증명이 검증되지 않았습니다.') && v.includes('잔액은 그대로입니다'), v);
+    assert.ok(!v.includes('세션은 끝났') && !v.includes('이 세션은 nonce') && !v.includes('유효 블록'), `틀린 증명을 끝난 세션으로 가렸다: ${v}`);
+    const h = await page.$eval('#txVerdict a', (a) => a.title); assert.match(h, /^0x[0-9a-f]{64}$/);
+    assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
+    assert.equal(await loggedIn(page), true, '거절 뒤 로그아웃됐다');
+    assert.equal(await page.evaluate(() => { const b = document.getElementById('txBtn'); return b.disabled || b.dataset.tourBusy === '1'; }), false, '출금 버튼이 풀리지 않았다');
+    if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
+    await page.close();
+  });
+  await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(확인 창 없이) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션은 이미 nonce … 에서 끝났습니다." + 거래 링크(영수증 status 0)', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    const endBtn = () => up.evaluate(() => [...document.querySelectorAll('#sessionActions button')].find((b) => /세션 끝내기/.test(b.textContent))?.click() ?? false);
+    await up.waitForFunction(() => [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
+    await endBtn();
+    await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
+    await up.waitForFunction(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '') && [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
+    let dialogs = 0; up.on('dialog', () => { dialogs++; });
+    assert.notEqual(await endBtn(), false, '끝낸 세션의 상자에 끝내기 버튼이 없다');
+    await waitText(up, '#sessionVerdict', '체인에서 거절됐습니다', 90_000);
+    const v = await flat(up, '#sessionVerdict');
+    assert.ok(/이 세션은 이미 nonce [0-9]+ 에서 끝났습니다\./.test(v) && v.includes('아무것도 바꾸지 않았습니다'), v);
+    const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.match(h, /^0x[0-9a-f]{64}$/);
+    assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
+    assert.equal(dialogs, 0, '되돌릴 것이 없는 끝내기에 확인 창을 띄웠다');
+    assert.equal(await loggedIn(page), true, '서비스 화면이 로그아웃됐다');
+    await up.close(); await page.close();
   });
 
   // ---- 판정 P9: 응답 없는 상대 ----
