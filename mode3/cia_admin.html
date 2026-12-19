@@ -203,6 +203,8 @@
     const safeDetail = (b) => { const { secret, pwd, sig_u, ...rest } = b ?? {}; return rest; };
     /** HTTP 상태를 사유 코드로. cia.js 는 이 경로들에 reason 을 싣지 않고 error 문자열만 낸다. */
     function reasonFor({ status, body }) {
+      // 래퍼 방식의 unknown_account 문장은 사용자 화면의 말("이 Google 계정의 zkIdP 계정이 없습니다")이다 — 관리자는 uid 를 적었으니 그 uid 의 계정이 없다는 사유로(2026-12-19 남긴 것 L16). 다른 방식은 그대로
+      if (window.DemoStrings?.wrapper && (body?.reason === 'unknown_account' || (status === 404 && body?.error === 'unknown account'))) return 'admin_unknown_uid';
       if (body?.reason) return body.reason;
       if (status === 401) return 'admin_unauthorized';
       if (status === 503 && String(body?.error ?? '').includes('CIA_ADMIN_SECRET')) return 'admin_secret_required';

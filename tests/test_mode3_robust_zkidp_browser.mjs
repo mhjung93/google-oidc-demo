@@ -203,8 +203,25 @@ try {
     await waitText(p, '#adminVerdict', /uid 를 먼저 고르세요/, 10_000);
     assert.equal(rv.n, 0);
     await p.fill('#uid', '1'); await p.press('#uid', 'Enter');
-    await waitText(p, '#adminVerdict', /폐기 실패.*zkIdP 계정이 없습니다/, 10_000);   // unknown_account 의 래퍼 문장
+    await waitText(p, '#adminVerdict', /폐기 실패.*그 uid 의 계정이 없습니다/, 10_000);   // 관리자 화면의 사유 admin_unknown_uid(L16 — 그전에는 unknown_account 의 사용자 화면 문장)
     assert.equal(rv.n, 1, `폐기 요청이 ${rv.n}번`);
+    await ctx.close();
+  });
+
+  // ---- L16(2026-12-19 남긴 것 6부): 관리자는 uid 를 적었다 — 없는 uid 의 폐기·복구·삭제에 "이 Google 계정의 …" 이 아니라 그 uid 의 계정이 없다는 문장 ----
+  await t('L16 관리자 화면: 없는 uid 로 폐기·복구·삭제하면 "그 uid 의 계정이 없습니다" — Google 계정을 말하지 않는다', async () => {
+    await pendingRp('http://127.0.0.1:3298', 'zkNOUID');
+    const ctx = await browser.newContext(); const p = await openAdmin(ctx);
+    await p.waitForSelector('#secAccounts:not([hidden])', { timeout: 15_000 });
+    const bad = [];
+    for (const [btn, title] of [['#revokeBtn', /폐기 실패/], ['#recoverBtn', /복구 실패/], ['#deleteBtn', /삭제 실패/]]) {
+      await p.evaluate(() => { const e = document.getElementById('adminVerdict'); e.textContent = ''; e.className = ''; });
+      await p.fill('#uid', '1'); await p.click(btn);
+      await waitText(p, '#adminVerdict', title, 10_000);
+      const v = await text(p, '#adminVerdict');
+      if (!/그 uid 의 계정이 없습니다/.test(v) || /Google/.test(v)) bad.push(`${btn}: ${v.slice(0, 200)}`);
+    }
+    assert.deepEqual(bad, []);
     await ctx.close();
   });
 } finally {
