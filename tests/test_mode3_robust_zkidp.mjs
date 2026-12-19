@@ -17,7 +17,7 @@ import { getProvider } from './helpers/mode3_chain.mjs';
 import { TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
 import { linkKeyOf } from './helpers/mode3_zkl_flow.mjs';
 import { createRegistration, createSessionKey, buildWrapperIssueBody } from '../lib/mode3_wallet.js';
-import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue } from '../lib/mode3_wrapper_auth.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest } from '../lib/mode3_wrapper_auth.js';
 import { signLinkProof } from '../lib/mode3_link_key.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { randomScalar, ppid as ppidOf } from '../lib/mode3_credential.js';
@@ -267,6 +267,35 @@ try {
     const b = await audRespond(id1, 2, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
     assert.equal(b.status, 200, j(b.body)); assert.deepEqual(b.body.ready, [2]);
     const again = await audRespond(id1, 1, 25_000); assert.equal(again.status, 200, `다시 누른 응답: ${j(again.body)}`); assert.deepEqual(again.body.ready?.sort(), [1, 2]);
+  });
+
+  // ---- L12(남긴 것 5부): 사유 없는 실패 — 체인 대리로 재현되는 것만 고친다. 재현되지 않으면 회귀 사례로 남는다 ----
+  /** 래퍼 계정 폐기 한 번(/user 의 "계정 폐기" 가 Google 을 다녀와 하는 일). */
+  async function selfRevoke(who) {
+    const k = await generateRequestKey();
+    const id_token = await stub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: { email: `${who.sub}@example.com`, email_verified: true } });
+    return cia.post('/cia/account/self_revoke', { id_token, pk_e: k.pkE, sig: await signDigest(k.privateKey, revokeDigest({ scope: 'account' }, AUD)), owner: who.uid.toString() });
+  }
+  await t('L12: 체인이 끊긴 채(또는 게시 거래가 실리지 않는 채) 래퍼 계정 폐기 — 사유 없는 500 이 아니라 폐기는 걸리고(200, published:false), 실패라면 사유가 있다', async () => {
+    for (const how of ['down', 'neverMine']) {
+      const who = await person(`g-robust-rv-${how}`);
+      assert.equal((await wrapIssue(who, S1.arid)).status, 200);
+      if (how === 'down') ciaRpc.down = true; else ciaRpc.neverMineTo = cia.logAddress.toLowerCase();
+      let r;
+      try { r = await selfRevoke(who); } finally { ciaRpc.down = false; ciaRpc.neverMineTo = null; }
+      if (r.status >= 400) hasReason(r);
+      else { assert.equal(r.body?.disabled, true, `${how}: ${j(r.body)}`); assert.equal(r.body?.published, false, `${how}: ${j(r.body)}`); }
+      assert.equal((await acctOf(who.uid))?.disabled, true, `${how}: 계정이 막히지 않았다`);
+    }
+    assert.equal((await cia.adminPost('/cia/publish')).status, 200);   // 남은 게시 대기 칸을 싣는다(뒤 사례가 깨끗하게)
+  });
+  await t('L12: 체인이 끊긴 채 서비스 등록 요청(/cia/register_rp — 서비스 서버가 부른다) — 실패라면 사유가 있다', async () => {
+    const share = await createShare(), w = ethers.Wallet.createRandom();
+    ciaRpc.down = true;
+    let r;
+    try { r = await cia.post('/cia/register_rp', { name: 'zkCHAINLESS', origin: 'http://127.0.0.1:3199', pk_service: w.address, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() } }); }
+    finally { ciaRpc.down = false; }
+    if (r.status >= 400) hasReason(r); else assert.equal(r.status, 202, j(r.body));
   });
 } finally {
   await stopAuditors().catch(() => {});
