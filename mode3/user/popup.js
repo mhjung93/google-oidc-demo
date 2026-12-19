@@ -570,7 +570,11 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const go = mkBtn('authRecoverCodeBtn', tt('user_recover_code_go') || '복구');
     const row = document.createElement('p'); row.id = 'authRecoverCodeRow'; row.hidden = true;
     const lab = document.createElement('label'); lab.append(document.createTextNode(`${tt('user_recover_code_label') || '복구 코드'} `), input);
-    row.append(lab, ' ', go);
+    // 이 카드의 결과 칸(2026-12-19 L4 — 점검 B#6 나머지): 빈 칸으로 "복구" 를 누르면 여기에 까닭 — 그전에는 아무 일도 없었다. 칸에서 엔터는 "복구" 와 같다
+    const codeNote = document.createElement('span'); codeNote.id = 'authRecoverCodeNote'; codeNote.setAttribute('role', 'status');
+    row.append(lab, ' ', go, document.createElement('br'), codeNote);
+    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); go.click(); } });
+    input.addEventListener('input', () => { codeNote.textContent = ''; });
     let note = null;
     for (;;) {
       const list = document.createElement('p'); list.id = 'authRecoverList'; list.className = 'auth-actions';
@@ -587,7 +591,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           const b = mkBtn(null, tt('user_recover_code_btn') || '복구 코드로 복구', keys.length > 0); b.dataset.kind = 'code';
           b.addEventListener('click', () => { row.hidden = false; input.focus(); });
           list.append(b);
-          go.onclick = () => { if (input.value.trim()) resolve({ ids: codes.map((e) => e.id), code: input.value }); };
+          go.onclick = () => { if (input.value.trim()) { codeNote.textContent = ''; resolve({ ids: codes.map((e) => e.id), code: input.value }); } else { codeNote.textContent = tt('user_recover_code_empty') || '복구 코드를 넣으세요 — 적어 둔 코드를 칸에 넣고 "복구" 를 누르세요.'; input.focus(); } };
         }
         drawStatus(tt('user_recover_intro') || '이 Google 계정에는 백업이 있습니다 — 백업으로 같은 계정을 되찾습니다.', noteEl(note), list, row);
       });
@@ -656,8 +660,23 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       setTimeout(() => window.close(), closeMs ?? (result.ok ? 200 : 3000));
     };
     if (serviceGone()) return stopGone();
+    // 서비스 탭이 다른 주소로 옮겨 갔다(2026-12-19 L6 — 점검 B#1 나머지): 창(opener)은 살아 있어 위 검사로는 가릴 수 없다. 요청을 건넨 서비스 화면이 "살아 있음 확인을 할 줄 안다"(req.liveCheck)고
+    // 했으면 이미 있는 신호(준비됨 → 요청 다시 받기)를 그대로 쓴다: 준비됨을 그 오리진에만 보내 5초 안에 같은 요청(종류·r_s)이 다시 오는지 본다. 오지 않으면 패스키를 묻지 않고 세션을 만들지 않는다.
+    // 표시가 없으면(옛 서비스 화면이 캐시에 남은 브라우저) 확인을 건너뛴다 — 옛 화면과 이 창의 조합이 로그인을 막지 않게
+    const serviceListening = () => new Promise((resolve) => {
+      let timer = null;
+      const off = (v) => { clearTimeout(timer); window.removeEventListener('message', on); resolve(v); };
+      const on = (ev) => { if (ev.source === window.opener && ev.origin === pend.origin && ev.data?.type === req.type && String(ev.data?.r_s ?? '') === String(req.r_s ?? '')) off(true); };
+      window.addEventListener('message', on);
+      timer = setTimeout(() => off(false), 5000);
+      try { window.opener.postMessage({ type: 'mode3-authorize-ready' }, pend.origin); } catch { off(false); }
+    });
     try {
       if (!idToken) { step('Google 확인이 끝나지 않았다.'); log(String(error ?? '')); return reply({ ok: false, ...googleFail(error) }); }
+      if (req.liveCheck === true && !(await serviceListening())) {
+        step('서비스 페이지가 답하지 않는다 — 로그인하지 않는다.'); statusEl().hidden = true;
+        return showHint('user_wrap_service_silent', '서비스 페이지가 답하지 않아 로그인을 마치지 않았습니다(그 탭이 다른 페이지로 옮겨 갔을 수 있습니다) — 이 창을 닫고 서비스 페이지에서 다시 로그인하세요.', null);
+      }
       const googleMs = Date.now() - t0;
       if (req.type === 'mode3-zkl') return await finishZkl({ req, pend, idToken, googleMs, reply, serviceGone, stopGone });
       let salt = null, envKey = null, keys = null;

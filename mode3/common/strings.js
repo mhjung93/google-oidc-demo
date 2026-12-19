@@ -588,6 +588,8 @@ window.DemoStrings = {
     user_wrap_passkey_cancelled_again: { ko: '패스키 확인이 또 취소됐습니다. 이 계정의 패스키를 인증기에서 지웠거나 다른 기기에 있다면 다시 확인해도 되지 않습니다 — 사용자 페이지의 "패스키로 열 수 없나요?" 를 보세요:', en: 'The passkey check was cancelled again. If this account passkey was deleted from the authenticator or is on another device, checking again will not work — see "Cannot open with your passkey?" on the user page:' },
     user_wrap_stop_btn: { ko: '그만두기', en: 'Stop' },
     user_wrap_service_gone: { ko: '서비스 창이 닫혀 로그인을 마치지 않았습니다 — 이 창을 닫고 서비스에서 다시 로그인하세요.', en: 'The service window was closed, so the sign-in was not finished — close this window and sign in again from the service.' },
+    // 2026-12-19(L6): 서비스 탭은 열려 있지만 요청을 건넨 서비스 화면이 답하지 않는다(다른 페이지로 옮겨 갔다 등) — 패스키를 묻지 않았고 세션을 만들지 않았다
+    user_wrap_service_silent: { ko: '서비스 페이지가 답하지 않아 로그인을 마치지 않았습니다(그 탭이 다른 페이지로 옮겨 갔을 수 있습니다) — 이 창을 닫고 서비스 페이지에서 다시 로그인하세요.', en: 'The service page did not answer, so the sign-in was not finished (that tab may have moved to another page) — close this window and sign in again from the service page.' },
     user_wrap_service_gone_done: { ko: '로그인은 끝났지만 서비스 창이 닫혀 결과를 넘기지 못했습니다 — 이 창을 닫고 서비스에서 다시 로그인하세요.', en: 'The sign-in finished, but the service window was closed so the result could not be handed over — close this window and sign in again from the service.' },
     user_wrap_service_gone_failed: { ko: '서비스 창이 닫혀 이 결과를 서비스에 전하지 못했습니다:', en: 'The service window was closed, so this result could not be passed to the service:' },
     user_wrap_intro_new: { ko: 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면(다른 기기에 패스키가 있으면) 그 패스키를 고르세요. 같은 패스키여야 같은 계정입니다.', en: 'Google confirmed your account. This browser has no passkey yet — create one if this is your first time, or choose your existing passkey (on another device) if you already have an account. The same passkey means the same account.' },
@@ -756,6 +758,7 @@ window.DemoStrings = {
     user_recover_code_btn: { ko: '복구 코드로 복구', en: 'Recover with a recovery code' },
     user_recover_code_label: { ko: '복구 코드', en: 'Recovery code' },
     user_recover_code_go: { ko: '복구', en: 'Recover' },
+    user_recover_code_empty: { ko: '복구 코드를 넣으세요 — 적어 둔 코드를 칸에 넣고 "복구" 를 누르세요.', en: 'Enter the recovery code — type the code you wrote down and press "Recover".' },   // 2026-12-19(L4): 빈 칸으로 "복구"·엔터
     user_recover_working: { ko: '백업을 열고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).', en: 'Opening the backup and signing in — getting a session token and building the proof (a few seconds).' },
     user_recover_code_wrong: { ko: '코드가 맞지 않습니다 — 적어 둔 코드를 다시 확인하세요.', en: 'The code does not match — check the code you wrote down.' },
     user_recover_restart: { ko: '복구를 끝내지 못했습니다 — 서비스 페이지에서 다시 "zkIdP 로 로그인" 을 누르세요.', en: 'Recovery did not finish — press "Sign in with zkIdP" on the service page again.' },

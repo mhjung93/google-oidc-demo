@@ -176,6 +176,25 @@ try {
     } finally { await iss.release(); }
   });
 
+  await t('L6 승인 창이 Google 에 가 있는 동안 서비스 탭이 다른 주소로 옮겨 가면(창은 열려 있다) 돌아온 창은 패스키를 묻지 않고 "서비스 페이지가 답하지 않아 로그인을 마치지 않았습니다" — 발급 요청 없음', async () => {
+    await ensureAccount(A);
+    const page = await loggedOutPage(A);
+    const g = await holdRoute(A, (u) => u.href.startsWith(google.authorizeUrl));
+    try {
+      const popup = await clickLogin(A, page);
+      await g.came;
+      const n0 = A.reqs.length, h0 = A.hits.get + A.hits.create;
+      await page.goto(`${rp.base}/api/mode3/rp_info`);   // 같은 오리진의 다른 주소 — 창은 살아 있지만 서비스 화면은 아니다
+      await g.release();
+      await popupSays(popup, '서비스 페이지가 답하지 않아 로그인을 마치지 않았습니다', 30_000);
+      await popup.waitForTimeout(1000);
+      assert.equal(A.hits.get + A.hits.create, h0, `패스키를 물었다: ${j(A.hits)}`);
+      assert.equal(posts(A, n0, '/cia/issue'), 0, '발급 요청을 보냈다');
+      await popup.close();
+    } finally { await g.release(); }
+    await page.close();
+  });
+
   await t('B#7 이어받을 수 없는 Google 귀환(state 가 다르다): 승인 창은 "이어서 할 수 없습니다" 안내를 보인 뒤 15초 안팎에 닫히고 서비스 화면이 판정으로 끝난다(상한까지 기다리지 않는다)', async () => {
     await ensureAccount(A);
     const page = await loggedOutPage(A);
@@ -233,6 +252,40 @@ try {
       assert.equal(Z.hits.create, 1, `패스키를 하나 더 만들었다: ${j(Z.hits)}`);
       await page.close();
     } finally { await Z.ctx.close(); }
+  });
+
+  await t('L4 승인 창 복구 화면(auid_pinned + 복구 코드 백업): 코드 칸이 빈 채 "복구"·엔터는 그 자리에 "복구 코드를 넣으세요", 코드를 넣고 엔터는 "복구" 와 같다 — 로그인 성공', async () => {
+    const P = await newBrowserWith('e1'.repeat(32), 'google-user-l4'), Q = await newBrowserWith('e2'.repeat(32), 'google-user-l4');
+    try {
+      await (await freshLogin(P)).close();
+      // P 의 /user 에서 복구 코드 백업을 만든다(백업 카드는 화면에 없다 — 숨은 버튼을 코드로 누른다, 래퍼 브라우저 시험과 같다)
+      const u = await openUser(P.ctx);
+      asUser(P);
+      await u.$eval('#backupCodeBtn', (b) => b.click());
+      await u.waitForSelector('#authBackupCode', { timeout: 60_000 });
+      const code = (await text(u, '#authBackupCode')).trim();
+      await u.click('#authBackupCodeWrittenBtn'); await u.waitForSelector('#authBackupCodeInput', { timeout: 10_000 });
+      await u.fill('#authBackupCodeInput', code); await u.click('#authBackupCodeSaveBtn');
+      await waitText(u, '#backupVerdict', '백업을 더했습니다', 60_000);
+      await u.close();
+      // Q: 같은 Google 계정, 다른 패스키 — 패스키를 만들면 이 계정은 다른 패스키에 묶여 있어 복구 화면
+      const page = await loggedOutPage(Q);
+      const popup = await clickLogin(Q, page);
+      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
+      await popup.waitForSelector('#authRecoverList button[data-kind="code"]', { timeout: 120_000 });
+      await popup.click('#authRecoverList button[data-kind="code"]');
+      await popup.waitForSelector('#authRecoverCode', { state: 'visible', timeout: 10_000 });
+      const n0 = Q.reqs.length;
+      await popup.click('#authRecoverCodeBtn');
+      await popupSays(popup, '복구 코드를 넣으세요', 5_000);
+      await popup.evaluate(() => { const e = document.getElementById('authRecoverCodeNote'); if (e) e.textContent = ''; });
+      await popup.focus('#authRecoverCode'); await popup.keyboard.press('Enter');
+      await popupSays(popup, '복구 코드를 넣으세요', 5_000);
+      assert.equal(posts(Q, n0, '/cia/issue'), 0, '빈 코드로 발급을 보냈다');
+      await popup.fill('#authRecoverCode', code); await popup.focus('#authRecoverCode'); await popup.keyboard.press('Enter');
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      await page.close();
+    } finally { await P.ctx.close(); await Q.ctx.close(); }
   });
 
   // ---- 판정 P1(지갑 쪽): 이미 나간 거래 ----

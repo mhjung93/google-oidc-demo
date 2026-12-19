@@ -851,7 +851,9 @@
           if (ev.data.type === 'mode3-authorize-ready') {
             // 출금 요청은 한 번만 건넨다(판정 P2) — 같은 창이 다시 "준비됨" 을 보내면(새로 고침) 창을 닫고 끝낸다. 로그인·다시 확인은 지금처럼 다시 건넨다(처음부터 다시 한다)
             if (type === 'mode3-tx' && handed) { try { popup.close(); } catch { /* 이미 닫혔다 */ } finish(reject, failWith('popup_reloaded', '승인 창을 새로 고쳤다 — 같은 출금 요청을 다시 건네지 않는다.')); return; }
-            handed = true; clearTimeout(readyTimer); popup.postMessage({ type, ...request }, walletOrigin); return;
+            // liveCheck(2026-12-19 L6): 이 화면은 같은 창의 둘째 "준비됨" 에 요청을 다시 건넨다(로그인·zkLogin 방식) — Google 에서 돌아온 승인 창이 그것으로 이 화면이 아직 듣고 있는지 본다.
+            // 출금은 둘째 "준비됨" 에 창을 닫으므로(위) 싣지 않는다
+            handed = true; clearTimeout(readyTimer); popup.postMessage({ type, ...request, ...(type !== 'mode3-tx' ? { liveCheck: true } : {}) }, walletOrigin); return;
           }
           if (ev.data.type === `${type}-progress`) {
             if (ev.data.r_s !== request.r_s) return;
