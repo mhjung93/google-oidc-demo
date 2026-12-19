@@ -2,8 +2,12 @@
 // 사유 있는 실패로 끝나는지. 격리 zkIdP(래퍼) + 서비스 하나(zkwrapper). 서비스의 체인 RPC 는 이 시험의 대리 서버를 거친다 — 체인 호출 일부를 일부러 실패시킨다.
 // :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import vm from 'node:vm';
 import { ethers } from 'ethers';
+import { createShare } from '../lib/mode3_trace.js';
+import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
@@ -217,6 +221,53 @@ try {
       assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.logins.length, n);
       assert.ok(r.body.logins.filter((l) => l.PPID).every((l) => l.account === null), j(r.body.logins.map((l) => l.account)));
     } finally { proxy.fail = null; }
+  });
+
+  // L23(2026-12-19): 래퍼 방식에서 닿는 경로의 직접 요청 — 틀린 본문·빠진 칸·틀린 형식의 거절(4xx·5xx)에 모두 사유가 있고, 그 이름이 문구 사전에 있다.
+  // 서비스 서버(mode3_rp.js) 경로와, 서비스 서버가 부르는 zkIdP 의 발급 기록 개봉 경로(추적 기록이 꺼진 래퍼 — TRACE=0)
+  globalThis.window ??= {}; vm.runInThisContext(fs.readFileSync(new URL('../mode3/common/strings.js', import.meta.url), 'utf8'));
+  const REASONS = globalThis.window.DemoStrings.reasons;
+  const reasonless = (rows) => rows.filter(([, r]) => r.status >= 400).flatMap(([label, r]) => (typeof r.body?.reason !== 'string' ? [`${label}: ${r.status} 사유 없음 ${j(r.body).slice(0, 120)}`]
+    : REASONS[r.body.reason] ? [] : [`${label}: ${r.status} 사전에 없는 사유 ${r.body.reason}`]));
+  await t('L23 서비스 서버(mode3_rp.js) 직접 요청: 로그인·재검증·장부·중계·세션 끝내기·zkLogin 방식·관리자 경로의 거절에 모두 사전에 있는 사유', async () => {
+    const rows = [], B = jar();
+    for (const p of ['/api/mode3/login', '/api/mode3/revalidate', '/api/mode3/request', '/api/mode3/ledger', '/api/rp/ledger', '/api/mode3/relay', '/api/mode3/session/end', '/api/mode3/logout',
+      '/api/mode3/sessions/check', '/api/rp/zkl/login', '/api/rp/oidc/nonce', '/api/rp/google', '/api/rp/unlink', '/api/rp/zklogin/verify']) {
+      rows.push([`${p} 빈 본문`, await B.post(rp, p, {})]);
+      rows.push([`${p} 틀린 형식`, await B.post(rp, p, { r_s: 'x', proof: 1, publicSignals: 'a', sig: 7, body: 3, to: 'z', value: '-1', id_token: 5, ppid: 'q' })]);
+    }
+    rows.push(['중계 조회 틀린 해시', await B.get(rp, '/api/mode3/relay/zz')]);
+    rows.push(['관리자 비밀번호 없는 로그인 기록', await rp.get('/api/mode3/logins')]);
+    for (const [p, body] of [['/api/mode3/open', {}], ['/api/mode3/open', { PPID: 'x' }], ['/api/mode3/trace/open', {}], ['/api/mode3/trace/open', { PPID: 'x', reason: 5 }]]) rows.push([`관리자 ${p} ${j(body)}`, await rp.post(p, body, rp.adminHeaders)]);
+    rows.push(['관리자 개봉 결과 틀린 번호', await rp.get('/api/mode3/open/zz', rp.adminHeaders)]);
+    const bad = reasonless(rows);
+    assert.deepEqual(bad, [], `사유 없는 거절:\n  ${bad.join('\n  ')}`);
+    assert.ok(rows.filter(([, r]) => r.status >= 400).length >= 25, `거절이 너무 적다(시험 전제): ${rows.filter(([, r]) => r.status < 400).map(([l, r]) => `${l} ${r.status}`).join(', ')}`);
+  });
+  await t('L23 zkIdP 의 발급 기록 개봉(추적 기록이 꺼진 래퍼): 개봉 요청·결과 조회의 틀린 본문·없는 서비스·승인 전 서비스·낡은 시각·틀린 서명·없는 번호의 거절에 모두 사전에 있는 사유', async () => {
+    const rows = [], PS = Array.from({ length: PUB_INDEX.COUNT }, () => '1'), now = () => String(Math.floor(Date.now() / 1000));
+    const body = (o) => ({ arid: A.arid, publicSignals: PS, proof: { pi_a: [] }, ts: now(), sig: '0x00', ...o });
+    rows.push(['개봉 요청 빈 본문', await cia.post('/cia/open/request', {})]);
+    rows.push(['개봉 요청 틀린 계정 주소', await cia.post('/cia/open/request', body({ account: 'zz' }))]);
+    rows.push(['개봉 요청 없는 서비스', await cia.post('/cia/open/request', body({ arid: '123' }))]);
+    const share = await createShare(), w = ethers.Wallet.createRandom();
+    const pend = await cia.post('/cia/register_rp', { name: 'zkL23', origin: 'http://127.0.0.1:3205', pk_service: w.address, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() } }); assert.equal(pend.status, 202, j(pend.body));
+    rows.push(['개봉 요청 승인 전 서비스', await cia.post('/cia/open/request', body({ arid: pend.body.arid }))]);
+    rows.push(['개봉 요청 낡은 시각', await cia.post('/cia/open/request', body({ ts: '1000' }))]);
+    rows.push(['개봉 요청 틀린 서명', await cia.post('/cia/open/request', body({}))]);
+    rows.push(['개봉 요청 다른 키의 서명', await cia.post('/cia/open/request', body({ sig: await w.signMessage('l23') }))]);
+    rows.push(['개봉 결과 없는 번호', await cia.get('/cia/open/abc')]);
+    // 있는 개봉 요청(이 서비스의 로그인 하나 → 서비스 관리자의 개봉 요청)의 결과 조회: 서명·시각이 없거나 틀리면, 관리자가 거절했으면
+    const lg = await zkLogin(jar(), await person('g-l23-open'), A.arid);
+    const op = await rp.post('/api/mode3/open', { PPID: lg.PPID }, rp.adminHeaders); assert.equal(op.status, 202, j(op.body));
+    rows.push(['개봉 결과 서명 없음', await cia.get(`/cia/open/${op.body.id}`)]);
+    rows.push(['개봉 결과 낡은 시각', await cia.get(`/cia/open/${op.body.id}?ts=1000&sig=0x00`)]);
+    rows.push(['개봉 결과 다른 키의 서명', await cia.get(`/cia/open/${op.body.id}?ts=${now()}&sig=${encodeURIComponent(await w.signMessage('l23'))}`)]);
+    assert.equal((await cia.adminPost(`/cia/openings/${op.body.id}/deny`)).status, 200);
+    rows.push(['개봉 결과 거절됨(서비스 관리자 경로)', await rp.get(`/api/mode3/open/${op.body.id}`, rp.adminHeaders)]);
+    const bad = reasonless(rows);
+    assert.deepEqual(bad, [], `사유 없는 거절:\n  ${bad.join('\n  ')}`);
+    assert.equal(rows.filter(([, r]) => r.status >= 400).length, rows.length, `거절되지 않은 요청(시험 전제): ${rows.filter(([, r]) => r.status < 400).map(([l, r]) => `${l} ${r.status}`).join(', ')}`);
   });
 } finally {
   await stack.stop();

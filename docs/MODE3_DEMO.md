@@ -1519,6 +1519,22 @@ web 모드(브라우저 전용 사용자 페이지, 2026-10-15)로 새로 생긴
 | `storage_unavailable` | 이 브라우저의 저장소를 쓸 수 없습니다 | 사용자 페이지 — 기동 | IndexedDB 를 열지 못했다(사이트 데이터 차단·시크릿 창 제한·미지원 브라우저) |
 | `origin_mismatch` | 요청을 보낸 오리진이 맞지 않습니다 | 승인 팝업 — `mode3-config`·`mode3-precheck`·`mode3-authorize`·`mode3-revalidate`·`mode3-request` | 메시지 오리진이 요청에 적힌(인증서의) RP 오리진과 다르거나, 모르는 RP 가 설정을 물었다 |
 
+서버끼리 부르는 경로의 사유(2026-12-19 이상행동 8부 L23 — 그전에는 `error` 글자만 있었다. `error`·상태 코드는 그대로다):
+
+| `reason` | 화면 문구 | 어디서 | 상태 코드 | 뜻 |
+|---|---|---|---|---|
+| `service_not_approved` | 승인된 서비스가 아닙니다 | zkIdP `POST /cia/open/request` | 403 `{error:'not_approved'}` | 그 arid 의 등록이 승인 상태가 아니다(대기·거절·인증서 회수) |
+| `service_ts_stale` | 요청의 시각이 맞지 않습니다 | zkIdP `POST /cia/open/request`, `GET /cia/open/:id` | 401 `{error:'stale'}` | 서비스가 붙인 ts 가 zkIdP 시계와 5분 넘게 다르다 |
+| `service_bad_signature` | 그 서비스의 서명이 아닙니다 | zkIdP `POST /cia/open/request`, `GET /cia/open/:id` | 401 `{error:'bad_signature'}` | 그 arid 로 등록된 서비스 키의 서명이 아니다 |
+| `open_proof_rejected` | zkIdP 가 개봉 요청의 로그인 증명을 받지 않았습니다 | zkIdP `POST /cia/open/request` | 403 `{error:'wrong_arid'·'untrusted_cia'·'wrong_chain'·'bad_allow_agent'·'bad_proof'}` | 실린 로그인 증명 한 벌의 공개 입력·Groth16 검증 실패 |
+| `opening_denied` | 그 개봉 요청은 거절됐습니다 | zkIdP `GET /cia/open/:id`(서비스 관리자 `GET /api/mode3/open/:id` 가 그대로 옮긴다) | 403 `{id, status}` | 관리자가 거절했다 |
+| `auditor_token_rejected` | 감사자 프로세스가 요청을 받지 않았습니다 | 감사자 프로세스(`mode3_auditors.js`) `/health` 밖의 모든 경로 | 401 `{error:'unauthorized'}` | `X-Auditor-Token` 이 없거나 틀리다 |
+| `auditor_misdirected` | 감사자 프로세스가 다른 이름으로 온 요청을 받지 않았습니다 | 감사자 프로세스 | 421 `{error:'misdirected'}` | Host 가 127.0.0.1·localhost 가 아니다 |
+
+같은 점검에서 이름만 단 것(있는 사유): zkIdP `POST /cia/register_rp` 의 형식 오류 400·부분군 밖의 점 400 은 `malformed`, 거절된 서비스 403 `{arid, status:'denied'}` 은 `rp_denied`, 바깥 catch 500 은 `internal`·`chain_unavailable`;
+`POST /cia/revoke` 의 틀린 scope 400 은 `malformed`; 래퍼 방식 `POST /cia/account/self_revoke` 의 바깥 catch 는 `internal`·`chain_unavailable`; `POST /cia/open/request`·`GET /cia/open/:id` 의 형식 오류는 `malformed`, 없는 서비스 `unknown_service`, 없는 번호 `unknown_opening`, 바깥 catch `internal`;
+감사자 프로세스의 `POST /respond/:id` 틀린 번호 400 은 `trace_bad_request`, `GET /requests` 의 체인 실패 502 는 `trace_unavailable`.
+
 RP 는 RPC 실패 시 10분 안의 체인 뷰 캐시로 검증을 계속하는데(`headMaxAgeMs`), 그 창 동안은 root 나이(b′) 판정도 **캐시 시점 값에 얼어붙는다** — 실시간 게시 지연을 그동안은 못 본다.
 
 `rp.html` 페이지는 응답 본문의 `{ ok, reason }` 만 읽고 상태 코드는 구분하지 않는다 — `/challenge` 도 같은 봉투를 쓴다(성공 `{ok:true, r_s, …}`, 거절 `{ok:false, reason}`. 2026-09-23 점검 M3 전에는 사유 대신 JS TypeError 가 보였다).

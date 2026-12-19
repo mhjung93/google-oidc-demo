@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { ethers } from 'ethers';
 import * as snarkjs from 'snarkjs';
@@ -43,11 +44,13 @@ const sendTo = (q) => {
 /** 체인 대리 서버 하나. down: 모든 호출을 503 으로 끊는다 · failSel: 그 함수 선택자의 eth_call 만 끊는다 · hold: 그 메서드의 다음 요청을 붙잡는다 ·
  *  neverMineTo: 그 주소로 가는 다음 거래 하나를 풀에 넣었다가 버린다(해시는 돌려준다 — 영영 블록에 실리지 않는다). */
 async function makeRelay() {
-  const st = { down: false, failSel: null, hold: null, neverMineTo: null, neverMined: [] };
+  const st = { down: false, failSel: null, hold: null, neverMineTo: null, neverMined: [], asked: [] };
   const srv = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     if (st.down) { res.writeHead(503, { 'Content-Type': 'text/plain' }).end('chain down (test)'); return; }
     let qs = []; try { qs = [JSON.parse(body)].flat(); } catch { qs = []; }
+    // asked(2026-12-19 L22): 거래 해시를 묻는 호출(거래·영수증 읽기)의 [시각, 해시] — 상한 뒤에도 그 거래를 계속 묻는 폴러가 남았는지 센다
+    for (const q of qs) if (q?.method === 'eth_getTransactionByHash' || q?.method === 'eth_getTransactionReceipt') st.asked.push([Date.now(), String(q.params?.[0] ?? '').toLowerCase()]);
     if (st.failSel && qs.some((q) => q?.method === 'eth_call' && String(q.params?.[0]?.data ?? q.params?.[0]?.input ?? '').startsWith(st.failSel))) { res.writeHead(503, { 'Content-Type': 'text/plain' }).end('call refused (test)'); return; }
     if (st.hold && qs.some((q) => q?.method === st.hold.method)) { const g = st.hold; st.hold = null; g.seen.resolve(); await g.released.promise; }
     const lost = st.neverMineTo ? qs.find((q) => sendTo(q) === st.neverMineTo) : null;
@@ -268,6 +271,22 @@ try {
     assert.equal(b.status, 200, j(b.body)); assert.deepEqual(b.body.ready, [2]);
     const again = await audRespond(id1, 1, 25_000); assert.equal(again.status, 200, `다시 누른 응답: ${j(again.body)}`); assert.deepEqual(again.body.ready?.sort(), [1, 2]);
   });
+  // L22(2026-12-19 — C#11 이 남긴 것): 상한을 넘긴 응답 표시 거래를 감사자 프로세스가 그 뒤에도 계속 묻는가(남는 폴러) — 상한 뒤 2초부터 10초 동안 그 해시를 묻는 호출이 없어야 한다
+  await t('L22: 상한을 넘긴 응답 표시 거래(블록에 실리지 않음)를 감사자 프로세스가 상한 뒤에 계속 묻지 않는다 — 502 trace_respond_failed 뒤 그 해시를 묻는 호출 0', async () => {
+    const id2 = await requestOpen();
+    const n0 = audRpc.neverMined.length;
+    audRpc.neverMineTo = REG.toLowerCase();
+    const a = await audRespond(id2, 1, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
+    assert.equal(a.status, 502, j(a.body)); hasReason(a, 'trace_respond_failed');
+    assert.equal(audRpc.neverMined.length, n0 + 1, '거래를 버리는 대리가 돌지 않았다');
+    const lost = audRpc.neverMined[n0].toLowerCase();
+    await new Promise((r) => setTimeout(r, 2_000));
+    const t1 = Date.now();
+    await new Promise((r) => setTimeout(r, 10_000));
+    const later = audRpc.asked.filter(([at, h]) => at >= t1 && h === lost).length;
+    assert.equal(later, 0, `상한을 넘긴 거래를 감사자 프로세스가 그 뒤 10초 동안 ${later}번 더 물었다(남은 폴러)`);
+    const b = await audRespond(id2, 1, 25_000); assert.equal(b.status, 200, `다시 누른 응답: ${j(b.body)}`);
+  });
 
   // ---- L12(남긴 것 5부): 사유 없는 실패 — 체인 대리로 재현되는 것만 고친다. 재현되지 않으면 회귀 사례로 남는다 ----
   /** 래퍼 계정 폐기 한 번(/user 의 "계정 폐기" 가 Google 을 다녀와 하는 일). */
@@ -296,6 +315,66 @@ try {
     try { r = await cia.post('/cia/register_rp', { name: 'zkCHAINLESS', origin: 'http://127.0.0.1:3199', pk_service: w.address, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() } }); }
     finally { ciaRpc.down = false; }
     if (r.status >= 400) hasReason(r); else assert.equal(r.status, 202, j(r.body));
+  });
+
+  // ---- L23(2026-12-19): 래퍼 방식에서 닿는 경로의 직접 요청 — 틀린 본문·빠진 칸·틀린 형식의 거절(4xx·5xx)에 모두 사유가 있고, 그 이름이 문구 사전에 있다 ----
+  globalThis.window ??= {}; vm.runInThisContext(fs.readFileSync(new URL('../mode3/common/strings.js', import.meta.url), 'utf8'));
+  const REASONS = globalThis.window.DemoStrings.reasons;
+  const reasonless = (rows) => rows.filter(([, r]) => r.status >= 400).flatMap(([label, r]) => (typeof r.body?.reason !== 'string' ? [`${label}: ${r.status} 사유 없음 ${j(r.body).slice(0, 120)}`]
+    : REASONS[r.body.reason] ? [] : [`${label}: ${r.status} 사전에 없는 사유 ${r.body.reason}`]));
+  await t('L23 zkIdP(cia.js) 직접 요청: 서비스 등록·폐기·래퍼 경로·관리자·운영자·감사자 페이지·추적 결과·발급 기록 개봉의 거절에 모두 사전에 있는 사유', async () => {
+    const rows = [];
+    const share = await createShare(), w = ethers.Wallet.createRandom(), X = { x: share.X.x.toString(), y: share.X.y.toString() };
+    rows.push(['register_rp 빈 본문', await cia.post('/cia/register_rp', {})]);
+    rows.push(['register_rp 부분군 밖의 점', await cia.post('/cia/register_rp', { name: 'zkBADPT', origin: 'http://127.0.0.1:3203', pk_service: w.address, X_svc: { x: '1', y: '2' } })]);
+    const dn = await cia.post('/cia/register_rp', { name: 'zkDENY', origin: 'http://127.0.0.1:3204', pk_service: w.address, X_svc: X }); assert.equal(dn.status, 202, j(dn.body));
+    assert.equal((await cia.adminPost(`/cia/rps/${dn.body.arid}/deny`)).status, 200);
+    rows.push(['register_rp 거절된 서비스', await cia.post('/cia/register_rp', { name: 'zkDENY', origin: 'http://127.0.0.1:3204', pk_service: w.address, X_svc: X })]);
+    rows.push(['revoke 틀린 scope', await cia.adminPost('/cia/revoke', { scope: 'nope', uid: '1' })]);
+    rows.push(['self_revoke 빈 본문', await cia.post('/cia/account/self_revoke', {})]);
+    rows.push(['self_revoke 틀린 형식', await cia.post('/cia/account/self_revoke', { id_token: 'x.y.z', pk_e: { x: '1' }, sig: 'zz', owner: 'abc' })]);
+    for (const p of ['/cia/issue', '/cia/wrapper/vault', '/cia/wrapper/link', '/cia/wrapper/envelope', '/cia/wrapper/zkl_token', '/cia/wrapper/has_account']) {
+      rows.push([`${p} 빈 본문`, await cia.post(p, {})]);
+      rows.push([`${p} 틀린 형식`, await cia.post(p, { id_token: 7, pk_e: 'x', sig: 1, op: 'bogus', auid: 'z' })]);
+    }
+    for (const [p, body] of [['/cia/account/set_disabled', {}], ['/cia/account/delete', {}], ['/cia/admin/registry/tamper', {}], ['/cia/admin/registry/restore', {}], ['/cia/rps/abc/approve', {}],
+      ['/cia/admin/trace/abc/open', {}], ['/cia/openings/abc/approve', {}], ['/cia/openings/abc/deny', {}]]) rows.push([`관리자 ${p}`, await cia.adminPost(p, body)]);
+    rows.push(['관리자 비밀번호 없는 게시', await cia.post('/cia/publish', {})]);
+    const op = jar();
+    rows.push(['운영자 가입 빈 본문', await op.post('/cia/rp/signup', {})]);
+    rows.push(['운영자 로그인 빈 본문', await op.post('/cia/rp/login', {})]);
+    rows.push(['운영자 로그인 전 만들기', await op.post('/cia/rp/create', {})]);
+    await op.post('/cia/rp/signup', { id: 'op-l23', pwd: 'operator-l23-1' }); assert.equal((await op.post('/cia/rp/login', { id: 'op-l23', pwd: 'operator-l23-1' })).status, 200);
+    rows.push(['운영자 만들기 빈 본문', await op.post('/cia/rp/create', {})]);
+    rows.push(['운영자 인증서 요청 빈 본문', await op.post('/cia/rp/request_cert', {})]);
+    rows.push(['감사자 페이지 비밀번호 없음', await cia.post('/cia/auditor/respond/0/1', {})]);
+    rows.push(['추적 결과 틀린 번호', await cia.get('/cia/trace/result/abc')]);
+    rows.push(['발급 기록 개봉 요청(추적 기록 전용)', await cia.post('/cia/open/request', {})]);
+    rows.push(['발급 기록 개봉 결과(추적 기록 전용)', await cia.get('/cia/open/abc')]);
+    const bad = reasonless(rows);
+    assert.deepEqual(bad, [], `사유 없는 거절:\n  ${bad.join('\n  ')}`);
+    assert.ok(rows.filter(([, r]) => r.status >= 400).length >= 30, `거절이 너무 적다(시험 전제): ${rows.filter(([, r]) => r.status < 400).map(([l, r]) => `${l} ${r.status}`).join(', ')}`);
+  });
+  await t('L23 감사자 프로세스(mode3_auditors.js) 직접 요청: 토큰 없음·틀린 토큰·다른 이름(Host)·틀린 번호·체인 끊김의 거절에 모두 사전에 있는 사유', async () => {
+    const audRaw = (p, { method = 'GET', token = AUD_TOKEN, host = null } = {}) => new Promise((resolve, reject) => {
+      const q = http.request({ host: '127.0.0.1', port: Number(AUD_PORT), path: p, method, timeout: 20_000, headers: { ...(token ? { 'X-Auditor-Token': token } : {}), ...(host ? { Host: host } : {}) } }, (res) => {
+        let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => { let body = null; try { body = JSON.parse(b); } catch { body = null; } resolve({ status: res.statusCode, body }); });
+      });
+      q.on('error', reject); q.on('timeout', () => q.destroy(new Error('timeout'))); q.end();
+    });
+    const rows = [];
+    rows.push(['토큰 없음', await audRaw('/requests', { token: null })]);
+    rows.push(['틀린 토큰', await audRaw('/requests', { token: 'x'.repeat(AUD_TOKEN.length) })]);
+    rows.push(['다른 이름(Host)', await audRaw('/pk', { host: 'evil.test' })]);
+    rows.push(['틀린 번호 /respond/abc', await audRaw('/respond/abc', { method: 'POST' })]);
+    rows.push(['틀린 번호 /respond/abc/1', await audRaw('/respond/abc/1', { method: 'POST' })]);
+    rows.push(['틀린 감사자 /respond/0/7', await audRaw('/respond/0/7', { method: 'POST' })]);
+    rows.push(['없는 부분 복호 /shares/abc', await audRaw('/shares/abc')]);
+    audRpc.down = true;
+    try { rows.push(['체인 끊김 /requests', await audRaw('/requests')]); } finally { audRpc.down = false; }
+    const bad = reasonless(rows);
+    assert.deepEqual(bad, [], `사유 없는 거절:\n  ${bad.join('\n  ')}`);
+    assert.equal(rows.filter(([, r]) => r.status >= 400).length, rows.length, `거절되지 않은 요청(시험 전제): ${rows.filter(([, r]) => r.status < 400).map(([l, r]) => `${l} ${r.status}`).join(', ')}`);
   });
 } finally {
   await stopAuditors().catch(() => {});

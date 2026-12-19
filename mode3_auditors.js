@@ -53,6 +53,19 @@ const log = (s) => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`);
 // 노드 계정의 거래는 ethers 가 해시를 받은 뒤 그 거래가 보일 때까지 따로 기다리므로(보내기 자체가 끝나지 않는다) 보내기와 기다림을 함께 묶는다. 다시 누르면 체인의 표시를 다시 읽는다.
 const TX_WAIT_MS = Math.max(1000, Number(process.env.MODE3_AUDITOR_TX_WAIT_MS || 20_000) | 0);
 const bounded = (p, ms) => new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('note tx timeout')), ms); p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); }); });
+// 2026-12-19(L22 — C#11 이 남긴 것): signer.sendTransaction·tx.wait 는 상한이 지나도 그 거래를 묻는 폴러(4초마다)를 프로세스에 남겼다(실리지 않는 거래면 끝없이).
+// 해시만 받고(sendUncheckedTransaction) 영수증은 마감까지만 직접 묻는다 — 마감이 지나면 더 묻지 않는다
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function sendNote(signer, id, digest) {
+  const deadline = Date.now() + TX_WAIT_MS;
+  const hash = await signer.sendUncheckedTransaction(await registry.connect(signer).noteShare.populateTransaction(id, digest));
+  for (;;) {
+    const rc = await provider.getTransactionReceipt(hash).catch(() => null);
+    if (rc) { if (rc.status !== 1) throw new Error('note tx reverted'); return rc; }
+    if (Date.now() >= deadline) throw new Error('note tx timeout');
+    await sleepMs(Math.min(500, Math.max(0, deadline - Date.now())));
+  }
+}
 let busy = Promise.resolve();
 /** 그 요청에 감사자 i 가 응답한다 — 체인에 요청이 있어야 하고(여기서 다시 읽는다), 이미 냈으면 그대로. */
 async function respond(id, i) {
@@ -62,7 +75,7 @@ async function respond(id, i) {
   if (CONF > 0 && Number(q.requestedAt) + CONF > await provider.getBlockNumber()) throw new Error('not final yet');
   const r = await registry.recordOf(q.account);   // 2026-12-04: 요청·기록의 키는 계정 주소
   const part = partToJson(await partialDecryptTrace(shares[i], { x: r.c1x, y: r.c1y }, traceCtx({ chainId: CHAIN_ID, registry: REGISTRY, id })));
-  if (!((Number(q.shareBits) >> (i - 1)) & 1)) await bounded((async () => { const tx = await registry.connect(await signerOf(i)).noteShare(id, ethers.id(JSON.stringify(part))); await tx.wait(1, TX_WAIT_MS); })(), TX_WAIT_MS);
+  if (!((Number(q.shareBits) >> (i - 1)) & 1)) await bounded((async () => sendNote(await signerOf(i), id, ethers.id(JSON.stringify(part))))(), TX_WAIT_MS);
   have[i] = part; parts.set(id, have);
   log(`요청 ${id}: 감사자 ${i} 가 부분 복호를 냈다`);
   return part;
@@ -82,12 +95,12 @@ app.get('/health', (req, res) => res.json({ ok: true, role: 'auditors', registry
 // /health 말고는 토큰이 맞아야 한다. Host 도 본다 — 브라우저의 페이지가 이름을 127.0.0.1 로 돌려(DNS 리바인딩) 읽는 길을 막는다. 사용자 지정 헤더라 교차 사이트 폼으로 승인이 눌리지도 않는다.
 const tokenOk = (t) => typeof t === 'string' && t.length === TOKEN.length && timingSafeEqual(Buffer.from(t), Buffer.from(TOKEN));
 app.use((req, res, next) => {
-  if (!['127.0.0.1', 'localhost'].includes(req.hostname)) return res.status(421).json({ error: 'misdirected' });
-  if (!tokenOk(req.get('X-Auditor-Token'))) return res.status(401).json({ error: 'unauthorized' });
+  if (!['127.0.0.1', 'localhost'].includes(req.hostname)) return res.status(421).json({ error: 'misdirected', reason: 'auditor_misdirected' });
+  if (!tokenOk(req.get('X-Auditor-Token'))) return res.status(401).json({ error: 'unauthorized', reason: 'auditor_token_rejected' });
   next();
 });
 app.get('/pk', (req, res) => res.json({ pk: pub.pk, shares: pub.shares }));   // 공개키와 조각 공개키(X_i)뿐이다
-app.get('/requests', async (req, res) => { try { res.json({ requests: (await listOpenRequests(registry)).map((q) => ({ ...q, ready: Object.keys(parts.get(q.id) ?? {}).map(Number) })) }); } catch (e) { res.status(502).json({ error: e.message }); } });
+app.get('/requests', async (req, res) => { try { res.json({ requests: (await listOpenRequests(registry)).map((q) => ({ ...q, ready: Object.keys(parts.get(q.id) ?? {}).map(Number) })) }); } catch (e) { res.status(502).json({ error: e.message, reason: 'trace_unavailable' }); } });
 app.get('/shares/:id', (req, res) => { const id = Number(req.params.id), have = parts.get(id); if (!Number.isInteger(id) || !have) return res.status(404).json({ error: 'no shares', reason: 'trace_shares_short' }); res.json({ id, parts: Object.values(have) }); });
 // 감사자 한 명씩(2026-12-18 감사자 페이지 — 수동 방식의 버튼): i 는 켜진 감사자 번호. 이미 낸 감사자면 같은 결과를 돌려주고 체인에 다시 표시하지 않는다(respond 의 shareBits 검사).
 app.post('/respond/:id/:i', async (req, res) => {
@@ -104,7 +117,7 @@ app.post('/respond/:id/:i', async (req, res) => {
   }
   res.json({ id, i, ready: Object.keys(parts.get(id) ?? {}).map(Number) });
 });
-app.post('/respond/:id', async (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: 'bad id' }); await respondAll(id); res.json({ id, ready: Object.keys(parts.get(id) ?? {}).map(Number) }); });
+app.post('/respond/:id', async (req, res) => { const id = Number(req.params.id); if (!Number.isInteger(id) || id < 0) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' }); await respondAll(id); res.json({ id, ready: Object.keys(parts.get(id) ?? {}).map(Number) }); });
 app.listen(PORT, '127.0.0.1', () => log(`감사자(데모 — 한 프로세스가 셋을 흉내) up :${PORT} · 등록부 ${REGISTRY} · 응답 ${ACTIVE.join(',')} · ${AUTO ? '자동' : '수동'}`));
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
 for (;;) { try { await tick(); } catch (e) { log(`WARN ${String(e?.shortMessage ?? e?.message ?? e).slice(0, 160)}`); } await new Promise((r) => setTimeout(r, POLL_MS)); }

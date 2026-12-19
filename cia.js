@@ -862,12 +862,12 @@ app.post('/cia/register_rp', async (req, res) => {
   try {
     const { name, origin, pk_service, X_svc, rp_key } = req.body ?? {};
     if (typeof name !== 'string' || name.length === 0 || typeof origin !== 'string' || !/^https?:\/\/[^/\s]+$/.test(origin) || !isAddr(pk_service) || !isPt(X_svc)) {
-      return res.status(400).json({ error: 'name, origin(http(s)://host[:port], 경로 없음), pk_service(주소), X_svc{x,y} required' });
+      return res.status(400).json({ error: 'name, origin(http(s)://host[:port], 경로 없음), pk_service(주소), X_svc{x,y} required', reason: 'malformed' });
     }
     const addr = ethers.getAddress(pk_service);
     const Xs = pointFromStrings(X_svc);
     // 항등원·부분군 밖은 거절 — 항등원 X_svc 면 pk_trace 가 IdP 조각만으로 열린다(§2).
-    if (!(await isTracePoint(Xs))) return res.status(400).json({ error: 'X_svc is not a valid subgroup point' });
+    if (!(await isTracePoint(Xs))) return res.status(400).json({ error: 'X_svc is not a valid subgroup point', reason: 'malformed' });
     const Xn = { x: Xs.x.toString(), y: Xs.y.toString() };   // 정규 인코딩으로 저장·대조 — 비정규 입력이 다른 값으로 오인되지 않게
     let arid = Object.keys(state.rps).find((a) => state.rps[a].origin === origin);
     let e = arid ? state.rps[arid] : null;
@@ -913,7 +913,7 @@ app.post('/cia/register_rp', async (req, res) => {
       if (slot) { slot.status = 'pending'; slot.arid = arid; }
       persist();
     }
-    if (e.status === 'denied') return res.status(403).json({ arid, status: 'denied' });
+    if (e.status === 'denied') return res.status(403).json({ arid, status: 'denied', reason: 'rp_denied' });
     if (e.status === 'pending') return res.status(202).json({ arid, status: 'pending' });
     const cert_s = await signRpCert(ciaPrv, { arid: BigInt(arid), origin, pk_trace: e.pk_trace });
     // IdP 조각 X_AA 와 그 지식 증명(2026-09-21, rogue key 방지). 저장하지 않고 x_AA 로 매번 새로 낸다 — 옛 상태 파일의 승인 항목에도 그대로 나간다.
@@ -921,7 +921,7 @@ app.post('/cia/register_rp', async (req, res) => {
     const pok = await proveShare(BigInt(e.x_AA), { arid: BigInt(arid), X_svc: pointFromStrings(e.X_svc) });
     const S = (o) => ({ x: o.x.toString(), y: o.y.toString() });
     res.json({ arid, name: e.name, origin, pk_trace: e.pk_trace, cert_s, X_AA: S(pok.X), share_pok: { T: S(pok.T), c: pok.c.toString(), z: pok.z.toString() } });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: err.message, reason: failReason(err) }); }
 });
 
 /** IdP 조각을 만들어 조합 키를 채운다. 승인 때 한 번 — await 사이 다른 요청이 먼저 채웠으면 덮어쓰지 않는다. */
@@ -2238,7 +2238,7 @@ async function revokeAccount(uid) {
 app.post('/cia/revoke', userCors, async (req, res) => {
   try {
     const { scope, uid } = req.body ?? {};
-    if (scope !== 'account' && scope !== 'credential') return res.status(400).json({ error: "scope must be 'account' or 'credential'" });
+    if (scope !== 'account' && scope !== 'credential') return res.status(400).json({ error: "scope must be 'account' or 'credential'", reason: 'malformed' });
     // requireAdmin 과 같은 응답을 그대로 유지한다(시크릿 미설정 503, 틀린 시크릿 401). CIA_ADMIN_OPEN 이면 헤더가 있는 요청(관리자 페이지)만 관리자로 본다.
     const hdr = req.get('X-CIA-Admin-Secret');
     const isAdmin = ADMIN_OPEN ? typeof hdr === 'string' : Boolean(ADMIN_SECRET) && typeof hdr === 'string' && secretMatches(hdr, ADMIN_SECRET);
@@ -2672,7 +2672,7 @@ app.post('/cia/account/self_revoke', userCors, async (req, res) => {
     // 별개의 효력이다. 슬롯은 체인을 읽지 않고 활성 사용자 자격증명 하나에서 나오므로(2026-09-21 §3.6) 체인이 죽어 있어도 걸린다.
     const r = await revokeAccount(uid);
     res.json(r);
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  } catch (e) { res.status(e.status || 500).json({ error: e.message, ...(WRAPPER ? { reason: failReason(e) } : {}) }); }   // 래퍼 방식의 실패에는 늘 사유(2026-12-19 L23 — 발급과 같은 모양)
 });
 
 // ---- §6(2026-09-16) 승인된 개봉 ----
@@ -2704,30 +2704,32 @@ app.post('/cia/open/request', async (req, res) => {
     if (TRACE_ONLY) return openingOff(res);
     const { arid, publicSignals, proof, ts, sig, account } = req.body ?? {};
     // 2026-11-09: account(선택, 0x) — RP 가 PPID 로 계산한 스마트 계정 주소. 관리자 화면 표시용일 뿐 검증·개봉에는 쓰지 않는다(서명에도 안 들어간다).
-    if (account !== undefined && !isAddr(account)) return res.status(400).json({ error: 'account 는 0x 주소' });
+    // 사유(2026-12-19 L23): error 글자·상태 코드는 그대로 두고 reason 을 더한다 — 증명 내용의 거절 다섯(wrong_arid·untrusted_cia·wrong_chain·bad_allow_agent·bad_proof)은
+    // 서비스 로그인의 같은 이름(그 문장은 "다시 로그인하세요" 다)이 아니라 open_proof_rejected 하나로 말한다
+    if (account !== undefined && !isAddr(account)) return res.status(400).json({ error: 'account 는 0x 주소', reason: 'malformed' });
     if (!isDec(arid) || !Array.isArray(publicSignals) || publicSignals.length !== PUB_INDEX.COUNT || !publicSignals.every(isDec) || !proof || !isDec(ts) || typeof sig !== 'string') {
-      return res.status(400).json({ error: `arid, publicSignals[${PUB_INDEX.COUNT}], proof, ts, sig required` });
+      return res.status(400).json({ error: `arid, publicSignals[${PUB_INDEX.COUNT}], proof, ts, sig required`, reason: 'malformed' });
     }
     const e = state.rps[arid];
-    if (!e) return res.status(404).json({ error: 'unknown_service' });
-    if (e.status !== 'approved' || !e.pk_service) return res.status(403).json({ error: 'not_approved' });
-    if (!isFreshTs(ts)) return res.status(401).json({ error: 'stale' });
+    if (!e) return res.status(404).json({ error: 'unknown_service', reason: 'unknown_service' });
+    if (e.status !== 'approved' || !e.pk_service) return res.status(403).json({ error: 'not_approved', reason: 'service_not_approved' });
+    if (!isFreshTs(ts)) return res.status(401).json({ error: 'stale', reason: 'service_ts_stale' });
     // 정규 10진으로 맞춘다(앞자리 0 허용 입력 대비 — 서명 메시지·문자열 비교·저장 전부 정규형 위에서, 2026-09-18 점검 1).
     const ps = publicSignals.map((v) => BigInt(v).toString());
     const PPID = ps[PUB_INDEX.PPID], aridIn = ps[PUB_INDEX.ARID], max_height = ps[PUB_INDEX.MAX_HEIGHT], chainIn = ps[PUB_INDEX.CHAINID], allowAgent = ps[PUB_INDEX.ALLOW_AGENT];
     const auidS = ps[PUB_INDEX.AUID_S];
-    if (recoverSigner(openRequestMessage({ arid, PPID, auid_s: auidS, ts }), sig) !== e.pk_service) return res.status(401).json({ error: 'bad_signature' });
-    if (aridIn !== arid) return res.status(403).json({ error: 'wrong_arid' });   // 남의 서비스에 온 증명으로는 열지 못한다
+    if (recoverSigner(openRequestMessage({ arid, PPID, auid_s: auidS, ts }), sig) !== e.pk_service) return res.status(401).json({ error: 'bad_signature', reason: 'service_bad_signature' });
+    if (aridIn !== arid) return res.status(403).json({ error: 'wrong_arid', reason: 'open_proof_rejected' });   // 남의 서비스에 온 증명으로는 열지 못한다
     const pk = S(ciaPub);
-    if (ps[PUB_INDEX.PK_CIA_X] !== pk.x || ps[PUB_INDEX.PK_CIA_Y] !== pk.y) return res.status(403).json({ error: 'untrusted_cia' });
-    if (!CHAIN_RPCS.has(BigInt(chainIn).toString())) return res.status(403).json({ error: 'wrong_chain' });
-    if (BigInt(allowAgent) > 1n) return res.status(403).json({ error: 'bad_allow_agent' });
+    if (ps[PUB_INDEX.PK_CIA_X] !== pk.x || ps[PUB_INDEX.PK_CIA_Y] !== pk.y) return res.status(403).json({ error: 'untrusted_cia', reason: 'open_proof_rejected' });
+    if (!CHAIN_RPCS.has(BigInt(chainIn).toString())) return res.status(403).json({ error: 'wrong_chain', reason: 'open_proof_rejected' });
+    if (BigInt(allowAgent) > 1n) return res.status(403).json({ error: 'bad_allow_agent', reason: 'open_proof_rejected' });
     let vkey;
     try { vkey = await loadVkey(); } catch (err) { console.error(`[cia] pi_cred vkey 를 읽지 못했다: ${err.message}`); return res.status(503).json({ error: 'vkey unavailable', reason: 'vkey_unavailable' }); }   // 경로·errno 는 로그에만
     let ok = false;
     try { ok = await snarkjs.groth16.verify(vkey, ps, proof); }
     catch (err) { console.warn('[cia] 개봉 요청의 증명 검증 예외 — vkey/회로 불일치일 수 있다: ' + err.message); ok = false; }
-    if (!ok) return res.status(403).json({ error: 'bad_proof' });
+    if (!ok) return res.status(403).json({ error: 'bad_proof', reason: 'open_proof_rejected' });
     // pending 이거나 uid 를 찾은(approved + resolved) 같은 요청은 그 id 를 돌려준다. denied 와 "기록에 없음"(resolved:false)은 새 요청을 허용한다.
     const key = openingKey(arid, PPID, auidS);
     const dup = state.openings.find((o) => o.key === key && (o.status === 'pending' || (o.status === 'approved' && o.resolved !== false)));
@@ -2736,7 +2738,7 @@ app.post('/cia/open/request', async (req, res) => {
     state.openings.push({ id, arid, PPID, account: account ?? null, key, auid_s: auidS, allowAgent, max_height, chainid: chainIn, status: 'pending', requestedAt: new Date().toISOString(), decidedAt: null, uid: null, resolved: null });
     persist();
     res.status(202).json({ id, status: 'pending' });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 app.get('/cia/openings', requireAdmin, (req, res) => res.json(TRACE_ONLY ? { openings: [], disabled: true } : { openings: state.openings }));
 app.post('/cia/openings/:id/approve', requireAdmin, async (req, res) => {
@@ -2770,13 +2772,13 @@ app.get('/cia/open/:id', (req, res) => {
   if (TRACE_ONLY) return openingOff(res);
   const { ts, sig } = req.query ?? {};
   const o = findOpening(req.params.id);
-  if (!o) return res.status(404).json({ error: 'unknown opening' });
-  if (!isDec(ts) || typeof sig !== 'string') return res.status(400).json({ error: 'ts, sig required' });
-  if (!isFreshTs(ts)) return res.status(401).json({ error: 'stale' });
+  if (!o) return res.status(404).json({ error: 'unknown opening', reason: 'unknown_opening' });
+  if (!isDec(ts) || typeof sig !== 'string') return res.status(400).json({ error: 'ts, sig required', reason: 'malformed' });
+  if (!isFreshTs(ts)) return res.status(401).json({ error: 'stale', reason: 'service_ts_stale' });
   const e = state.rps[o.arid];
-  if (recoverSigner(openResultMessage(o.id, ts), sig) !== e.pk_service) return res.status(401).json({ error: 'bad_signature' });
+  if (recoverSigner(openResultMessage(o.id, ts), sig) !== e.pk_service) return res.status(401).json({ error: 'bad_signature', reason: 'service_bad_signature' });
   if (o.status === 'pending') return res.status(202).json({ id: o.id, status: o.status });
-  if (o.status !== 'approved') return res.status(403).json({ id: o.id, status: o.status });
+  if (o.status !== 'approved') return res.status(403).json({ id: o.id, status: o.status, reason: 'opening_denied' });
   res.json({ id: o.id, status: o.status, uid: o.uid, resolved: o.resolved, PPID: o.PPID, allowAgent: o.allowAgent, max_height: o.max_height, chainid: o.chainid, decidedAt: o.decidedAt });
 });
 
