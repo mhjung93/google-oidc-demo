@@ -72,13 +72,15 @@ try {
     const kv = createMemKv(), b = { kv, salt, cid, calls: 0, sent: [], recv: [], deriveIds: [], creates: [], cancelNext: false, rewrite: null, chainDown: false, armChain: chainDownAfterIssue,
       armThrow: throwAfterIssue, throwProve: false, blockIssue: false, swapNext: null, noPrf2: false, vaultAsked: [], keys2: () => keys2(creds.get(cid)), ends: [], endMode: null, wrongHash: null, proves: 0, chainFail: null, beforeSend: null, urls: [] };
     // 메서드는 원래 객체에 묶어 돌려준다(ethers 의 private 필드) — chainDown 이면 모든 호출이 거절된다
-    const fails = (p, v, tgt) => (...args) => {
-      const m = b.chainFail ? b.chainFail(p, args) : false;
+    // which(2026-12-19 L17): 'app' = 응용 체인(provider — 거울·팩토리·계정), 'canon' = 등록부 체인(canonProvider — 캐노니컬 로그). appFail·canonFail 은 그 쪽만, chainFail 은 둘 다
+    const fails = (p, v, tgt, which) => (...args) => {
+      const m = (b.chainFail ? b.chainFail(p, args) : false) || ((which === 'canon' ? b.canonFail : b.appFail)?.(p, args) ?? false);
       if (m === 'hang') return new Promise(() => {});
       if (m) return Promise.reject(new Error(`RPC 실패(테스트 — ${String(p)})`));
       return v.apply(tgt, args);
     };
-    const prov = chainDownAfterIssue || chainProxy ? new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : fails(p, v, tgt); } }) : provider;
+    const proxyOf = (which) => new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : fails(p, v, tgt, which); } });
+    const prov = chainDownAfterIssue || chainProxy ? proxyOf('app') : provider, canonProv = chainDownAfterIssue || chainProxy ? proxyOf('canon') : provider;
     const creds = new Map([[cid, { cid, s_u: salt, prf }], ...extra.map((c) => [c.cid, c])]);
     const passkey = {
       derive: async ({ credentialId, vault = false } = {}) => {
@@ -135,7 +137,7 @@ try {
       return nb ? new Response(JSON.stringify(nb), { status: res.status, headers: { 'Content-Type': 'application/json' } }) : res;
     };
     const prove = { idp: fullProve.idp, cred: (...a) => { b.proves++; if (b.throwProve) { b.throwProve = false; throw new Error('증명 중 창이 닫혔다(테스트)'); } return fullProve.cred(...a); } };
-    b.core = createUserCore({ kv, config: { ...config, ...cfg }, provider: prov, canonProvider: prov, fullProve: prove, passkey, fetch: fetchSpy, now });   // cfg: 설정 덮어쓰기(짧은 세션 수명 ttlBlocks 등)
+    b.core = createUserCore({ kv, config: { ...config, ...cfg }, provider: prov, canonProvider: canonProv, fullProve: prove, passkey, fetch: fetchSpy, now });   // cfg: 설정 덮어쓰기(짧은 세션 수명 ttlBlocks 등)
     b.dump = async () => { const all = {}; for (const k of await kv.keys()) all[k] = await kv.get(k); return j(all); };
     b.issues = () => b.sent.filter((x) => x.url.endsWith('/cia/issue'));
     return b;
@@ -969,6 +971,31 @@ try {
       const r = await Promise.race([F.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'JP' } }), sleep(40_000).then(() => ({ status: 'timeout', body: null }))]);
       assert.equal(r.status, 200, `등록부 읽기를 끝없이 기다렸다: ${j(r)}`); assert.equal(r.body.notRetired, 'chain_unavailable', j(r.body));
     } finally { F.chainFail = null; }
+  });
+  // 2026-12-19(L17 — 4부 L9 가 남긴 것): 연결은 받고 답하지 않는 체인을 응용 체인(거울·팩토리·계정)과 등록부 체인(캐노니컬 로그)으로 따로 — 승인 창의 로그인·출금 준비·재검증과
+  // /user 의 상태 읽기가 끝없이 기다리지 않는다. 자리마다 새 브라우저(앞 자리의 멈춘 호출이 잠금을 쥐고 있어 다음 자리가 따라 멈춘 것처럼 보이지 않게)
+  await t('L17 답 없는 체인(응용·등록부 각각): 로그인·출금 준비·재검증은 상한 안에 503 chain_unavailable, /user 상태 읽기는 200 — 멈춘 읽기를 끝없이 기다리지 않는다', async () => {
+    const within = (p, ms = 40_000) => Promise.race([p, sleep(ms).then(() => ({ status: 'timeout', body: null }))]);
+    const bad = [];
+    const probes = {
+      로그인: async (L) => { const bg = await L.core.wrapperBegin(); const idToken = await mint(L.sub, bg.body.googleNonce); const ch = await challenge(); return L.core.wrapperLogin(loginBody(ch), { idToken, verifiedOrigin: info.origin }); },
+      '출금 준비': (L) => L.core.prepareTx({ r_s: L.rs, to: ethers.Wallet.createRandom().address, value: '0' }),
+      재검증: (L) => revalidate(L, L.ch),
+      '상태 읽기': (L) => L.core.status(),
+    };
+    let n = 0;
+    for (const side of ['canonFail', 'appFail']) for (const [name, run] of Object.entries(probes)) {
+      const L = browser(undefined, `Y2lkLUwxNy${n}`, Date.now, { chainProxy: true }); await L.core.passkeyConnect({ credentialId: L.cid, s_u: L.salt });
+      L.sub = `g-l17-${n++}`;
+      const a = await wlogin(L, L.sub); assert.equal(a.v?.status, 200, j(a.r.body));
+      L.rs = BigInt(a.ch.r_s).toString(); L.ch = a.ch;
+      L[side] = () => 'hang';
+      const t0 = Date.now();
+      let r; try { r = await within(run(L)); } finally { L[side] = null; }
+      const ok = name === '상태 읽기' ? r.status === 200 : r.status === 503 && r.body?.reason === 'chain_unavailable';
+      if (!ok) bad.push(`${side} ${name}(${Date.now() - t0}ms): ${j(r).slice(0, 160)}`);
+    }
+    assert.deepEqual(bad, [], `멈춘 읽기를 끝없이 기다렸거나 다른 답: ${bad.join(' | ')}`);
   });
   await t('응답을 잃은 뒤(서비스는 끝냈다) 다시 하면 already: true 로 끝나고 ended 가 적힌다(세션은 남는다) — 두 번째는 거래 없이', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);

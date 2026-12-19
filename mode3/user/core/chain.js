@@ -8,6 +8,7 @@ import { factoryAt, walletAt, walletInterface } from '../../../lib/mode3_onchain
 import { bounded } from '../../../lib/mode3_health.js';
 const SESSION_BOUND_MS = 3000;
 const REGISTRY_READ_MS = 15_000;   // 캐노니컬 등록부 재생 한 번(로그 읽기 포함)의 상한(L9)
+const SYNC_READ_MS = 20_000;   // syncAll 의 거울 읽기 + 등록부 재생 한 번의 상한(L17) — 재생 상한(15초)에 거울 읽기 몫을 더한 값
 const tagged = (reason, msg) => Object.assign(new Error(msg ?? reason), { reason });
 export function createChain({ provider, canonProvider = provider, logAddress, mirrorAddress }) {
   const mirror = mirrorAddress ? new ethers.Contract(mirrorAddress, MODE3_ROOTS_ABI, provider) : null;
@@ -28,9 +29,9 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
     async syncAll() {
       const m = missing(); if (m) throw tagged('chain_unavailable', m);
       let mv, reg;
+      // 상한(2026-12-19 L17): 응용 체인(거울)이나 등록부 체인(캐노니컬 로그)이 연결은 받고 답하지 않으면 로그인·출금 준비·재검증이 여기서 끝없이 기다렸다 — 넘기면 chain_unavailable
       try {
-        mv = await c.mirrorView();
-        reg = await syncRegistryTree(canonProvider, logAddress);
+        ({ mv, reg } = await bounded((async () => ({ mv: await c.mirrorView(), reg: await syncRegistryTree(canonProvider, logAddress) }))(), SYNC_READ_MS));
       } catch (e) { if (e.reason) throw e; throw tagged('chain_unavailable', e.shortMessage ?? e.message); }
       const canonical = { regRoot: reg.root, epoch: reg.epoch, registry: reg.tree };
       // 거울이 캐노니컬보다 앞설 수는 없다(거울은 캐노니컬에 게시된 서명만 받는다) — 그렇게 보이면 두 RPC 가 서로 다른 캐노니컬 로그를 보고 있다.
@@ -38,7 +39,7 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
       let registry = reg.tree;
       if (reg.root !== mv.regRoot) {
         // 거울이 뒤처져 있다 — 거울 epoch 시점의 트리로 되감는다(fail-closed: 재생 root 가 거울과 다르면 던진다).
-        try { ({ registry } = await c.replayAt(mv.epoch, mv.regRoot)); } catch (e) { throw tagged('sync_unstable', e.message); }
+        try { ({ registry } = await bounded(c.replayAt(mv.epoch, mv.regRoot), REGISTRY_READ_MS)); } catch (e) { throw tagged(e?.message === 'timeout' ? 'chain_unavailable' : 'sync_unstable', e.message); }
       }
       return { regRoot: mv.regRoot, epoch: mv.epoch, head: mv.head, registry, chainId: await c.chainId(), mirror: { lastPublishedBlock: mv.lastPublishedBlock }, canonical };
     },
