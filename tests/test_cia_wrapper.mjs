@@ -193,6 +193,9 @@ try {
     const rq = await cia.post('/cia/open/request', { arid: S1.arid, publicSignals: out.publicSignals, proof: out.proof, ts, sig: await signOpenRequest(S1.serviceWallet, { arid: S1.arid, PPID, auid_s, ts }) });
     assert.ok(rq.status === 200 || rq.status === 202, j(rq.body));
     const ap = await cia.adminPost(`/cia/openings/${rq.body.id}/approve`); assert.equal(ap.status, 200, j(ap.body)); assert.equal(ap.body.resolved, true, j(ap.body));
+    // 2026-12-19(판정 P12): 다른 탭에서 이미 처리한 요청·없는 요청의 승인·거절은 사유가 있다
+    for (const act of ['approve', 'deny']) { const again = await cia.adminPost(`/cia/openings/${rq.body.id}/${act}`); assert.equal(again.status, 409, j(again.body)); assert.equal(again.body.reason, 'opening_already_decided', j(again.body)); }
+    for (const act of ['approve', 'deny']) { const none = await cia.adminPost(`/cia/openings/no-such-id/${act}`); assert.equal(none.status, 404, j(none.body)); assert.equal(none.body.reason, 'unknown_opening', j(none.body)); }
     const o = (await cia.adminGet('/cia/openings')).body.openings.find((x) => x.id === rq.body.id);
     assert.equal(String(o.uid), alice.uid.toString(), j(o));
   });

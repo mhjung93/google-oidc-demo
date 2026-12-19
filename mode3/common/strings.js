@@ -967,7 +967,7 @@ window.DemoStrings = {
     flow_wr_key_note: { ko: '토큰의 nonce 가 이 키에 묶여 있다 — 이 요청의 값 전부에 서명한다', en: 'the token’s nonce is bound to this key — it signs every value of this request' },
     flow_wr_link: { ko: '패스키의 서명', en: 'passkey signature' },
     flow_wr_link_value: { ko: '연결 열쇠의 서명', en: 'link-key signature' },
-    flow_wr_link_note: { ko: 'salt 에서 유도한 열쇠가 이 발급(auid·요청 키)에 서명한다 — 패스키를 지금 갖고 있다는 증거', en: 'a key derived from the salt signs this issuance (auid, request key) — evidence the passkey is held now' },
+    flow_wr_link_note: { ko: '패스키에서 유도한 연결 열쇠가 이 발급(auid·요청 키)에 서명한다 — 패스키를 지금 갖고 있다는 증거', en: 'a link key derived from the passkey signs this issuance (auid, request key) — evidence the passkey is held now' },
     flow_wr_auid_note: { ko: '계정의 가명 — 첫 로그인 때 이 계정에 고정된다', en: 'the account pseudonym — pinned to this account at first login' },
     flow_wr_c1: { ko: 'Google ID 토큰의 서명·대상·만료가 맞다', en: 'the Google ID token’s signature, audience and expiry are valid' },
     flow_wr_c2: { ko: '토큰의 nonce 가 요청 키에 묶여 있고, 그 키의 서명이 받은 값 전부에 맞다 — 토큰은 한 번만 쓰인다', en: 'the token’s nonce is bound to the request key, whose signature covers every received value — the token is used once' },
@@ -1775,6 +1775,9 @@ window.DemoStrings = {
     idp_rp_create_ok_title: { ko: '만들어짐', en: 'Created' },
     idp_rp_create_ok: { ko: '만들어짐 — {name}. 아래 명령으로 RP 서버를 띄우세요. 서버가 등록 요청을 보내면 "인증서 발급 요청" 을 누릅니다.', en: 'Created — {name}. Start the RP server with the command below; once it has sent its registration, press "Request certificate".', ko_wr: '{name} — 아래 명령으로 RP 서버를 띄우세요. 서버가 등록 요청을 보내면 "인증서 발급 요청" 을 누릅니다.', en_wr: '{name} — start the RP server with the command below; once it has sent its registration request, press "Request certificate".' },
     idp_rp_create_failed: { ko: '만들기 실패', en: 'Creation failed' },
+    // 2026-12-19(점검 C#1): 키를 잃은 슬롯을 같은 이름·같은 주소로 다시 만들었다 — 새 키, 옛 키는 더 쓰이지 않는다
+    idp_rp_create_ok_rekey: { ko: '{name} 의 키를 새로 냈습니다 — 전에 받은 키는 더 쓸 수 없습니다. 아래 새 명령으로 RP 서버를 띄우세요.', en: 'Issued a new key for {name} — the key issued before no longer works. Start the RP server with the new command below.' },
+    idp_rp_logout_failed: { ko: '로그아웃하지 못했습니다 — 아직 로그인 상태입니다', en: 'Could not sign out — you are still signed in' },
     // 2026-11-06: 서비스 주소 입력 + 운영자 "인증서 발급"(관리자 승인 대신 운영자가 자기 RP 에 인증서를 낸다).
     idp_rp_origin_label: { ko: '서비스 주소', en: 'Service address' },
     idp_rp_col_cert: { ko: '인증서', en: 'Certificate' },
@@ -2328,6 +2331,8 @@ window.DemoStrings = {
     state_changed: { where: 'aa', ko: { title: '승인하는 사이 서비스 등록이 바뀌었습니다', cause: '승인을 처리하는 동안 그 서비스의 상태나 키가 달라졌습니다.', action: '서비스 목록을 새로 고친 뒤 다시 승인하세요.' }, en: { title: 'The service registration changed during approval', cause: 'The service’s status or key changed while the approval was being processed.', action: 'Reload the service list and approve again.' } },
     // 관리자 경로의 사유(2026-12-19 점검 C#6 — 그전에는 영문 error 원문만 와서 카드에 제목만 남았다)
     rp_already_decided: { where: 'aa', ko: { title: '그 RP 는 이미 다른 상태입니다', cause: '목록을 읽은 뒤 그 RP 의 상태가 바뀌었습니다 — 다른 탭에서 승인·거절·회수했을 수 있습니다. 아무것도 바꾸지 않았습니다.', action: '서비스 목록을 다시 불러와 지금 상태를 본 뒤 다시 누르세요.' }, en: { title: 'That RP is already in another state', cause: 'The RP changed state after the list was read — another tab may have approved, denied or revoked it. Nothing was changed.', action: 'Reload the service list, check its current state and try again.' } },
+    opening_already_decided: { where: 'aa', ko: { title: '그 개봉 요청은 이미 처리됐습니다', cause: '목록을 읽은 뒤 그 요청이 승인되거나 거절됐습니다 — 다른 탭에서 먼저 처리했을 수 있습니다. 아무것도 바꾸지 않았습니다.', action: '개봉 요청 목록을 다시 불러와 결과를 확인하세요.' }, en: { title: 'That opening request was already decided', cause: 'The request was approved or denied after the list was read — another tab may have decided it first. Nothing was changed.', action: 'Reload the opening request list and check the result.' } },
+    unknown_opening: { where: 'aa', ko: { title: '그 개봉 요청이 없습니다', cause: '그 번호의 개봉 요청이 zkIdP 에 없습니다. 아무것도 바꾸지 않았습니다.', action: '개봉 요청 목록을 다시 불러오세요.' }, en: { title: 'No such opening request', cause: 'The zkIdP has no opening request with that number. Nothing was changed.', action: 'Reload the opening request list.' } },
     unknown_service: { where: 'aa', ko: { title: '그 RP 가 없습니다', cause: '그 arid 의 RP 등록이 zkIdP 에 없습니다. 아무것도 바꾸지 않았습니다.', action: '서비스 목록을 다시 불러오세요.' }, en: { title: 'No such RP', cause: 'The zkIdP has no RP registration with that arid. Nothing was changed.', action: 'Reload the service list.' } },
     no_active_credential: { where: 'aa', ko: { title: '그 계정에는 활성 자격증명이 없습니다', cause: '바꿔치기할 등록부 리프가 없습니다 — 그 계정은 아직 발급을 받지 않았거나 자격증명이 폐기됐습니다. 아무것도 바꾸지 않았습니다.', action: '그 계정으로 서비스에 한 번 로그인한 뒤 다시 누르세요.' }, en: { title: 'That account has no active credential', cause: 'There is no registry leaf to tamper with — the account has not been issued a credential yet, or its credential was revoked. Nothing was changed.', action: 'Sign in to a service with that account once, then try again.' } },
     publish_busy: { where: 'aa', ko: { title: '다른 게시가 진행 중입니다', cause: '다른 게시(사용자 로그인·속성 저장·하트비트·다른 탭의 게시)가 도는 중이라 이 게시는 시작하지 않았습니다 — 기다리지 않습니다.', action: '잠시 뒤 "상태 보기" 로 게시 대기 칸을 확인하고, 남아 있으면 다시 누르세요.' }, en: { title: 'Another publication is in progress', cause: 'Another publication (a user sign-in, an attribute save, a heartbeat or another tab) is running, so this one did not start — it does not wait.', action: 'Check the pending slots with "Show state" shortly and press again if any remain.' } },

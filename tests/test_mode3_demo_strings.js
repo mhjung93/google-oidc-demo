@@ -1122,5 +1122,26 @@ t('서비스 서버(mode3_rp.js·lib/mode3_rp*.js)가 내는 reason 리터럴은
   assert.deepEqual(missing, [], `사전에 없는 사유: ${missing.join(', ')}`);
   for (const c of ['bad_expiry', 'wrong_chain', 'untrusted_cia', 'wrong_arid', 'bad_allow_agent']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(S.reasons[c]?.[l]?.[f], `${c}.${l}.${f}`);
 });
+// 2026-12-19(이상행동 점검 C#13): 연결 열쇠는 패스키의 PRF 재료(copyMat)에서 유도한다(2026-12-04 — lib/mode3_link_key.js) — "salt 에서 유도" 라는 문장이 전체 플로우·관리자 그림에 남지 않는다
+t('연결 열쇠를 "salt 에서 유도" 라 하지 않는다 — 전체 플로우(flow_page.js)·문구 사전 전부(점검 C#13)', () => {
+  const flow = fs.readFileSync(new URL('../mode3/common/flow_page.js', import.meta.url), 'utf8');
+  assert.equal(/salt 에서 유도/.test(flow), false, 'flow_page.js 에 "salt 에서 유도"');
+  const hits = [];
+  for (const [k, e] of Object.entries(S.ui)) for (const [l, v] of Object.entries(e)) if (typeof v === 'string' && /salt 에서 유도|derived from the salt/i.test(v)) hits.push(`${k}.${l}`);
+  assert.deepEqual(hits, []);
+  assert.match(S.ui.flow_wr_link_note.ko, /패스키에서 유도한 연결 열쇠/); assert.match(S.ui.flow_wr_link_note.en, /derived from the passkey/);
+  assert.match(flow, /패스키에서 유도한 연결 열쇠/);
+});
+// 2026-12-19(이상행동 점검 C#2·C#6·C#10·C#12): zkIdP 서버(cia.js)·감사자 프로세스가 내는 사유 리터럴은 전부 사전에 있고, 새로 더한 관리자 사유는 ko·en 세 칸이 다 있다
+t('zkIdP 서버(cia.js)·감사자(mode3_auditors.js)의 reason 리터럴은 전부 사전에 있다 — 3부의 새 사유는 ko·en 이 다 있다(점검 C)', () => {
+  const codes = new Set();
+  for (const f of ['../cia.js', '../mode3_auditors.js']) for (const m of fs.readFileSync(new URL(f, import.meta.url), 'utf8').matchAll(/reason: '([a-z_]+)'/g)) codes.add(m[1]);
+  const missing = [...codes].filter((c) => !S.reasons[c]);
+  assert.deepEqual(missing, [], `사전에 없는 사유: ${missing.join(', ')}`);
+  for (const c of ['rp_already_decided', 'unknown_service', 'no_active_credential', 'publish_busy', 'publish_pending', 'mirror_relay_failed', 'trace_shares_lost', 'payload_too_large', 'chain_unavailable']) {
+    for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(S.reasons[c]?.[l]?.[f], `${c}.${l}.${f}`);
+    assert.equal(/['’]/.test(Object.values(S.reasons[c].en).join(' ')), false, `${c}.en 에 아포스트로피`);
+  }
+});
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

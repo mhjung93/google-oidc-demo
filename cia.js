@@ -2724,8 +2724,8 @@ app.post('/cia/openings/:id/approve', requireAdmin, async (req, res) => {
   try {
     if (TRACE_ONLY) return openingOff(res);
     const o = findOpening(req.params.id);
-    if (!o) return res.status(404).json({ error: 'unknown opening' });
-    if (o.status !== 'pending') return res.status(409).json({ error: `already ${o.status}` });
+    if (!o) return res.status(404).json({ error: 'unknown opening', reason: 'unknown_opening' });
+    if (o.status !== 'pending') return res.status(409).json({ error: `already ${o.status}`, reason: 'opening_already_decided' });   // 다른 탭에서 먼저 승인·거절했다(2026-12-19 판정 P12)
     // T8: 발급 기록에서 그 auid_s 의 uid 를 찾는다. 못 찾으면 approved 로 기록하되 resolved=false(기록에 없음). 태그 시절의 옛 항목(auid_s 없음)은 열 수 없다.
     const owner = typeof o.auid_s === 'string' ? uidOfAuidS(o.auid_s) : null;
     // M6: 그 로그인에 쓴 계정(연결한 계정이면 by), 아니면 주인 — 같은 신원의 다른 계정은 싣지 않는다.
@@ -2737,13 +2737,13 @@ app.post('/cia/openings/:id/approve', requireAdmin, async (req, res) => {
     if (uid === null && typeof o.auid_s === 'string' && auidSOwners(o.auid_s).length > 1) o.ambiguous = true;   // 기록이 둘 이상의 계정에 있다 — 답하지 않은 까닭
     persist();
     res.json({ id: o.id, status: o.status, resolved: o.resolved });
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 app.post('/cia/openings/:id/deny', requireAdmin, (req, res) => {
   if (TRACE_ONLY) return openingOff(res);   // 이 묶음(요청·승인·거절·조회)은 추적 기록 전용에서 모두 닫힌다
   const o = findOpening(req.params.id);
-  if (!o) return res.status(404).json({ error: 'unknown opening' });
-  if (o.status !== 'pending') return res.status(409).json({ error: `already ${o.status}` });
+  if (!o) return res.status(404).json({ error: 'unknown opening', reason: 'unknown_opening' });
+  if (o.status !== 'pending') return res.status(409).json({ error: `already ${o.status}`, reason: 'opening_already_decided' });
   o.status = 'denied'; o.decidedAt = new Date().toISOString(); persist();
   res.json({ id: o.id, status: o.status });
 });

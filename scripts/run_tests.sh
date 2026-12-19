@@ -184,6 +184,8 @@ BROWSER=(
   tests/test_mode3_robust_service_browser.mjs
   # 지갑(/user)·승인 창의 이상행동(2026-12-19 점검 B) — 닫힌 서비스 창·보낸 뒤의 실패·끊긴 중계·망가진 저장값에서 사유 문장으로 끝나는지
   tests/test_mode3_robust_wallet_browser.mjs
+  # zkIdP 관리자·운영자 화면의 이상행동(2026-12-19 점검 C) — 연타·zkIdP 에 닿지 못함·목록 조회 실패·응답이 모자란 "열기"·키를 잃은 RP 슬롯에서 사유 문장으로 끝나는지. 격리 zkIdP(래퍼) 하나
+  tests/test_mode3_robust_zkidp_browser.mjs
 )
 
 # 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).

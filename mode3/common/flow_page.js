@@ -60,7 +60,7 @@
   const WRAP_STEPS = {
     2: { title: '② Google 계정 → 패스키 → salt', body: '서비스가 연 창이 Google 로 가서 계정을 고르고 돌아옵니다(본인 확인은 Google 이 합니다). 그다음 패스키가 내주는 값으로 salt 를 다시 만듭니다. 같은 패스키면 늘 같은 값이고 salt 는 어디에도 저장하지 않습니다. 이어서 저장해 둔 속성(패스키로만 열리는 암호문)을 zkIdP 에서 읽어 옵니다.', fine: ['google', 'passkey', 'vault'] },
     3: { title: '③ 가명 + Google ID 토큰', body: 'zkIdP 에는 이번 로그인에만 쓰는 가명 둘(auid_s = 사용자, arid_s = 서비스)과 Google ID 토큰을 보냅니다. 토큰은 이 요청 하나에 묶여 있어(1회용 요청 키의 서명) 다른 요청에 쓸 수 없습니다. 가명이 제대로 만들어졌는지는 ⑤ 의 증명 π_RP 가 서비스에 증명합니다. arid_s 는 로그인마다 달라 zkIdP 는 어느 서비스인지 알 수 없습니다.', fine: ['sync', 'session_key', 'commit', 'pseudonym', 'issue'] },   // 2026-11-24: 코어가 재는 커밋먼트·가명 시간도 보인다
-    4: { title: '④ 세션 토큰(서명한 자격증명)', body: 'zkIdP 가 Google ID 토큰·요청 서명·패스키의 서명(salt 에서 유도한 연결 열쇠)을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkIdP 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 로그인이거나 사용자 자격증명(C_u)이 바뀐 로그인(속성을 바꾼 뒤)이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
+    4: { title: '④ 세션 토큰(서명한 자격증명)', body: 'zkIdP 가 Google ID 토큰·요청 서명·패스키의 서명(패스키에서 유도한 연결 열쇠)을 확인하고 가명에 서명해 돌려줍니다. 서명하는 값은 auid_s · arid_s · Cf_u · Cf_s 와 chainid · allowAgent 입니다. 서비스는 가명 arid_s(= Poseidon(arid, r_rp))로만 들어가 zkIdP 는 로그인 때 어느 서비스인지 모릅니다 — r_rp 는 서비스가 만든 1회용 난수로, 서비스와 사용자의 브라우저만 압니다. 처음 로그인이거나 사용자 자격증명(C_u)이 바뀐 로그인(속성을 바꾼 뒤)이면 등록부를 체인에 게시합니다.', fine: ['publish_wait'] },
   };
   const getJson = async (url) => { try { const r = await fetch(url, { cache: 'no-store' }); return { status: r.status, body: r.ok ? await r.json() : null }; } catch { return { status: 0, body: null }; } };
   async function detectWrapper() {
