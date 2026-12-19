@@ -81,6 +81,8 @@ UNIT=(
   # 거래 준비·중계 한 벌(2026-12-12 — 승인 창의 출금과 /user "트랜잭션 보내기" 가 같이 쓴다: 거울 대기·mirror_lag·정직한 경합의 한 번 자동 다시) — 코어·중계는 대역
   tests/test_mode3_tx_relay.mjs
   tests/test_mode3_prover_client.mjs
+  # 탭 사이 저장소 읽고-고쳐-쓰기(2026-12-19 L1) — kv.update 와 두 코어가 같은 칸을 동시에 고치는 경우(대역 provider·fetch)
+  tests/test_mode3_kv_update.mjs
   tests/test_mode3_user_idp_return.mjs
   tests/test_mode3_wallet_idp_return_parity.mjs
   tests/test_attr_backup.mjs

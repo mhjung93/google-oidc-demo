@@ -93,9 +93,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     const note = proofNote, t0 = now();
     const out = await run(...args);
     try {
-      const list = (await kv.get('proofs')) ?? [];
-      list.push({ id: `${t0.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: t0, kind, ms: now() - t0, ...(note ?? {}), proof: out.proof, publicSignals: out.publicSignals.map(String) });
-      await kv.set('proofs', list.slice(-PROOF_LOG_MAX));
+      const item = { id: `${t0.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: t0, kind, ms: now() - t0, ...(note ?? {}), proof: out.proof, publicSignals: out.publicSignals.map(String) };
+      await kvUpdate('proofs', (v) => [...(Array.isArray(v) ? v : []), item].slice(-PROOF_LOG_MAX));   // 한 번에 읽고 쓴다(L1 — 다른 탭의 기록을 덮지 않게)
     } catch (e) { log(`증명 기록 실패: ${e?.message ?? e}`); }
     return out;
   };
@@ -258,15 +257,21 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   const getReg = async () => (await kv.get('registration')) ?? null;
   const getSessions = async () => (await kv.get('sessions')) ?? {};
   const putSessions = (s) => kv.set('sessions', s);
-  const getTxs = async () => { const v = await kv.get('txs'); return Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []; };   // 망가진 값(배열 아님)은 빈 목록으로(2026-12-19 점검 B#10)
+  const txsOf = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+  const getTxs = async () => txsOf(await kv.get('txs'));   // 망가진 값(배열 아님)은 빈 목록으로(2026-12-19 점검 B#10)
+  // 읽고-고쳐-쓰기(2026-12-19 L1 — 점검 B#15): kv.update(key, fn) — IndexedDB 는 한 readwrite 트랜잭션 안에서 get → fn(지금 값) → put 이라 다른 탭의 쓰기가 그 사이에 끼지 않는다.
+  // fn 은 동기 함수다(그 안에서 기다리지 않는다). update 가 없는 kv(옛 대역)는 따로 된 get·set 으로.
+  const kvUpdate = (k, fn) => (typeof kv.update === 'function' ? kv.update(k, fn) : (async () => { const v = fn(await kv.get(k)); if (v !== undefined) await kv.set(k, v); return v; })());
+  /** 보낸 거래 기록(txs)을 고친다 — fn(목록)이 그 자리에서 고친다(돌려준 값은 쓰지 않는다). */
+  const updateTxs = (fn) => kvUpdate('txs', (v) => { const list = txsOf(v); fn(list); return list; });
   // 바꿀 때마다 kv 에서 새로 읽어 고친 뒤 쓴다 — 한 동작 안의 다른 쓰기(세션키 저장 등)를 옛 사본으로 덮지 않게.
-  async function updateReg(fn) { const r = await getReg(); if (!r) return null; fn(r); await kv.set('registration', r); return r; }
+  async function updateReg(fn) { let out = null; await kvUpdate('registration', (r) => { if (!r) return undefined; fn(r); out = r; return r; }); return out; }
   // 한 신원에 Google 계정 여럿(스펙 2026-11-26 identity-multi-login M8): 이 등록의 계정인가 — 이 브라우저가 처음 등록한 uid 이거나, 발급·연결 응답으로 알게 된 logins 의 uid.
   // C_u 안의 uid 는 늘 reg.uid 다(어느 계정으로 로그인해도 C_u 가 바뀌지 않는다). logins 는 서버가 준 { uid, email, primary? } — 공개값뿐이다.
   const mineUid = (reg, uid) => String(reg?.uid) === uid || (Array.isArray(reg?.logins) && reg.logins.some((l) => String(l?.uid) === uid));
   const cleanLogins = (list) => (Array.isArray(list) ? list.filter((l) => l && typeof l.uid === 'string' && /^[0-9]{1,80}$/.test(l.uid)).slice(0, 8)
     .map((l) => ({ uid: l.uid, email: typeof l.email === 'string' ? l.email.slice(0, 200) : null, ...(l.primary === true ? { primary: true } : {}) })) : null);
-  async function updateSessions(fn) { const s = await getSessions(); fn(s); await putSessions(s); }
+  async function updateSessions(fn) { await kvUpdate('sessions', (v) => { const s = v ?? {}; fn(s); return s; }); }
   async function updateSecrets(fn) { const s = await vault.readSecrets(); s.sessionKeys ??= {}; fn(s); await vault.writeSecrets(s); }
   // 세션 키(래퍼 2026-12-03 안 1a: 레코드별 암호문 — 읽기·쓰기는 그 동작의 금고 키(keys.vaultKey)로, 지우기는 키 없이). 그 밖의 모드는 금고의 secrets.sessionKeys 그대로.
   /** 세션 개인키 | null. 래퍼: 이 패스키로 열리지 않는 암호문(다른 패스키의 것·손상)은 없는 세션이다 — 레코드까지 지운다(서비스에는 no_session 이 가고 "세션 복구" 가 뜬다). */
@@ -522,13 +527,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const account = factoryAddress ? await chain.accountAddressOf(factoryAddress, PPID.toString()) : null;
       if (!account) return { err: R(503, { reason: 'trace_unavailable', detail: 'account' }) };
       const note = { arid: String(arid), origin: origin ?? null, serviceName, account, at: new Date(now()).toISOString() };
+      // 체인을 읽은 뒤에는 읽어 둔 사본(noted)을 통째로 되쓰지 않고 이 PPID 칸만 지금 값에 더한다(2026-12-19 L1 — 그 사이 다른 탭이 적은 칸을 지우지 않게)
+      const putNote = (v) => kvUpdate('tracePpids', (cur) => ({ ...(cur && typeof cur === 'object' ? cur : {}), [PPID.toString()]: v }));
       if (await traceRegistryAt(addr, provider).has(account)) {
-        await kv.set('tracePpids', { ...noted, [PPID.toString()]: note });
+        await putNote(note);
         return { trace: null };
       }
       // 2026-12-18: 기록을 싣는 첫 로그인에서도 계정 주소를 적어 둔다(pending — 체인의 기록은 아직 확인 전이라 다음 로그인이 다시 묻는다). 그전에는 두 번째 로그인에야 적어서,
       // 한 번만 로그인한 세션이 지워지면(체인이 거래를 거절한 뒤 등) 그 주소로 온 개봉 요청의 알림이 오지 않았다. 개봉 알림(traceAlerts)은 pending 이어도 지켜본다.
-      await kv.set('tracePpids', { ...noted, [PPID.toString()]: { ...note, pending: true } });
+      await putNote({ ...note, pending: true });
       const pin = config.trace.pk;
       if (!pin || !/^[0-9]+$/.test(String(pin.x)) || !/^[0-9]+$/.test(String(pin.y))) return { err: R(503, { reason: 'trace_unavailable', detail: 'pk_aud' }) };
       if (typeof fullProve?.trace !== 'function') return { err: R(503, { reason: 'zk_assets_unavailable', detail: 'pi_trace' }) };
@@ -1137,12 +1144,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (s?.factoryAddress) { await bounded(ops.recordTx({ r_s: x.r_s, txHash: x.txHash }), 6000); return; }
       const wallet = typeof x.wallet === 'string' ? x.wallet : null;
       const res = wallet ? receiptResult(rc, wallet, null) : null;
-      const txs = await getTxs();
-      const e = txs.find((y) => y.txHash === x.txHash && y.pending === true);
-      if (!e) return;
-      delete e.pending;
-      Object.assign(e, { ok: rc.status === 0 ? false : res?.ok ?? null, nonce: res?.nonce ?? null });
-      await kv.set('txs', txs);
+      await updateTxs((txs) => {
+        const e = txs.find((y) => y.txHash === x.txHash && y.pending === true);
+        if (!e) return;
+        delete e.pending;
+        Object.assign(e, { ok: rc.status === 0 ? false : res?.ok ?? null, nonce: res?.nonce ?? null });
+      });
     }));
   }
 
@@ -1979,29 +1986,31 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         else if (receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height)) rejection = { rejected: 'Expired', maxHeight: String(s.credential.max_height) };
         else if (WRAP && tx && receipt.blockNumber != null && (await staleRejection(tx, receipt, s))) rejection = { rejected: 'StaleRegistryRoot' };   // 래퍼 방식만(검토 M-1)
       }
-      const txs = await getTxs();
-      const known = txs.find((x) => x.txHash === txHash);
-      if (!known || known.pending === true) {
-        const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
-        // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
-        const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: known?.at ?? new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected };
+      const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
+      // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
+      const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected };
+      // 체인을 읽은 뒤의 쓰기는 지금 값에 이 거래 하나만 적용한다(2026-12-19 L1)
+      await updateTxs((txs) => {
+        const known = txs.find((x) => x.txHash === txHash);
         // 확인 전 항목(noteSentTx — 2026-12-19 L7)이면 그 자리를 결과로 바꾼다(보낸 시각은 그대로)
-        if (known) { delete known.pending; Object.assign(known, entry); } else txs.push(entry);
-        await kv.set('txs', txs);
-      } else if (rejection.rejected && !known.rejected) {
-        // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
-        known.rejected = rejection.rejected; await kv.set('txs', txs);
-      }
+        if (!known) txs.push(entry);
+        else if (known.pending === true) { delete known.pending; Object.assign(known, { ...entry, at: known.at ?? entry.at }); }
+        else if (rejection.rejected && !known.rejected) known.rejected = rejection.rejected;   // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
+      });
       // 증명 기록: 이 거래에 실린 증명(공개 입력이 호출 데이터의 것과 글자 그대로 같다)에 거래 해시를 붙인다 — 화면이 탐색기 링크를 건다.
       // 2026-12-07(스펙 no-rcl): 한 증명이 여러 거래에 실린다(등록부 root 가 같은 동안) — 기록 하나에 해시를 여럿 단다(txHashes). 옛 기록의 txHash 하나는 그 목록의 처음으로 옮긴다.
       // 같은 공개 입력의 기록이 여럿이면(같은 root 로 다시 증명) 가장 최근 것에 붙인다 — 이미 그 해시가 붙은 기록이 있으면 그대로 둔다.
       if (dec) {
         const sig = dec.pub.map((v) => BigInt(v).toString()).join(',');
-        const ps = (await kv.get('proofs')) ?? [];
         const hashesOf = (x) => (Array.isArray(x.txHashes) ? x.txHashes : x.txHash ? [x.txHash] : []);
-        const same = ps.filter((x) => x.kind === 'pi_cred' && x.publicSignals.join(',') === sig);
-        const hit = same.some((x) => hashesOf(x).includes(txHash)) ? null : same.at(-1);
-        if (hit) { hit.txHashes = [...hashesOf(hit), txHash]; delete hit.txHash; await kv.set('proofs', ps); }
+        await kvUpdate('proofs', (ps) => {
+          if (!Array.isArray(ps)) return undefined;
+          const same = ps.filter((x) => x.kind === 'pi_cred' && x.publicSignals.join(',') === sig);
+          const hit = same.some((x) => hashesOf(x).includes(txHash)) ? null : same.at(-1);
+          if (!hit) return undefined;
+          hit.txHashes = [...hashesOf(hit), txHash]; delete hit.txHash;
+          return ps;
+        });
       }
       if (WRAP) return R(200, { ...result, ...rejection });
       // 다른 방식(흐름을 바꾸지 않는다): 체인이 이 세션을 거절했으면 세션·세션 키·π 캐시를 지운다
@@ -2016,12 +2025,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!isDec(r_s) || typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return R(400, { error: 'r_s, txHash(32바이트 hex) 필요' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey] ?? null;
-      const txs = await getTxs();
-      if (txs.some((x) => x.txHash === txHash)) return R(200, { noted: false });
       const addr = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v) ? v : null);
-      txs.push({ txHash, r_s: rsKey, arid: s?.arid ?? null, origin: s?.origin ?? null, serviceName: s?.serviceName ?? null, at: new Date(now()).toISOString(), ok: null, pending: true, disclosed: false, wallet: addr(wallet), nonce: null, to: addr(to), value: isDec(String(value ?? '')) ? String(value) : null, rejected: null });
-      await kv.set('txs', txs);
-      return R(200, { noted: true });
+      const entry = { txHash, r_s: rsKey, arid: s?.arid ?? null, origin: s?.origin ?? null, serviceName: s?.serviceName ?? null, at: new Date(now()).toISOString(), ok: null, pending: true, disclosed: false, wallet: addr(wallet), nonce: null, to: addr(to), value: isDec(String(value ?? '')) ? String(value) : null, rejected: null };
+      let noted = false;
+      await updateTxs((txs) => { if (!txs.some((x) => x.txHash === txHash)) { txs.push(entry); noted = true; } });
+      return R(200, { noted });
     },
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의
@@ -2619,6 +2627,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (WRAP && typeof e?.reason === 'string' && e.reason.startsWith('recovery_code_')) return R(400, { reason: e.reason });
       // 워커·자산 로더가 태그한 사유는 보존한다(페이지가 "증명 키를 받을 수 없습니다" 로 안내).
       if (e?.reason === 'zk_assets_unavailable') return R(503, { reason: 'zk_assets_unavailable', detail: e.message });
+      if (e?.reason === 'proof_timeout') return R(503, { reason: 'proof_timeout', detail: e.message });   // 증명 워커가 상한 안에 답하지 않았다(2026-12-19 L3 — prover_client.js)
       log(`[user-core] ${name} 처리되지 않은 오류: ${e?.stack ?? e}`);
       return R(500, { reason: 'internal', detail: e?.message ?? String(e) });
     }

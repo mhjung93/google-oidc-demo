@@ -22,5 +22,29 @@ await t('B#14 워커가 onerror 로 죽은 뒤의 증명 요청은 새 워커로
   assert.deepEqual(await within(second, 1000), { proof: { x: 1 }, publicSignals: ['1'] });
 });
 
+await t('L3 답하지 않는 워커: 상한(짧게 50ms)을 넘기면 기다리던 요청을 proof_timeout 으로 거절하고 그 워커를 버린다 — 다음 요청은 새 워커로 가서 끝난다', async () => {
+  made.length = 0;
+  const p = createProver({ callTimeoutMs: 50 });
+  const a = p.fullProve.cred({ a: 1 }), b = p.verify('pi_cred', {}, []);
+  await assert.rejects(within(a, 1000), (e) => e.reason === 'proof_timeout');
+  await assert.rejects(within(b, 1000), (e) => e.reason === 'proof_timeout');
+  assert.equal(made[0].dead, true, '답하지 않는 워커를 버리지 않았다');
+  const c = p.fullProve.trace({ a: 3 });
+  assert.equal(made.length, 2, '다음 요청이 새 워커를 띄우지 않았다');
+  const msg = made[1].sent.at(-1); assert.equal(msg.kind, 'pi_trace');
+  made[1].onmessage({ data: { id: msg.id, proof: { y: 1 }, publicSignals: ['2'] } });
+  assert.deepEqual(await within(c, 1000), { proof: { y: 1 }, publicSignals: ['2'] });
+});
+await t('L3 상한의 기본값은 120초이고, 제때 온 답은 타이머를 남기지 않는다(프로세스가 바로 끝난다)', async () => {
+  made.length = 0;
+  const { CALL_TIMEOUT_MS } = await import('../mode3/user/prover_client.js');
+  assert.equal(CALL_TIMEOUT_MS, 120_000);
+  const p = createProver();
+  const a = p.warm(['pi_cred']);
+  const msg = made[0].sent.at(-1);
+  made[0].onmessage({ data: { id: msg.id, warmed: true } });
+  assert.deepEqual(await within(a, 1000), { id: msg.id, warmed: true });
+});
+
 if (fails) { console.log(`\n${fails} 실패`); process.exit(1); }
 console.log('\n모두 통과');
