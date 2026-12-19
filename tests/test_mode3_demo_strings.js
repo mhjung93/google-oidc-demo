@@ -1144,4 +1144,22 @@ t('zkIdP 서버(cia.js)·감사자(mode3_auditors.js)의 reason 리터럴은 전
   }
 });
 
+// 2026-12-19(L5): 승인 창이 설정을 못 읽은 순간에는 방식을 모른다 — 고른 사유는 어느 방식의 문장(기본·스냅 없음·래퍼)으로 뽑아도 참이어야 한다:
+// 스냅·:4100 을 말하지 않고, 래퍼가 아닌 방식에서는 zkIdP 서버를 탓하지 않고, "예상치 못한" 이 아니다. 래퍼는 "zkIdP 서버에 닿지 못했습니다"(그 방식은 zkIdP 서버가 설정을 준다)
+t('승인 창의 설정 실패 사유(authorize_config_unavailable)는 모든 방식 변형에서 참이다 — reasonText 로 뽑아 본다(L5)', () => {
+  const R = S.reasons.authorize_config_unavailable; assert.ok(R, '사유가 없다');
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    for (const [wrapper, noSnap] of [[false, false], [false, true], [true, true]]) for (const page of ['rp', 'wallet']) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper, noSnap, page });
+      const r = S.reasonText(R, l), all = Object.values(r).join(' ');
+      for (const f of ['title', 'cause', 'action']) assert.ok(r[f], `${f} 없음 (wrapper=${wrapper} noSnap=${noSnap} ${page} ${l})`);
+      assert.equal(/스냅|snap|4100|예상치 못한|unexpected/i.test(all), false, `${all} (wrapper=${wrapper} noSnap=${noSnap} ${page} ${l})`);
+      if (!wrapper) assert.equal(/zkIdP/.test(all), false, `래퍼가 아닌데 zkIdP 를 탓한다: ${all}`);
+      else assert.ok(r.title === (l === 'ko' ? 'zkIdP 서버에 닿지 못했습니다' : 'Could not reach the zkIdP server'), r.title);
+      if (l === 'en') assert.equal(/['’]/.test(all), false, `en 에 아포스트로피: ${all}`);
+    }
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

@@ -64,6 +64,8 @@ async function main() {
     // 2026-12-19(점검 B#12): /user 는 래퍼 방식의 사용자 화면이고 그 설정은 zkIdP 서버가 준다 — 못 읽으면 다른 방식의 등록 카드·"예상치 못한 오류" 가 아니라 래퍼 카드에 cia_unavailable.
     // 그 밖의 경로(다른 방식의 화면·승인 창 /?authorize=1 — 방식을 아직 모른다)는 지금처럼
     if (!IS_AUTHORIZE && location.pathname === '/user') { Demo.setWalletKind?.('zkwrapper'); return fatal('cia_unavailable', `/user/config: ${e.message}`, true); }
+    // 승인 창(2026-12-19 L5): 서비스에 internal("예상치 못한 오류") 대신 닿지 못했다는 사유 — 방식을 모르므로 어느 방식의 문장으로 읽어도 참인 사유(authorize_config_unavailable)
+    if (IS_AUTHORIZE) return fatal('authorize_config_unavailable', `/user/config: ${e.message}`);
     return fatal('internal', `/user/config: ${e.message}`);
   }
   if (config.wrapper === true) setPresence(false);   // zkWrapper 서버에는 존재 신호(세션·서비스 수)를 보내지 않는다

@@ -445,6 +445,21 @@ try {
     await c.close();
   });
 
+  await t('L5 승인 창(/?authorize=1)이 설정(/user/config)을 못 읽으면 서비스 화면은 "zkIdP 서버에 닿지 못했습니다"(예상치 못한 오류가 아니다)', async () => {
+    await ensureAccount(A);
+    const page = await loggedOutPage(A);
+    const WO = new URL(wallet.base).origin;
+    const CFG = (u) => u.origin === WO && u.pathname === '/user/config';
+    await A.ctx.route(CFG, (r) => r.abort());
+    try {
+      const popup = await clickLogin(A, page);
+      const v = await settled(page, '#verdict', 60_000);
+      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !/예상치 못한/.test(v), v);
+      if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
+    } finally { await A.ctx.unroute(CFG); }
+    await page.close();
+  });
+
   await t('B#4 새로 고침으로 "열림" 이 된 /user 는 서버의 저장값과 맞춰 보지 않았다 — 같은 패스키의 다른 기기가 더 새 값을 저장한 뒤 새로 고치면 "내 속성" 상태 줄이 "아직 맞춰 보지 않았습니다" 라고 말한다(반영됨·다음 로그인 이 아니다)', async () => {
     const SEC = 'db'.repeat(32), P1 = await newBrowserWith(SEC, 'google-user-p4'), P2 = await newBrowserWith(SEC, 'google-user-p4');
     try {
