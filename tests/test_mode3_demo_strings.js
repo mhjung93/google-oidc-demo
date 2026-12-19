@@ -28,8 +28,8 @@ const REASONS = ['stale_root', 'stale_registry_root', 'root_too_old', 'revalidat
   'bad_disclosure', 'disclosure_unsatisfiable', 'predicate_type', 'duplicate_session', 'already_registered', 'register_failed',
   // 2026-10-15 브라우저 전용 사용자 페이지(web 모드) — 금고·증명 워커·RP 릴레이·승인 창
   'locked', 'bad_password', 'zk_assets_unavailable', 'storage_unavailable', 'relay_inactive', 'relay_bad_target', 'relay_bad_calldata', 'relay_gas', 'relay_rate_limited', 'origin_mismatch',
-  // 2026-12-10(스펙 §15.3) — 끝낸·만료된 세션의 거래를 중계할 때의 새 사유
-  'relay_bad_sig', 'relay_send_failed',
+  // 2026-12-20(스펙 §15.3 9부) — 로그인한 적 없는 세션 키의 거절될 거래, 체인이 거절한 세션 끝내기(2026-12-10 의 relay_bad_sig·relay_send_failed 는 없앴다)
+  'relay_unknown_session', 'session_end_rejected',
   'chain_unavailable', 'rpc_method_blocked', 'no_factory', 'execute_reverted', 'schema_invalid', 'bad_attr',
   // 2026-10-16 Google(OIDC 래퍼) — IdP 의 토큰 검증 코드와 페이지의 GIS 코드
   'oidc_disabled', 'oidc_invalid', 'oidc_nonce_mismatch', 'oidc_unavailable', 'oidc_required', 'gsi_unavailable', 'gsi_origin',
@@ -125,7 +125,7 @@ t('ui 에 관리자 자격증명 키가 있고, 없어진 세션 표(세션 폐�
 // 그전부터 있던 영어 문구(스냅·passkey-web 화면 것 포함)에는 아직 아포스트로피가 남아 있어 파일 전체에는 걸지 않는다(규칙이 생기기 전의 문구다).
 t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없다', () => {
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
-  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account', 'relay_bad_sig', 'relay_send_failed', 'stale_credential', 'cred_changed', 'revalidate_required', 'mirror_lag']) {
+  for (const k of ['relay_gas', 'relay_inactive', 'sync_unstable', 'session_end_rejected', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account', 'relay_unknown_session', 'relay_bad_calldata', 'stale_credential', 'cred_changed', 'revalidate_required', 'mirror_lag']) {
     assert.ok(S.reasons[k], k);
     for (const [where, v] of en(S.reasons[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${where} 에 아포스트로피: ${v}`);
   }
@@ -146,7 +146,7 @@ t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Goog
   assert.equal(ui.wallet_session_end_passkey.ko, '패스키를 확인하는 중…'); assert.equal(ui.wallet_session_end_chain.ko, '체인에 기록하는 중…');
   assert.equal(ui.wallet_session_end_summary.ko, '계정이 이 세션 키의 거래를 더 받지 않습니다.');
   assert.equal(ui.wallet_session_end_unreachable.ko, '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다. 다시 시도하거나, 급하면 계정을 폐기합니다.');
-  for (const k of ['session_end_bad_sig', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) { assert.ok(R[k]?.[l]?.[f], `${k}.${l}.${f}`); if (l === 'en') assert.equal(/['’]/.test(R[k].en[f]), false, `${k}.en.${f} 에 아포스트로피`); }
+  for (const k of ['session_end_rejected', 'session_end_unknown', 'session_end_failed', 'session_end_timeout', 'session_no_origin', 'session_no_account']) for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) { assert.ok(R[k]?.[l]?.[f], `${k}.${l}.${f}`); if (l === 'en') assert.equal(/['’]/.test(R[k].en[f]), false, `${k}.en.${f} 에 아포스트로피`); }
   assert.match(R.session_no_origin.ko.cause, /서비스 주소가 없어/); assert.match(R.session_no_origin.ko.action, /계정 폐기/);
   assert.match(R.session_no_account.ko.cause, /계정 주소를 알 수 없어/); assert.match(R.session_no_account.ko.action, /계정 폐기/);
   for (const k of ['wallet_session_revoked_now', 'user_trip_end_title', 'flow_rp_root', 'user_pub_s_revRoot', 'user_pub_s_counter']) assert.equal(k in ui, false, k);
@@ -169,7 +169,9 @@ t('거래 거절 문구(§15.5): 사유 문장·결과 제목·상태 칸·승�
   assert.equal(ui.wallet_session_end_stays.ko, '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.');
   assert.equal(ui.wallet_session_ended_state.ko, '끝냄 — 체인에 기록됨(nonce {n})');
   assert.equal(S.text(ui.tx_status_rejected, 'ko').replace('{why}', 'SessionBounded'), '거절됨(SessionBounded)');
-  for (const k of ['relay_bad_sig', 'relay_send_failed']) { assert.equal(R[k]?.where, 'rp', k); assert.match(R[k].ko.cause, /그대로/, `${k}: 무엇이 그대로인지`); }
+  for (const k of ['relay_unknown_session']) { assert.equal(R[k]?.where, 'rp', k); assert.match(R[k].ko.cause, /그대로/, `${k}: 무엇이 그대로인지`); }
+  // 2026-12-20(9부): 없앤 사유는 사전에도 없다 — 중계가 더는 내지 않는다
+  for (const k of ['relay_bad_sig', 'relay_send_failed', 'relay_bad_proof', 'session_end_bad_sig']) assert.equal(k in R, false, `없앤 사유 ${k} 가 사전에 남았다`);
   assert.equal('wallet_session_expired' in ui, false, '쓰지 않는 "만료됨" 문구가 남았다');
   const save = { w: S.wrapper, p: S.page };
   try {

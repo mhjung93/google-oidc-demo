@@ -216,11 +216,13 @@ try {
     const ch2 = await challenge(); const r2 = await core.login(loginBody(ch2), { verifiedOrigin: info.origin });
     assert.equal((await rp.post('/api/mode3/login', { proof: r2.body.proof, publicSignals: r2.body.publicSignals, sig: r2.body.sig, r_s: ch2.r_s })).body.ok, true);
   });
-  await t('시연 fake_sig: 다음 트랜잭션 서명만 가짜 → 릴레이 estimateGas 가 BadSignature 로 거절(relay_gas)', async () => {
+  // 2026-12-20(9부 M1): 중계는 로그인한 세션 키의 거래를 미리 자르지 않는다 — 실제 거래로 나가 계정이 BadSignature 로 거절한다
+  await t('시연 fake_sig: 다음 트랜잭션 서명만 가짜 → 중계가 실제 거래로 보내 계정이 BadSignature 로 거절(200 rejected, 영수증 status 0)', async () => {
     assert.equal((await core.demoOverride({ scope: 'fake_sig' })).status, 200);
     const p = await core.prepareTx({ r_s: rs1, to: '0x000000000000000000000000000000000000dEaD' }); assert.equal(p.body.demo, 'override:fake_sig');
     const r = await rp.post(config.relayPath, { to: p.body.walletAddr, data: p.body.calldata }, { Origin: wallet.origin });
-    assert.equal(r.status, 400); assert.equal(r.body.reason, 'relay_gas'); assert.match(String(r.body.detail), /BadSignature/);
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rejected, 'BadSignature', JSON.stringify(r.body));
+    assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
   });
   await t('증명 기록: 상한 준비 — 기록 40개를 채워 둔다(세션 끝내기는 증명을 만들지 않는다 — 그 뒤 로그인이 둘을 더한다)', async () => {
     const old = await kv.get('proofs'); assert.ok(Array.isArray(old) && old.length > 0);

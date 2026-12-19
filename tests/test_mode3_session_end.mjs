@@ -17,7 +17,8 @@ import { createSessionKey, signSessionRequest } from '../lib/mode3_wallet.js';
 import { randomScalar } from '../lib/mode3_credential.js';
 
 // rootWindow 0(2026-12-11 스펙 attr-save-retires-credential §6 — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 옛 root 의 증명이 체인에서 StaleRegistryRoot 로 거절된다
-const stack = await startIsolatedMode3Stack({ userMode: 'web', rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_ROOT_WINDOW: '0' } });
+// 분당 한도 50(2026-12-20 9부): 거절될 거래도 한 칸을 써서(속도 제한이 유일한 상한) 한 계정에 몰린 사례들이 한 분 안에 기본값 10 을 넘는다 — 한도 자체는 RATE=1 사례가 본다
+const stack = await startIsolatedMode3Stack({ userMode: 'web', rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_ROOT_WINDOW: '0', MODE3_RELAY_RATE: '50' } });
 const { cia, rp, wallet } = stack;
 const provider = getProvider();
 const chainId = (await provider.getNetwork()).chainId;
@@ -77,6 +78,12 @@ const adminTx = async (txHash) => {
   return rec;
 };
 const rejectedGas = {};   // 거절된 거래의 gasUsed(보고용) — 사유별
+/** 영수증의 블록 상태에 같은 호출을 같은 가스 한도로 다시 걸어 읽은 되돌림 이름(되돌려지지 않으면 null). */
+const revertOf = async (rc) => {
+  const tx = await provider.getTransaction(rc.hash);
+  try { await provider.call({ from: tx.from, to: tx.to, data: tx.data, gasLimit: tx.gasLimit, blockTag: rc.blockNumber }); return null; }
+  catch (e) { try { return walletInterface.parseError(e.data)?.name ?? null; } catch { return null; } }
+};
 try {
   const info = (await rp.get('/api/mode3/rp_info')).body;
   const factory = factoryAt(info.factoryAddress, provider);
@@ -110,34 +117,31 @@ try {
     assert.equal(await sentByRelayer(), n0, '중계 계정이 거래를 냈다');
   });
 
-  await t('형식·서명: 400 malformed, 남의 키·다른 계정에 묶인 서명·high-s·v ∉ {27,28}·pk_i 0 은 400 session_end_bad_sig — 거래 없음', async () => {
+  // 2026-12-20(9부 M6): 틀린 서명은 서비스가 자르지 않는다 — 로그인한 키면 실제 거래로 나가 계정이 BadSignature 로 거절한다(아래 끝내기 뒤의 사례). 형식은 그대로 400 malformed
+  await t('형식: 400 malformed — 거래 없음', async () => {
     const n0 = await sentByRelayer();
     const good = await endBody(PPID, A.session);
     for (const b of [{ ...good, sig: undefined }, { ...good, pk_i: '0x12' }, { ...good, PPID: 'abc' }, { ...good, sig: '0x1234' }, { ...good, sig: good.sig.slice(2) }, { ...good, pk_i: ' 1' }]) {
       const r = await end(b); assert.equal(r.status, 400, j(b)); assert.equal(r.body.reason, 'malformed', j(b));
     }
-    const s = ethers.Signature.from(good.sig);
-    const N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
-    // high-s: (r, n − s, v 뒤집기)는 같은 주소로 복원된다 — 계약의 _recover 는 거절하므로 서비스도 거래 전에 거절해야 한다
-    const highS = ethers.concat([s.r, ethers.toBeHex(N - BigInt(s.s), 32), ethers.toBeHex(s.v === 27 ? 28 : 27, 1)]);
-    const v29 = ethers.concat([s.r, s.s, ethers.toBeHex(29, 1)]);
-    const bads = [
-      ['남의 키', { ...good, sig: (await endBody(PPID, createSessionKey(), { pk_i: A.session.pk_i })).sig }],
-      ['다른 계정에 묶인 서명', await endBody(PPID, A.session, { account: await factory.computeAddress(BigInt(PPID) + 1n) })],
-      ['high-s', { ...good, sig: highS }],
-      ['v=29', { ...good, sig: v29 }],
-      ['pk_i 0', { ...good, pk_i: '0' }],
-    ];
-    for (const [name, b] of bads) { const r = await end(b); assert.equal(r.status, 400, `${name} ${j(r.body)}`); assert.equal(r.body.reason, 'session_end_bad_sig', name); }
     assert.equal(await provider.getCode(account), '0x'); assert.equal(await sentByRelayer(), n0);
-    assert.equal(await alive(A.r_s), true, '거절된 끝내기가 세션을 지우면 안 된다');
   });
+  /** 끝내기 거절 거래(M6): 200 { ok, txHash, rejected } 이고 영수증 status 0, 같은 호출을 그 블록에 다시 걸면 같은 이름. */
+  const endRejected = async (r, name) => {
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.ok, true, j(r.body)); assert.equal(r.body.rejected, name, j(r.body)); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/);
+    assert.equal('already' in r.body, false, 'already 는 없앴다');
+    const rc = await provider.waitForTransaction(r.body.txHash);
+    assert.equal(rc.status, 0, `${name}: 계정이 거절하지 않았다`); assert.equal(rc.to.toLowerCase(), account.toLowerCase());
+    assert.equal(await revertOf(rc), name, '영수증의 되돌림 사유가 응답과 다르다');
+    return rc;
+  };
 
   let first;
   await t('끝내기: 서비스가 아는 세션이면 계정을 배포하고 endSession 을 보낸다 — 200, sessionBound = atNonce + 1, 서비스 세션은 남는다(화면이 먼저 알리지 않게 — 스펙 §15.4)', async () => {
     first = await end(await endBody(PPID, A.session));
     assert.equal(first.status, 200, j(first.body));
-    assert.equal(first.body.ok, true); assert.equal(first.body.already, false); assert.match(first.body.txHash, /^0x[0-9a-f]{64}$/); assert.equal(first.body.atNonce, '0');
+    assert.deepEqual(Object.keys(first.body).sort(), ['atNonce', 'ok', 'txHash'], j(first.body));
+    assert.equal(first.body.ok, true); assert.match(first.body.txHash, /^0x[0-9a-f]{64}$/); assert.equal(first.body.atNonce, '0');
     assert.notEqual(await provider.getCode(account), '0x');
     assert.equal(await walletAt(account, provider).sessionBound(A.session.pk_i), 1n);
     const rc = await provider.getTransactionReceipt(first.body.txHash);
@@ -157,13 +161,36 @@ try {
     assert.equal((await provider.getTransactionReceipt(rec.deployTxHash)).status, 1);
   });
 
-  await t('같은 요청을 다시 보내면 거래 없이 200 already:true — txHash null, 같은 atNonce', async () => {
+  // 2026-12-20(9부 M6): 이미 끝낸 세션의 끝내기도 서비스가 거래 없이 답하지 않는다 — 실제 거래로 나가 계정이 SessionAlreadyEnded 로 거절한다. 누를 때마다 새 거래(M3)
+  await t('M6: 같은 요청을 다시 보내면 실제 거래로 나가 200 rejected SessionAlreadyEnded(atNonce 0, 영수증 status 0) — 두 번 내면 서로 다른 거래 둘', async () => {
     const n0 = await sentByRelayer();
-    const again = await end(await endBody(PPID, A.session));
-    assert.equal(again.status, 200, j(again.body));
-    assert.deepEqual(again.body, { ok: true, txHash: null, atNonce: '0', already: true });
-    assert.equal(await sentByRelayer(), n0, '다시 보낸 요청이 거래를 냈다');
+    const a = await end(await endBody(PPID, A.session)); await endRejected(a, 'SessionAlreadyEnded'); assert.equal(a.body.atNonce, '0');
+    const b = await end(await endBody(PPID, A.session)); await endRejected(b, 'SessionAlreadyEnded');
+    assert.notEqual(a.body.txHash, b.body.txHash);
+    assert.equal(await sentByRelayer(), n0 + 2);
+    assert.equal(await walletAt(account, provider).sessionBound(A.session.pk_i), 1n, '거절된 끝내기가 counter 를 바꿨다');
     assert.equal(await alive(A.r_s), true, '다시 보낸 끝내기가 서비스 세션을 잊었다');
+    assert.equal((await adminTx(a.body.txHash)).rejected, 'SessionAlreadyEnded');
+  });
+  await t('M6: 틀린 서명(남의 키·다른 계정에 묶인 서명·high-s·v ∉ {27,28})도 서비스가 자르지 않는다 — 실제 거래로 나가 계정이 BadSignature 로 거절한다; 로그인한 적 없는 pk_i 0 은 409 session_end_unknown(서명보다 먼저)', async () => {
+    const good = await endBody(PPID, A.session);
+    const s = ethers.Signature.from(good.sig);
+    const N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+    // high-s: (r, n − s, v 뒤집기)는 같은 주소로 복원된다 — 계약의 _recover 가 거절한다
+    const highS = ethers.concat([s.r, ethers.toBeHex(N - BigInt(s.s), 32), ethers.toBeHex(s.v === 27 ? 28 : 27, 1)]);
+    const v29 = ethers.concat([s.r, s.s, ethers.toBeHex(29, 1)]);
+    const bads = [
+      ['남의 키', { ...good, sig: (await endBody(PPID, createSessionKey(), { pk_i: A.session.pk_i })).sig }],
+      ['다른 계정에 묶인 서명', await endBody(PPID, A.session, { account: await factory.computeAddress(BigInt(PPID) + 1n) })],
+      ['high-s', { ...good, sig: highS }],
+      ['v=29', { ...good, sig: v29 }],
+    ];
+    const n0 = await sentByRelayer();
+    for (const [name, b] of bads) { const r = await end(b); try { await endRejected(r, 'BadSignature'); } catch (e) { throw new Error(`${name}: ${e.message}`); } }
+    assert.equal(await sentByRelayer(), n0 + bads.length);
+    const z = await end({ ...good, pk_i: '0' }); assert.equal(z.status, 409, j(z.body)); assert.equal(z.body.reason, 'session_end_unknown');
+    assert.equal(await sentByRelayer(), n0 + bads.length, '로그인한 적 없는 키의 끝내기가 거래를 냈다');
+    assert.equal(await alive(A.r_s), true, '거절된 끝내기가 세션을 지우면 안 된다');
   });
 
   await t('끝난 세션의 거래: 중계가 미리 거르지 않고 보낸다 — 200 rejected SessionBounded, 영수증 status 0(실패한 거래가 체인에 남는다), 계정 nonce 그대로, 관리자 목록에 rejected', async () => {
@@ -183,23 +210,23 @@ try {
     assert.equal(rec.rejected, 'SessionBounded'); assert.equal(rec.status, 'failed'); assert.equal(rec.blockNumber, rc.blockNumber); assert.equal(rec.account.toLowerCase(), account.toLowerCase());
   });
 
-  // 2026-12-10 보안 검토: 거절된 거래는 체인에 남고(맞는 서명 포함) 계정 nonce 를 올리지 않는다 — 그 호출 데이터를 그대로 다시 내도 중계는 계정·세션 키마다 한 번만 보낸다
-  await t('거절된 거래의 재전송: 같은 호출 데이터를 다시 내면 200 repeat — 처음 거래의 해시, 거래 없음(중계 계정 nonce 그대로), 분당 한도를 넘게 보내도 429 가 아니다(한도를 쓰지 않는다)', async () => {
+  // 2026-12-20(9부 M3): "(계정, 세션 키)마다 한 번만"(repeat) 을 없앴다 — 같은 호출 데이터를 다시 내면 새 거래가 나가고 계정이 다시 거절한다(속도 제한이 유일한 상한)
+  await t('M3: 거절된 거래의 재전송 — 같은 호출 데이터를 차례로 두 번 더 내면 새 거래 둘(중계 계정 nonce +2), 모두 rejected SessionBounded·영수증 status 0', async () => {
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: A.session });
-    const first = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.filter((r) => r.rejected === 'SessionBounded' && r.account.toLowerCase() === account.toLowerCase());
-    assert.equal(first.length, 1, `시험 전제: 앞 사례의 거절 거래 하나: ${j(first)}`);
     const n0 = await sentByRelayer();
-    for (let i = 0; i < 12; i++) {
+    const hashes = [];
+    for (let i = 0; i < 2; i++) {
       const r = await relay({ to: x.walletAddr, data: x.calldata });
-      assert.equal(r.status, 200, `${i}: ${j(r.body)}`);
-      assert.deepEqual(r.body, { ok: true, txHash: first[0].txHash, rejected: 'SessionBounded', repeat: true }, `${i}`);
+      assert.equal(r.status, 200, `${i}: ${j(r.body)}`); assert.equal(r.body.rejected, 'SessionBounded'); assert.equal('repeat' in r.body, false, j(r.body));
+      assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
+      hashes.push(r.body.txHash);
     }
-    assert.equal(await sentByRelayer(), n0, '재전송이 거래를 냈다');
-    assert.equal((await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.filter((r) => r.rejected).length, 1, '관리자 목록에 거절 거래가 늘었다');
+    assert.equal(new Set(hashes).size, 2, '다시 낸 거절이 같은 거래를 돌려줬다');
+    assert.equal(await sentByRelayer(), n0 + 2);
   });
 
-  // 로그인한 적 없는 세션 키: 증명은 만들 수 있어도(발급만 받고 이 서비스에 로그인하지 않음) 거절될 거래를 보내는 길에 들지 않는다 — 바꾸기 전처럼 relay_gas
-  await t('이 서비스에 로그인한 적 없는 세션 키의 끝난 세션 거래: 400 relay_gas(SessionBounded) — 거래 없음, 한도도 쓰지 않는다', async () => {
+  // 로그인한 적 없는 세션 키: 증명은 만들 수 있어도(발급만 받고 이 서비스에 로그인하지 않음) 거절될 거래를 보내는 길에 들지 않는다 — 2026-12-20(9부 M2) 부터 사유 이름 relay_unknown_session
+  await t('이 서비스에 로그인한 적 없는 세션 키의 끝난 세션 거래: 400 relay_unknown_session(SessionBounded) — 거래 없음, 한도도 쓰지 않는다', async () => {
     const k = createSessionKey();
     const L = await loginAtService(stack, u, { provider, session: k, submit: false });
     await (await walletAt(account, await provider.getSigner(7)).endSession(k.pk_i, (await endBody(PPID, k)).sig)).wait();
@@ -207,12 +234,14 @@ try {
     const n0 = await sentByRelayer();
     for (let i = 0; i < 12; i++) {
       const r = await relay({ to: x.walletAddr, data: x.calldata });
-      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.equal(r.body.reason, 'relay_gas'); assert.equal(r.body.detail, 'SessionBounded');
+      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.equal(r.body.reason, 'relay_unknown_session'); assert.equal(r.body.detail, 'SessionBounded');
     }
     assert.equal(await sentByRelayer(), n0, '모르는 세션 키의 거래를 보냈다');
   });
 
-  await t('같은 증명에 서명이 틀린 payload(증명만 베낀 쪽): 400 relay_bad_sig — 거래 없음(중계 계정 nonce 그대로), 그 계정의 중계 한도도 그대로(분당 한도를 넘게 보내도 다음 요청이 200)', async () => {
+  // 2026-12-20(9부 M1): 서명 확인으로 자르던 것(relay_bad_sig)을 없앴다 — 계정이 서명보다 counter 를 먼저 보므로 끝난 세션 키의 증명을 베낀 거래는 SessionBounded 로 거절된다.
+  // 공개된 거래를 베끼는 쪽이 쓰게 할 수 있는 것은 그 계정의 분당 한도만큼의 거절 거래다(사용자가 받아들인 상한 — 한도는 test_mode3_rp_relay 의 (아) 사례가 본다)
+  await t('M1: 같은 증명에 서명이 틀린 payload(증명만 베낀 쪽) — 실제 거래로 나가 계정이 SessionBounded 로 거절한다(서명보다 counter 가 먼저), 계정 nonce 그대로', async () => {
     const thief = createSessionKey();   // 증명은 끝난 세션 A 의 것(체인에 공개돼 있다), payload 는 아무거나, 서명은 다른 키
     const bad = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: thief, to: thief.wallet.address });
     // 서명만 A 의 키로 하고 payload 를 바꿔치기한 것(서명이 덮은 값과 다름)도 같다
@@ -220,16 +249,13 @@ try {
     const dGood = walletInterface.decodeFunctionData('execute', good.calldata);
     const swapped = walletInterface.encodeFunctionData('execute', [{ ...dGood[0].toObject(), to: thief.wallet.address }, dGood[1], dGood[2], dGood[3], dGood[4], dGood[5]]);
     const n0 = await sentByRelayer();
-    for (let i = 0; i < 12; i++) {
-      const r = await relay({ to: bad.walletAddr, data: i % 2 ? swapped : bad.calldata });
-      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.equal(r.body.reason, 'relay_bad_sig', `${i}`); assert.equal('txHash' in r.body, false);
+    for (const data of [bad.calldata, swapped]) {
+      const r = await relay({ to: bad.walletAddr, data });
+      assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', j(r.body));
+      const rc = await provider.waitForTransaction(r.body.txHash); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'SessionBounded');
     }
-    assert.equal(await sentByRelayer(), n0, '틀린 서명의 요청이 거래를 냈다');
+    assert.equal(await sentByRelayer(), n0 + 2);
     assert.equal(await walletAt(account, provider).nonce(), 0n);
-    // 한도(분당 10)가 깎이지 않았다(12번 모두 429 가 아니었다) — 서명이 맞는 요청은 이미 보낸 거절 거래로 답한다(repeat)
-    const ok = await relay({ to: good.walletAddr, data: good.calldata });
-    assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.rejected, 'SessionBounded'); assert.equal(ok.body.repeat, true);
-    assert.equal((await provider.waitForTransaction(ok.body.txHash)).status, 0);
   });
 
   // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 서비스는 끝난·만료된 세션을 잊지 않는다 — 같은 사유로 계속 거절한다
@@ -246,8 +272,8 @@ try {
     assert.equal(await alive(A.r_s), true, '거절한 로그인이 그 키의 서비스 세션을 잊었다');
   });
 
-  // 2026-12-10 검토(F2): 한 번만 중계는 동시에 온 같은 요청에도 — 보내기 전에 자리를 잡는다
-  await t('동시에 온 같은 거절 거래 요청 다섯: 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash 이고 넷은 repeat', async () => {
+  // 2026-12-10 검토(F2)·2026-12-20(9부 M3): 같은 본문의 요청이 보내는 중에 겹쳐 오면 하나만 보낸다(보낸 뒤에는 자리를 비운다)
+  await t('동시에 온 같은 거절 거래 요청 다섯: 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash', async () => {
     const Z = await loginAtService(stack, u, { provider }); assert.equal(Z.r.body.ok, true, j(Z.r.body));
     await (await walletAt(account, await provider.getSigner(7)).endSession(Z.session.pk_i, (await endBody(PPID, Z.session)).sig)).wait();
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: Z.proof, publicSignals: Z.publicSignals, session: Z.session });
@@ -255,7 +281,7 @@ try {
     const rs = await Promise.all(Array.from({ length: 5 }, () => relay({ to: x.walletAddr, data: x.calldata })));
     for (const r of rs) { assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', j(r.body)); }
     assert.equal(new Set(rs.map((r) => r.body.txHash)).size, 1, `답의 거래 해시가 여럿이다: ${j(rs.map((r) => r.body))}`);
-    assert.equal(rs.filter((r) => r.body.repeat === true).length, 4, j(rs.map((r) => r.body)));
+    assert.equal(rs.filter((r) => 'repeat' in r.body).length, 0, j(rs.map((r) => r.body)));
     assert.equal(await sentByRelayer(), n0 + 1, '동시 요청이 거래를 여럿 냈다');
     assert.equal((await provider.waitForTransaction(rs[0].body.txHash)).status, 0);
   });
@@ -266,12 +292,6 @@ try {
   //      자격증명은 다음 로그인의 교체(새 C_u — 옛 리프가 등록부에서 빠진다)로 내린다. 서비스에는 속성 저장의 은퇴·계정 폐기와 같은 되돌림이다(창 0 스택).
   //      사용자는 따로 가입시킨다(앞 사례들의 계정 nonce·배포 전제를 건드리지 않게). 계정은 먼저 정상 거래로 배포한다 — 중계는 미배포 계정을 가스 추정 전에 배포하므로.
   const STALE = 'StaleRegistryRoot';
-  /** 영수증의 블록 상태에 같은 호출을 다시 걸어 읽은 되돌림 이름(되돌려지지 않으면 null). */
-  const revertOf = async (rc) => {
-    const tx = await provider.getTransaction(rc.hash);
-    try { await provider.call({ from: tx.from, to: tx.to, data: tx.data, blockTag: rc.blockNumber }); return null; }
-    catch (e) { try { return walletInterface.parseError(e.data)?.name ?? null; } catch { return null; } }
-  };
   let RT = null;
   await t('준비(옛 증명): 가입 → 로그인 K·Z(옛 root) + 로그인하지 않은 키 N의 증명 → 다음 로그인이 자격증명을 바꾼다(root 바뀜) — 표시를 붙인 정상 거래(새 세션)는 지금처럼 실행된다(배포 포함, rejected 없음)', async () => {
     const su = await cia.post('/cia/signup', { id: 'retire-rt', pwd: 'retire-rt-pw' }); assert.equal(su.status, 201, j(su.body));
@@ -296,13 +316,13 @@ try {
   const staleTx = (L, extra = {}) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session, ...extra });
 
   // 중계 한도(계정당 분당 10)는 relay_gas 답도 한 칸을 쓴다(표시 없는 StaleRegistryRoot 만 빼고 — 2026-12-12 최종 검토 M-5) — 같은 계정의 사례들이 한 분 안에 몰리므로 동시 요청(한꺼번에 다섯 칸)을 먼저 둔다.
-  await t('동시에 온 같은 옛 증명 거래 요청 다섯(표시 있음): 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash·rejected StaleRegistryRoot 이고 넷은 repeat', async () => {
+  await t('동시에 온 같은 옛 증명 거래 요청 다섯(표시 있음): 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash·rejected StaleRegistryRoot', async () => {
     const x = await staleTx(RT.Z);
     const n0 = await sentByRelayer();
     const rs = await Promise.all(Array.from({ length: 5 }, () => relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE })));
     for (const r of rs) { assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, STALE, j(r.body)); }
     assert.equal(new Set(rs.map((r) => r.body.txHash)).size, 1, `답의 거래 해시가 여럿이다: ${j(rs.map((r) => r.body))}`);
-    assert.equal(rs.filter((r) => r.body.repeat === true).length, 4, j(rs.map((r) => r.body)));
+    assert.equal(rs.filter((r) => 'repeat' in r.body).length, 0, j(rs.map((r) => r.body)));
     assert.equal(await sentByRelayer(), n0 + 1, '동시 요청이 거래를 여럿 냈다');
     const rc = await provider.waitForTransaction(rs[0].body.txHash);
     assert.equal(rc.status, 0); assert.equal(await revertOf(rc), STALE);
@@ -333,17 +353,18 @@ try {
     assert.equal(await sentByRelayer(), n0);
   });
 
-  await t('표시가 있지만 이 서비스에 로그인한 적 없는 세션 키(증명은 있다): 400 relay_gas(StaleRegistryRoot) — 거래 없음', async () => {
+  await t('표시가 있지만 이 서비스에 로그인한 적 없는 세션 키(증명은 있다): 400 relay_unknown_session(StaleRegistryRoot) — 거래 없음', async () => {
     const x = await staleTx(RT.N);
     const n0 = await sentByRelayer();
     for (let i = 0; i < 3; i++) {
       const r = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
-      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: STALE });
+      assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_unknown_session', detail: STALE });
     }
     assert.equal(await sentByRelayer(), n0, '로그인한 적 없는 키의 옛 증명 거래를 보냈다');
   });
 
-  await t('표시가 있지만 세션 키 서명이 틀림(다른 키의 서명·서명 뒤 payload 바꿔치기): 계정이 root 보다 서명을 먼저 보므로 지금 사유 그대로 400 relay_gas(BadSignature) — 거래 없음', async () => {
+  // 2026-12-20(9부 M1): 표시와 다른 이름의 되돌림도 자르지 않는다 — 그 이름으로 실제 거래가 나가 계정이 거절한다
+  await t('표시가 있지만 세션 키 서명이 틀림(다른 키의 서명·서명 뒤 payload 바꿔치기): 계정이 root 보다 서명을 먼저 보므로 실제 거래가 BadSignature 로 거절된다', async () => {
     const thief = createSessionKey();
     const bad = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: RT.K.proof, publicSignals: RT.K.publicSignals, session: thief, to: thief.wallet.address });
     const good = await staleTx(RT.K);
@@ -352,17 +373,19 @@ try {
     const n0 = await sentByRelayer();
     for (const data of [bad.calldata, swapped]) {
       const r = await relay({ to: bad.walletAddr, data, expectReject: STALE });
-      assert.equal(r.status, 400, j(r.body)); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: 'BadSignature' });
+      assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'BadSignature', j(r.body));
+      const rc = await provider.waitForTransaction(r.body.txHash); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'BadSignature');
     }
-    assert.equal(await sentByRelayer(), n0);
+    assert.equal(await sentByRelayer(), n0 + 2);
   });
 
-  await t('표시가 있지만 NonceMismatch 로 되돌려지는 옛 증명 거래: 표시를 무시하고 지금 규칙대로 400 relay_gas(NonceMismatch) — 거래 없음', async () => {
+  await t('표시가 있지만 NonceMismatch 로 되돌려지는 옛 증명 거래: 그 이름으로 실제 거래가 나가 거절된다(200 rejected NonceMismatch)', async () => {
     const x = await staleTx(RT.K, { nonce: 7n });
     const n0 = await sentByRelayer();
     const r = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
-    assert.equal(r.status, 400, j(r.body)); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: 'NonceMismatch' });
-    assert.equal(await sentByRelayer(), n0);
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'NonceMismatch', j(r.body));
+    const rc = await provider.waitForTransaction(r.body.txHash); assert.equal(rc.status, 0); assert.equal(await revertOf(rc), 'NonceMismatch');
+    assert.equal(await sentByRelayer(), n0 + 1);
   });
 
   let staleFirst = null;
@@ -375,7 +398,7 @@ try {
     assert.equal(r.body.ok, true); assert.equal(r.body.rejected, STALE); assert.equal(r.body.deployed, false); assert.equal(r.body.deployTxHash, null);
     const rc = await provider.waitForTransaction(r.body.txHash);
     assert.equal(rc.status, 0, '내려간 자격증명의 거래가 실행됐다'); assert.equal(await revertOf(rc), STALE);
-    assert.equal((await provider.getTransaction(r.body.txHash)).gasLimit, 200_000n, '거절될 거래의 고정 가스 한도가 아니다');
+    assert.equal((await provider.getTransaction(r.body.txHash)).gasLimit, 600_000n, '거절될 거래의 고정 가스 한도(2026-12-20 9부 M5 부터 600000)가 아니다');
     rejectedGas.StaleRegistryRoot = rc.gasUsed;
     assert.equal(await sentByRelayer(), n0 + 1, '중계 계정이 거래 하나를 냈어야 한다');
     assert.equal(await walletAt(RT.acct, provider).nonce(), 1n, '거절된 거래가 계정 nonce 를 올렸다');
@@ -384,25 +407,24 @@ try {
     staleFirst = r.body.txHash;
   });
 
-  await t('같은 옛 증명 거래를 다시(표시 있음): 200 repeat — 처음 거래의 해시, 거래 없음(중계 계정 nonce 그대로), 분당 한도를 넘게 보내도 429 가 아니다', async () => {
+  await t('M3: 같은 옛 증명 거래를 다시(표시 있음) — 새 거래로 나가 다시 거절된다(처음 거래와 다른 해시)', async () => {
     assert.ok(staleFirst, '시험 전제: 앞 사례');
     const x = await staleTx(RT.K);
     const n0 = await sentByRelayer();
-    for (let i = 0; i < 12; i++) {
-      const r = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
-      assert.equal(r.status, 200, `${i}: ${j(r.body)}`);
-      assert.deepEqual(r.body, { ok: true, txHash: staleFirst, rejected: STALE, repeat: true }, `${i}`);
-    }
-    assert.equal(await sentByRelayer(), n0, '재전송이 거래를 냈다');
+    const r = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, STALE); assert.equal('repeat' in r.body, false, j(r.body)); assert.notEqual(r.body.txHash, staleFirst);
+    assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
+    assert.equal(await sentByRelayer(), n0 + 1);
   });
 
-  await t('(계정, 세션 키)마다 한 자리는 사유와 무관하다: 옛 증명 거래를 보낸 세션 키를 체인에서 끝낸 뒤 같은 거래(이제 SessionBounded)는 처음 거래로 repeat(rejected StaleRegistryRoot) — 거래 없음', async () => {
+  await t('옛 증명 거래를 보낸 세션 키를 체인에서 끝낸 뒤 같은 거래는 새 거래로 나가 이제 SessionBounded 로 거절된다(표시 없이 — 계정이 root 보다 counter 를 먼저 본다)', async () => {
     await (await walletAt(RT.acct, await provider.getSigner(7)).endSession(RT.K.session.pk_i, (await endBody(RT.K.r.body.PPID, RT.K.session)).sig)).wait();
     const x = await staleTx(RT.K);
     const n0 = await sentByRelayer();
     const r = await relay({ to: x.walletAddr, data: x.calldata });
-    assert.equal(r.status, 200, j(r.body)); assert.deepEqual(r.body, { ok: true, txHash: staleFirst, rejected: STALE, repeat: true });
-    assert.equal(await sentByRelayer(), n0, '다른 사유로 같은 세션 키의 거절 거래를 또 보냈다');
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', j(r.body)); assert.notEqual(r.body.txHash, staleFirst);
+    assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
+    assert.equal(await sentByRelayer(), n0 + 1);
   });
 
   await t('다른 세션 키로 새로 로그인하면 정상 — 그 세션의 거래도 중계된다', async () => {
@@ -415,7 +437,7 @@ try {
     assert.equal(await walletAt(account, provider).nonce(), 1n);
   });
 
-  await t('서비스를 거치지 않고 체인에서 끝낸 세션: 재검증은 revoked_session 이고 서비스는 그 세션을 잊지 않는다(2026-12-18); 끝내기를 다시 보내면 already:true(atNonce 1)', async () => {
+  await t('서비스를 거치지 않고 체인에서 끝낸 세션: 재검증은 revoked_session 이고 서비스는 그 세션을 잊지 않는다(2026-12-18); 끝내기를 다시 보내면 실제 거래가 SessionAlreadyEnded 로 거절된다(atNonce 1 — 2026-12-20 9부 M6)', async () => {
     const outsider = await provider.getSigner(7);
     const sig = (await endBody(PPID, B.session)).sig;
     await (await walletAt(account, outsider).endSession(B.session.pk_i, sig)).wait();
@@ -425,8 +447,8 @@ try {
     assert.equal(await alive(B.r_s), true, '거절한 재검증이 서비스 세션을 잊었다');
     const n0 = await sentByRelayer();
     const e = await end({ PPID, pk_i: B.session.pk_i.toString(), sig });
-    assert.deepEqual(e.body, { ok: true, txHash: null, atNonce: '1', already: true }, j(e.body));
-    assert.equal(await sentByRelayer(), n0);
+    await endRejected(e, 'SessionAlreadyEnded'); assert.equal(e.body.atNonce, '1', j(e.body));
+    assert.equal(await sentByRelayer(), n0 + 1);
   });
 
   await t('세션 요청(/api/mode3/request)도 끝난 세션이면 401 revoked_session 이고 그 세션을 잊지 않는다(2026-12-18 — 다시 보내도 같은 사유)', async () => {
@@ -488,9 +510,10 @@ try {
     assert.equal(await walletAt(account, provider).nonce(), n0, '거절된 거래가 계정 nonce 를 올렸다');
     assert.equal((await adminTx(r.body.txHash)).rejected, 'Expired');
     const n1 = await sentByRelayer();
-    const again = await relay({ to: x.walletAddr, data: x.calldata });
-    assert.deepEqual(again.body, { ok: true, txHash: r.body.txHash, rejected: 'Expired', repeat: true }, j(again.body));
-    assert.equal(await sentByRelayer(), n1, '재전송이 거래를 냈다');
+    const again = await relay({ to: x.walletAddr, data: x.calldata });   // 2026-12-20(9부 M3): 다시 내면 새 거래 — 계정이 다시 Expired 로 거절한다
+    assert.equal(again.status, 200, j(again.body)); assert.equal(again.body.rejected, 'Expired', j(again.body)); assert.notEqual(again.body.txHash, r.body.txHash);
+    assert.equal((await provider.waitForTransaction(again.body.txHash)).status, 0);
+    assert.equal(await sentByRelayer(), n1 + 1);
     const m = await X.me(); assert.equal(m.status, 200, `만료된 세션의 쿠키로 읽기가 닫혔다: ${j(m.body)}`); assert.equal(m.body.via, 'zkid');
     assert.equal(await alive(X.r_s), true, '읽기가 서비스 세션을 잊었다');
     const rv = await rp.post('/api/mode3/revalidate', { r_s: X.r_s, proof: X.proof, publicSignals: X.publicSignals, sig: X.sig });
@@ -574,7 +597,7 @@ try {
     assert.equal(await provider.getCode(acct2), '0x', '전제: 등록부 없는 구성이라 계정이 아직 없다');
     await stack.restartRp({ MODE3_RELAY_RATE: '1' });   // 메모리의 세션이 모두 사라진다 — 남는 것은 로그인 로그뿐
     const r = await end(await endBody(S2.r.body.PPID, S2.session));
-    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.already, false); assert.equal(r.body.atNonce, '0');
+    assert.equal(r.status, 200, j(r.body)); assert.equal('rejected' in r.body, false, j(r.body)); assert.equal(r.body.atNonce, '0');
     assert.notEqual(await provider.getCode(acct2), '0x');
     assert.equal(await walletAt(acct2, provider).sessionBound(S2.session.pk_i), 1n);
   });
@@ -591,7 +614,7 @@ try {
     assert.equal(await sentByRelayer(), n0, '모르는 키의 요청이 거래를 냈다');
     // 한도가 그대로다: 분당 1 인데 그 계정의 실제 끝내기(로그인한 적 있는 옛 키 D — 대체됐고 재기동도 지났다)가 통과한다
     const r = await end(await endBody(PPID, D.session));
-    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.already, false); assert.equal(r.body.atNonce, '1');
+    assert.equal(r.status, 200, j(r.body)); assert.equal('rejected' in r.body, false, j(r.body)); assert.equal(r.body.atNonce, '1');
     assert.equal(await walletAt(account, provider).sessionBound(D.session.pk_i), 2n);
     // 그 한 자리를 쓴 뒤 같은 계정의 다음 요청(로그인한 키 E)은 429 — 중계와 같은 계정별 창
     const r2 = await end(await endBody(PPID, E.session));
@@ -614,8 +637,8 @@ try {
     assert.equal(L2.r.status, 200, j(L2.r.body)); assert.equal(L2.r.body.ok, true, j(L2.r.body));
   });
 
-  // Review Focus 5 의 "서비스 재시작 뒤 반복": 한 번 기억은 메모리뿐이라 재기동마다(바로 앞 사례가 서비스를 RPC 중계 뒤로 다시 띄웠다 — 한도는 기본값) (계정, 세션 키)당 한 번 더 간다(no-rcl §15.3 의 받아들인 한계 그대로) — 그 뒤는 다시 repeat.
-  await t('서비스 재기동 뒤 같은 옛 증명 거래(표시 있음): 로그인 로그의 색인으로 한 번 더 보낸다(새 거래·rejected StaleRegistryRoot) — 그 다음은 다시 repeat(거래 없음)', async () => {
+  // 서비스 재기동 뒤(바로 앞 사례가 서비스를 RPC 중계 뒤로 다시 띄웠다 — 한도는 기본값): 로그인한 적 있는지는 로그인 로그의 색인으로 안다. 2026-12-20(9부 M3) 부터 누를 때마다 새 거래다
+  await t('서비스 재기동 뒤 같은 옛 증명 거래(표시 있음): 로그인 로그의 색인으로 보낸다(새 거래·rejected StaleRegistryRoot) — 다시 내도 또 새 거래', async () => {
     assert.ok(RT?.zFirst, '시험 전제: 동시 요청 사례');
     const x = await staleTx(RT.Z);
     const n0 = await sentByRelayer();
@@ -624,8 +647,8 @@ try {
     assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
     assert.equal(await sentByRelayer(), n0 + 1);
     const again = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
-    assert.deepEqual(again.body, { ok: true, txHash: r.body.txHash, rejected: STALE, repeat: true }, j(again.body));
-    assert.equal(await sentByRelayer(), n0 + 1, '재기동 뒤 두 번째가 또 거래를 냈다');
+    assert.equal(again.status, 200, j(again.body)); assert.equal(again.body.rejected, STALE); assert.notEqual(again.body.txHash, r.body.txHash);
+    assert.equal(await sentByRelayer(), n0 + 2);
   });
 
   await t('체인을 못 읽으면(sessionEnded → null) 세션 요청(/api/mode3/request)은 503 chain_unavailable — 세션은 잊지 않는다; 다시 읽히면 200', async () => {
@@ -653,10 +676,10 @@ try {
     assert.equal(await sentByRelayer(), n0, '중계 계정이 거래를 냈다');
     assert.equal(await walletAt(account, provider).sessionBound(H.session.pk_i), 0n);
     const ok = await end(await endBody(PPID, H.session));
-    assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.already, false);
+    assert.equal(ok.status, 200, j(ok.body)); assert.equal('rejected' in ok.body, false, j(ok.body));
   });
 
-  await t('세션 끝내기: 거래를 보낸 뒤 영수증 대기와 재조회가 모두 실패하면(RPC 불통) 503 chain_unavailable 에 그 거래 해시를 싣는다 — 다시 보내면 already:true', async () => {
+  await t('세션 끝내기: 거래를 보낸 뒤 영수증 대기가 실패하면(RPC 불통) 503 chain_unavailable 에 그 거래 해시를 싣는다 — 다시 보내면 실제 거래가 SessionAlreadyEnded 로 거절된다', async () => {
     const H2 = await loginAtService(stack, u, { provider });
     assert.equal(H2.r.body.ok, true, j(H2.r.body));
     // 보내기(eth_sendTransaction)와 그 거래 조회(eth_getTransactionByHash)는 지나가고, 영수증 조회부터 끊는다
@@ -668,7 +691,7 @@ try {
     assert.equal((await provider.getTransactionReceipt(r.body.txHash)).status, 1, '그 해시는 실제로 들어간 끝내기 거래다');
     assert.notEqual(await walletAt(account, provider).sessionBound(H2.session.pk_i), 0n);
     const again = await end(await endBody(PPID, H2.session));
-    assert.equal(again.status, 200, j(again.body)); assert.equal(again.body.already, true);
+    await endRejected(again, 'SessionAlreadyEnded');
   });
 
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {
