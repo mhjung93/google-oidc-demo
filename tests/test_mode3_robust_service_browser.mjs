@@ -61,8 +61,8 @@ async function openPage(ctx, url = `${rp.base}/`) {
   return page;
 }
 /** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 패스키 만들기) — 승인 창을 돌려준다(이미 닫혔을 수 있다). */
-async function loginOn(B, page) {
-  google.setNextSub('google-user-R'); google.setNextClaims({ email: 'robust@example.com', email_verified: true });
+async function loginOn(B, page, sub = 'google-user-R') {   // sub: 그 브라우저(패스키)의 Google 계정 — 다른 패스키의 브라우저는 다른 계정이어야 한다(같으면 이미 고정된 계정이라 승인 창이 다른 길로 간다)
+  google.setNextSub(sub); google.setNextClaims({ email: sub === 'google-user-R' ? 'robust@example.com' : `${sub}@example.com`, email_verified: true });
   await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
   const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
   if (B.hits.create === 0) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
@@ -457,7 +457,7 @@ try {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await t('L10 서비스 화면: 답하지 않는 서비스 서버에 낸 입금은 상한(120초) 뒤 "처리됐는지 확인하지 못했습니다" + 닿지 못했다는 사유 — "실패했습니다" 가 아니고, 버튼이 풀리고 잔액을 다시 읽는다(로그인 그대로)', async () => {
     const C = await newBrowserWith('c7'.repeat(32)); await C.ctx.clock.install();
-    const page = await loggedInPage(C);
+    const page = await openPage(C.ctx); await loginOn(C, page, 'google-user-L10');   // 브라우저 A 와 다른 Google 계정(다른 패스키)
     const h = await hold(page, '**/api/mode3/ledger', (q) => (q.postData() ?? '').includes('deposit'));
     try {
       await page.click('#depositBtn'); await h.came;
