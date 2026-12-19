@@ -447,7 +447,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
       if (x.rejected) b.textContent = tt('tx_status_rejected', { why: x.rejected }) || `거절됨(${x.rejected})`;   // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를
+      // 확인 전(2026-12-19 L7): 보냈지만 영수증을 아직 읽지 못한 거래 — 결과 대신 "확인 전" 과 탐색기 링크(다시 읽을 때 영수증이 나오면 결과로 바뀐다)
+      if (x.pending === true) { b.className = 'badge muted'; b.textContent = tt('wallet_tx_result_pending') || '확인 전'; }
       res.appendChild(b);
+      if (x.pending === true && cfg.explorerUrl) { const a = document.createElement('a'); a.href = `${cfg.explorerUrl}/tx/${x.txHash}`; a.target = '_blank'; a.rel = 'noopener'; a.title = x.txHash; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; res.append(' ', a); }
       if (x.disclosed) { const d = document.createElement('span'); d.className = 'badge muted'; d.textContent = tt('wallet_tx_disclosed') || '조건 공개'; res.append(' ', d); }
     }
     host.appendChild(table);
@@ -1289,6 +1292,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
     txSentHash = relay.txHash;   // 이 뒤의 예외도 "보냈다" 로 끝낸다(B#2)
+    // 2026-12-19(L7): 해시를 받은 그 순간 "보낸 트랜잭션" 에 확인 전 항목을 남긴다 — 영수증을 못 읽고 끝나도 목록에 남고, 다시 읽을 때 결과로 바뀐다
+    if (WRAP) { await core.noteSentTx({ r_s: f.r_s, txHash: relay.txHash, wallet: b.walletAddr ?? null, to: f.to, value: f.value }); refresh(); }
     const rec = await recordTx(f.r_s, relay.txHash);
     // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(서비스가 처음 거절 거래를 다시 알려 줬고(repeat)
     // 그 사이 세션이 이 브라우저에서 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)

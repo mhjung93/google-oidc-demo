@@ -1126,6 +1126,26 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   /** 패스키 가입 응답에서 화면이 쓰는 것 — 아이디가 된 이메일과 복구 여부. */
   const signupExtra = (cia) => ({ email: typeof cia.email === 'string' ? cia.email : null, ...(cia.restored === true ? { restored: true } : {}) });
 
+  /** 확인 전 거래(noteSentTx — 2026-12-19 L7)의 영수증을 다시 읽어 결과로 바꾼다. status() 가 부른다 — 화면의 주기 새로고침이 곧 다시 읽기다. 체인 읽기는 상한 안에서(못 읽거나 아직 없으면 그대로 둔다).
+   *  세션이 남아 있으면 recordTx 가 사유(거절)까지 가린다. 세션이 그 사이 사라졌으면 항목에 적어 둔 계정 주소로 영수증의 실행 결과만 적는다(되돌려진 거래는 실패 — 사유는 가리지 않는다). 던지지 않는다. */
+  async function settleSentTxs() {
+    const pend = (await getTxs()).filter((x) => x.pending === true && typeof x.txHash === 'string').slice(-5);
+    await Promise.allSettled(pend.map(async (x) => {
+      const rc = await bounded(provider.getTransactionReceipt(x.txHash), 3000);
+      if (!rc) return;
+      const s = (await getSessions())[x.r_s];
+      if (s?.factoryAddress) { await bounded(ops.recordTx({ r_s: x.r_s, txHash: x.txHash }), 6000); return; }
+      const wallet = typeof x.wallet === 'string' ? x.wallet : null;
+      const res = wallet ? receiptResult(rc, wallet, null) : null;
+      const txs = await getTxs();
+      const e = txs.find((y) => y.txHash === x.txHash && y.pending === true);
+      if (!e) return;
+      delete e.pending;
+      Object.assign(e, { ok: rc.status === 0 ? false : res?.ok ?? null, nonce: res?.nonce ?? null });
+      await kv.set('txs', txs);
+    }));
+  }
+
   // ---- 동작(에이전트 라우트의 등가) ----
   const ops = {
     /** 에이전트 GET /wallet/status 의 등가(sync:true = ?sync=1). 비밀 없음 — 세션의 sessionAddress 는 레코드에 저장해 둔 값이다. rcl 은 null(R2). */
@@ -1161,6 +1181,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const sch = await idp.schema();
       const ov = await kv.get('demo');
       // 보낸 트랜잭션(2026-10-16): 최신순, 세션이 남아 있으면 그 이름·오리진을, 없으면 기록할 때 적어 둔 것을 쓴다(2026-11-25 — 전에는 세션이 끝나면 arid 만 남았다).
+      // 확인 전 항목(2026-12-19 L7)은 여기서 영수증을 다시 읽는다
+      try { await settleSentTxs(); } catch { /* 못 읽으면 확인 전 그대로 */ }
       const txs = (await getTxs()).slice().reverse().map((x) => ({ ...x, arid: sessions[x.r_s]?.arid ?? x.arid ?? null, serviceName: sessions[x.r_s]?.serviceName ?? x.serviceName ?? null, origin: sessions[x.r_s]?.origin ?? x.origin ?? null }));
       return R(200, {
         txs, registered: Boolean(reg), accountRevoked: Boolean(reg?.accountRevokedAt), uid: reg?.uid ?? null, provider: reg?.provider ?? null, auid: reg?.auid ?? null, slot: reg?.slot ?? null, attrs: reg?.attrs ?? null, userCred, sessions,
@@ -1959,10 +1981,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       }
       const txs = await getTxs();
       const known = txs.find((x) => x.txHash === txHash);
-      if (!known) {
+      if (!known || known.pending === true) {
         const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
         // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
-        txs.push({ txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected });
+        const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: known?.at ?? new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected };
+        // 확인 전 항목(noteSentTx — 2026-12-19 L7)이면 그 자리를 결과로 바꾼다(보낸 시각은 그대로)
+        if (known) { delete known.pending; Object.assign(known, entry); } else txs.push(entry);
         await kv.set('txs', txs);
       } else if (rejection.rejected && !known.rejected) {
         // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
@@ -1984,6 +2008,20 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const sessionRemoved = rejection.rejected !== null;
       if (sessionRemoved) await deleteSession(rsKey);
       return R(200, { ...result, ...rejection, sessionRemoved });
+    },
+    /** 중계가 거래 해시를 돌려준 그 순간 txs 에 "영수증 미확인" 항목(pending: true)을 남긴다(2026-12-19 L7 — 점검 B#2 나머지): 그 뒤 창이 닫히거나 영수증을 못 읽어도
+     *  /user "보낸 트랜잭션" 에 링크와 함께 "확인 전" 으로 남고, recordTx·status(settleSentTxs)가 영수증을 읽으면 결과로 바뀐다. wallet·to·value 는 부르는 쪽이 아는 값(prepareTx 의 walletAddr·요청)이다 —
+     *  세션이 그 사이 사라져도 이 주소로 영수증의 실행 결과를 읽는다. 이미 있는 해시(중계의 repeat 답 등)는 그대로 둔다. */
+    async noteSentTx({ r_s, txHash, wallet = null, to = null, value = null } = {}) {
+      if (!isDec(r_s) || typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return R(400, { error: 'r_s, txHash(32바이트 hex) 필요' });
+      const rsKey = BigInt(r_s).toString();
+      const s = (await getSessions())[rsKey] ?? null;
+      const txs = await getTxs();
+      if (txs.some((x) => x.txHash === txHash)) return R(200, { noted: false });
+      const addr = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v) ? v : null);
+      txs.push({ txHash, r_s: rsKey, arid: s?.arid ?? null, origin: s?.origin ?? null, serviceName: s?.serviceName ?? null, at: new Date(now()).toISOString(), ok: null, pending: true, disclosed: false, wallet: addr(wallet), nonce: null, to: addr(to), value: isDec(String(value ?? '')) ? String(value) : null, rejected: null });
+      await kv.set('txs', txs);
+      return R(200, { noted: true });
     },
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의

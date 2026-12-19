@@ -23,7 +23,7 @@ execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
 const browser = await launchBrowser();
 const EXPLORER = 'http://explorer.test';
 const stack = await startIsolatedMode3Stack({ userMode: 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
-  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0' },
+  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client', MODE3_EXPLORER_URL: EXPLORER }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0' },
   ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER } });
 const { wallet, rp } = stack;
 const google = stack.oidc;
@@ -264,6 +264,60 @@ try {
       } finally { await untrap(); }
     }
     await up.close();
+  });
+
+  /** /user "보낸 트랜잭션" 표에서 그 해시의 줄 — { result(결과 칸 글자), link(탐색기 링크가 있는가) } 또는 null. */
+  const txRow = (up, hash) => up.evaluate(([h, ex]) => {
+    for (const tr of document.querySelectorAll('#txsList tbody tr')) {
+      if (![...tr.querySelectorAll('code')].some((c) => c.title === h)) continue;
+      return { result: tr.cells[tr.cells.length - 1].textContent ?? '', link: Boolean(tr.querySelector(`a[href="${ex}/tx/${h}"]`)) };
+    }
+    return null;
+  }, [hash, EXPLORER]);
+  const waitTxRow = async (up, hash, pred, what, timeout = 30_000) => {
+    const t0 = Date.now(); let last = null;
+    for (;;) { last = await txRow(up, hash); if (last && pred(last)) return last; if (Date.now() - t0 > timeout) throw new Error(`보낸 트랜잭션에 ${what} 줄이 없다 (${timeout}ms): ${j(last)}`); await up.waitForTimeout(500); }
+  };
+  await t('L7 기록 못 한 거래: 출금 승인 창이 해시를 받자마자 닫혀도(영수증 전) /user "보낸 트랜잭션" 에 링크와 "확인 전" 으로 남고, 그 세션이 사라져도 남으며, 영수증이 나오면 결과로 바뀐다 — /user 보내기도 같다', async () => {
+    const page = await freshLogin(A);
+    // 결과가 "성공" 이 되게 화면의 계정 주소에 ETH 를 넣는다(같은 서비스·같은 Google 계정이라 /user 보내기도 같은 계정이다)
+    await page.waitForFunction(() => /^0x[0-9a-fA-F]{40}$/.test(document.getElementById('accountPPID')?.title ?? ''), null, { timeout: 15_000 });
+    await chainRead.send('hardhat_setBalance', [await page.$eval('#accountPPID', (e) => e.title), '0xde0b6b3a7640000']);
+    let untrap = await receiptTrap(A, 'null');
+    let up = null;
+    try {
+      const relayed = A.ctx.waitForEvent('response', { predicate: (r) => r.url().endsWith('/api/mode3/relay') && r.request().method() === 'POST', timeout: 90_000 });
+      const popup = await clickTx(A, page, '0.000001');
+      const hash = (await (await relayed).json()).txHash; assert.match(hash ?? '', /^0x[0-9a-fA-F]{64}$/);
+      await popup.waitForTimeout(1000); await popup.close();
+      up = await openUser(A.ctx);
+      const r1 = await waitTxRow(up, hash, (x) => x.result.includes('확인 전'), '"확인 전"');
+      assert.ok(r1.link, `탐색기 링크가 없다: ${j(r1)}`);
+      // 서비스에서 로그아웃 → 지갑이 그 세션을 지운다(세션 목록 정리) — 거래 항목은 남는다
+      await page.bringToFront(); await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])');
+      await up.bringToFront();
+      await up.waitForFunction(() => !document.querySelector('#sessionsCard .session-box, #sessionsCard [data-rs]'), null, { timeout: 15_000 }).catch(() => {});
+      await up.waitForTimeout(3000);
+      assert.ok((await txRow(up, hash))?.result.includes('확인 전'), `세션이 사라진 뒤 항목이 없다: ${j(await txRow(up, hash))}`);
+      await untrap(); untrap = null;
+      const r2 = await waitTxRow(up, hash, (x) => !x.result.includes('확인 전'), '결과로 바뀐');
+      assert.ok(r2.result.includes('성공'), j(r2));
+      // /user 보내기: 영수증이 제한 시간 안에 없으면 판정은 "거래를 보냈습니다" 이고 목록에는 "확인 전" — 영수증이 나오면 결과로
+      await up.close(); up = null;
+      await (await freshLogin(A)).close();
+      up = await openUser(A.ctx);
+      untrap = await receiptTrap(A, 'null');
+      const relayed2 = A.ctx.waitForEvent('response', { predicate: (r) => r.url().endsWith('/api/mode3/relay') && r.request().method() === 'POST', timeout: 90_000 });
+      await userSend(up);
+      const hash2 = (await (await relayed2).json()).txHash;
+      const r3 = await waitTxRow(up, hash2, (x) => x.result.includes('확인 전'), '"확인 전"(/user)');
+      assert.ok(r3.link, j(r3));
+      await waitText(up, '#txVerdict', '거래를 보냈습니다', 90_000);
+      await untrap(); untrap = null;
+      const r4 = await waitTxRow(up, hash2, (x) => !x.result.includes('확인 전'), '결과로 바뀐(/user)');
+      assert.ok(r4.result.includes('성공'), j(r4));
+    } finally { if (untrap) await untrap(); if (up) await up.close(); }
+    await page.close();
   });
 
   // ---- 판정 P9: 응답 없는 상대 ----

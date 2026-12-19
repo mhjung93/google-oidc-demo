@@ -960,6 +960,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           onReprove: () => { step('등록부가 그사이 바뀌었다 — 한 번 다시 준비한다'); if (WRAP) say('user_tx_reproving', '등록부가 그사이 바뀌었습니다 — 증명을 다시 만드는 중…'); },
         });
         if (relay?.txHash) { txProgress('sent', relay.txHash); sentTx = relay.txHash; }
+        // 2026-12-19(L7): 해시를 받은 그 순간 지갑의 "보낸 트랜잭션" 에 확인 전 항목을 남긴다 — 이 창이 영수증 전에 닫혀도 /user 에 남고 나중에 결과로 바뀐다
+        if (WRAP && relay?.txHash) await core.noteSentTx({ r_s: req.r_s, txHash: relay.txHash, wallet: p?.body?.walletAddr ?? null, to: req.to, value });
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
