@@ -1069,6 +1069,12 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
 - **남은 것 8부(같은 지시, L18~L23)**: 지갑 코어의 `syncAll` 뒤 체인 읽기 — 출금 준비의 계정 주소·배포 여부·nonce(한 상한 5초), 첫 체인 id(`getNetwork` 5초), 발급 뒤 계정 주소(5초) — 가 답하지 않으면 503 `chain_unavailable`(L18).
   감사자 프로세스는 상한(`MODE3_AUDITOR_TX_WAIT_MS`)을 넘긴 응답 표시 거래를 그 뒤 더 묻지 않는다 — 해시만 받고 영수증은 마감까지만 직접 묻는다(그전에는 ethers 의 폴러가 4초마다 끝없이 물었다, L22).
   서버끼리 부르는 경로의 거절에도 사유가 있다(아래 "서버끼리 부르는 경로의 사유" 표, L23). 화면의 상한 자리(서비스 화면 다섯·서비스 관리자의 추적 기록 개봉 요청·zkIdP 관리자 넷·운영자 셋·`/user` 로그인 계정 셋), 실제 IndexedDB 의 두 탭 경쟁, 서비스 정보를 늦게 읽은 화면의 "zkLogin 방식" 버튼은 고치기 전에도 맞았다 — 시험으로만 남겼다(L19~L21).
+- **중계가 자르지 않는다(2026-12-20 사용자 지시 — "모든 동작들을 제한없이 보일 수 있게 됐어? 자체적으로 커트하지 않고 말이야" → "그래", 9부 M1~M9)**: 서비스의 중계(`POST /api/mode3/relay`)는 이 서비스에 로그인한 적 있는 (PPID, pk_i) 의 거래를 가스 추정이 무슨 이름으로 되돌려지든(`InvalidProof`·`BadSignature`·`NonceMismatch`·`WrongWallet`·`RootTooOld`·`Expired`·`SessionBounded`·이름 없는 되돌림 …) 실제 거래로 보내고 계정이 거절한다 — 응답 `{ ok: true, txHash, rejected: <이름> }`.
+  그전의 증명 검증(`relay_bad_proof`)·세션 키 서명 검증(`relay_bad_sig`)·`arid` 대조(`relay_bad_calldata` `'arid'`)·"(계정, 세션 키)마다 한 번만"(`repeat`) 은 없앴다 — 누를 때마다 새 거래가 나가고 새 링크가 보인다(같은 본문이 보내는 중에 겹치면 하나만 보낸다). 양의 상한은 계정별 분당 횟수 하나다(거절될 거래도 한 칸).
+  로그인한 적 없는 (PPID, pk_i) 의 거절될 거래는 거래·배포·한도 소모 없이 400 `relay_unknown_session`(`detail` 은 되돌림 이름). 표시 없는 `StaleRegistryRoot`(정직한 경합)는 지금처럼 400 `relay_gas` 이고 지갑이 한 번 자동으로 다시 보낸다.
+  거절 거래의 가스 한도 기본값은 600,000(`MODE3_RELAY_REJECT_GAS`, 중계 상한 이하 — 그전 200,000 은 증명 검증까지 가는 `InvalidProof`(잰 값 421,922)에 모자랐다).
+  세션 끝내기(`POST /api/mode3/session/end`)도 같다 — 로그인한 키 검사가 서명보다 먼저이고(모르면 409 `session_end_unknown`), 틀린 서명·이미 끝낸 세션도 거래로 나가 계정이 `BadSignature`·`SessionAlreadyEnded` 로 거절한다(`already: true` 없음). `/user` 의 끝낸 세션 상자에도 "이 세션 끝내기" 가 남아, 누르면 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" 와 그 거래 링크가 보인다.
+  화면은 세 사유 밖의 거절을 "체인(계정 컨트랙트)이 거절했습니다 — <까닭>"(+ 거래 링크, 로그인 그대로)으로 보인다 — 지갑 코어가 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 counter 만 보고 틀린 nonce 를 "끝난 세션" 으로 가리지 않는다).
 - **패스키 "있다/없다" 를 고르게 하지 않는다(2026-12-19 사용자 지시 — "패스키가 있다 없다 구분은 어떻게 해? 그 구분도 없으면 좋겠는데", 7부)**: 연결된 패스키가 없는 브라우저의 승인 창은 Google 에서 돌아온 뒤 "패스키 만들고 로그인 / 이미 있는 패스키로 로그인" 두 버튼을 보이지 않는다.
   zkIdP 에 `POST /cia/wrapper/has_account`(`{ id_token, pk_e, sig }` — 다른 래퍼 경로와 같은 결속: 요청 키에 묶인 Google 토큰 + 그 키의 서명 `zkwrapper|has_account|<aud>`)로 묻고, 답 `{ exists, backup }` 의 `exists` 가 거짓이면 곧바로 패스키를 만들고 참이면 곧바로 브라우저의 고르기 창을 연다(다른 기기·휴대폰은 그 창에서 QR). 승인 창이 패스키 창을 연 동안 그 아래에 "Google 이 확인한 계정: <이메일>" 을 글로 보인다(링크 없음, 2차 K9).
   이 경로는 읽기만 한다 — 토큰·요청 키를 쓰지 않아 바로 뒤의 발급이 같은 토큰으로 된다. "있다" 는 그 Google 계정(연결한 로그인 계정 포함)의 신원에 auid 가 고정돼 다른 패스키의 발급이 `auid_pinned` 로 갈리는 경우다(폐기된 계정도 있다 — 그 뒤 로그인이 `account_disabled`, 한 번도 발급을 끝내지 못한 계정은 없다).
@@ -1314,13 +1320,14 @@ AES-GCM-256 키이고, 이 키로 비밀(`s_u`·`blind_u`·세션 개인키)만 
 
 1. 활성 — IdP 승인·팩토리 배포 전이면 503 `relay_inactive`
 2. 본문 형식 — `value≠0`·주소/hex 형식 아님 → 400 `relay_bad_calldata`(`detail: 'value'|'format'`)
-3. `execute` 선택자·공개 입력 33개·`pub[1]`(`arid`)이 이 RP 인지 → 400 `relay_bad_calldata`(`detail: 'selector'|'arid'`)
+3. `execute` 선택자·공개 입력 개수 → 400 `relay_bad_calldata`(`detail: 'selector'`). 2026-12-20(9부): `pub[1]`(`arid`)은 대조하지 않는다 — 다르면 계정이 `WrongWallet` 으로 거절한다
 4. `to === factory.computeAddress(pub[0])`(`pub[0]` 이 PPID) 가 아니면 400 `relay_bad_target`
-5. 같은 `to` 로 분당 `MODE3_RELAY_RATE`(기본 10) 초과면 429 `relay_rate_limited`
-6. 그 주소에 코드가 없으면 릴레이어가 `factory.deploy(ppid)` 를 먼저 보낸다
-7. `estimateGas` 가 되돌려지거나(`detail` 에 컨트랙트 오류 이름 — `NonceMismatch`·`InvalidProof`·`BadSignature` 등) 추정 가스가
-   `MODE3_RELAY_GAS_CAP`(기본 1,200,000)을 넘으면 400 `relay_gas`
-8. 전송 → `{ txHash, deployed, deployTxHash }`. 진행 상태는 `GET /api/mode3/relay/:txHash` 로 본다.
+5. 같은 `to` 로 분당 `MODE3_RELAY_RATE`(기본 10) 초과면 429 `relay_rate_limited` — 거절될 거래도 한 칸을 쓴다
+6. 그 주소에 코드가 없으면 릴레이어가 `factory.deploy(ppid)` 를 먼저 보낸다(이 서비스에 로그인한 적 없는 세션 키면 증명이 맞을 때만 — 틀리면 배포 없이 400 `relay_unknown_session`)
+7. `estimateGas` 가 되돌려지면(2026-12-20 9부): 로그인한 적 있는 (PPID, pk_i) 면 그 거래를 고정 가스(`MODE3_RELAY_REJECT_GAS`, 기본 600,000)로 그대로 보내 계정이 거절한다 —
+   `{ ok: true, txHash, rejected: <되돌림 이름> }`. 로그인한 적 없으면 400 `relay_unknown_session`(`detail` 은 이름), 표시 없는 `StaleRegistryRoot` 는 400 `relay_gas`(정직한 경합), 되돌림이 아닌 추정 실패도 400 `relay_gas`.
+   되돌려지지 않았는데 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000)을 넘으면 400 `relay_gas`
+8. 전송 → `{ txHash, deployed, deployTxHash }`. 진행 상태는 `GET /api/mode3/relay/:txHash` 로 본다. 같은 본문이 보내는 중에 겹쳐 오면 하나만 보내고 같은 답을 돌려준다.
 
 CORS 는 사용자 오리진만 연다.
 
@@ -1502,10 +1509,11 @@ web 모드(브라우저 전용 사용자 페이지, 2026-10-15)로 새로 생긴
 | `reason` | 화면 문구 | 어디서 | 상태 코드 | 뜻 |
 |---|---|---|---|---|
 | `relay_inactive` | RP 의 릴레이가 아직 동작하지 않습니다 | `POST /api/mode3/relay` | 503 | RP 가 IdP 의 승인·활성화 전이라 검증기나 계정 팩토리가 없다 |
-| `relay_bad_calldata` | 릴레이가 트랜잭션 데이터를 거절했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | `value≠0`(`detail:'value'`), `execute` 형식·공개 입력 33개가 아님(`'selector'`), 또는 공개 입력의 `arid` 가 이 RP 가 아님(`'arid'`), 주소/hex 형식이 아님(`'format'`) |
+| `relay_bad_calldata` | 릴레이가 트랜잭션 데이터를 거절했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | `value≠0`(`detail:'value'`), `execute` 형식·공개 입력 개수가 아님(`'selector'`), 주소/hex 형식이 아님(`'format'`), 모르는 표시(`'expectReject'`). (2026-12-20 9부부터 `arid` 는 대조하지 않는다 — 계정의 `WrongWallet`) |
 | `relay_bad_target` | 릴레이가 받는 주소를 거절했습니다 | `POST /api/mode3/relay` | 400 | `to` 가 calldata 의 PPID(`pub[0]`)로 이 RP 팩토리가 계산한 주소와 다르다 — 다른 RP 세션이거나 calldata 조작 |
 | `relay_rate_limited` | 릴레이 요청이 너무 잦습니다 | `POST /api/mode3/relay` | 429 | 같은 계정 주소(`to`)로 분당 `MODE3_RELAY_RATE`(기본 10) 초과 |
-| `relay_gas` | 릴레이의 가스 추정이 실패했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | (필요하면 계정 배포 뒤) `estimateGas` 가 되돌려졌다(`detail` 이 컨트랙트 오류 이름 — `NonceMismatch`·`InvalidProof`·`BadSignature` 등) 또는 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000)을 넘었다 |
+| `relay_gas` | 릴레이의 가스 추정이 실패했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | 2026-12-20(9부)부터 셋만: 표시 없는 `StaleRegistryRoot`(정직한 경합 — 지갑이 한 번 자동으로 다시 보낸다), 되돌림이 아닌 추정 실패, 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000) 초과. 그 밖의 되돌림은 실제 거래로 나가 계정이 거절한다(`rejected`) |
+| `relay_unknown_session` | 서비스가 모르는 세션 키라 보내지 않았습니다 | `POST /api/mode3/relay` | 400 `{detail}` | 2026-12-20(9부 M2): 체인에서 거절될 거래인데(`detail` 이 되돌림 이름 — 배포 전이면 `InvalidProof`) 그 (PPID, pk_i) 가 이 서비스에 로그인한 적이 없다 — 거래·배포·한도 소모 없음 |
 
 같은 web 모드로 새로 생긴 사유 — 사용자 페이지(`mode3/user`)와 승인 팝업(postMessage 결과, HTTP 상태 코드 없음):
 
