@@ -1930,10 +1930,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 끝냈거나 유효 블록이 지난 세션도 미리 거절하지 않는다(2026-12-10 스펙 §15.2) — 그 거래는 계정이 SessionBounded·Expired 로 거절하고, recordTx 가 그 사유를 가린다(2026-12-18 부터 세션은 지우지 않는다 —
       // 다시 보내면 중계가 처음 거절 거래의 해시로 답하고(repeat) recordTx 가 같은 사유를 다시 가린다).
       // 지갑 주소·nonce — nonce 는 세션 키 서명(payload)만 묶는다. π 는 nonce 를 싣지 않아(스펙 no-rcl §4) 로그인 때의 π 를 등록부 root 가 같은 동안 그대로 쓴다.
-      const walletAddr = await chain.factory(s.factoryAddress).computeAddress(BigInt(s.PPID));
       // 아직 배포 전이면 nonce 는 0(uint256 기본값) — 릴레이가 배포 트랜잭션을 먼저 보낸 뒤 execute 가 이 nonce 로 들어간다
-      const deployNeeded = (await provider.getCode(walletAddr)) === '0x';
-      const nonce = deployNeeded ? 0n : await walletAt(walletAddr, provider).nonce();
+      // 상한(2026-12-19 L18): syncAll 은 지났는데 이 읽기 하나가 답하지 않는 체인에서 끝없이 기다리지 않게 — 넘기거나 실패하면 503 chain_unavailable(아직 아무것도 서명·전송하지 않았다)
+      let walletAddr, deployNeeded, nonce;
+      try {
+        ({ walletAddr, deployNeeded, nonce } = await bounded((async () => {
+          const w = await chain.factory(s.factoryAddress).computeAddress(BigInt(s.PPID));
+          const fresh = (await provider.getCode(w)) === '0x';
+          return { walletAddr: w, deployNeeded: fresh, nonce: fresh ? 0n : await walletAt(w, provider).nonce() };
+        })(), CHAIN_READ_MS));
+      } catch (e) { return R(503, { reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message, timings }); }
       let proved;
       try { proved = await proveSession(rsKey, synced, timings, disclosure, src, 'tx'); }   // regRoot·disclosure 가 같으면 캐시 π(로그인 때의 것), 아니면 재증명
       catch (e) {
@@ -2653,6 +2659,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 워커·자산 로더가 태그한 사유는 보존한다(페이지가 "증명 키를 받을 수 없습니다" 로 안내).
       if (e?.reason === 'zk_assets_unavailable') return R(503, { reason: 'zk_assets_unavailable', detail: e.message });
       if (e?.reason === 'proof_timeout') return R(503, { reason: 'proof_timeout', detail: e.message });   // 증명 워커가 상한 안에 답하지 않았다(2026-12-19 L3 — prover_client.js)
+      if (WRAP && e?.reason === 'chain_unavailable') return R(503, { reason: 'chain_unavailable', detail: e.message });   // 상한을 넘긴 체인 id 읽기 등(2026-12-19 L18 — chain.js 가 태그한다)
       log(`[user-core] ${name} 처리되지 않은 오류: ${e?.stack ?? e}`);
       return R(500, { reason: 'internal', detail: e?.message ?? String(e) });
     }

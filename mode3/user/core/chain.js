@@ -9,6 +9,7 @@ import { bounded } from '../../../lib/mode3_health.js';
 const SESSION_BOUND_MS = 3000;
 const REGISTRY_READ_MS = 15_000;   // 캐노니컬 등록부 재생 한 번(로그 읽기 포함)의 상한(L9)
 const SYNC_READ_MS = 20_000;   // syncAll 의 거울 읽기 + 등록부 재생 한 번의 상한(L17) — 재생 상한(15초)에 거울 읽기 몫을 더한 값
+const POINT_READ_MS = 5_000;   // 체인 id·계정 주소 읽기 한 번의 상한(L18) — user_core 의 CHAIN_READ_MS 와 같은 값
 const tagged = (reason, msg) => Object.assign(new Error(msg ?? reason), { reason });
 export function createChain({ provider, canonProvider = provider, logAddress, mirrorAddress }) {
   const mirror = mirrorAddress ? new ethers.Contract(mirrorAddress, MODE3_ROOTS_ABI, provider) : null;
@@ -16,7 +17,14 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
   const missing = () => (!logAddress ? 'CIA_LOG_ADDRESS not configured' : !mirrorAddress ? 'MODE3_MIRROR_ADDRESS not configured' : null);
   const c = {
     missing,
-    async chainId() { if (chainIdCache === null) chainIdCache = (await provider.getNetwork()).chainId; return chainIdCache; },
+    // 상한(2026-12-19 L18): 연결은 받고 답하지 않는 RPC 에서 첫 체인 id 읽기가 끝없이 기다리지 않게 — 넘기거나 실패하면 chain_unavailable(캐시하지 않는다)
+    async chainId() {
+      if (chainIdCache === null) {
+        try { chainIdCache = (await bounded(provider.getNetwork(), POINT_READ_MS)).chainId; }
+        catch (e) { throw tagged('chain_unavailable', e?.shortMessage ?? e?.message); }
+      }
+      return chainIdCache;
+    },
     async head() { return BigInt(await provider.getBlockNumber()); },
     /** 대상 체인 거울의 세 값을 한 블록(head)에서 읽는다 — 서로 다른 블록의 regRoot·epoch 를 짝짓지 않게. */
     async mirrorView() {
@@ -74,10 +82,10 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
         try { return walletInterface.parseError(e.data)?.name ?? 'unknown'; } catch { return 'unknown'; }
       }
     },
-    /** PPID 계정 주소(팩토리 computeAddress) — (factory, PPID) 별 캐시. RPC 실패면 null(표기만 비운다). */
+    /** PPID 계정 주소(팩토리 computeAddress) — (factory, PPID) 별 캐시. RPC 실패·상한(5초, L18) 초과면 null(표기만 비운다 — 주소가 꼭 필요한 호출자는 null 을 chain_unavailable 로 다룬다). */
     async accountAddressOf(factoryAddress, PPID) {
       const k = `${factoryAddress}:${PPID}`; if (acct.has(k)) return acct.get(k);
-      try { const a = await factoryAt(factoryAddress, provider).computeAddress(BigInt(PPID)); acct.set(k, a); return a; } catch { return null; }
+      try { const a = await bounded(factoryAt(factoryAddress, provider).computeAddress(BigInt(PPID)), POINT_READ_MS); acct.set(k, a); return a; } catch { return null; }
     },
     /** 계정의 세션 키별 counter(스펙 no-rcl §3.1): 0 = 끝난 적 없음, 아니면 c + 1(c = 끝낸 순간의 계정 nonce). 계정이 아직 배포되지 않았으면(코드 없음) 0n,
      *  읽지 못하면 null — 호출자가 chain_unavailable 로 다룬다. 3초 안에 답이 없어도 못 읽은 것과 같다(로그인·재검증·거래·끝내기 확인이 모두 이 읽기를 거친다 —

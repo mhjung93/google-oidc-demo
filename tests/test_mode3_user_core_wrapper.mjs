@@ -146,6 +146,7 @@ try {
     };
     const prove = { idp: fullProve.idp, cred: (...a) => { b.proves++; if (b.throwProve) { b.throwProve = false; throw new Error('증명 중 창이 닫혔다(테스트)'); } return fullProve.cred(...a); } };
     b.core = createUserCore({ kv, config: { ...config, ...cfg }, provider: prov, canonProvider: canonProv, fullProve: prove, passkey, fetch: fetchSpy, now });   // cfg: 설정 덮어쓰기(짧은 세션 수명 ttlBlocks 등)
+    b.reload = (provider2) => createUserCore({ kv, config: { ...config, ...cfg }, provider: provider2, canonProvider: canonProv, fullProve: prove, passkey, fetch: fetchSpy, now });   // 새로 고친 화면(같은 kv·패스키의 새 코어 — 메모리 캐시 없음, 2026-12-19 L18)
     b.dump = async () => { const all = {}; for (const k of await kv.keys()) all[k] = await kv.get(k); return j(all); };
     b.issues = () => b.sent.filter((x) => x.url.endsWith('/cia/issue'));
     return b;
@@ -1002,6 +1003,37 @@ try {
       let r; try { r = await within(run(L)); } finally { L[side] = null; }
       const ok = name === '상태 읽기' ? r.status === 200 : r.status === 503 && r.body?.reason === 'chain_unavailable';
       if (!ok) bad.push(`${side} ${name}(${Date.now() - t0}ms): ${j(r).slice(0, 160)}`);
+    }
+    assert.deepEqual(bad, [], `멈춘 읽기를 끝없이 기다렸거나 다른 답: ${bad.join(' | ')}`);
+  });
+  // 2026-12-19(L18 — 6부 L17 이 남긴 것): syncAll 은 지나고 그 뒤의 체인 읽기 하나만 답하지 않는 체인 — 메서드별로(팩토리의 computeAddress 호출만, getCode 만, getNetwork 만).
+  // 출금 준비(prepareTx)의 계정 주소·배포 여부·체인 id, 로그인(발급 뒤)의 계정 주소·체인 id 가 상한 안에 503 chain_unavailable 로 끝난다
+  await t('L18 syncAll 뒤의 체인 읽기 하나만 멈춘 체인: 출금 준비의 computeAddress·getCode·chainId, 로그인의 계정 주소·chainId 가 상한 안에 503 chain_unavailable', async () => {
+    const within = (p, ms = 40_000) => Promise.race([p, sleep(ms).then(() => ({ status: 'timeout', body: null }))]);
+    const COMPUTE = factoryAt(info.factoryAddress, provider).interface.getFunction('computeAddress').selector;
+    const isCompute = (p, a) => p === 'call' && String(a?.[0]?.data ?? '').startsWith(COMPUTE);
+    const hangOn = (pred) => new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return (...a) => (pred(p, a) ? new Promise(() => {}) : v.apply(tgt, a)); } });
+    const bad = [];
+    let n = 0;
+    const fresh = async (login = true) => {
+      const L = browser(undefined, `Y2lkLUwxOC${n}`, Date.now, { chainProxy: true }); await L.core.passkeyConnect({ credentialId: L.cid, s_u: L.salt });
+      L.sub = `g-l18-${n++}`;
+      if (login) { const a = await wlogin(L, L.sub); assert.equal(a.v?.status, 200, j(a.r.body)); L.rs = BigInt(a.ch.r_s).toString(); }
+      return L;
+    };
+    const loginOf = async (L, core = L.core) => { const bg = await core.wrapperBegin(); const idToken = await mint(L.sub, bg.body.googleNonce); const ch = await challenge(); return core.wrapperLogin(loginBody(ch), { idToken, verifiedOrigin: info.origin }); };
+    const prep = (L, core = L.core) => core.prepareTx({ r_s: L.rs, to: ethers.Wallet.createRandom().address, value: '0' });
+    const probes = [
+      ['출금 준비 · computeAddress', async () => { const L = await fresh(); L.appFail = (p, a) => (isCompute(p, a) ? 'hang' : false); return prep(L); }],
+      ['출금 준비 · getCode', async () => { const L = await fresh(); L.appFail = (p) => (p === 'getCode' ? 'hang' : false); return prep(L); }],
+      ['출금 준비 · chainId(새로 고친 화면)', async () => { const L = await fresh(); return prep(L, L.reload(hangOn((p) => p === 'getNetwork'))); }],
+      ['로그인 · 계정 주소(발급 뒤)', async () => { const L = await fresh(false); L.appFail = (p, a) => (isCompute(p, a) ? 'hang' : false); return loginOf(L); }],
+      ['로그인 · chainId(새로 고친 화면)', async () => { const L = await fresh(false); return loginOf(L, L.reload(hangOn((p) => p === 'getNetwork'))); }],
+    ];
+    for (const [name, run] of probes) {
+      const t0 = Date.now();
+      const r = await within(run());
+      if (r.status !== 503 || r.body?.reason !== 'chain_unavailable') bad.push(`${name}(${Date.now() - t0}ms): ${j(r).slice(0, 160)}`);
     }
     assert.deepEqual(bad, [], `멈춘 읽기를 끝없이 기다렸거나 다른 답: ${bad.join(' | ')}`);
   });
