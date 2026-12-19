@@ -346,8 +346,7 @@ try {
   await t('⑥ zkIdP 로 로그인(기존 흐름 — "로그인" → "zkIdP 로 로그인") → 로그인 성공, 그 증명 시간을 이 브라우저에 남긴다', async () => {
     zkGoogle.setNextSub('zk-user-1'); zkGoogle.setNextClaims({ email: 'zk1@example.com', email_verified: true });
     await openChooser();
-    const [popup] = await Promise.all([ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
-    await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 60_000 }); await popup.click('#authWrapPasskeyBtn');
+    await Promise.all([ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);   // 2026-12-19: 처음 로그인도 승인 창이 누를 것 없이 패스키를 만든다
     await page.waitForFunction(() => (document.getElementById('verdict').textContent ?? '').includes('로그인 성공'), null, { timeout: 180_000 });
     const ms = await page.evaluate(() => localStorage.getItem('rp.lastZkidpProveMs'));
     assert.match(ms ?? '', /^[0-9]+$/, `zkIdP 증명 시간이 남지 않았다: ${ms}`);

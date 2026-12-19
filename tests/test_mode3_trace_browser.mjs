@@ -66,8 +66,8 @@ try {
     if (await page.$eval('#loginBtn', (b) => b.hidden)) { await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])'); }
     // "로그인" → 선택 창의 "zkIdP 로 로그인"(2026-12-10 스펙 zklogin-comparison-login §5 — 그전에는 선택 창 없이 바로였다)
     await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
-    const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
-    if (first) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
+    // first(2026-12-19): 승인 창이 만들기·고르기를 묻지 않는다 — 처음 로그인도 누를 것이 없다(이름만 남긴다)
+    void first; await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
     await page.waitForFunction(() => /로그인 성공|로그인 실패|없습니다|못했습니다|않습니다/.test(document.getElementById('verdict')?.textContent ?? ''), null, { timeout: 120_000 });
     const verdict = await text(page, '#verdict');
     const me = await page.evaluate(() => fetch('/api/rp/me').then((r) => (r.ok ? r.json() : null)).catch(() => null));

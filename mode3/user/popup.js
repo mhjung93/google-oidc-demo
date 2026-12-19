@@ -636,7 +636,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       return reply(fail(r, 'login_failed'));
     }
   }
-  /** 2단계(Google 에서 돌아온 길): (패스키가 없으면 버튼 한 번으로 만들고) 패스키 → 발급 → π_RP → 서비스에 결과. 결과는 가기 전에 대조를 통과한 서비스 오리진(pend.origin)에만 돌려준다. */
+  /** 2단계(Google 에서 돌아온 길): (연결된 패스키가 없으면 zkIdP 에 계정이 있는지 묻고 곧바로 만들거나 고르고) 패스키 → 발급 → π_RP → 서비스에 결과. 결과는 가기 전에 대조를 통과한 서비스 오리진(pend.origin)에만 돌려준다. */
   async function finishWrapper({ pend, idToken, error }) {
     // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
     // 이어받지 못한 화면의 제목은 그 사실을 말한다 — 여는 창이 없을 때의 기본 제목("이 창은 서비스 페이지가 열어야 합니다")은 /user 에서 뒤로 온 탭에 맞지 않는다(2026-12-02)
@@ -680,25 +680,27 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const googleMs = Date.now() - t0;
       if (req.type === 'mode3-zkl') return await finishZkl({ req, pend, idToken, googleMs, reply, serviceGone, stopGone });
       let salt = null, envKey = null, keys = null;
-      /** 이 브라우저에 연결된 패스키가 없을 때: 만들기 또는 고르기 → 연결. 패스키 창을 취소하면 같은 자리에서 다시 고른다(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
-       *  note: 선택 버튼 위에 보일 말(없으면 처음 안내). onlyExisting: 만들기를 권하지 않는다(이 Google 계정은 이미 다른 패스키에 묶여 있다). 실패면 { fail: 서비스로 갈 응답 }. */
-      // 2026-11-26(피드백 "휴대폰 인증도 될 수 있게"): 길이 둘이다 — 처음이면 만들고, 이미 계정이 있으면(다른 기기·휴대폰·동기화된 패스키) 그 패스키를 고른다. 고르기 창은 브라우저의 것이다(다른 기기는 QR 로 잇는다).
-      const connectPasskey = async (note = null, { onlyExisting = false } = {}) => {
-        // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8): { credentialId, info }. 있으면 "만들기" 자리의 버튼이 새로 만들지 않고 그 패스키로 확인만 한다
-        let madeLeft = null;
+      /** 이 브라우저에 연결된 패스키가 없을 때: 만들기(mode 'new') 또는 고르기(mode 'existing') → 연결. 길은 사용자에게 묻지 않는다 — 부르는 쪽이 zkIdP 에 그 Google 계정의 계정이 있는지
+       *  물어 정한다(2026-12-19 사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"). 고르기 창은 브라우저의 것이다(다른 기기·휴대폰은 그 창에서 QR 로 잇는다 — 2026-11-26).
+       *  패스키 창을 취소하면 같은 자리에서 같은 길을 다시 하는 버튼 하나와 "다른 계정으로" 링크(Google 을 다시 다녀오지 않는다 — 토큰·요청 키는 아직 쓰지 않았다).
+       *  note: 있으면 패스키 창을 열기 전에 그 말과 버튼 하나로 기다린다(auid_pinned 뒤 다시 고르기 — 까닭을 읽고 누른다). 없으면 곧바로 연다. 실패면 { fail: 서비스로 갈 응답 }. */
+      const connectPasskey = async (mode, note = null) => {
+        // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8): { credentialId, info }. 있으면 다시 하는 버튼이 새로 만들지 않고 그 패스키로 확인만 한다
+        let madeLeft = null, tried = false;
         for (;;) {
-          const choice = await new Promise((resolve) => {
+          const choice = !tried && note === null ? 'go' : await new Promise((resolve) => {
             const e = statusEl();
-            const mk = (id, label, v, ghost = false) => { const b = document.createElement('button'); b.type = 'button'; b.id = id; b.textContent = label; if (ghost) b.className = 'btn-ghost'; b.addEventListener('click', () => resolve(v), { once: true }); return b; };
-            const existing = mk('authWrapExistingBtn', tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인', 'existing', !onlyExisting);
-            // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다.
-            // 원하던 계정이 아니면 여기서만 고르기 화면으로 다시 간다(패스키를 만들기 전이라 잘못 만든 계정·패스키가 남지 않는다)
+            const label = mode === 'existing' ? (tried ? (tt('user_wrap_retry_passkey') || '패스키 다시 확인') : (tt('user_wrap_existing_passkey') || '이미 있는 패스키로 로그인'))
+              : madeLeft ? (tt('user_wrap_verify_made_passkey') || '방금 만든 패스키로 확인하고 로그인') : (tt('user_wrap_make_passkey') || '패스키 만들고 로그인');
+            const btn = mkBtn('authWrapPasskeyBtn', label);
+            btn.addEventListener('click', () => resolve('go'), { once: true });
+            // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다
             const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted'; who.style.overflowWrap = 'anywhere';   // 긴 이메일이 창을 옆으로 밀지 않게(2026-12-02)
             who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
-            e.replaceChildren(document.createTextNode(note ?? (tt('user_wrap_intro_new') || 'Google 확인이 끝났습니다. 이 브라우저에는 아직 패스키가 없습니다 — 처음이면 패스키를 만들고, 이미 쓰던 계정이면 그 패스키를 고르세요.')), document.createElement('br'),
-              ...(onlyExisting ? [existing] : [mk('authWrapPasskeyBtn', madeLeft ? (tt('user_wrap_verify_made_passkey') || '방금 만든 패스키로 확인하고 로그인') : (tt('user_wrap_make_passkey') || '패스키 만들고 로그인'), 'new'), ' ', existing]), document.createElement('br'), who);
+            e.replaceChildren(document.createTextNode(note ?? ''), document.createElement('br'), btn, document.createElement('br'), who);
             e.hidden = false;
           });
+          tried = true;
           if (choice === 'google') {
             // 같은 서비스 요청으로 Google 만 다시 다녀온다 — 새 요청 키, 이번에는 고르기 화면(select_account)
             const o = await wrapperConfig(), b = o ? await core.wrapperBegin() : null;
@@ -709,9 +711,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             location.assign(url);
             return new Promise(() => {});   // 이 화면은 떠난다
           }
-          const useExisting = choice === 'existing' && typeof passkey.derive === 'function';
+          const useExisting = mode === 'existing' && typeof passkey.derive === 'function';
           const useMade = !useExisting && madeLeft !== null && typeof passkey.derive === 'function';
-          if (useExisting) say('user_wrap_using_passkey', '패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 이 계정의 패스키를 고르세요.');
+          if (useExisting) say('user_wrap_using_passkey', '이 Google 계정의 패스키를 확인하는 중입니다 — 브라우저의 패스키 창에서 고르세요. 휴대폰 같은 다른 기기에 있는 패스키는 그 창에서 QR 코드로 이을 수 있습니다.');
           else if (useMade) say('user_wrap_verifying_made', '방금 만든 패스키로 확인하는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
           else say('user_signup_making_passkey', '패스키를 만드는 중입니다 — 브라우저의 패스키 창을 확인하세요.');
           let made;
@@ -738,7 +740,13 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const ps = await core.passkeyState();
       if (ps.status !== 200 || !ps.body?.credentialId) {
         if (typeof passkey?.create !== 'function') { step('패스키 연결 없음'); return reply({ ok: false, reason: 'passkey_setup_required' }); }
-        const cp = await connectPasskey(); if (cp.fail) return reply(cp.fail);
+        // 만들지 고를지 묻지 않는다(2026-12-19 사용자 지시): zkIdP 에 이 Google 계정의 계정이 있는지 묻고 — 없으면 곧바로 만들고, 있으면 곧바로 고르기 창을 연다.
+        // 묻는 요청은 토큰·요청 키를 쓰지 않는다(이 뒤의 로그인이 같은 것으로 발급받는다). 닿지 못하면 로그인 실패(발급도 못 한다) — 사유는 코어가 붙인다(cia_unavailable 등)
+        say('user_wrap_checking_account', '이 Google 계정의 zkIdP 계정이 있는지 확인하는 중입니다…');
+        const ha = await core.wrapperHasAccount({ idToken });
+        if (ha.status !== 200) { step('계정 확인 실패'); log(errText(ha.status, ha.body)); return reply(fail(ha, 'login_failed')); }
+        if (serviceGone()) return stopGone();   // 묻는 동안 서비스 창이 닫혔다 — 패스키를 묻지 않는다
+        const cp = await connectPasskey(ha.body.exists ? 'existing' : 'new'); if (cp.fail) return reply(cp.fail);
       }
       const rec = await attrRecord();
       let cancels = 0;   // 로그인 패스키 확인이 취소된 횟수(B#9)
@@ -785,7 +793,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // 그대로 두면 다음에도 이 패스키로만 물어 같은 거절이 되풀이된다 — 그 연결을 끊고 같은 창에서 그 계정의 패스키를 다시 고르게 한다(발급이 거절돼 토큰·요청 키는 쓰이지 않았다).
         if (lg.status === 409 && lg.body?.reason === 'auid_pinned' && !lg.body.demo && typeof passkey?.derive === 'function' && (await core.passkeyDisconnect()).status === 200) {
           step('다른 패스키에 묶인 계정 — 패스키 연결을 끊고 다시 고른다.');
-          const cp = await connectPasskey(tt('user_wrap_pinned_pick') || '이 Google 계정은 이미 다른 패스키와 쓰고 있습니다 — 방금 패스키는 그 패스키가 아니어서 연결을 끊었습니다. 그 계정의 패스키(다른 기기·휴대폰·동기화된 패스키)를 고르세요.', { onlyExisting: true });
+          const cp = await connectPasskey('existing', tt('user_wrap_pinned_pick') || '이 Google 계정은 이미 다른 패스키와 쓰고 있습니다 — 방금 패스키는 그 패스키가 아니어서 연결을 끊었습니다. 그 계정의 패스키(다른 기기·휴대폰·동기화된 패스키)를 고르세요.');
           if (cp.fail) return reply(cp.fail);
           continue;
         }

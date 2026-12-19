@@ -74,10 +74,9 @@ async function clickLogin(B, page) {
   const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
   return popup;
 }
-/** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 패스키 만들기). */
+/** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 승인 창이 누를 것 없이 패스키를 만든다 — 2026-12-19). */
 async function loginOn(B, page) {
   const popup = await clickLogin(B, page);
-  if (B.hits.create === 0) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
   await waitText(page, '#verdict', '로그인 성공', 120_000);
   return popup;
 }
@@ -235,7 +234,8 @@ try {
     } finally { await Y.ctx.close(); }
   });
 
-  await t('B#8 만들 때 값을 주지 않는 인증기에서 둘째 확인을 취소하면 "방금 만든 패스키는 인증기에 남아 있습니다" 안내 — "이미 있는 패스키로 로그인" 으로 그 패스키를 골라도 로그인된다(L2 로 문장을 고쳤다)', async () => {
+  // 2026-12-19(7부 K3): 취소 뒤에는 같은 길을 다시 하는 버튼 하나뿐이다 — 그전의 "이미 있는 패스키로 로그인" 은 없다. 남은 패스키로 이어서 로그인되는 것을 그 버튼으로 본다
+  await t('B#8 만들 때 값을 주지 않는 인증기에서 둘째 확인을 취소하면 "방금 만든 패스키는 인증기에 남아 있습니다" 안내 — 버튼 하나("방금 만든 패스키로 확인하고 로그인")로 그 패스키로 로그인된다(L2 로 문장을 고쳤다)', async () => {
     const Z = await newBrowserWith('da'.repeat(32));
     try {
       await Z.ctx.addInitScript(() => {
@@ -245,9 +245,9 @@ try {
       });
       const page = await loggedOutPage(Z);
       const popup = await clickLogin(Z, page);
-      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
       await popupSays(popup, '인증기에 남아 있습니다', 30_000);
-      await popup.click('#authWrapExistingBtn');
+      assert.deepEqual(await popup.$$eval('#authStatus button', (bs) => bs.map((b) => b.id)), ['authWrapPasskeyBtn'], '취소 뒤 버튼이 하나가 아니다');
+      await popup.click('#authWrapPasskeyBtn');
       await waitText(page, '#verdict', '로그인 성공', 120_000);
       assert.equal(Z.hits.create, 1, `패스키를 하나 더 만들었다: ${j(Z.hits)}`);
       await page.close();
@@ -268,10 +268,9 @@ try {
       await u.fill('#authBackupCodeInput', code); await u.click('#authBackupCodeSaveBtn');
       await waitText(u, '#backupVerdict', '백업을 더했습니다', 60_000);
       await u.close();
-      // Q: 같은 Google 계정, 다른 패스키 — 패스키를 만들면 이 계정은 다른 패스키에 묶여 있어 복구 화면
+      // Q: 같은 Google 계정, 다른 패스키 — 계정이 있어 승인 창이 곧바로 고르기 창을 열고(2026-12-19), 이 인증기의 패스키는 그 계정의 것이 아니어서 복구 화면
       const page = await loggedOutPage(Q);
       const popup = await clickLogin(Q, page);
-      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
       await popup.waitForSelector('#authRecoverList button[data-kind="code"]', { timeout: 120_000 });
       await popup.click('#authRecoverList button[data-kind="code"]');
       await popup.waitForSelector('#authRecoverCode', { state: 'visible', timeout: 10_000 });
@@ -300,7 +299,6 @@ try {
       await Z.ctx.addInitScript(noPrfAtCreateFirstGetDenied);
       const page = await loggedOutPage(Z);
       const popup = await clickLogin(Z, page);
-      await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn');
       await popupSays(popup, '새로 만들지 않고', 30_000);
       assert.ok((await popup.$eval('#authWrapPasskeyBtn', (b) => b.textContent)).includes('방금 만든 패스키'), await popup.$eval('#authWrapPasskeyBtn', (b) => b.textContent));
       await popup.click('#authWrapPasskeyBtn');
@@ -323,6 +321,124 @@ try {
       assert.equal(X.hits.create, 1, `패스키를 하나 더 만들었다: ${j(X.hits)}`);
       await up.close();
     } finally { await X.ctx.close(); }
+  });
+
+  // ---- 2026-12-19 7부(사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데" — 판정 K1~K3): 연결된 패스키가 없는 승인 창은 고르게 하지 않는다 ----
+  /** 승인 창에 패스키 버튼(#authWrapPasskeyBtn — 지금은 취소 뒤의 다시 하기·auid_pinned 뒤의 다시 고르기에만 있다)이나 옛 "이미 있는 패스키" 버튼이 한 번이라도 보였는가. */
+  const watchChoice = async (B) => {
+    const seen = { buttons: 0 };
+    await B.ctx.exposeFunction('__sawPasskeyButton', () => { seen.buttons++; });
+    await B.ctx.addInitScript(() => {
+      let told = false;
+      const look = () => { if (!told && (document.getElementById('authWrapPasskeyBtn') || document.getElementById('authWrapExistingBtn'))) { told = true; try { window.__sawPasskeyButton(); } catch { /* 하네스 없음 */ } } };
+      new MutationObserver(look).observe(document, { childList: true, subtree: true });
+    });
+    return seen;
+  };
+  /** 이 브라우저 저장소(지갑 오리진)의 다음 WebAuthn 호출 하나(create·get)를 취소로 만든다 — 값은 localStorage 의 '__cancelNext' 에 둔다. */
+  const cancelNextOn = async (B) => B.ctx.addInitScript(() => {
+    const c = navigator.credentials, oc = c.create.bind(c), og = c.get.bind(c);
+    const once = (kind) => { let v = null; try { v = localStorage.getItem('__cancelNext'); if (v === kind) localStorage.removeItem('__cancelNext'); } catch { v = null; } return v === kind; };
+    c.create = (o) => (once('create') ? Promise.reject(new DOMException('cancelled (test)', 'NotAllowedError')) : oc(o));
+    c.get = (o) => (once('get') ? Promise.reject(new DOMException('cancelled (test)', 'NotAllowedError')) : og(o));
+  });
+  const setCancelNext = async (B, kind) => { const w = await B.ctx.newPage(); await w.goto(`${wallet.base}/user`); await w.evaluate((k) => localStorage.setItem('__cancelNext', k), kind); await w.close(); };
+  const ppidAt = (page) => page.evaluate(() => fetch('/api/rp/me').then((r) => r.json())).then((me) => String(me.seen.PPID));
+  /** 준비용 첫 로그인 — 옛 판(버튼 둘)에서도 준비가 되게 버튼이 보이면 누른다(RED 를 이 판정의 단언에서 보려고). */
+  async function setupLogin(B) {
+    const page = await loggedOutPage(B), popup = await clickLogin(B, page);
+    await Promise.race([waitText(page, '#verdict', '로그인 성공', 120_000), popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 120_000 }).then(() => popup.click('#authWrapPasskeyBtn')).catch(() => {})]);
+    await waitText(page, '#verdict', '로그인 성공', 120_000);
+    return page;
+  }
+  await t('K1 (가) 처음 쓰는 Google 계정 + 저장소 빈 브라우저: 버튼 없이 곧바로 패스키가 만들어지고 로그인 성공 — zkIdP 에 계정이 있는지 한 번 묻는다', async () => {
+    const N = await newBrowserWith('f1'.repeat(32), 'google-user-k1new');
+    try {
+      const seen = await watchChoice(N);
+      const page = await loggedOutPage(N); const n0 = N.reqs.length;
+      await clickLogin(N, page);
+      await waitText(page, '#verdict', '로그인 성공', 60_000);
+      assert.equal(seen.buttons, 0, '승인 창에 패스키 버튼이 보였다(사용자에게 고르게 했다)');
+      assert.deepEqual(N.hits, { create: 1, get: 0 }, j(N.hits));
+      assert.equal(posts(N, n0, '/cia/wrapper/has_account'), 1, '계정이 있는지 묻지 않았다');
+      await page.close();
+    } finally { await N.ctx.close(); }
+  });
+  await t('K1 (나) 가입된 Google 계정 + 저장소 빈 둘째 브라우저(같은 인증기): 버튼 없이 곧바로 고르기 창(만들기 없음)으로 로그인 성공 — 같은 PPID', async () => {
+    const S = 'f2'.repeat(32), sub = 'google-user-k1two';
+    const P1 = await newBrowserWith(S, sub), P2 = await newBrowserWith(S, sub);
+    try {
+      const p1 = await setupLogin(P1); const ppid1 = await ppidAt(p1); await p1.close();
+      const seen = await watchChoice(P2);
+      const page = await loggedOutPage(P2); const n0 = P2.reqs.length;
+      await clickLogin(P2, page);
+      await waitText(page, '#verdict', '로그인 성공', 60_000);
+      assert.equal(seen.buttons, 0, '승인 창에 패스키 버튼이 보였다(사용자에게 고르게 했다)');
+      assert.equal(P2.hits.create, 0, `패스키를 만들었다: ${j(P2.hits)}`); assert.ok(P2.hits.get >= 1, j(P2.hits));
+      assert.equal(posts(P2, n0, '/cia/wrapper/has_account'), 1);
+      assert.equal(await ppidAt(page), ppid1, '둘째 브라우저의 PPID 가 다르다');
+      await page.close();
+    } finally { await P1.ctx.close(); await P2.ctx.close(); }
+  });
+  await t('K3 (라) 취소 뒤: 만들기 길은 "패스키 만들고 로그인", 고르기 길은 "패스키 다시 확인" — 버튼 하나와 "다른 계정으로" 링크만 남고, 누르면 이어서 로그인 성공', async () => {
+    const S = 'f3'.repeat(32), sub = 'google-user-k3';
+    const C1 = await newBrowserWith(S, sub), C2 = await newBrowserWith(S, sub);
+    try {
+      for (const [B, kind, label] of [[C1, 'create', '패스키 만들고 로그인'], [C2, 'get', '패스키 다시 확인']]) {
+        await cancelNextOn(B); await setCancelNext(B, kind);
+        const page = await loggedOutPage(B), popup = await clickLogin(B, page);
+        await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 60_000 });
+        const shown = await popup.evaluate(() => ({ buttons: [...document.querySelectorAll('#authStatus button')].map((b) => b.textContent), other: Boolean(document.getElementById('authWrapOtherGoogleBtn')), old: Boolean(document.getElementById('authWrapExistingBtn')), text: document.getElementById('authStatus')?.innerText ?? '' }));
+        assert.deepEqual(shown.buttons, [label], `${kind}: ${j(shown)}`); assert.equal(shown.other, true, `${kind}: ${j(shown)}`); assert.equal(shown.old, false, `${kind}: ${j(shown)}`);
+        assert.ok(shown.text.includes('패스키 창이 닫혔습니다'), `${kind}: ${j(shown)}`);
+        assert.ok(!/처음이면|이미 쓰던 계정이면/.test(shown.text), `${kind}: 구분을 사용자에게 맡기는 문장 — ${j(shown)}`);
+        await popup.click('#authWrapPasskeyBtn');
+        await waitText(page, '#verdict', '로그인 성공', 120_000);
+        await page.close();
+      }
+      // 취소된 호출은 스텁에 닿지 않는다(cancelNextOn 이 앞에서 거절한다) — 만들기 길은 만들기 1번, 고르기 길은 0번
+      assert.equal(C1.hits.create, 1, `만들기 길: ${j(C1.hits)}`); assert.equal(C2.hits.create, 0, `고르기 길에서 만들었다: ${j(C2.hits)}`);
+    } finally { await C1.ctx.close(); await C2.ctx.close(); }
+  });
+  await t('K3 경합: 계정이 없다고 들은 뒤 다른 기기가 먼저 가입하면 만든 패스키는 auid_pinned — 연결을 끊고 같은 창에서 버튼 하나("이미 있는 패스키로 로그인")로 그 계정의 패스키를 골라 같은 PPID', async () => {
+    const S = 'f5'.repeat(32), sub = 'google-user-k3race';
+    const R1 = await newBrowserWith(S, sub), R2 = await newBrowserWith(S, sub);
+    // R2: 같은 인증기(0번 = R1 의 패스키)에 다른 패스키(1번)가 하나 더 — 만들기는 1번으로 한다(뒤에 넣은 스텁이 앞의 것을 덮는다 — 래퍼 브라우저 시험의 백업 사례와 같다)
+    await R2.ctx.addInitScript({ content: buildWebAuthnStub({ secretHex: S, extraSecrets: ['f6'.repeat(32)] }) });
+    await R2.ctx.addInitScript(() => { window.__webauthnCreateIndex = 1; });
+    // R2 의 계정 묻기 답(없다)을 붙잡아 둔 사이에 R1 이 가입한다
+    let release = null, came = null; const gate = new Promise((r) => { release = r; }), seen = new Promise((r) => { came = r; });
+    const hold = async (route) => { const resp = await route.fetch(); const body = await resp.text(); came(body); await gate; await route.fulfill({ response: resp, body }).catch(() => {}); };
+    await R2.ctx.route('**/cia/wrapper/has_account', hold);
+    try {
+      const page2 = await loggedOutPage(R2); const popup2 = await clickLogin(R2, page2);
+      const asked = await Promise.race([seen, new Promise((_, x) => setTimeout(() => x(new Error('시험 전제: 승인 창이 계정이 있는지 묻지 않았다(30초)')), 30_000))]);
+      assert.deepEqual(JSON.parse(asked), { exists: false }, '시험 전제: 아직 계정이 없다');
+      const p1 = await setupLogin(R1); const ppid1 = await ppidAt(p1); await p1.close();
+      release();
+      await popupSays(popup2, '다른 패스키와 쓰고 있습니다', 60_000);
+      assert.deepEqual(await popup2.$$eval('#authStatus button', (bs) => bs.map((b) => b.textContent)), ['이미 있는 패스키로 로그인']);
+      await popup2.click('#authWrapPasskeyBtn');
+      await waitText(page2, '#verdict', '로그인 성공', 120_000);
+      assert.equal(await ppidAt(page2), ppid1, '같은 계정의 패스키로 돌아왔는데 PPID 가 다르다');
+      assert.equal(R2.hits.create, 1, j(R2.hits));
+      await page2.close();
+    } finally { release(); await R1.ctx.close(); await R2.ctx.close(); }
+  });
+  await t('K2 (마) zkIdP 가 계정 묻기에 답하지 않으면 상한(20초) 뒤 서비스 화면은 "zkIdP 서버에 닿지 못했습니다" — 패스키를 묻지 않고 발급하지 않는다', async () => {
+    const H = await newBrowserWith('f4'.repeat(32), 'google-user-k2hang');
+    const hold = await holdRoute(H, (u) => u.pathname === '/cia/wrapper/has_account');
+    try {
+      const page = await loggedOutPage(H); const n0 = H.reqs.length, t0 = Date.now();
+      await clickLogin(H, page);
+      await Promise.race([hold.came, new Promise((_, x) => setTimeout(() => x(new Error('시험 전제: 승인 창이 계정이 있는지 묻지 않았다(30초)')), 30_000))]);
+      const v = await settled(page, '#verdict', 60_000);
+      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다'), v); assert.ok(!v.includes('예상치 못한'), v);
+      assert.ok(Date.now() - t0 < 50_000, `${Date.now() - t0}ms`);
+      assert.deepEqual(H.hits, { create: 0, get: 0 }, `패스키를 물었다: ${j(H.hits)}`);
+      assert.equal(posts(H, n0, '/cia/issue'), 0, '발급 요청을 보냈다');
+      await page.close();
+    } finally { await hold.release(); await H.ctx.close(); }
   });
 
   // ---- 판정 P1(지갑 쪽): 이미 나간 거래 ----

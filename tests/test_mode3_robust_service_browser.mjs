@@ -60,12 +60,11 @@ async function openPage(ctx, url = `${rp.base}/`) {
   await page.waitForFunction(() => { const a = document.getElementById('loginBtn'), b = document.getElementById('logoutBtn'); let saved = null; try { saved = localStorage.getItem('mode3.rp.session'); } catch { saved = null; } return (a && !a.hidden && !saved) || (b && b.offsetParent !== null); }, null, { timeout: 15_000 });
   return page;
 }
-/** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 패스키 만들기) — 승인 창을 돌려준다(이미 닫혔을 수 있다). */
+/** 로그아웃된 화면에서 zkIdP 로그인을 끝까지(처음이면 승인 창이 누를 것 없이 패스키를 만든다 — 2026-12-19) — 승인 창을 돌려준다(이미 닫혔을 수 있다). */
 async function loginOn(B, page, sub = 'google-user-R') {   // sub: 그 브라우저(패스키)의 Google 계정 — 다른 패스키의 브라우저는 다른 계정이어야 한다(같으면 이미 고정된 계정이라 승인 창이 다른 길로 간다)
   google.setNextSub(sub); google.setNextClaims({ email: sub === 'google-user-R' ? 'robust@example.com' : `${sub}@example.com`, email_verified: true });
   await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
   const [popup] = await Promise.all([B.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
-  if (B.hits.create === 0) { await popup.waitForSelector('#authWrapPasskeyBtn', { timeout: 30_000 }); await popup.click('#authWrapPasskeyBtn'); }
   await waitText(page, '#verdict', '로그인 성공', 120_000);
   return popup;
 }

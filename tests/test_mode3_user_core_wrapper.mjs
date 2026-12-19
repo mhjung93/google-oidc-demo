@@ -1934,6 +1934,24 @@ try {
     assert.equal(out.r.status, 502, `멈춘 요청을 끝없이 기다렸거나 다른 답(${Date.now() - t0}ms): ${j(out.r)}`); assert.equal(out.r.body.reason, 'cia_unavailable');
     assert.equal(await reqKeyOf(ZL), undefined, '요청 키가 남았다');
   });
+  // 2026-12-19(사용자 지시 "패스키가 있다 없다 구분도 없으면 좋겠는데"): 연결된 패스키가 없는 승인 창이 묻는 "이 Google 계정의 zkIdP 계정이 있는가" —
+  // 토큰·요청 키를 쓰지도 지우지도 않는다(바로 뒤의 로그인이 같은 토큰으로 된다). 답하지 않는 zkIdP 는 상한(20초) 안에 닿지 못했다는 사유
+  await t('wrapperHasAccount: 없는 Google 계정 false·요청 키는 남는다 → 같은 토큰으로 로그인 200 → 있는 계정 true; 답하지 않는 zkIdP 는 상한 안에 502 cia_unavailable', async () => {
+    const HA = browser(undefined, 'Y2lkLUhBQQ');
+    const tok = await tokenFor(HA, 'g-has-core');
+    const q = await HA.core.wrapperHasAccount({ idToken: tok });
+    assert.equal(q.status, 200, j(q.body)); assert.deepEqual(q.body, { exists: false });
+    assert.ok(await reqKeyOf(HA), '묻기만 했는데 요청 키를 지웠다');
+    await HA.core.passkeyConnect({ credentialId: HA.cid, s_u: HA.salt });
+    const r = await HA.core.wrapperLogin(loginBody(await challenge()), { idToken: tok, verifiedOrigin: info.origin, googleMs: 1 });
+    assert.equal(r.status, 200, `물은 뒤 같은 토큰의 로그인: ${j(r.body)}`);
+    assert.deepEqual((await HA.core.wrapperHasAccount({ idToken: await tokenFor(HA, 'g-has-core') })).body, { exists: true });
+    HA.hangPath = '/cia/wrapper/has_account';
+    const tok3 = await tokenFor(HA, 'g-has-core'), t0 = Date.now();
+    const out = await Promise.race([HA.core.wrapperHasAccount({ idToken: tok3 }), sleep(45_000).then(() => ({ status: 'timeout', body: null }))]);
+    assert.equal(HA.hung, 1, '시험 전제: has_account 요청을 붙잡았다');
+    assert.equal(out.status, 502, `멈춘 요청을 끝없이 기다렸거나 다른 답(${Date.now() - t0}ms): ${j(out)}`); assert.equal(out.body.reason, 'cia_unavailable');
+  });
   await t('zklLogin ③: 등록 없는 지갑 → 409 zkl_no_account — 패스키를 묻지 않고 zkIdP 의 경로를 부르지 않는다(pk_CIA 읽기만), 계정·로컬 등록이 생기지 않는다; zklPrecheck 도 같다; 인증서가 틀리면 계정 유무를 말하지 않고 bad_rp_cert', async () => {
     const NB = browser(undefined, 'Y2lkLVpLTE4'); await NB.core.passkeyConnect({ credentialId: NB.cid, s_u: NB.salt });
     const tok = await tokenFor(NB, 'g-zkln');
