@@ -7,6 +7,8 @@ import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 export const $ = (id) => document.getElementById(id);
+// "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값
+const RELAY_MS = 60_000;
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
 export function textKit(Demo) {
@@ -1280,7 +1282,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const relayUrl = `${rpOrigin}${cfg.relayPath ?? '/api/mode3/relay'}`;
     // 준비·전송 한 벌(mode3/user/tx_relay.js — 승인 창의 출금과 같은 것, 2026-12-12 최종 검토 M-4): 래퍼면 등록부 반영 대기(503 registry_unpublished — 2초 간격 최대 15번, 끝내 따라오지 않으면
     // 사유 mirror_lag)와 정직한 경합의 한 번 자동 다시(D10)를 한다 — 그동안 결과 칸이 진행을 말한다. 다른 방식은 지금처럼 한 번 준비·한 번 전송(retry false)
-    let moved = false;
+    let moved = false, relayTimedOut = false;
     const { p, relay } = await prepareAndRelay(core, {
       prepareOnce: () => withUnlock(() => core.prepareTx(f)),
       send: async (q) => {
@@ -1288,7 +1290,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         txLog(`PPID 계정 주소=${b.walletAddr}  nonce=${b.nonce}  배포 필요=${b.deployNeeded}  캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\ntimings=${JSON.stringify(b.timings)}`);
         txLog(`POST ${relayUrl} — RP 의 릴레이가 ${b.deployNeeded ? '계정을 배포하고 ' : ''}보낸다`);
         // 옛 증명 거래의 표시(expectReject, 2026-12-11 스펙 attr-save-retires-credential §6)는 그대로 싣는다 — 서비스 화면의 승인 창과 같다
-        const r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }) });
+        // 기다림 상한(2026-12-19 남긴 것 L10, 래퍼만): 중계는 계정 배포의 확인과 거래 제출까지만 기다린다(영수증은 기다리지 않는다) — 60초. 넘기면 거래가 나갔는지 모른다(아래 relayTimedOut — 판정 P1)
+        let r;
+        try { r = await fetch(relayUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: b.walletAddr, data: b.calldata, ...(b.expectReject ? { expectReject: b.expectReject } : {}) }), ...(WRAP ? { signal: Demo.stack?.budget?.(RELAY_MS)?.signal } : {}) }); }
+        catch (e) { if (e?.name === 'TimeoutError' || e?.name === 'AbortError') relayTimedOut = true; throw e; }
         return WRAP ? relayAnswer(r) : r.json().catch(() => ({ ok: false, reason: null, detail: `HTTP ${r.status}` }));   // 래퍼: JSON 아닌 답은 relay_unavailable(B#5 — 승인 창과 같은 사유)
       },
       retry: WRAP, lagReason: 'mirror_lag',
@@ -1304,6 +1309,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const b = p.body;
     if (relay.thrown) {
       txLog(`릴레이 호출 실패: ${relay.detail}`);
+      // 상한을 넘긴 중계(L10 — 판정 P1): 중계가 그사이 거래를 냈을 수 있다 — "전송 실패" 가 아니라 보냈을 수 있다고 말하고 상태(잔액·보낸 트랜잭션)를 다시 읽는다
+      if (relayTimedOut) { setVerdict($('txVerdict'), null, 'tx_unconfirmed', { pending: true, reason: 'relay_unavailable', detail: `${relayUrl}: ${relay.detail}` }); refresh(); return; }
       txFailed(null, WRAP ? 'relay_unavailable' : null, `${relayUrl}: ${relay.detail}`);   // 래퍼(B#5): 사유 없는 "전송 실패" 한 줄이 아니라 승인 창과 같은 relay_unavailable
       return;
     }

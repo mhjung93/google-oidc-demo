@@ -575,6 +575,25 @@ try {
     } finally { await h.release(); }
     await up.close();
   });
+
+  // ---- L10(2026-12-19 남긴 것 5부): /user "트랜잭션 보내기" 의 중계가 답하지 않으면 상한(60초) 뒤 "보냈을 수 있습니다" — 시계는 Playwright 의 가짜 시계로 당긴다(이 사례만의 브라우저) ----
+  await t('L10 /user "트랜잭션 보내기": 연결은 받고 답하지 않는 중계는 상한(60초) 뒤 "거래를 보냈을 수 있습니다 — 결과를 확인하지 못했습니다" + 닿지 못했다는 사유 — "전송 실패" 가 아니고 버튼이 풀린다', async () => {
+    const C = await newBrowserWith('c8'.repeat(32));
+    await C.ctx.clock.install();
+    const page = await freshLogin(C);
+    const up = await openUser(C.ctx);
+    let seen = null; const came = new Promise((r) => { seen = r; }); const held = [];
+    const RELAY = '**/api/mode3/relay', handler = (r) => { if (r.request().method() !== 'POST') return r.continue(); held.push(r); seen(); };
+    await C.ctx.route(RELAY, handler);
+    try {
+      await userSend(up); await came;
+      await up.clock.fastForward(65_000);
+      await waitText(up, '#txVerdict', '거래를 보냈을 수 있습니다', 10_000);
+      const v = await flat(up, '#txVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !NOT_SENT_WORDS.test(v), v);
+      await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+    } finally { await C.ctx.unroute(RELAY, handler); for (const r of held) await r.abort().catch(() => {}); }
+    await up.close(); await page.close(); await C.ctx.close();
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

@@ -110,7 +110,18 @@
     // 관리자 비밀번호(2026-11-05, 사용자 요청): 로그인 기록·거래 기록·개봉 요청/조회는 X-RP-Admin-Secret 헤더가 있어야 한다(서버 requireRpAdmin).
     const ADMIN_KEY = 'mode3.rpAdminSecret'; let adminSecret = '';
     const adminHeaders = () => ({ 'X-RP-Admin-Secret': adminSecret });
-    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminHeaders() }, body: JSON.stringify(body ?? {}) });
+    // 기다림 상한(2026-12-19 남긴 것 L10): 답하지 않는 RP 서버에 버튼이 끝없이 "처리 중" 이지 않게. 개봉 요청은 서버가 스스로 기다리는 시간 — 체인의 개봉 요청 거래 확인(TX_WAIT_MS 60초)·
+    // zkIdP 의 개봉 접수(증명 검증) — 을 넘기는 120초, 읽기(기록·개봉 결과·개봉 요청 목록 — 요청마다 zkIdP 에 4초씩 묻는다)는 30초. 넘기면 fetch 가 TimeoutError 로 끝난다
+    const RP_ADMIN_WORK_MS = 120_000, RP_ADMIN_READ_MS = 30_000;
+    const limit = (ms) => Demo.stack?.budget?.(ms)?.signal;   // demo.js 의 시간 상한 도우미(없으면 상한 없음 — /common 이 뜨지 않은 화면)
+    const timedOut = (e) => e?.name === 'TimeoutError' || e?.name === 'AbortError';
+    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...adminHeaders() }, body: JSON.stringify(body ?? {}), signal: limit(RP_ADMIN_WORK_MS) });
+    /** 닿지 못한 요청의 결과 칸(점검 A#18 과 같은 까닭 — 영문 원문을 보이지 않는다). 상한을 넘긴 개봉 요청은 반영됐을 수 있다(판정 P1) — 확인하지 못했다고 말하고 목록을 다시 읽는다 */
+    function unreachedVerdict(e, moving) {
+      const summary = tt('rp_admin_unreachable') || 'RP 서버에 닿지 못했습니다';
+      if (moving && timedOut(e)) { setVerdict($('openVerdict'), null, 'request_unconfirmed', { pending: true, summary, detail: e?.message ?? null }); refreshLogins(); refreshTraceReqs({ force: true }).catch(() => {}); return; }
+      setVerdict($('openVerdict'), false, 'rp_open_failed', { summary, detail: e?.message ?? null });
+    }
     const tte = (el, k, vars) => { const s = Demo.t(k, vars); if (s !== k) el.textContent = s; };
     const tt = (k, vars) => { const s = Demo.t(k, vars); return s === k ? '' : s; };
     const termEl = (name) => { const e = document.createElement('span'); e.dataset.term = name; e.textContent = Demo.term(name); return e; };
@@ -207,7 +218,7 @@
       // 2026-12-19(이상행동 점검 A#10): 읽지 못하면(서버에 닿지 못함·500 등) 보이던 목록을 지우지 않는다 — 그전에는 직접 읽기(force)의 실패가 "아직 로그인 기록이 없습니다" 를 그렸고,
       // 서버에 닿지 못한 "새로고침" 은 처리되지 않은 예외로 아무 문장도 없었다. 직접 읽었으면 그 사유를 목록 위 한 줄에
       let res = null, b = null;
-      try { res = await fetch('/api/mode3/logins', { headers: adminHeaders() }); b = await res.json().catch(() => null); } catch { res = null; }
+      try { res = await fetch('/api/mode3/logins', { headers: adminHeaders(), signal: limit(RP_ADMIN_READ_MS) }); b = await res.json().catch(() => null); } catch { res = null; }
       const note = $('loginsNote');
       if (!res?.ok || !Array.isArray(b?.logins)) {
         if (force) { const r = b?.reason ? Demo.reason(b.reason) : null; note.textContent = `${tt('rp_logins_unread') || '로그인 기록을 다시 읽지 못했습니다 — 아래는 마지막으로 읽은 목록입니다.'}${r ? ` (${r.title})` : res ? '' : ` (${tt('rp_admin_unreachable') || 'RP 서버에 닿지 못했습니다'})`}`; note.hidden = false; }
@@ -263,7 +274,7 @@
     /** 바뀐 게 있을 때만 다시 그린다 — 주기 새로고침이 복사 버튼의 "복사됨" 표시를 지우지 않게. */
     async function refreshTxs({ force = false } = {}) {
       let next = null;
-      try { const r = await fetch('/api/mode3/txs', { headers: adminHeaders() }); next = r.ok ? ((await r.json()).txs ?? []) : null; } catch { next = null; }
+      try { const r = await fetch('/api/mode3/txs', { headers: adminHeaders(), signal: limit(RP_ADMIN_READ_MS) }); next = r.ok ? ((await r.json()).txs ?? []) : null; } catch { next = null; }
       const key = JSON.stringify(next);
       if (!force && key === lastTxsKey) return;
       lastTxs = next; lastTxsKey = key; renderTxs();
@@ -315,7 +326,7 @@
       const secret = adminSecret;
       let next = traceReqs, reason = null;
       try {
-        const r = await fetch('/api/mode3/trace/requests', { headers: adminHeaders() }), b = await r.json().catch(() => ({}));
+        const r = await fetch('/api/mode3/trace/requests', { headers: adminHeaders(), signal: limit(RP_ADMIN_READ_MS) }), b = await r.json().catch(() => ({}));
         if (r.ok) { next = b.requests ?? []; reason = b.reason ?? null; } else reason = b.reason ?? 'trace_unavailable';
       } catch { if (!force) return; reason = 'trace_unavailable'; }   // 스스로 다시 읽다가 서버에 닿지 못하면 보이던 목록을 그대로 둔다
       if (adminSecret !== secret) return;   // 읽는 사이 잠갔으면(검토 M-7) 받아 온 결과(이메일)를 다시 그리지 않는다
@@ -337,7 +348,7 @@
         else setVerdict($('openVerdict'), false, 'rp_open_failed', { reason: b.reason ?? b.error ?? `HTTP ${r.status}`, detail: b });
       } catch (e) {
         $('openLog').textContent = `요청 오류: ${e.message}`;
-        setVerdict($('openVerdict'), false, 'rp_open_failed', { summary: e.message, detail: e.message });
+        unreachedVerdict(e, true);
       }
     }
     // 2026-11-06: 칸에는 0x 계정 주소(관리자 화면이 보이는 값)를 넣는다 — PPID 숫자를 넣어도 된다.
@@ -366,7 +377,7 @@
         const r = await post('/api/mode3/trace/open', { PPID: String(PPID), reason: reason.slice(0, 200) }), b = await r.json().catch(() => ({}));
         if (r.ok && b.ok) { setVerdict($('openVerdict'), true, 'rp_trace_open_ok_title', () => ({ summary: tt('rp_trace_open_ok', { id: String(b.id ?? '?') }) || `요청 #${b.id ?? '?'}`, detail: b })); refreshTraceReqs({ force: true }); }   // 방금 낸 요청이 목록에 바로 보이게
         else setVerdict($('openVerdict'), false, 'rp_open_failed', { reason: b.reason ?? `HTTP ${r.status}`, detail: b });
-      } catch (e) { setVerdict($('openVerdict'), false, 'rp_open_failed', { summary: e.message, detail: e.message }); }
+      } catch (e) { unreachedVerdict(e, true); }
     }
     // 엔터 키(2026-12-19 점검 A#24): 주소 칸에서 엔터는 보이는 개봉 버튼과 같다(추적 기록이면 체인의 요청), 해시 칸은 "해시로 요청" — 서비스 화면(2026-12-02)과 같다
     $('openPpid').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); (info?.trace?.registry ? $('traceOpenBtn') : $('openBtn')).click(); } });
@@ -377,7 +388,7 @@
       if (!openingId) { setVerdict($('openVerdict'), false, 'rp_open_failed', () => ({ summary: tt('rp_open_no_request') || '먼저 개봉을 요청하세요(PPID 또는 해시로)' })); return; }
       pendingVerdict($('openVerdict'), 'working');
       try {
-        const r = await fetch(`/api/mode3/open/${openingId}`, { headers: adminHeaders() });
+        const r = await fetch(`/api/mode3/open/${openingId}`, { headers: adminHeaders(), signal: limit(RP_ADMIN_READ_MS) });
         const b = await r.json().catch(() => ({}));
         $('openLog').textContent += `\n결과 → ${r.status} ${JSON.stringify(b)}`;
         if (r.status === 202) { setVerdict($('openVerdict'), null, 'rp_open_awaiting', { pending: true, detail: b }); return; }
@@ -392,7 +403,7 @@
         } else setVerdict($('openVerdict'), false, 'rp_open_failed', { reason: b.reason ?? b.error ?? b.status ?? `HTTP ${r.status}`, detail: b });
       } catch (e) {
         $('openLog').textContent += `\n결과 오류: ${e.message}`;
-        setVerdict($('openVerdict'), false, 'rp_open_failed', { summary: e.message, detail: e.message });
+        unreachedVerdict(e, false);   // 결과 읽기 — 아무것도 바꾸지 않는다
       }
     });
 
@@ -409,7 +420,7 @@
     $('refreshTraceReqs').addEventListener('click', () => refreshTraceReqs({ force: true }).catch(() => {}));
     async function renderBrand() {
       try {
-        info = await (await fetch('/api/mode3/rp_info')).json();
+        info = await (await fetch('/api/mode3/rp_info', { signal: limit(RP_ADMIN_READ_MS) })).json();
         if (info?.walletKind === 'zkwrapper') document.documentElement.dataset.rpWrapper = '1';   // 래퍼 화면의 공용 CSS(로그인 카드 가운데 등)를 받는다 — 서비스 화면(rp.html)과 같은 표시
         // 추적 기록 등록부가 켜져 있으면(2026-11-26) 개봉은 체인의 요청으로만 한다 — 발급 기록 방식의 버튼·해시 칸·안내를 감추고 설명을 바꾼다
         const traceOnly = Boolean(info?.trace?.registry);
@@ -441,7 +452,7 @@
     const gate = Demo.gate({
       el: $('adminGate'), key: ADMIN_KEY,
       // 체인을 읽지 않는 관리자 경로로 확인한다(2026-12-19 점검 A#10 — 그전의 로그인 기록은 체인이 끊기면 500 이라 관리자 화면에 들어갈 수 없었다)
-      verify: async (pwd) => { const r = await fetch('/api/mode3/txs', { headers: { 'X-RP-Admin-Secret': pwd } }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
+      verify: async (pwd) => { const r = await fetch('/api/mode3/txs', { headers: { 'X-RP-Admin-Secret': pwd }, signal: limit(RP_ADMIN_READ_MS) }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
       onUnlock: (pwd) => { adminSecret = pwd; refreshLogins(); refreshTxs({ force: true }); refreshTraceReqs({ force: true }); },
       onLock: () => { adminSecret = ''; traceReqs = null; traceReqsReason = null; traceReqsKey = ''; traceReqsWaiting = false; renderTraceReqs(); },   // 잠그면 받아 온 결과(사용자 이메일)를 화면에서 지운다
     });

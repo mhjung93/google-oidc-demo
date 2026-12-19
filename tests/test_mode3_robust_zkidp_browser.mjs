@@ -9,7 +9,8 @@ import { ethers } from 'ethers';
 import { startIsolatedCia } from './helpers/isolated_cia.mjs';
 import { createShare } from '../lib/mode3_trace.js';
 
-let fails = 0; async function t(n, f) { try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
+const ONLY = process.env.MODE3_CASES ? new RegExp(process.env.MODE3_CASES) : null;
+let fails = 0; async function t(n, f) { if (ONLY && !ONLY.test(n)) return; try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let browser = null, cia = null;
 try {
@@ -145,6 +146,66 @@ try {
     await f.click('#showOpSignupBtn'); await f.fill('#opSignupId', 'op-off2'); await f.fill('#opSignupPwd', 'operator-off-2'); await f.fill('#opSignupPwd2', 'operator-off-2'); await f.click('#opSignupBtn');
     await waitText(f, '#opSignupVerdict', unreachable);
     await fresh.close(); await ctx.close();
+  });
+
+  // ---- L10(2026-12-19 남긴 것 5부): 답하지 않는 zkIdP — 버튼이 기다리는 요청의 상한. 시계는 Playwright 의 가짜 시계로 당긴다(AbortSignal.timeout 도 따른다) ----
+  /** 그 경로의 요청을 붙잡아 둔다(답하지 않는 서버). came: 처음 붙잡은 때, drop: 붙잡은 것을 끊고 가로채기를 푼다. */
+  async function hold(p, pattern) {
+    const held = []; let seen = null; const came = new Promise((r) => { seen = r; });
+    const handler = (r) => { held.push(r); seen(); };
+    await p.route(pattern, handler);
+    return { came, drop: async () => { await p.unroute(pattern, handler); for (const r of held) await r.abort().catch(() => {}); } };
+  }
+  /** 그 경로의 요청 수(지금부터). */
+  const counter = (p, path) => { const c = { n: 0 }; p.on('request', (q) => { if (new URL(q.url()).pathname === path) c.n++; }); return c; };
+  const UNCONFIRMED = /처리됐는지 확인하지 못했습니다/;
+  await t('L10 관리자 화면: 답하지 않는 zkIdP 에 낸 "게시" 는 상한(90초) 뒤 버튼 아래·맨 위 결과 칸에 "처리됐는지 확인하지 못했습니다" + zkIdP 에 닿지 못했다는 사유 — 버튼이 풀리고 상태를 다시 읽는다', async () => {
+    await pendingRp('http://127.0.0.1:3296', 'zkHOLD');   // 관리자 화면 도우미는 RP 표가 그려질 때까지 기다린다 — 이 사례만 돌릴 때도 표가 있게
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    const p = await openAdmin(ctx);
+    const h = await hold(p, '**/cia/publish'), st = counter(p, '/cia/state');
+    try {
+      await p.click('#publishBtn'); await h.came;
+      const s0 = st.n;
+      await p.clock.fastForward(95_000);
+      await waitText(p, '#publishVerdict', UNCONFIRMED, 10_000);
+      assert.match(await text(p, '#adminVerdict'), UNCONFIRMED);
+      assert.match(await text(p, '#adminVerdict'), /zkIdP (서버)?에 (닿지|연결하지) 못했습니다/);
+      assert.doesNotMatch(await text(p, '#publishVerdict'), /게시 실패/, '반영됐을 수 있는 게시를 "실패" 라 한다');
+      assert.equal(await p.$eval('#publishBtn', (b) => b.dataset.busy ?? null), null, '버튼이 풀리지 않았다');
+      for (let i = 0; i < 20 && st.n <= s0; i++) await sleep(250);
+      assert.ok(st.n > s0, '상태를 다시 읽지 않았다');
+    } finally { await h.drop(); }
+    await ctx.close();
+  });
+  await t('L10 운영자 화면: 답하지 않는 zkIdP 에 낸 "만들기" 는 상한(20초) 뒤 "처리됐는지 확인하지 못했습니다" + zkIdP 에 닿지 못했다는 사유 — 버튼이 풀린다(로그인 그대로)', async () => {
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    const p = await openOperator(ctx, 'op-slow', 'operator-slow-1');
+    const h = await hold(p, '**/cia/rp/create');
+    try {
+      await p.fill('#rpName', 'zkSLOW'); await p.fill('#rpOrigin', 'http://127.0.0.1:3295'); await p.click('#rpCreateBtn'); await h.came;
+      await p.clock.fastForward(25_000);
+      await waitText(p, '#rpVerdict', UNCONFIRMED, 10_000);
+      assert.match(await text(p, '#rpVerdict'), /zkIdP (서버)?에 (닿지|연결하지) 못했습니다/);
+      assert.equal(await p.$eval('#rpCreateBtn', (b) => b.dataset.busy ?? null), null, '버튼이 풀리지 않았다');
+      assert.equal(await p.$eval('#rpCreateCard', (el) => el.hidden), false, '로그아웃됐다');
+    } finally { await h.drop(); }
+    await ctx.close();
+  });
+
+  // ---- L13: 관리자 화면의 uid 칸에서 엔터는 그 칸의 버튼("계정 폐기")과 같다 — 서비스 관리자 화면의 칸(rp_admin.html)과 같은 모양 ----
+  await t('L13 관리자 화면 uid 칸의 엔터 = "계정 폐기": 빈 칸이면 "uid 를 먼저 고르세요", 없는 uid 면 확인 창 뒤 폐기 요청 한 번과 그 계정이 없다는 사유', async () => {
+    await pendingRp('http://127.0.0.1:3297', 'zkENTER');
+    const ctx = await browser.newContext(); const p = await openAdmin(ctx);
+    await p.waitForSelector('#secAccounts:not([hidden])', { timeout: 15_000 });
+    const rv = counter(p, '/cia/revoke');
+    await p.fill('#uid', ''); await p.press('#uid', 'Enter');
+    await waitText(p, '#adminVerdict', /uid 를 먼저 고르세요/, 10_000);
+    assert.equal(rv.n, 0);
+    await p.fill('#uid', '1'); await p.press('#uid', 'Enter');
+    await waitText(p, '#adminVerdict', /폐기 실패.*zkIdP 계정이 없습니다/, 10_000);   // unknown_account 의 래퍼 문장
+    assert.equal(rv.n, 1, `폐기 요청이 ${rv.n}번`);
+    await ctx.close();
   });
 } finally {
   await browser?.close().catch(() => {});

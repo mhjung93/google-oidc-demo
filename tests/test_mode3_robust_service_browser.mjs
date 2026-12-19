@@ -444,6 +444,49 @@ try {
     assert.equal(await p.$$eval('#logins tbody tr', (l) => l.length), rows0);
     await p.unroute('**/api/mode3/logins'); await p.close();
   });
+
+  // ---- L10(2026-12-19 남긴 것 5부): 연결은 받고 답하지 않는 서비스 서버 — 버튼이 기다리는 요청의 상한. 시계는 Playwright 의 가짜 시계로 당긴다(AbortSignal.timeout 도 따른다).
+  // 시계를 건 브라우저는 따로 둔다(앞 사례의 브라우저 A 에 걸면 그 뒤 사례의 시각이 어긋난다)
+  /** 그 요청을 붙잡아 둔다. came: 처음 붙잡은 때, drop: 붙잡은 것을 끊고 가로채기를 푼다. */
+  async function hold(target, pattern, pick = () => true) {
+    const held = []; let seen = null; const came = new Promise((r) => { seen = r; });
+    const handler = (route) => { if (!pick(route.request())) return route.continue(); held.push(route); seen(); };
+    await target.route(pattern, handler);
+    return { came, drop: async () => { await target.unroute(pattern, handler); for (const r of held) await r.abort().catch(() => {}); } };
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await t('L10 서비스 화면: 답하지 않는 서비스 서버에 낸 입금은 상한(120초) 뒤 "처리됐는지 확인하지 못했습니다" + 닿지 못했다는 사유 — "실패했습니다" 가 아니고, 버튼이 풀리고 잔액을 다시 읽는다(로그인 그대로)', async () => {
+    const C = await newBrowserWith('c7'.repeat(32)); await C.ctx.clock.install();
+    const page = await loggedInPage(C);
+    const h = await hold(page, '**/api/mode3/ledger', (q) => (q.postData() ?? '').includes('deposit'));
+    try {
+      await page.click('#depositBtn'); await h.came;
+      const n0 = C.reqs.length;
+      await page.clock.fastForward(125_000);
+      await waitText(page, '#ledgerVerdict', '처리됐는지 확인하지 못했습니다', 10_000);
+      const v = await flat(page, '#ledgerVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !v.includes('실패했습니다'), v);
+      assert.equal(await page.evaluate(() => document.getElementById('depositBtn').dataset.tourBusy ?? null), null, '버튼이 풀리지 않았다');
+      const reread = () => C.reqs.slice(n0).some((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('"balance"'));
+      for (let i = 0; i < 20 && !reread(); i++) await sleep(250);
+      assert.ok(reread(), '잔액을 다시 읽지 않았다');
+      assert.equal(await loggedIn(page), true, '로그아웃됐다');
+    } finally { await h.drop(); }
+    await C.ctx.close();
+  });
+  await t('L10 서비스 관리자 화면: 답하지 않는 RP 서버에 낸 개봉 요청은 상한(120초) 뒤 "처리됐는지 확인하지 못했습니다" + "RP 서버에 닿지 못했습니다" — "개봉 요청 실패"·영문 원문이 아니다', async () => {
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    const p = await ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForSelector('#adminGate', { state: 'hidden', timeout: 20_000 });
+    const h = await hold(p, '**/api/mode3/open');
+    try {
+      await p.fill('#openPpid', '12345'); await p.click('#openBtn'); await h.came;
+      await p.clock.fastForward(125_000);
+      await waitText(p, '#openVerdict', '처리됐는지 확인하지 못했습니다', 10_000);
+      const v = await flat(p, '#openVerdict'); assert.ok(v.includes('RP 서버에 닿지 못했습니다') && !v.includes('개봉 요청 실패') && !/signal|timed out|Failed to fetch/i.test(v), v);
+    } finally { await h.drop(); }
+    await ctx.close();
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

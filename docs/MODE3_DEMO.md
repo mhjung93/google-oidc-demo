@@ -1055,6 +1055,11 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
   추적 기록 "열기": 없는 번호 404 `trace_unknown_request`, 등록부(감사자 키 포함)를 못 읽으면 502 `trace_unavailable`, 체인에는 둘이 응답했는데 감사자 프로세스가 다시 떠 조각이 없으면 409 `trace_shares_lost`(감사자 화면에서 그 감사자를 다시 누르면 체인 거래 없이 조각만 다시 만든다). 감사자 프로세스는 응답 표시 거래를 `MODE3_AUDITOR_TX_WAIT_MS`(기본 20초) 안에 보내고 싣지 못하면 그 응답만 `trace_respond_failed` 로 끝내고 줄을 푼다. 발급 기록 방식(TRACE=0)의 개봉 승인·거절도 `opening_already_decided`·`unknown_opening`.
   관리자 화면: 버튼은 처리 중 재클릭을 `data-busy` 로 무시한다(확인 창보다 먼저 — 두 번째 요청의 실패 카드가 첫 성공을 덮지 않는다). 열리지 않은 추적 기록 요청에는 늘 "열기" 가 있다(감사자 둘의 응답 전이면 서버의 `trace_shares_short` 를 보인다). 개봉 요청 목록을 읽지 못하면 상자를 남기고 사유 한 줄(등록부가 꺼진 구성만 숨긴다).
   운영자 화면: zkIdP 에 닿지 못하면 가입·로그인·만들기·로그아웃·인증서 요청이 `cia_unavailable` 문장으로 끝나고 로그인 상태는 그대로(5초 갱신도 로그아웃시키지 않는다), "만들기" 도 처리 중 재클릭을 무시한다.
+- **답하지 않는 서버의 화면 대기 상한(같은 지시, 남긴 것 5부 L10·L13)**: 연결은 받고 답하지 않는 서버에 버튼이 끝없이 "처리 중" 이지 않게 화면의 서버 요청에 상한을 둔다(`Demo.stack.budget` — `AbortSignal.timeout`). 값은 그 서버가 스스로 기다리는 시간보다 길다:
+  서비스 화면(`mode3/rp.html`, 래퍼 방식이거나 방식을 아직 모를 때만) 로그인 제출·입금·구매·보관 출금 120초(거울 15초·거래 확인 60초·추적 기록 등록), 챌린지·로그아웃·읽기 15초 · 서비스 관리자 화면(`rp_admin.html`) 개봉 요청 120초·읽기 30초 ·
+  zkIdP 관리자 화면(`cia_admin.html`) 동작 90초(게시 거래 상한 30초의 두 배·감사자 30초)·읽기 30초 · 운영자 화면(`cia_rp.html`) 20초 · `/user` "트랜잭션 보내기" 의 중계 60초.
+  상한을 넘긴 요청 가운데 반영됐을 수 있는 것(입금·구매·출금·로그인 제출·게시·승인·개봉·만들기·가입·로그아웃)은 "실패" 가 아니라 판정 제목 `request_unconfirmed`("처리됐는지 확인하지 못했습니다" — 보관·/user 출금은 `tx_unconfirmed`)과 닿지 못했다는 사유(`rp_unreachable_request`·`cia_unavailable`·`relay_unavailable`)로 끝내고 잔액·목록·로그인 상태를 다시 읽는다. 읽기는 지금처럼 닿지 못한 것과 같은 사유.
+  zkIdP 관리자 화면의 uid 칸에서 엔터는 "계정 폐기" 와 같다(확인 창 그대로).
 - **zkLogin 방식(2026-12-13, 스펙 `docs/superpowers/specs/2026-12-13-mode3-zkl-style-login-design.md`)**: 서비스 선택 창의 둘째 버튼 "zkLogin 방식으로 로그인" — 같은 승인 창 걸음(Google → 패스키 한 번)으로 zkIdP 의
   `POST /cia/wrapper/zkl_token` 이 aud 를 가리지 않은 세션 토큰(`zkl_style: true`, sub = Poseidon(T, auid))을 내고, 지갑(승인 창 `mode3-zkl`)이 PPID = Poseidon(H(iss), aud, sub, salt) 를 계산해, 서비스의 `POST /api/rp/zkl/login` 이 쿠키 세션(수단 `zkl`, 서비스가 보관하는 계정)을 연다.
   증명은 없다 — 서비스는 PPID 를 검증하지 못한다. 조건 서비스(`MODE3_REQUIRE_DISCLOSURE`)는 세션을 만들지 않는다. 등록부·자격증명·지갑의 세션은 건드리지 않는다. zkIdP 는 계정마다 마지막으로 본 서비스를 메모리에만 남겨 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 보인다.

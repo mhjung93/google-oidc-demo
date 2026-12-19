@@ -330,7 +330,13 @@
     // 2026-10-15 W2·W4: "Mode 3 데모 RP" 대신 이 페이지의 브랜드(zkONE/zkTWO)를 그대로 쓴다 — renderBrand() 가 info 를
     // 읽고 나서 갈아 끼운다(그 전까지는 기본값 'zkONE').
     let SERVICE_NAME = 'zkONE';
-    const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+    // 기다림 상한(2026-12-19 남긴 것 L10): 연결은 받고 답하지 않는 서비스 서버에 버튼이 끝없이 "처리 중" 이지 않게. 움직이는 요청(로그인 제출·입금·구매·보관 출금)은 서버가 스스로 기다리는
+    // 시간 — 거울 기다림(MIRROR_WAIT_MS 15초)·거래 확인(TX_WAIT_MS 60초)·체인 읽기(3초씩)·추적 기록 등록(거래 60초) — 을 넘기는 120초, 기다림이 없는 것(챌린지·로그아웃·읽기)은 15초.
+    // 방식을 아직 모르거나(첫 서비스 정보 읽기) 래퍼 방식일 때만 건다 — 다른 방식의 요청은 그대로(상한 없음). 넘기면 fetch 가 TimeoutError 로 끝난다(timedOut)
+    const RP_WORK_MS = 120_000, RP_READ_MS = 15_000;
+    const limit = (ms) => (!info || info.walletKind === 'zkwrapper' ? Demo.stack?.budget?.(ms)?.signal : undefined);   // demo.js 의 시간 상한 도우미
+    const timedOut = (e) => e?.name === 'TimeoutError' || e?.name === 'AbortError';
+    const post = (url, body, ms = RP_WORK_MS) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: limit(ms) });
     const ms = (t0) => `${Date.now() - t0} ms`;
     /** 사전 텍스트를 요소에 쓴다. 사전에 없는 키(= /common 미로딩)면 아무것도 쓰지 않아 HTML 의 기본 텍스트가 남는다. */
     const tte = (el, k, vars) => { const s = Demo.t(k, vars); if (s !== k) el.textContent = s; };
@@ -568,7 +574,7 @@
     async function refreshMe() {
       const gen = meGen;
       let me = null;
-      try { const r = await fetch('/api/rp/me'); if (r.ok) me = await r.json(); } catch { me = null; }
+      try { const r = await fetch('/api/rp/me', { signal: limit(RP_READ_MS) }); if (r.ok) me = await r.json(); } catch { me = null; }
       if (gen !== meGen) return rpMe;
       const changed = (me?.account ?? null) !== (rpMe?.account ?? null);
       if (changed) lastCustody = null;   // 다른 계정의 주소를 남기지 않는다
@@ -624,7 +630,7 @@
       try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; }
       if (!saved?.r_s) return;
       try {
-        const { sessions } = await (await fetch('/api/mode3/sessions')).json();
+        const { sessions } = await (await fetch('/api/mode3/sessions', { signal: limit(RP_READ_MS) })).json();
         if (!(sessions ?? []).some((x) => x.r_s === `${String(saved.r_s).slice(0, 8)}…`)) {   // 서버에 없는 세션(재시작·폐기)
           try { localStorage.removeItem(SESSION_KEY); } catch { /* */ }
           // 2026-12-11(스펙 attr-save-retires-credential D11): 말없이 로그아웃된 화면으로 연다 — 띠도 "세션이 끝났습니다" 줄도 없다(2026-11-23 부터 래퍼는 그렇게 말했었다).
@@ -648,7 +654,7 @@
       if (currentSession === quietGone && Date.now() - quietAt < 10_000) return;
       aliveChecking = true;
       try {
-        const r = await fetch('/api/mode3/sessions'); if (!r.ok) return;
+        const r = await fetch('/api/mode3/sessions', { signal: limit(RP_READ_MS) }); if (!r.ok) return;   // 상한(L10): 답하지 않는 서버에 이 2초 확인이 영영 막히지 않게(aliveChecking)
         const { sessions } = await r.json();
         if (!currentSession) return;
         if (!(sessions ?? []).some((x) => x.r_s === `${String(currentSession).slice(0, 8)}…`)) {
@@ -711,7 +717,7 @@
       renderTitle();
     }
     async function loadInfo() {
-      info = await (await fetch('/api/mode3/rp_info')).json();
+      info = await (await fetch('/api/mode3/rp_info', { signal: limit(RP_READ_MS) })).json();
       document.documentElement.dataset.rpWrapper = info?.walletKind === 'zkwrapper' ? '1' : '0';   // 2026-11-26: 위 <style> 이 zk 로그인 말고는 빼는 표시
       if (rpMe?.seen) renderSeen();   // 그림의 서비스 이름은 info.name 이다 — 일반 OIDC 로 돌아온 길은 /api/rp/me 가 먼저 와 'RP' 로 그려졌다(2026-11-19 화면 셀프 리뷰)
       $('zkoidcLoginBtn').hidden = !info?.social?.zkoidc?.enabled;
@@ -968,7 +974,7 @@
     async function endZkidSession(r_s = currentSession) {
       if (r_s === currentSession) { lastPPID = null; setSession(null); }
       try { localStorage.removeItem(SESSION_KEY); } catch { /* 저장소 없음 */ }
-      if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { /* 서버가 죽어 있어도 화면은 정리 */ } }
+      if (r_s) { try { await post('/api/mode3/logout', { r_s }, RP_READ_MS); } catch { /* 서버가 죽어 있어도 화면은 정리 */ } }
     }
     /** GIS 버튼을 slot 에 그리고, 토큰을 받으면 /api/rp/google 로. purpose 'login' | 'link'. */
     async function renderGoogle(slot, purpose, verdictEl) {
@@ -1465,7 +1471,7 @@
       try {
         // 서비스 정보를 못 읽으면(서비스에 닿지 못함 — 2026-12-19 점검 A#7): 로그인을 시작하지 못했다(rp_unreachable). 그전에는 영문 원문("Failed to fetch")이 보였다
         if (!info) { try { await loadInfo(); } catch (e) { setVerdict($('verdict'), false, zklFailHead(), { reason: 'rp_unreachable', detail: e?.message ?? null }); return; } }
-        const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
+        const ch = await post('/api/mode3/challenge', {}, RP_READ_MS).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
         if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, zklFailHead(), { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
         const r_s = String(ch.r_s);
         pendingVerdict($('verdict'), 'rp_login_in_popup');
@@ -1477,7 +1483,9 @@
           return;
         }
         if (!res?.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: res?.reason ?? 'internal', detail: res }); return; }
-        const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable_request' }));   // 승인 창 뒤의 제출 — "시작하지 못했다" 가 아니다(2026-12-19 점검 A#18)
+        const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch((e) => ({ ok: false, reason: 'rp_unreachable_request', unconfirmed: timedOut(e) }));   // 승인 창 뒤의 제출 — "시작하지 못했다" 가 아니다(2026-12-19 점검 A#18)
+        // 상한을 넘긴 제출(L10 — 판정 P1): 서비스가 그사이 로그인시켰을 수 있다 — "실패" 가 아니라 확인하지 못했다고 말하고 로그인 상태를 다시 읽는다(만들어졌으면 화면이 로그인된다)
+        if (rb.unconfirmed) { setVerdict($('verdict'), null, 'request_unconfirmed', { pending: true, reason: rb.reason }); refreshMe(); return; }
         if (!rb.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: rb.reason ?? 'internal', detail: rb }); return; }
         keepZklSeen(rb.seen);
         if (rb.session) {
@@ -1532,7 +1540,7 @@
         } : null;
         let t0 = Date.now();
         // 서비스 서버에 닿지 못하면(연결 끊김) 본문 없는 실패로 본다 — 그전에는 던져져 "Failed to fetch" 가 그대로 보였다(2026-12-03)
-        const ch = await post('/api/mode3/challenge').then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
+        const ch = await post('/api/mode3/challenge', {}, RP_READ_MS).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
         // 503(factory_constants_unavailable·registration_pending)에는 r_s 가 없다 — 바로 구조분해해 slice 하면
         // 사유 대신 "Cannot read properties of undefined" 만 보인다(2026-09-23 최종 리뷰 M3). 본문의 reason 을 보여 주고 멈춘다.
         if (!ch.ok || !ch.r_s) {
@@ -1591,7 +1599,12 @@
         // 서비스에 닿지 못하면(2026-12-19 점검 A#18): rp_unreachable_request — 서비스가 로그인을 받았는지 이 화면은 모른다(그전에는 영문 "Failed to fetch")
         let rb;
         try { rb = await (await post('/api/mode3/login', { proof: wb.proof, publicSignals: wb.publicSignals, sig: wb.sig, r_s, require: pred?.require ?? null, id_token: wb.id_token ?? null, ...(wb.trace ? { trace: wb.trace } : {}), ...(opts.link ? { link: true } : {}) })).json(); }   // link(2026-11-10): 이 PPID 를 지금 쿠키 세션 계정에 붙인다
-        catch (e) { log(`3. RP 검증 ${ms(t0)}: ${e.message}`); setVerdict($('verdict'), false, 'login_failed', { reason: 'rp_unreachable_request', detail: e.message }); return; }
+        catch (e) {
+          log(`3. RP 검증 ${ms(t0)}: ${e.message}`);
+          // 상한을 넘긴 제출(L10 — 판정 P1): 서비스가 그사이 로그인시켰을 수 있다 — 확인하지 못했다고 말하고 로그인 상태를 다시 읽는다(만들어졌으면 쿠키의 세션으로 되살아난다 — A#4)
+          if (timedOut(e)) { setVerdict($('verdict'), null, 'request_unconfirmed', { pending: true, reason: 'rp_unreachable_request', detail: e.message }); refreshMe(); return; }
+          setVerdict($('verdict'), false, 'login_failed', { reason: 'rp_unreachable_request', detail: e.message }); return;
+        }
         log(`3. RP 검증 ${ms(t0)}: ${JSON.stringify(rb)}\n   allowAgent=${rb.allowAgent}`);
         if (rb.ok) {
           const same = lastPPID !== null && lastPPID === rb.PPID;
@@ -1809,6 +1822,8 @@
       } catch (e) {
         // 서비스에 닿지 못했다(2026-12-19 점검 A#18): 영문 원문이 아니라 rp_unreachable_request — 조용한 읽기는 잔액을 "-" 로(A#21)
         log(`오류: ${e.message}`);
+        // 상한을 넘긴 입금·구매(2026-12-19 남긴 것 L10 — 판정 P1): 서비스가 그사이 반영했을 수 있다 — "실패" 가 아니라 확인하지 못했다고 말하고 잔액을 다시 읽는다
+        if (!quiet && moving && timedOut(e)) { setVerdict(vEl, null, 'request_unconfirmed', { pending: true, reason: 'rp_unreachable_request', detail: e.message }); refreshLedger(); return null; }
         if (quiet) blankLedger(); else setVerdict(vEl, false, 'request_failed', { reason: 'rp_unreachable_request', detail: e.message });
         return null;
       } finally { if (busyBtn) delete busyBtn.dataset.tourBusy; }
@@ -1829,7 +1844,9 @@
       try {
         if (!opts.quiet) pendingVerdict(vEl, 'working');
         // 서비스에 닿지 못하면(2026-12-19 점검 A#6): 던진 예외가 처리기 밖으로 새어 결과 칸이 "처리 중" 에 멈췄다 — 사유 rp_unreachable_request 로 끝낸다
-        const rb = await post('/api/rp/ledger', { body }).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), () => ({ ok: false, reason: 'rp_unreachable_request' }));
+        const rb = await post('/api/rp/ledger', { body }).then((r) => r.json().catch((e) => (timedOut(e) ? { ok: false, reason: 'rp_unreachable_request', unconfirmed: true } : { ok: false, reason: 'internal' })), (e) => ({ ok: false, reason: 'rp_unreachable_request', unconfirmed: timedOut(e) }));
+        // 상한을 넘긴 입금·구매(L10 — 판정 P1): 반영됐을 수 있다 — 확인하지 못했다고 말하고 잔액을 다시 읽는다
+        if (rb.unconfirmed && !opts.quiet && body !== 'balance') { setVerdict(vEl, null, 'request_unconfirmed', { pending: true, reason: rb.reason }); refreshLedger(); return null; }
         if (!rb.ok) {
           if (opts.quiet) { if (info?.walletKind === 'zkwrapper') blankLedger(); return null; }
           setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });   // 2026-12-18: 로그인 그대로(그전에는 끝난 세션이면 로그아웃된 화면으로 갔다)
@@ -1885,7 +1902,9 @@
         if (!rpMe) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'no_session' }); return; }
         $('txBtn').dataset.tourBusy = '1'; $('txHashRow').hidden = true; renderRaceRoots(null); pendingVerdict($('txVerdict'), 'working');
         try {
-          const rb = await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` }).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), () => ({ ok: false, reason: 'rp_unreachable_request' }));   // 닿지 못함(점검 A#6)
+          const rb = await post('/api/rp/ledger', { body: `withdraw:${to}:${value}:${Date.now()}` }).then((r) => r.json().catch((e) => (timedOut(e) ? { ok: false, reason: 'rp_unreachable_request', unconfirmed: true } : { ok: false, reason: 'internal' })), (e) => ({ ok: false, reason: 'rp_unreachable_request', unconfirmed: timedOut(e) }));   // 닿지 못함(점검 A#6)
+          // 상한을 넘긴 보관 출금(L10 — 판정 P1): 서비스가 그사이 거래를 냈을 수 있다 — "전송 실패" 가 아니라 보냈을 수 있다고 말하고 잔액을 다시 읽는다
+          if (rb.unconfirmed) { setVerdict($('txVerdict'), null, 'tx_unconfirmed', { pending: true, reason: rb.reason }); refreshLedger(); return; }
           if (!rb.ok) {
             setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
             return;
@@ -2022,8 +2041,8 @@
       const r_s = currentSession; rpMe = null; setSession(null);
       // 서버에 닿지 못했으면(2026-12-19 점검 A#4): 화면은 로그아웃하되 서비스가 아직 이 로그인을 기억할 수 있다고 말한다 — 새로 고치면 쿠키의 세션으로 되살아난다(adoptCookieSession)
       let reached = true;
-      if (r_s) { try { await post('/api/mode3/logout', { r_s }); } catch { reached = false; } }
-      try { await post('/api/rp/logout', {}); } catch { reached = false; }
+      if (r_s) { try { await post('/api/mode3/logout', { r_s }, RP_READ_MS); } catch { reached = false; } }
+      try { await post('/api/rp/logout', {}, RP_READ_MS); } catch { reached = false; }
       meGen++; rpMe = null;   // 로그아웃 도중에 나간 응답(쿠키가 아직 살아 있던 때)도 버린다
       renderAccountView();
       if (!reached) setVerdict($('verdict'), false, 'logout_unconfirmed', { reason: 'logout_unreachable' });

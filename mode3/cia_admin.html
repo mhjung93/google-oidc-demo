@@ -181,15 +181,22 @@
 
     // ---- 요청 ----
     // 요청 형식은 예전 페이지와 글자 그대로 같다(메서드·경로·헤더·본문) — 결과를 돌려주는 것만 더했다.
+    // 기다림 상한(2026-12-19 남긴 것 L10): 답하지 않는 zkIdP 에 버튼이 끝없이 "처리 중" 이지 않게. 관리자 동작은 zkIdP 가 스스로 기다리는 시간 — 게시 거래 상한(래퍼 PUBLISH_TX_WAIT_MS 30초,
+    // 도는 게시를 기다린 뒤 한 번 더 게시하면 그 두 배)·감사자 응답 기다림(30초) — 을 넘기는 90초, 읽기는 30초(개봉 요청 목록은 요청마다 감사자에게 4초씩 묻는다)
+    const CIA_WORK_MS = 90_000, CIA_READ_MS = 30_000;
+    const limit = (ms) => Demo.stack?.budget?.(ms)?.signal;   // demo.js 의 시간 상한 도우미(없으면 상한 없음 — /common 이 뜨지 않은 화면)
+    /** 상한을 넘겨 끊긴 요청인가 — AbortSignal.timeout 은 TimeoutError, 대체 타이머는 AbortError. */
+    const timedOut = (e) => e?.name === 'TimeoutError' || e?.name === 'AbortError';
     async function call(method, path, body) {
       const headers = { 'Content-Type': 'application/json', 'X-CIA-Admin-Secret': secretHeader() };
-      const r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-      const b = await r.json().catch(() => null);
+      let r, b;
+      try { r = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: limit(method === 'GET' ? CIA_READ_MS : CIA_WORK_MS) }); b = await r.json().catch((e) => { if (timedOut(e)) throw e; return null; }); }
+      catch (e) { throw Object.assign(new Error(e?.message ?? String(e)), { timedOut: timedOut(e), moving: method !== 'GET' }); }   // moving: 반영됐을 수 있는 요청(판정 P1 — run 이 가른다)
       $('out').textContent = `${method} ${path} → ${r.status}\n${JSON.stringify(b, null, 2)}`;
       return { status: r.status, body: b };
     }
     async function adminJson(method, path) {
-      const r = await fetch(path, { method, headers: { 'X-CIA-Admin-Secret': secretHeader() } });
+      const r = await fetch(path, { method, headers: { 'X-CIA-Admin-Secret': secretHeader() }, signal: limit(CIA_READ_MS) });
       return { status: r.status, body: await r.json().catch(() => null) };
     }
     // 시크릿·비밀번호·서명이 실수로 '자세히'에 실리지 않게 응답에서 덜어낸다(관리자 응답에는 원래 없다 — 심층 방어).
@@ -219,7 +226,9 @@
       } catch (e) {
         // 네트워크 오류(신원 기관이 안 떠 있는 등)도 화면에 보여야 재시도 여부를 판단할 수 있다.
         $('out').textContent = `${Demo.t('error_title')}\n${e.message}`;
-        setVerdict($('adminVerdict'), false, failTitle, { reason: 'cia_unavailable', detail: e.message });
+        // 상한을 넘긴 동작(2026-12-19 남긴 것 L10 — 판정 P1): zkIdP 가 그사이 처리했을 수 있다 — "실패" 가 아니라 확인하지 못했다고 말하고 목록·상태를 다시 읽는다
+        if (e?.timedOut && e.moving) { res = { status: 0, unconfirmed: true }; setVerdict($('adminVerdict'), null, 'request_unconfirmed', { pending: true, reason: 'cia_unavailable', detail: e.message }); reloadAll(); }
+        else setVerdict($('adminVerdict'), false, failTitle, { reason: 'cia_unavailable', detail: e.message });
       } finally { if (btn) { delete btn.dataset.busy; btn.removeAttribute('aria-busy'); } }
       await refreshBadges();
       return res;
@@ -374,6 +383,8 @@
       loadCredViews();   // 등록부 DB 카드도 계정 목록과 함께 새로 고친다(계정 폐기·삭제·바꿔치기 뒤 loadAccounts 가 불린다)
     }
     $('accountsBtn').addEventListener('click', loadAccounts);
+    // 엔터 키(2026-12-19 남긴 것 L13): uid 칸에서 엔터는 그 칸 옆의 주 동작("계정 폐기" — 확인 창은 그대로)과 같다. 서비스 관리자 화면의 주소 칸(rp_admin.html, 점검 A#24)과 같은 모양
+    $('uid').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('revokeBtn').click(); } });
     $('revokeBtn').addEventListener('click', () => {
       const uid = $('uid').value.trim();
       if (busyBtn($('revokeBtn'))) return;
@@ -633,7 +644,7 @@
     }
     /** /mode3/health 는 관리자 시크릿 없이 읽힌다 — 거울 줄만 쓴다. */
     async function loadMirrors() {
-      try { ciaMirrors = (await (await fetch('/mode3/health')).json()).mirrors ?? null; } catch { ciaMirrors = null; }
+      try { ciaMirrors = (await (await fetch('/mode3/health', { signal: limit(CIA_READ_MS) })).json()).mirrors ?? null; } catch { ciaMirrors = null; }
     }
 
     // ---- 사용자 자격증명 — 활성 목록 (2026-10-14 U1) ----
@@ -838,8 +849,9 @@
         loadState(); loadAccounts();
         setTimeout(loadState, 1500);   // 거울 중계는 게시 직후에 끝난다 — 방금 읽은 거울 줄은 "캐노니컬 대비 −1" 일 수 있어 한 번 더 읽는다(2026-11-15)
       }, $('publishBtn'));
-      // 실패도 버튼 아래에 — 사유는 맨 위 카드에 있다
-      if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_publish_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
+      // 실패도 버튼 아래에 — 사유는 맨 위 카드에 있다. 상한을 넘겼으면(L10) "실패" 가 아니라 확인하지 못했다고
+      if (res?.unconfirmed) setVerdict($('publishVerdict'), null, 'request_unconfirmed', { pending: true, reason: 'cia_unavailable' });
+      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_publish_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
     });
 
     // 2026-11-22(11-18 리뷰 4번): 거울 강제 중계(/cia/admin/relay). 캐노니컬 epoch 를 이미 따라잡은 거울이면 하트비트를 하나 더 올린 뒤 옮긴다 —
@@ -852,7 +864,8 @@
         for (const el of [$('adminVerdict'), $('publishVerdict')]) setVerdict(el, true, 'admin_relay_title', () => ({ summary: Demo.t('admin_relay_summary', { list }), detail: safeDetail(body) }));
         loadState();
       }, $('relayBtn'));
-      if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_relay_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
+      if (res?.unconfirmed) setVerdict($('publishVerdict'), null, 'request_unconfirmed', { pending: true, reason: 'cia_unavailable' });
+      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_relay_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
     });
 
     // 2026-11-15: 탭으로 돌아오면 상태를 다시 읽는다 — 다른 탭(사용자 페이지)에서 계정을 폐기한 뒤 이 탭으로 와도
@@ -872,7 +885,7 @@
     $('reloadBtn').addEventListener('click', reloadAll);
     // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정을 폐기하는 자리가 이 카드다(세션 폐기는 2026-12-07 에 없어졌다 — 사용자가 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
     // 메뉴 항목을 다시 보인다. 다른 모드는 11-11 결정대로 숨긴 채 둔다. /mode3/health 는 시크릿 없이 읽힌다.
-    fetch('/mode3/health').then((r) => r.json()).then((h) => {
+    fetch('/mode3/health', { signal: limit(CIA_READ_MS) }).then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;
       const sec = $('secAccounts'); sec.hidden = false; sec.style.display = '';
       $('auditorLinkLine').hidden = false;   // 감사자 화면은 래퍼 방식의 zkIdP 서버에만 있다(2026-12-18) — 카드(#traceBox)는 등록부가 켜져 있을 때만 보인다
@@ -894,12 +907,13 @@
     // 시크릿 없이 /cia/rps 가 열리면(데모 설정 CIA_ADMIN_OPEN=1) 비밀번호 화면 없이 바로 불러온다. 아니면 비밀번호 화면(2026-11-05)이 먼저다 —
     // 맞는 비밀번호(목록 GET 200)를 받으면 숨은 #secret 에 넣고 모두 불러온다. 로그아웃은 지우고 다시 잠근다.
     (async () => {
-      try { adminOpen = (await fetch('/cia/rps')).status === 200; } catch { adminOpen = false; }
+      try { adminOpen = (await fetch('/cia/rps', { signal: limit(CIA_READ_MS) })).status === 200; } catch { adminOpen = false; }
       if (adminOpen) { document.body.classList.remove('admin-locked'); $('adminGate').hidden = true; $('gateLogoutBtn').hidden = true; $('adminOpenNote').hidden = false; reloadAll(); return; }
       renderGuide();
       const gate = Demo.gate({
         el: $('adminGate'), key: SECRET_KEY,
-        verify: async (pwd) => { const r = await fetch('/cia/rps', { headers: { 'X-CIA-Admin-Secret': pwd } }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : r.status === 503 ? 'admin_gate_disabled' : 'admin_gate_unavailable'; },
+        // 닿지 못함·상한(L10) 초과는 Demo.gate 가 admin_gate_unavailable 로 보인다
+        verify: async (pwd) => { const r = await fetch('/cia/rps', { headers: { 'X-CIA-Admin-Secret': pwd }, signal: limit(CIA_READ_MS) }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : r.status === 503 ? 'admin_gate_disabled' : 'admin_gate_unavailable'; },
         onUnlock: (pwd) => { $('secret').value = pwd; reloadAll(); },
         onLock: () => { $('secret').value = ''; reloadAll(); },
       });
