@@ -486,6 +486,121 @@ try {
     } finally { await h.drop(); }
     await ctx.close();
   });
+
+  // ---- L19(2026-12-19 — 5·6부가 "같은 도우미를 지난다" 로 갈음한 자리를 화면에서 하나씩): 답하지 않는 서비스 서버 — 상한 뒤 참인 문장, 버튼을 다시 쓸 수 있음, 다시 읽기 ----
+  const busyOf = (page, sel) => page.$eval(sel, (b) => b.dataset.tourBusy ?? b.dataset.busy ?? null);
+  const readsAfter = (B, n0, path, method = null) => B.reqs.slice(n0).filter((r) => new URL(r.url).pathname === path && (!method || r.method === method)).length;
+  const UNCONF = '처리됐는지 확인하지 못했습니다', UNREACHED = '서비스 서버에 닿지 못했습니다';
+  await t('L19 서비스 화면: 답하지 않는 서버에 낸 구매·로그아웃·zkIdP 로그인 제출·zkLogin 방식 제출·보관 출금 — 상한 뒤 참인 문장, 버튼을 다시 쓸 수 있고 상태를 다시 읽는다', async () => {
+    const C = await newBrowserWith('d1'.repeat(32)); await C.ctx.clock.install();
+    const page = await openPage(C.ctx); await loginOn(C, page, 'google-user-L19');
+    const bad = [];
+    const check = (ok, msg) => { if (!ok) bad.push(msg); };
+    // 구매(입금·구매 장부 — 120초)
+    { const h = await hold(page, '**/api/mode3/ledger', (q) => (q.postData() ?? '').includes('buy:'));
+      try {
+        await page.fill('#buyAmount', '0.001'); await page.click('#buyBtn'); await h.came;
+        const n0 = C.reqs.length;
+        await page.clock.fastForward(125_000);
+        await waitText(page, '#ledgerVerdict', UNCONF, 10_000);
+        const v = await flat(page, '#ledgerVerdict'); check(v.includes(UNREACHED) && !v.includes('실패했습니다'), `구매: ${v}`);
+        check((await busyOf(page, '#buyBtn')) === null, '구매: 버튼이 풀리지 않았다');
+        for (let i = 0; i < 20 && !C.reqs.slice(n0).some((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('"balance"')); i++) await sleep(250);
+        check(C.reqs.slice(n0).some((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('"balance"')), '구매: 잔액을 다시 읽지 않았다');
+        check(await loggedIn(page), '구매: 로그아웃됐다');
+      } finally { await h.drop(); } }
+    // 로그아웃(15초) — 이 화면만 로그아웃했다고 말한다(서비스에는 닿지 않았다)
+    { const h = await hold(page, '**/api/mode3/logout');
+      try {
+        await page.click('#logoutBtn'); await h.came;
+        await page.clock.fastForward(20_000);
+        await waitText(page, '#verdict', '서비스에 로그아웃을 알리지 못했습니다', 10_000);
+        const v = await flat(page, '#verdict'); check(v.includes(UNREACHED) && v.includes('이 화면만 로그아웃했습니다'), `로그아웃: ${v}`);
+        check(await page.$eval('#loginBtn', (b) => !b.hidden && b.offsetParent !== null), '로그아웃: 로그인 버튼이 보이지 않는다(다시 쓸 수 없다)');
+      } finally { await h.drop(); } }
+    // zkIdP 로그인 제출(120초) — 승인 창이 증명을 건넨 뒤 서비스가 답하지 않는다
+    { const h = await hold(page, '**/api/mode3/login', (q) => q.method() === 'POST');
+      try {
+        google.setNextSub('google-user-L19'); google.setNextClaims({ email: 'google-user-L19@example.com', email_verified: true });
+        await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+        await Promise.all([C.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]); await h.came;
+        const n0 = C.reqs.length;
+        await page.clock.fastForward(125_000);
+        await waitText(page, '#verdict', UNCONF, 15_000);
+        const v = await flat(page, '#verdict'); check(v.includes(UNREACHED) && !v.includes('로그인 실패'), `zkIdP 로그인 제출: ${v}`);
+        check((await busyOf(page, '#loginBtn')) === null, 'zkIdP 로그인 제출: 로그인 버튼이 풀리지 않았다');
+        for (let i = 0; i < 20 && readsAfter(C, n0, '/api/rp/me') === 0; i++) await sleep(250);
+        check(readsAfter(C, n0, '/api/rp/me') > 0, 'zkIdP 로그인 제출: 로그인 상태를 다시 읽지 않았다');
+      } finally { await h.drop(); } }
+    // zkLogin 방식 제출(120초)
+    { const h = await hold(page, '**/api/rp/zkl/login');
+      try {
+        google.setNextSub('google-user-L19'); google.setNextClaims({ email: 'google-user-L19@example.com', email_verified: true });
+        await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+        await Promise.all([C.ctx.waitForEvent('page'), page.click('#zklBtn')]); await h.came;
+        const n0 = C.reqs.length;
+        await page.clock.fastForward(125_000);
+        await waitText(page, '#verdict', UNCONF, 15_000);
+        const v = await flat(page, '#verdict'); check(v.includes(UNREACHED) && !v.includes('로그인 실패'), `zkLogin 방식 제출: ${v}`);
+        for (let i = 0; i < 20 && readsAfter(C, n0, '/api/rp/me') === 0; i++) await sleep(250);
+        check(readsAfter(C, n0, '/api/rp/me') > 0, 'zkLogin 방식 제출: 로그인 상태를 다시 읽지 않았다');
+      } finally { await h.drop(); } }
+    // 보관 출금(120초) — zkLogin 방식으로 로그인한 쿠키 세션
+    { google.setNextSub('google-user-L19'); google.setNextClaims({ email: 'google-user-L19@example.com', email_verified: true });
+      await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+      await Promise.all([C.ctx.waitForEvent('page'), page.click('#zklBtn')]);
+      await waitText(page, '#verdict', '로그인 성공', 120_000);
+      const h = await hold(page, '**/api/rp/ledger', (q) => (q.postData() ?? '').includes('withdraw'));
+      try {
+        await page.fill('#txTo', TO); await page.fill('#txValue', '0.001'); await page.click('#txBtn'); await h.came;
+        const n0 = C.reqs.length;
+        await page.clock.fastForward(125_000);
+        await waitText(page, '#txVerdict', '거래를 보냈을 수 있습니다', 10_000);
+        const v = await flat(page, '#txVerdict'); check(v.includes(UNREACHED) && !v.includes('전송 실패'), `보관 출금: ${v}`);
+        check((await busyOf(page, '#txBtn')) === null, '보관 출금: 버튼이 풀리지 않았다');
+        for (let i = 0; i < 20 && !C.reqs.slice(n0).some((r) => r.url.endsWith('/api/rp/ledger') && r.body.includes('balance')); i++) await sleep(250);
+        check(C.reqs.slice(n0).some((r) => r.url.endsWith('/api/rp/ledger') && r.body.includes('balance')), '보관 출금: 잔액을 다시 읽지 않았다');
+      } finally { await h.drop(); } }
+    assert.deepEqual(bad, []);
+    await C.ctx.close();
+  });
+  await t('L19 서비스 관리자 화면: 답하지 않는 서버에 낸 추적 기록 개봉 요청 — 상한(120초) 뒤 "처리됐는지 확인하지 못했습니다" + "RP 서버에 닿지 못했습니다", 버튼이 풀린다', async () => {
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    ctx.on('dialog', (d) => d.accept('L19 시험 사유'));
+    // 이 격리 서비스는 추적 기록 등록부가 꺼져 있다 — 화면을 추적 기록 방식으로 그리게 서비스 정보에 등록부 주소만 더한다(요청은 붙잡아 서버로 보내지 않는다)
+    await ctx.route('**/api/mode3/rp_info', async (r) => { const resp = await r.fetch(); const b = await resp.json(); await r.fulfill({ response: resp, body: JSON.stringify({ ...b, trace: { ...(b.trace ?? {}), registry: '0x00000000000000000000000000000000000000c1' } }) }); });
+    const p = await ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForSelector('#traceOpenBtn:not([hidden])', { timeout: 20_000 });
+    const h = await hold(p, '**/api/mode3/trace/open');
+    try {
+      await p.fill('#openPpid', '12345'); await p.click('#traceOpenBtn'); await h.came;
+      await p.clock.fastForward(125_000);
+      await waitText(p, '#openVerdict', UNCONF, 10_000);
+      const v = await flat(p, '#openVerdict'); assert.ok(v.includes('RP 서버에 닿지 못했습니다') && !v.includes('개봉 요청 실패') && !/signal|timed out|Failed to fetch/i.test(v), v);
+      assert.equal(await p.$eval('#traceOpenBtn', (b) => b.dataset.busy ?? null), null, '버튼이 풀리지 않았다');
+    } finally { await h.drop(); }
+    await ctx.close();
+  });
+
+  // ---- L21(2026-12-19 — 점검 A#7 재현 확인): 서비스 정보(rp_info)를 처음에 못 읽은 화면이 서버가 돌아온 뒤 새로 고침 없이 방식에 맞춰지는가 ----
+  await t('L21 서비스 정보를 못 읽은 화면: 못 읽는 동안 선택 창에 "zkLogin 방식" 이 없고, 서버가 돌아오면 다시 읽기(5초)를 기다리지 않고 누른 "로그인" 의 선택 창에 "zkLogin 방식으로 로그인" 과 그 설명이 보인다', async () => {
+    const p0 = await openPage(A.ctx); if (await loggedIn(p0)) { await p0.click('#logoutBtn'); await p0.waitForSelector('#loginBtn:not([hidden])'); } await p0.close();
+    const page = await A.ctx.newPage();
+    await page.route('**/api/mode3/rp_info', (r) => r.abort());
+    await page.goto(`${rp.base}/`);
+    await waitText(page, '#verdict', '로그인 상태를 읽지 못했습니다', 15_000);
+    const shown = (id) => page.evaluate((x) => document.getElementById(x)?.checkVisibility() === true, id);
+    await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+    assert.equal(await shown('zklBtn'), false, '방식을 모르는데 "zkLogin 방식" 버튼이 보인다');
+    await page.keyboard.press('Escape'); await page.waitForSelector('#loginModal', { state: 'hidden', timeout: 5_000 });
+    await page.unroute('**/api/mode3/rp_info');
+    await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+    await page.waitForFunction(() => document.getElementById('zklBtn')?.checkVisibility() === true, null, { timeout: 5_000 }).catch(() => {});
+    assert.deepEqual({ btn: await shown('zklBtn'), desc: await shown('zklDesc'), idp: await shown('idpLoginBtn'), wrapper: await page.evaluate(() => document.documentElement.dataset.rpWrapper) }, { btn: true, desc: true, idp: true, wrapper: '1' });
+    await page.keyboard.press('Escape');
+    await page.close();
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

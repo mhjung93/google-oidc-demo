@@ -826,6 +826,76 @@ try {
     } finally { await h.drop(); }
     await page.close(); await F.ctx.close();
   });
+
+  // ---- L19(2026-12-19 — 6부가 "같은 wrapperPost(moving)·showWrapResult 를 지난다" 로 갈음한 자리): /user 의 로그인 계정 더하기(begin·finish)·떼기 ----
+  // (백업 봉투 카드는 지금 화면에 보이지 않는다 — 2026-11-25 결정. 화면에서 누를 수 없어 보지 않는다)
+  await t('L19 /user 로그인 계정 더하기(begin·finish)·떼기: 연결은 받고 답하지 않는 zkIdP 는 상한(20초) 뒤 "처리됐는지 확인하지 못했습니다" + zkIdP 서버가 제한 시간 안에 답하지 않았다는 사유 — "더하지 못했습니다"·"떼지 못했습니다" 가 아니고 버튼을 다시 쓸 수 있다', async () => {
+    const G = await newBrowserWith('cb'.repeat(32));
+    await G.ctx.clock.install();
+    await (await freshLogin(G)).close();
+    const up = await openUser(G.ctx);
+    const toUser = () => up.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+    const second = `${G.sub}-2`, pick = () => google.setNextPick({ sub: second, claims: { email: `${second}@example.com`, email_verified: true } });
+    /** /cia/wrapper/link 가운데 그 op 의 POST 만 붙잡는다. */
+    const holdLink = async (op) => {
+      let seen = null; const came = new Promise((r) => { seen = r; }); const held = [];
+      const handler = (r) => { const q = r.request(); if (q.method() !== 'POST' || !(q.postData() ?? '').includes(`"op":"${op}"`)) return r.continue(); held.push(r); seen(); };
+      await G.ctx.route('**/cia/wrapper/link', handler);
+      return { came, drop: async () => { await G.ctx.unroute('**/cia/wrapper/link', handler); for (const r of held) await r.abort().catch(() => {}); } };
+    };
+    const bad = [];
+    const spot = async (name, op, press) => {
+      const h = await holdLink(op);
+      try {
+        await press(); await h.came;
+        await up.clock.fastForward(25_000);
+        await toUser();
+        await waitText(up, '#loginsVerdict', '처리됐는지 확인하지 못했습니다', 30_000).catch((e) => bad.push(`${name}: ${e.message}`));
+        const v = await flat(up, '#loginsVerdict');
+        if (!v.includes('제한 시간 안에 답하지 않았습니다') || /더하지 못했습니다|떼지 못했습니다|예상치 못한/.test(v)) bad.push(`${name}: ${v.slice(0, 200)}`);
+        if ((await up.$eval('#loginsAddBtn', (b) => b.dataset.busy ?? null)) !== null) bad.push(`${name}: 더하기 버튼이 풀리지 않았다`);
+      } finally { await h.drop(); }
+    };
+    await up.waitForFunction(() => !document.getElementById('loginsCard').hidden, null, { timeout: 15_000 });
+    await spot('더하기 begin', 'begin', async () => { asUser(G); pick(); await up.click('#loginsAddBtn'); });
+    await spot('더하기 finish', 'finish', async () => { asUser(G); pick(); await up.click('#loginsAddBtn'); });
+    // 떼기를 보려면 더한 계정이 있어야 한다 — 막지 않고 한 번 더한다
+    asUser(G); pick(); await up.click('#loginsAddBtn'); await toUser();
+    await waitText(up, '#loginsVerdict', 'Google 계정을 더했습니다', 30_000);
+    await up.waitForFunction(() => document.querySelectorAll('#loginsList li button').length === 1, null, { timeout: 15_000 });
+    await spot('떼기', 'remove', async () => { asUser(G); await up.$eval('#loginsList li:nth-child(2) button', (b) => b.click()); });
+    assert.deepEqual(bad, []);
+    await up.close(); await G.ctx.close();
+  });
+
+  // ---- L20(2026-12-19 — 4부 L1 은 메모리 kv 로만 봤다): 실제 IndexedDB 의 두 탭 경쟁. 같은 브라우저 컨텍스트(같은 오리진)의 두 페이지가 실제 kv_idb.js 의 update 를
+  // 동시에 여러 번 불러 같은 칸에 서로 다른 항목을 더한다 — 모든 변경이 남아야 한다. 시험 전용 DB 이름을 써서 이 브라우저의 지갑 저장소(mode3-user)는 건드리지 않는다 ----
+  await t('L20 실제 IndexedDB 의 두 탭 경쟁: 두 페이지가 kv_idb 의 update 를 동시에 60번씩 불러도 120개 항목이 모두 남는다', async () => {
+    const fs = await import('node:fs');
+    const src = fs.readFileSync(new URL('../mode3/user/core/kv_idb.js', import.meta.url), 'utf8').replace(/^export /gm, '');
+    const ctx = await browser.newContext();
+    try {
+      const pages = [await ctx.newPage(), await ctx.newPage()];
+      for (const p of pages) { await p.goto(`${wallet.base}/user/config`); await p.evaluate(`(() => { ${src}\n window.__openIdbKv = openIdbKv; })()`); }
+      const DB = 'mode3-l20-test', N = 60;
+      await pages[0].evaluate(async (db) => { const kv = await window.__openIdbKv(db); await kv.set('n', {}); }, DB);
+      const run = (p, tab) => p.evaluate(async ([db, tab2, n]) => {
+        const kv = await window.__openIdbKv(db);
+        await Promise.all(Array.from({ length: n }, (_, i) => kv.update('n', (cur) => ({ ...(cur ?? {}), [`${tab2}-${i}`]: true }))));
+        return Object.keys(await kv.get('n')).length;
+      }, [DB, tab, N]);
+      await Promise.all([run(pages[0], 'a'), run(pages[1], 'b')]);
+      const keys = await pages[1].evaluate(async (db) => Object.keys(await (await window.__openIdbKv(db)).get('n')).sort(), DB);
+      const want = ['a', 'b'].flatMap((tab) => Array.from({ length: N }, (_, i) => `${tab}-${i}`)).sort();
+      assert.deepEqual(keys, want, `사라진 변경 ${want.length - keys.length}개: ${want.filter((k) => !keys.includes(k)).slice(0, 10).join(',')}`);
+      // 같은 장치로 get → set(트랜잭션 둘)을 하면 경쟁이 실제로 생기는지 — 위 결과가 우연이 아님을 보이는 대조(단언하지 않는다, 로그만)
+      await pages[0].evaluate(async (db) => { await (await window.__openIdbKv(db)).set('m', {}); }, DB);
+      const naive = (p, tab) => p.evaluate(async ([db, tab2, n]) => { const kv = await window.__openIdbKv(db); await Promise.all(Array.from({ length: n }, async (_, i) => { const cur = await kv.get('m'); await kv.set('m', { ...(cur ?? {}), [`${tab2}-${i}`]: true }); })); }, [DB, tab, N]);
+      await Promise.all([naive(pages[0], 'a'), naive(pages[1], 'b')]);
+      const kept = await pages[1].evaluate(async (db) => Object.keys(await (await window.__openIdbKv(db)).get('m')).length, DB);
+      console.log(`    (대조: get → set 으로 같은 일을 하면 ${2 * N}개 가운데 ${kept}개만 남았다)`);
+    } finally { await ctx.close(); }
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

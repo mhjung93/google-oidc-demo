@@ -193,6 +193,92 @@ try {
     await ctx.close();
   });
 
+  // ---- L19(2026-12-19 — 5부가 "같은 call·run 을 지난다" 로 갈음한 자리를 화면에서 하나씩): 답하지 않는 zkIdP ----
+  await t('L19 관리자 화면: 답하지 않는 zkIdP 에 낸 RP 승인·거절, 계정 폐기, 개봉 승인 — 상한(90초) 뒤 "처리됐는지 확인하지 못했습니다" + 닿지 못했다는 사유, 버튼이 풀리고 상태를 다시 읽는다', async () => {
+    await pendingRp('http://127.0.0.1:3281', 'zkL19A'); await pendingRp('http://127.0.0.1:3282', 'zkL19D');
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    // 개봉 요청 목록(발급 기록 방식): 대기 중인 요청 하나를 목록 응답에만 끼운다 — 승인 요청은 붙잡아 서버로 보내지 않는다
+    const fakeOpening = { id: 'ab'.repeat(32), arid: '1', PPID: '5', account: null, auid_s: '7', status: 'pending', requestedAt: new Date().toISOString(), decidedAt: null, uid: null, resolved: null };
+    await ctx.route('**/cia/openings', async (r) => { const resp = await r.fetch(); const b = await resp.json(); await r.fulfill({ response: resp, body: JSON.stringify(b.disabled ? b : { ...b, openings: [...(b.openings ?? []), fakeOpening] }) }); });
+    const p = await openAdmin(ctx);
+    await p.waitForSelector('#secAccounts:not([hidden])', { timeout: 15_000 });
+    const bad = [];
+    const st = counter(p, '/cia/rps');
+    const spot = async (name, pattern, press, btnOf) => {
+      await p.evaluate(() => { const e = document.getElementById('adminVerdict'); e.textContent = ''; e.className = ''; });
+      const h = await hold(p, pattern);
+      try {
+        await press(); await h.came;
+        const s0 = st.n;
+        await p.clock.fastForward(95_000);
+        await waitText(p, '#adminVerdict', UNCONFIRMED, 10_000).catch((e) => bad.push(`${name}: ${e.message}`));
+        const v = await text(p, '#adminVerdict');
+        if (!/zkIdP (서버)?에 (닿지|연결하지) 못했습니다/.test(v) || /실패/.test(v)) bad.push(`${name}: ${v.slice(0, 200)}`);
+        const b = await btnOf();
+        if (b && (await b.evaluate((x) => x.dataset.busy ?? null)) !== null) bad.push(`${name}: 버튼이 풀리지 않았다`);
+        for (let i = 0; i < 20 && st.n <= s0; i++) await sleep(250);
+        if (st.n <= s0) bad.push(`${name}: 목록을 다시 읽지 않았다`);
+      } finally { await h.drop(); }
+    };
+    const rowBtn = (name, label) => p.locator(`#rps tr:has-text("${name}") button:has-text("${label}")`).first();
+    await spot('RP 승인', '**/cia/rps/*/approve', () => rowBtn('zkL19A', '승인').click(), async () => (await rowBtn('zkL19A', '승인').count()) ? rowBtn('zkL19A', '승인').elementHandle() : null);
+    await spot('RP 거절', '**/cia/rps/*/deny', () => rowBtn('zkL19D', '거절').click(), async () => (await rowBtn('zkL19D', '거절').count()) ? rowBtn('zkL19D', '거절').elementHandle() : null);
+    await spot('계정 폐기', '**/cia/revoke', async () => { await p.fill('#uid', '1'); await p.click('#revokeBtn'); }, () => p.$('#revokeBtn'));
+    await p.click('#openingsBtn'); await p.waitForSelector('#openings table', { timeout: 15_000 });
+    const openBtn = () => p.locator('#openings tr button:has-text("승인")').first();
+    await spot('개봉 승인', '**/cia/openings/*/approve', () => openBtn().click(), async () => (await openBtn().count()) ? openBtn().elementHandle() : null);
+    assert.deepEqual(bad, []);
+    await ctx.close();
+  });
+  await t('L19 운영자 화면: 답하지 않는 zkIdP 에 낸 가입·인증서 발급 요청·로그아웃 — 상한(20초) 뒤 "처리됐는지 확인하지 못했습니다" + 닿지 못했다는 사유, 버튼을 다시 쓸 수 있다', async () => {
+    const ctx = await browser.newContext(); await ctx.clock.install();
+    const bad = [];
+    const reached = (v) => /zkIdP (서버)?에 (닿지|연결하지) 못했습니다/.test(v);
+    // 가입
+    { const p = await ctx.newPage(); p.on('dialog', (d) => d.accept());
+      await p.goto(`${cia.base}/rp`); await p.waitForSelector('#opLoginView:not([hidden])');
+      await p.click('#showOpSignupBtn'); await p.fill('#opSignupId', 'op-l19-hold'); await p.fill('#opSignupPwd', 'operator-l19-1'); await p.fill('#opSignupPwd2', 'operator-l19-1');
+      const h = await hold(p, '**/cia/rp/signup');
+      try {
+        await p.click('#opSignupBtn'); await h.came;
+        await p.clock.fastForward(25_000);
+        await waitText(p, '#opSignupVerdict', UNCONFIRMED, 10_000).catch((e) => bad.push(`가입: ${e.message}`));
+        const v = await text(p, '#opSignupVerdict'); if (!reached(v) || /가입 실패/.test(v)) bad.push(`가입: ${v.slice(0, 200)}`);
+        if (await p.$eval('#opSignupBtn', (b) => b.disabled || b.offsetParent === null)) bad.push('가입: 버튼을 다시 쓸 수 없다');
+      } finally { await h.drop(); }
+      await p.close(); }
+    // 인증서 발급 요청 — 운영자가 만든 RP 에 서비스 서버가 그 키로 등록 요청을 보낸 뒤(표에 "인증서 발급 요청" 이 생긴다)
+    const p = await openOperator(ctx, 'op-l19', 'operator-l19-2');
+    const made = await p.evaluate(async () => (await fetch('/cia/rp/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'zkL19OP', origin: 'http://127.0.0.1:3283' }) })).json());   // 이 화면의 운영자 세션으로
+    const share = await createShare(), w = ethers.Wallet.createRandom();
+    const reg = await cia.post('/cia/register_rp', { name: 'zkL19OP', origin: 'http://127.0.0.1:3283', pk_service: w.address, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() }, rp_key: made.key });
+    if (reg.status !== 202) bad.push(`시험 전제: 등록 요청 ${reg.status} ${JSON.stringify(reg.body)}`);
+    const reqBtn = () => p.locator('button:has-text("인증서 발급 요청")').first();
+    await p.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.textContent.includes('인증서 발급 요청')), null, { timeout: 20_000 }).catch(() => {});
+    if (await reqBtn().count()) {
+      const h = await hold(p, '**/cia/rp/request_cert');
+      try {
+        await reqBtn().click(); await h.came;
+        await p.clock.fastForward(25_000);
+        await waitText(p, '#rpVerdict', UNCONFIRMED, 10_000).catch((e) => bad.push(`인증서 발급 요청: ${e.message}`));
+        const v = await text(p, '#rpVerdict'); if (!reached(v) || /실패/.test(v)) bad.push(`인증서 발급 요청: ${v.slice(0, 200)}`);
+        if ((await reqBtn().count()) && (await reqBtn().evaluate((b) => b.dataset.busy ?? null)) !== null) bad.push('인증서 발급 요청: 버튼이 풀리지 않았다');
+      } finally { await h.drop(); }
+    } else bad.push('시험 전제: "인증서 발급 요청" 버튼이 표에 없다');
+    // 로그아웃 — 로그아웃됐는지 모른다고 말하고, 다시 읽은 세션이 화면을 정한다(로그인 그대로)
+    { const h = await hold(p, '**/cia/rp/logout');
+      try {
+        await p.click('#opLogoutBtn'); await h.came;
+        await p.clock.fastForward(25_000);
+        await waitText(p, '#rpVerdict', UNCONFIRMED, 10_000).catch((e) => bad.push(`로그아웃: ${e.message}`));
+        const v = await text(p, '#rpVerdict'); if (!reached(v)) bad.push(`로그아웃: ${v.slice(0, 200)}`);
+        await sleep(1500);
+        if (await p.$eval('#rpCreateCard', (el) => el.hidden)) bad.push('로그아웃: 서버의 세션이 남았는데 로그아웃된 화면이다');
+      } finally { await h.drop(); } }
+    assert.deepEqual(bad, []);
+    await ctx.close();
+  });
+
   // ---- L13: 관리자 화면의 uid 칸에서 엔터는 그 칸의 버튼("계정 폐기")과 같다 — 서비스 관리자 화면의 칸(rp_admin.html)과 같은 모양 ----
   await t('L13 관리자 화면 uid 칸의 엔터 = "계정 폐기": 빈 칸이면 "uid 를 먼저 고르세요", 없는 uid 면 확인 창 뒤 폐기 요청 한 번과 그 계정이 없다는 사유', async () => {
     await pendingRp('http://127.0.0.1:3297', 'zkENTER');
