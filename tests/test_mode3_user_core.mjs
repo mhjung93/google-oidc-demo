@@ -233,7 +233,7 @@ try {
   // 2026-12-10(스펙 §15.2): 끝내도 세션·세션 키·캐시를 지우지 않는다 — 그 세션의 거래가 체인에서 거절된 뒤에 지운다. 재검증은 지금처럼 닫힌다(revoked_session, 그때 지운다).
   await t('세션 끝내기: 세션 키 서명을 서비스로 → 계정의 sessionBound 가 적히고 지갑은 ended 만 적는다(세션·세션키·캐시와 서비스 세션이 남는다), 재검증은 revoked_session; 지갑이 체인을 못 읽으면 503 chain_unavailable·ended 없음', async () => {
     const s0 = (await kv.get('sessions'))[rs1]; assert.ok(s0?.account, '전제: 세션에 계정 주소가 있다');
-    // 서비스는 끝냈지만 지갑이 확인 읽기(provider.getCode)를 못 하면 지우지 않는다 — 다시 하면 서비스가 already:true 로 답하고 그때 확인된다.
+    // 서비스는 끝냈지만 지갑이 확인 읽기(provider.getCode)를 못 하면 지우지 않는다 — 다시 하면 서비스가 끝내기를 거래로 보내 계정이 거절하고(9부 M6) 그때 확인된다.
     const realGetCode = provider.getCode.bind(provider);
     provider.getCode = async () => { throw new Error('rpc down(test)'); };
     try {
@@ -243,9 +243,9 @@ try {
       assert.equal((await kv.get('sessions'))[rs1].ended, undefined, '확인하지 못했는데 ended 를 적었다');
     } finally { provider.getCode = realGetCode; }
     assert.notEqual(await walletAt(s0.account, provider).sessionBound(BigInt(s0.pk_i)), 0n, '서비스는 첫 요청에서 이미 끝냈다');
-    const r = await core.endSession({ r_s: rs1 }); assert.equal(r.status, 200, j(r.body));
-    assert.equal(r.body.ended, true); assert.equal(r.body.already, true, '두 번째 요청은 이미 끝난 것을 확인할 뿐이다'); assert.equal(r.body.txHash, null);
-    assert.equal(r.body.rpNotified, true);
+    // 2026-12-20(9부 M6): 서비스는 이미 끝난 세션에 거래 없이 already 로 답하지 않는다 — 끝내기 거래가 나가 계정이 SessionAlreadyEnded 로 거절하고, 지갑은 counter 로 끝난 것을 확인해 ended 를 적는다
+    const r = await core.endSession({ r_s: rs1 }); assert.equal(r.status, 409, j(r.body));
+    assert.equal(r.body.reason, 'session_end_rejected'); assert.equal(r.body.rejected, 'SessionAlreadyEnded'); assert.match(String(r.body.txHash), /^0x[0-9a-fA-F]{64}$/);
     const bound1 = await walletAt(s0.account, provider).sessionBound(BigInt(s0.pk_i));
     assert.equal((await kv.get('sessions'))[rs1]?.ended?.atNonce, (bound1 - 1n).toString(), '세션에 ended 가 적히지 않았다');
     assert.ok((await kv.get('sessions'))[rs1].proofCaches, '끝내기가 증명 캐시를 지웠다'); assert.notEqual((await core.vault.readSecrets()).sessionKeys[rs1], undefined, '끝내기가 세션 키를 지웠다');
