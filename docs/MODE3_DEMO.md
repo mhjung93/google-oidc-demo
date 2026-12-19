@@ -1061,6 +1061,11 @@ salt 는 **패스키(WebAuthn PRF 확장)에서 그때그때 유도**해 어디�
   상한을 넘긴 요청 가운데 반영됐을 수 있는 것(입금·구매·출금·로그인 제출·게시·승인·개봉·만들기·가입·로그아웃)은 "실패" 가 아니라 판정 제목 `request_unconfirmed`("처리됐는지 확인하지 못했습니다" — 보관·/user 출금은 `tx_unconfirmed`)과 닿지 못했다는 사유(`rp_unreachable_request`·`cia_unavailable`·`relay_unavailable`)로 끝내고 잔액·목록·로그인 상태를 다시 읽는다. 읽기는 지금처럼 닿지 못한 것과 같은 사유.
   zkIdP 관리자 화면의 uid 칸에서 엔터는 "계정 폐기" 와 같다(확인 창 그대로).
   구매 직전 PPID 계정 주소 계산(체인)이 실패하면 503 `chain_unavailable`(원화를 빼기 전 — 그전에는 사유 없는 500 `internal`, L11).
+- **남은 "멈춤" 자리(같은 지시, 남긴 것 6부 L14~L17)**: `/user` 의 코어가 zkIdP 에 내는 요청에도 상한을 둔다 — 계정 폐기(`/cia/account/self_revoke`) 90초(zkIdP 의 게시 거래 상한 30초의 두 배 + 체인 읽기), 백업·로그인 계정 더하기/떼기·zkLogin 방식 토큰 20초(체인을 기다리지 않는다).
+  넘기면 처리됐을 수 있는 요청(폐기·백업·로그인 계정)은 판정 제목 `request_unconfirmed` + 사유 `cia_unconfirmed`(504, "zkIdP 서버가 제한 시간 안에 답하지 않았습니다 — 그 요청이 처리됐는지는 알 수 없습니다"), zkLogin 방식 토큰은 로그인 실패 + `cia_unavailable`(답을 못 받았으니 로그인은 되지 않았다).
+  승인 창의 출금 중계 요청도 `/user` 와 같은 60초 — 넘기면 승인 창이 `{ ok: false, reason: 'relay_unavailable', unconfirmed: true }` 로 답하고 서비스 화면은 `tx_unconfirmed` + `relay_unavailable` 로 끝나 잔액을 다시 읽는다(표시를 모르는 옛 서비스 화면은 지금처럼 "전송 실패").
+  지갑 코어의 거울·등록부 동기화(`chain.syncAll` — 로그인·출금 준비·재검증이 먼저 부른다)는 20초 상한(되감기 재생은 15초 더) — 응용 체인이나 등록부 체인이 연결은 받고 답하지 않으면 503 `chain_unavailable`(그전에는 승인 창·/user 가 끝없이 기다렸다, L17).
+  zkIdP 관리자 화면은 래퍼 방식에서 없는 uid 의 폐기·복구·삭제에 `unknown_account` 의 사용자 화면 문장 대신 `admin_unknown_uid`("그 uid 의 계정이 없습니다")를 보인다.
 - **zkLogin 방식(2026-12-13, 스펙 `docs/superpowers/specs/2026-12-13-mode3-zkl-style-login-design.md`)**: 서비스 선택 창의 둘째 버튼 "zkLogin 방식으로 로그인" — 같은 승인 창 걸음(Google → 패스키 한 번)으로 zkIdP 의
   `POST /cia/wrapper/zkl_token` 이 aud 를 가리지 않은 세션 토큰(`zkl_style: true`, sub = Poseidon(T, auid))을 내고, 지갑(승인 창 `mode3-zkl`)이 PPID = Poseidon(H(iss), aud, sub, salt) 를 계산해, 서비스의 `POST /api/rp/zkl/login` 이 쿠키 세션(수단 `zkl`, 서비스가 보관하는 계정)을 연다.
   증명은 없다 — 서비스는 PPID 를 검증하지 못한다. 조건 서비스(`MODE3_REQUIRE_DISCLOSURE`)는 세션을 만들지 않는다. 등록부·자격증명·지갑의 세션은 건드리지 않는다. zkIdP 는 계정마다 마지막으로 본 서비스를 메모리에만 남겨 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 보인다.
@@ -1501,6 +1506,8 @@ web 모드(브라우저 전용 사용자 페이지, 2026-10-15)로 새로 생긴
 | `authorize_config_unavailable` | 승인 창이 설정을 읽지 못했습니다(래퍼: zkIdP 서버에 닿지 못했습니다) | 승인 창(`/?authorize=1`) — 기동 | 설정(`/user/config`)을 읽지 못했다(2026-12-19) — 방식을 모르는 순간이라 어느 방식의 문장으로도 참인 사유를 따로 둔다(그전에는 `internal`) |
 | `attr_newer_elsewhere` | 다른 곳에서 저장한 더 새 값이 있어 저장하지 않았습니다 | 사용자 페이지 — 새로 고친 화면의 첫 "속성 저장" | 패스키 뒤 서버 사본을 먼저 읽었더니 이 화면이 바탕으로 삼은 값보다 더 새 값(다른 기기·탭이 저장)이 있었다(2026-12-19) — 그 값을 칸에 불러왔고, 다시 누르면 저장된다 |
 | `proof_timeout` | 영지식 증명이 끝나지 않았습니다 | 사용자 페이지·승인 창 — 증명 생성 | 증명 워커가 요청 하나에 120초 안에 답하지 않았다(2026-12-19) — 그 워커를 버리고 다음 시도가 새로 띄운다 |
+| `cia_unconfirmed` | zkIdP 가 제한 시간 안에 답하지 않았습니다(처리됐는지 알 수 없다) | 사용자 페이지 — 계정 폐기·백업·로그인 계정 더하기/떼기 | 코어가 zkIdP 에 보낸 요청이 상한(폐기 90초, 그 밖 20초) 안에 답을 받지 못했다(2026-12-19) — 판정 제목은 `request_unconfirmed`. 발급의 `cia_timeout` 과 따로 둔다(그 문장은 "이 로그인은 세션을 만들지 않았습니다") |
+| `admin_unknown_uid` | 그 uid 의 계정이 없습니다 | zkIdP 관리자 화면(래퍼 방식) — uid 폐기·복구·삭제·바꿔치기·되돌리기 | 서버의 404 `unknown_account` 를 화면이 고쳐 읽는다(2026-12-19) — 그 사유의 래퍼 문장은 사용자 화면의 "이 Google 계정의 zkIdP 계정이 없습니다" 다 |
 | `storage_unavailable` | 이 브라우저의 저장소를 쓸 수 없습니다 | 사용자 페이지 — 기동 | IndexedDB 를 열지 못했다(사이트 데이터 차단·시크릿 창 제한·미지원 브라우저) |
 | `origin_mismatch` | 요청을 보낸 오리진이 맞지 않습니다 | 승인 팝업 — `mode3-config`·`mode3-precheck`·`mode3-authorize`·`mode3-revalidate`·`mode3-request` | 메시지 오리진이 요청에 적힌(인증서의) RP 오리진과 다르거나, 모르는 RP 가 설정을 물었다 |
 

@@ -84,6 +84,9 @@ const WRAPPER_KEY_MAX_MS = 10 * 60_000;
 export const ISSUE_TIMEOUT_MS = 60_000;
 // 체인 읽기 한 번의 상한(2026-12-19 L9): 연결은 되는데 답이 없는 RPC — 상태(블록 번호·계정 주소)·서비스 확인의 팩토리 읽기·영수증 읽기. 세션 키 counter 읽기(chain.js SESSION_BOUND_MS 3초)보다 넉넉히
 const CHAIN_READ_MS = 5_000;
+// 래퍼 서버 요청의 상한(2026-12-19 L14) — 백업·로그인 계정·zkLogin 방식 토큰은 zkIdP 가 체인을 기다리지 않는다(Google 키 받기 5초뿐) → 20초.
+// 계정 폐기는 zkIdP 가 게시를 기다린다(cia.js PUBLISH_TX_WAIT_MS 30초 — 도는 게시를 기다린 뒤 한 번 더 게시하면 그 두 배 + 체인 읽기) → 90초(관리자 화면의 동작 상한과 같다)
+const WRAPPER_POST_MS = 20_000, WRAPPER_REVOKE_MS = 90_000;
 export function createUserCore({ kv, config, provider, canonProvider = provider, fetch = globalThis.fetch, fullProve, now = Date.now, log = () => {}, passkey = null }) {
   if (!fullProve?.idp || !fullProve?.cred) throw new Error('createUserCore: fullProve.idp·fullProve.cred 가 필요하다');
   // 증명 기록(2026-11-18 사용자 요청 "각 zkp 를 확인할 수 있게"): 만든 증명과 공개 입력을 kv `proofs` 에 최근 PROOF_LOG_MAX 개 남긴다 — 화면의 "영지식 증명"
@@ -549,10 +552,13 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       return { trace: { ppid: PPID.toString(), account, c1x: w.c1.x.toString(), c1y: w.c1.y.toString(), c2: w.c2.toString(), a, b, c } };
     } catch (e) { return { err: R(503, { reason: e?.reason ?? 'chain_unavailable', detail: e?.message ?? null }) }; }
   }
-  /** 래퍼 서버를 한 번 부른다 — 닿지 못하면 502 cia_unavailable, 200 이 아니면 서버의 사유 그대로. 성공 { r }, 실패 { err }. 계정 폐기·백업·로그인 계정이 같은 모양으로 쓴다. */
-  async function wrapperPost(path, body) {
+  /** 래퍼 서버를 한 번 부른다 — 닿지 못하면 502 cia_unavailable, 200 이 아니면 서버의 사유 그대로. 성공 { r }, 실패 { err }. 계정 폐기·백업·로그인 계정이 같은 모양으로 쓴다.
+   *  limitMs(2026-12-19 남긴 것 L14): 답을 기다리는 상한(연결은 받고 답하지 않는 zkIdP 에 /user·승인 창이 끝없이 기다리지 않게). moving: 처리됐을 수 있는 요청 —
+   *  상한을 넘기면 "실패" 가 아니라 504 cia_unconfirmed(판정 P1). 아니면(답을 못 받았으니 일이 되지 않았다) 502 cia_unavailable. */
+  async function wrapperPost(path, body, { limitMs = WRAPPER_POST_MS, moving = false } = {}) {
     let r;
-    try { r = await idp.post(path, body); } catch (e) { return { err: R(502, { reason: 'cia_unavailable', detail: e.message }) }; }
+    try { r = await idp.post(path, body, { limitMs }); }
+    catch (e) { return { err: R(moving && e?.reason === 'cia_timeout' ? 504 : 502, { reason: moving && e?.reason === 'cia_timeout' ? 'cia_unconfirmed' : 'cia_unavailable', detail: e.message }) }; }
     return r.status === 200 ? { r } : { err: R(r.status, r.body ?? {}) };
   }
   /** zkLogin 방식(스펙 2026-12-13 zkl-style-login §6, 래퍼만)의 앞부분 — 승인 창이 Google 로 가기 전(zklPrecheck)과 돌아온 뒤(zklLogin)에 같은 검사를 한다.
@@ -650,7 +656,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const sig = await signDigest(wk.privateKey, envelopeDigest(req, pub.wrapperAud));
       // 붙이는 일은 Google + 패스키(규칙 R1) — 패스키의 몫: 연결 열쇠가 이 요청(무엇을·어느 계정에·이 1회용 요청 키로)에 서명한다. auid 만으로는 패스키를 지금 갖고 있다는 증거가 못 된다
       const link_sig = await signLinkProof(link, { op: 'envelope', what: req.op, auid: req.auid, key: claims.nonce.slice(WRAPPER_PREFIX.length) }, pub.wrapperAud);
-      const q = await wrapperPost('/cia/wrapper/envelope', { id_token: idToken, pk_e: wk.pkE, sig, link_sig, ...req }); if (q.err) return q.err;
+      const q = await wrapperPost('/cia/wrapper/envelope', { id_token: idToken, pk_e: wk.pkE, sig, link_sig, ...req }, { moving: true }); if (q.err) return q.err;
       const r = q.r;
       const list = (Array.isArray(r.body?.envelopes) ? r.body.envelopes : []).map(({ id, kind, credentialId, createdAt }) => ({ id, kind, credentialId: credentialId ?? null, createdAt: createdAt ?? null }));
       await kv.set('envelopes', list);
@@ -2114,7 +2120,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (!mineUid(reg, uidOf(pub.oidc.provider, claims.sub))) return R(409, { reason: 'wrapper_account_mismatch' });   // 연결한 계정의 토큰이어도 신원 전체가 폐기된다(M7)
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'account' }, pub.wrapperAud));
         // owner: 이 브라우저가 폐기하려는 신원 — 서버가 토큰의 신원과 대조한다(이 브라우저의 로그인 계정 목록이 낡았을 때 다른 신원을 폐기하지 않게)
-        const q = await wrapperPost('/cia/account/self_revoke', { id_token: idToken, pk_e: wk.pkE, sig, owner: String(reg.uid) }); if (q.err) return q.err;
+        const q = await wrapperPost('/cia/account/self_revoke', { id_token: idToken, pk_e: wk.pkE, sig, owner: String(reg.uid) }, { limitMs: WRAPPER_REVOKE_MS, moving: true }); if (q.err) return q.err;
         const sessions = Object.entries(await getSessions());
         let rpNotified = 0;
         for (const [k, s] of sessions) { await deleteSession(k); if (await notifyRpLogout(s, k)) rpNotified++; }
@@ -2173,7 +2179,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         else try { const { s_u, link } = await copyHeldOrNow(); auid = (await auidOf({ s_u: BigInt(s_u) })).toString(); link_sig = await signLinkProof(link, { op: 'begin', next, key }, p.pub.wrapperAud); }
         catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); } throw e; }
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'begin', auid, next }, p.pub.wrapperAud));
-        const q = await wrapperPost('/cia/wrapper/link', { op: 'begin', auid, next, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
+        const q = await wrapperPost('/cia/wrapper/link', { op: 'begin', auid, next, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }, { moving: true }); if (q.err) return q.err;
         const r = q.r;
         // 다음 요청 키를 제 칸에 두고 이번 키의 칸은 지운다(이번 토큰은 썼다) — 다른 창의 키는 그대로
         await putWrapperKey(k2); await kv.del(slot); keepKey = true;
@@ -2187,7 +2193,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         if (mineUid(p.reg, p.uid)) return R(409, { reason: 'link_exists' });   // 같은 계정을 다시 골랐다 — 서버에 보내지 않는다
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'finish' }, p.pub.wrapperAud));
-        const q = await wrapperPost('/cia/wrapper/link', { op: 'finish', id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
+        const q = await wrapperPost('/cia/wrapper/link', { op: 'finish', id_token: idToken, pk_e: p.wk.pkE, sig }, { moving: true }); if (q.err) return q.err;
         const r = q.r;
         const logins = cleanLogins(r.body?.logins) ?? [];
         // 받은 목록에 이 브라우저의 계정이 없으면 다른 신원의 목록이다 — 저장하지 않는다(보안 검토 M-4: 낯선 계정을 "내 계정" 으로 받아들이지 않게)
@@ -2210,7 +2216,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         else try { const { s_u, link } = await copyHeldOrNow(); auid = (await auidOf({ s_u: BigInt(s_u) })).toString(); link_sig = await signLinkProof(link, { op: 'remove', uid, key }, p.pub.wrapperAud); }
         catch (e) { if (typeof e?.reason === 'string' && e.reason.startsWith('passkey_')) { keepKey = true; return R(409, { reason: e.reason }); } throw e; }
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'remove', auid, uid }, p.pub.wrapperAud));
-        const q = await wrapperPost('/cia/wrapper/link', { op: 'remove', auid, uid, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
+        const q = await wrapperPost('/cia/wrapper/link', { op: 'remove', auid, uid, link_sig, id_token: idToken, pk_e: p.wk.pkE, sig }, { moving: true }); if (q.err) return q.err;
         const r = q.r;
         const logins = cleanLogins(r.body?.logins) ?? [];
         await updateReg((x) => { x.logins = logins; });

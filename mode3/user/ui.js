@@ -7,8 +7,9 @@ import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 export const $ = (id) => document.getElementById(id);
-// "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값
-const RELAY_MS = 60_000;
+// "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
+// 승인 창의 출금 중계(popup.js sendRelay)도 같은 값을 쓴다(L15)
+export const RELAY_MS = 60_000;
 
 /** 사전 도우미(wallet.html 의 tte·tt·setVerdict·pendingVerdict 와 같다). */
 export function textKit(Demo) {
@@ -1010,6 +1011,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!trip) return;
     const el = tripEl(r.trip);
     if (r.ok) TRIP_OK[r.trip](el, r);
+    // 상한을 넘긴 요청(2026-12-19 남긴 것 L14 — 판정 P1): zkIdP 가 그사이 처리했을 수 있다 — "하지 못했습니다" 가 아니라 확인하지 못했다고 말한다(이 화면은 돌아오며 상태를 새로 읽었다)
+    else if (r.reason === 'cia_unconfirmed') setVerdict(el, null, 'request_unconfirmed', { pending: true, reason: r.reason, ...(r.detail ? { detail: r.detail } : {}) });
     else setVerdict(el, false, trip.fail, { reason: r.reason ?? 'internal', ...(r.detail ? { detail: r.detail } : {}) });
     // 돌아온 화면은 맨 위다 — 결과가 뜬 카드(로그인 계정은 세 번째, 계정 폐기는 맨 아래)로 간다
     if (WRAP && !wrapLoaded && document.body.dataset.wrapView !== 'locked') wrapResultEl = el;   // 카드가 아직 안 보인다 — 첫 상태를 그린 뒤에 간다

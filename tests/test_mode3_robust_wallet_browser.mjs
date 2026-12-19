@@ -594,6 +594,49 @@ try {
     } finally { await C.ctx.unroute(RELAY, handler); for (const r of held) await r.abort().catch(() => {}); }
     await up.close(); await page.close(); await C.ctx.close();
   });
+
+  // ---- L14·L15(2026-12-19 남긴 것 6부): 5부가 남긴 "멈춤" 자리 — /user 의 코어 요청(zkIdP)과 승인 창의 중계 요청. 시계는 L10 처럼 가짜 시계(이 사례만의 브라우저) ----
+  /** 그 경로의 POST 를 붙잡아 둔다(연결은 받고 답하지 않는 서버). came: 처음 붙잡은 때, drop: 끊고 가로채기를 푼다. */
+  async function holdPost(B, pattern) {
+    let seen = null; const came = new Promise((r) => { seen = r; }); const held = [];
+    const handler = (r) => { if (r.request().method() !== 'POST') return r.continue(); held.push(r); seen(); };
+    await B.ctx.route(pattern, handler);
+    return { came, drop: async () => { await B.ctx.unroute(pattern, handler); for (const r of held) await r.abort().catch(() => {}); } };
+  }
+  await t('L14 /user "내 계정 폐기": 연결은 받고 답하지 않는 zkIdP 는 상한(90초) 뒤 "처리됐는지 확인하지 못했습니다" + zkIdP 서버가 제한 시간 안에 답하지 않았다는 사유 — "폐기하지 못했습니다"·"세션을 만들지 않았습니다" 가 아니다', async () => {
+    const E = await newBrowserWith('c9'.repeat(32));
+    await E.ctx.clock.install();
+    await (await freshLogin(E)).close();
+    const up = await openUser(E.ctx);
+    const h = await holdPost(E, '**/cia/account/self_revoke');
+    try {
+      asUser(E);
+      await up.click('#wrapRevokeAccountBtn'); await h.came;
+      await up.clock.fastForward(95_000);
+      await up.waitForURL((u) => u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 30_000 });
+      await waitText(up, '#storageVerdict', '처리됐는지 확인하지 못했습니다', 30_000);
+      const v = await flat(up, '#storageVerdict');
+      assert.ok(v.includes('제한 시간 안에 답하지 않았습니다') && !/폐기하지 못했습니다|세션을 만들지 않았습니다|예상치 못한/.test(v), v);
+    } finally { await h.drop(); }
+    await up.close(); await E.ctx.close();
+  });
+  await t('L15 서비스 출금: 승인 창의 중계 요청에 답이 없으면 상한(60초) 뒤 서비스 화면은 "거래를 보냈을 수 있습니다 — 결과를 확인하지 못했습니다" + 서비스 서버에 닿지 못했다는 사유 — "전송 실패" 가 아니고 잔액을 다시 읽는다', async () => {
+    const F = await newBrowserWith('ca'.repeat(32));
+    await F.ctx.clock.install();
+    const page = await freshLogin(F);
+    const h = await holdPost(F, '**/api/mode3/relay');
+    try {
+      await clickTx(F, page, '0.0001'); await h.came;
+      const n0 = F.reqs.length;
+      await page.clock.fastForward(65_000);
+      await waitText(page, '#txVerdict', '거래를 보냈을 수 있습니다', 20_000);
+      const v = await flat(page, '#txVerdict'); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !NOT_SENT_WORDS.test(v), v);
+      for (let i = 0; i < 40 && posts(F, n0, '/api/mode3/ledger') === 0; i++) await page.waitForTimeout(250);
+      assert.ok(posts(F, n0, '/api/mode3/ledger') > 0, '잔액을 다시 읽지 않았다');
+      assert.equal(await page.$eval('#txBtn', (b) => b.dataset.tourBusy ?? null), null, '출금 버튼이 풀리지 않았다');
+    } finally { await h.drop(); }
+    await page.close(); await F.ctx.close();
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

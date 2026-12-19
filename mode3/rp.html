@@ -1971,6 +1971,12 @@
           // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록) — 체인에 실패한 거래로 남았다. 이때 처음으로 세션이 끝났다고 말한다.
           // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기)
           if (REJECTED_REASONS.has(result.rejected)) { showTxRejected(result, out()); return; }
+          // 승인 창의 중계 요청이 상한을 넘겼다(2026-12-19 남긴 것 L15 — 판정 P1): 서비스가 그사이 거래를 냈을 수 있다 — "전송 실패" 가 아니라 보냈을 수 있다고 말하고 잔액을 다시 읽는다(/user 보내기의 L10 과 같은 끝)
+          if (result.unconfirmed === true && result.reason === 'relay_unavailable') {
+            showHash(result.txHash);
+            setVerdict(out(), null, 'tx_unconfirmed', () => ({ pending: true, reason: 'relay_unavailable', ...txLinkArgs(result.txHash), detail: result }));
+            refreshLedger(); return;
+          }
           // 보냈지만 영수증을 아직 못 받았다(2026-12-19 점검 A#14 — 판정 P1): "전송 실패" 가 아니다 — 보냈다고 말하고 거래 링크를 보이고 잔액을 다시 읽는다
           if ((result.reason === 'tx_pending' || result.reason === 'tx_record_failed') && result.txHash) {
             showHash(result.txHash);

@@ -6,7 +6,7 @@
 // 돌아와서 첫 등록(등록 코드)·발급(발급 코드)을 한다. 요청 하나 전체를 core.withSalt 로 감싸 패스키는 한 번만 묻는다(R-8).
 // 증명 로그인(2026-11-19 스펙 passkey-proof-login): zkIdP 의 발급 정책이 key 면(public_keys.issueAuth) 등록된 지갑은 인증 창 없이 패스키 증명만으로 발급받고(L1·L2),
 // 로그인마다 패스키를 한 번 묻는다(L4). mode3-idp-login 은 zkIdP 페이지의 로그인 증명 요청이다 — zkIdP 오리진이 연 창에만 답한다(L8).
-import { $, textKit, createUnlocker, postPresence, errText } from './ui.js';
+import { $, textKit, createUnlocker, postPresence, errText, RELAY_MS } from './ui.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
@@ -969,9 +969,14 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           }
         };
         /** 서비스의 중계로 보낸다. 지갑이 옛 증명 거래에 붙인 표시(expectReject — 내려간 자격증명의 세션)는 그대로 싣는다(스펙 §6: 중계는 표시가 있을 때만 그 거절 거래를 체인에 보낸다). */
+        // 기다림 상한(2026-12-19 남긴 것 L15, 래퍼만): /user 의 보내기와 같은 RELAY_MS(60초 — 중계는 계정 배포 확인·거래 제출까지만 기다린다). 넘기면 거래가 나갔는지 모른다(relayTimedOut — 판정 P1)
+        let relayTimedOut = false;
         const sendRelay = async (q) => {
-          const r = await fetch(`${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ to: q.body.walletAddr, data: q.body.calldata, ...(q.body.expectReject ? { expectReject: q.body.expectReject } : {}) }) });
+          let r;
+          try {
+            r = await fetch(`${evOrigin}${config.relayPath ?? '/api/mode3/relay'}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ to: q.body.walletAddr, data: q.body.calldata, ...(q.body.expectReject ? { expectReject: q.body.expectReject } : {}) }), ...(WRAP ? { signal: Demo.stack?.budget?.(RELAY_MS)?.signal } : {}) });
+          } catch (e) { if (e?.name === 'TimeoutError' || e?.name === 'AbortError') relayTimedOut = true; throw e; }
           return WRAP ? relayAnswer(r) : r.json().catch(() => ({ ok: false, reason: 'internal', detail: `HTTP ${r.status}` }));   // 래퍼: JSON 아닌 답은 relay_unavailable(B#5)
         };
         // 준비·전송 한 벌(mode3/user/tx_relay.js — /user "트랜잭션 보내기" 와 같은 것, 2026-12-12 최종 검토 M-4): 등록부 반영 대기(지갑이 503 registry_unpublished — 캐노니컬 등록부는
@@ -993,7 +998,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
-        if (relay.thrown) { step('릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: relay.detail }); }
+        // unconfirmed(L15): 상한을 넘겨 끊었다 — 서비스가 그사이 거래를 냈을 수 있다. 서비스 화면이 "전송 실패" 가 아니라 "보냈을 수 있습니다" 로 끝낸다(이 표시를 모르는 옛 화면은 지금처럼 실패로 읽는다)
+        if (relay.thrown) { step(relayTimedOut ? '릴레이가 제한 시간 안에 답하지 않았다' : '릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: relay.detail, ...(relayTimedOut ? { unconfirmed: true } : {}) }); }
         if (!relay.ok) { step('릴레이 거절'); log(`${relay.reason ?? ''} ${relay.detail ?? ''}`); return reply({ ok: false, reason: relay.reason ?? 'internal', detail: relay.detail ?? null }); }
         step('영수증 대기…'); if (WRAP) say('user_tx_waiting', '거래를 보냈습니다 — 블록에 실리기를 기다리는 중입니다…');
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };

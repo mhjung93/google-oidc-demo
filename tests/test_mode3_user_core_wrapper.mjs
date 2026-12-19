@@ -124,6 +124,14 @@ try {
         await new Promise((ok) => { if (signal.aborted) ok(); else signal.addEventListener('abort', ok, { once: true }); });
         throw signal.reason ?? new DOMException('aborted', 'AbortError');
       }
+      // hangPath(한 번만, 2026-12-19 L14): 그 경로의 요청을 서버로 보내지 않고 답하지 않는다(연결은 받고 답하지 않는 zkIdP) — 상한(signal)이 있으면 그것이 끊을 때 던지고, 없으면 끝나지 않는다
+      if (mine && b.hangPath && u.endsWith(b.hangPath)) {
+        b.hangPath = null; b.hung = (b.hung ?? 0) + 1;
+        const signal = init?.signal;
+        if (!signal) return new Promise(() => {});
+        await new Promise((ok) => { if (signal.aborted) ok(); else signal.addEventListener('abort', ok, { once: true }); });
+        throw signal.reason ?? new DOMException('aborted', 'AbortError');
+      }
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
       // issueAnswer(한 번만, 2026-12-19 B#11): 다음 /cia/issue 를 서버로 보내지 않고 이 답(status·body 글자)을 준다 — 앞단의 HTML 502·사유 없는 403 을 흉내 낸다
       if (mine && b.issueAnswer && u.endsWith('/cia/issue')) { const a = b.issueAnswer; b.issueAnswer = null; return new Response(a.body, { status: a.status, headers: { 'Content-Type': 'text/html' } }); }
@@ -1915,6 +1923,17 @@ try {
     const extra = b.urls.slice(u0).filter((u) => !u.endsWith('/cia/public_keys'));
     assert.deepEqual(extra, [], `pk_CIA 읽기 밖의 요청: ${j(extra)}`);
   };
+  // 2026-12-19(L14): 연결은 받고 답하지 않는 zkIdP — zkLogin 방식의 토큰 요청은 상한(20초) 안에 끝나 로그인 실패 + 닿지 못했다는 사유(답을 못 받았으니 로그인은 되지 않았다)
+  await t('L14 답 없는 zkIdP: zklLogin 의 zkl_token 요청이 멈춰도 상한 안에 502 cia_unavailable 로 끝난다 — 요청 키를 지운다', async () => {
+    const ZL = browser(undefined, 'Y2lkLVpMMTQ'); await ZL.core.passkeyConnect({ credentialId: ZL.cid, s_u: ZL.salt });
+    const a = await wlogin(ZL, 'g-zkl14'); assert.equal(a.r.status, 200, j(a.r.body));
+    ZL.hangPath = '/cia/wrapper/zkl_token';
+    const t0 = Date.now();
+    const out = await Promise.race([zklRun(ZL, 'g-zkl14'), sleep(45_000).then(() => ({ r: { status: 'timeout', body: null } }))]);
+    assert.equal(ZL.hung, 1, '시험 전제: zkl_token 요청을 붙잡았다');
+    assert.equal(out.r.status, 502, `멈춘 요청을 끝없이 기다렸거나 다른 답(${Date.now() - t0}ms): ${j(out.r)}`); assert.equal(out.r.body.reason, 'cia_unavailable');
+    assert.equal(await reqKeyOf(ZL), undefined, '요청 키가 남았다');
+  });
   await t('zklLogin ③: 등록 없는 지갑 → 409 zkl_no_account — 패스키를 묻지 않고 zkIdP 의 경로를 부르지 않는다(pk_CIA 읽기만), 계정·로컬 등록이 생기지 않는다; zklPrecheck 도 같다; 인증서가 틀리면 계정 유무를 말하지 않고 bad_rp_cert', async () => {
     const NB = browser(undefined, 'Y2lkLVpLTE4'); await NB.core.passkeyConnect({ credentialId: NB.cid, s_u: NB.salt });
     const tok = await tokenFor(NB, 'g-zkln');

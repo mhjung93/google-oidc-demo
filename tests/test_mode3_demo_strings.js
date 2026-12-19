@@ -1162,4 +1162,24 @@ t('승인 창의 설정 실패 사유(authorize_config_unavailable)는 모든 �
   } finally { Object.assign(S, keep); }
 });
 
+// 2026-12-19(L14·L16): 상한을 넘긴 /user 요청의 사유(cia_unconfirmed)는 처리 여부를 모른다고 말하고 발급 전용 문장("세션을 만들지 않았습니다")이 아니다;
+// 관리자 화면의 없는 uid(admin_unknown_uid)는 어느 방식 변형으로 뽑아도 uid 를 말하고 Google 계정을 말하지 않는다
+t('cia_unconfirmed·admin_unknown_uid 는 모든 방식 변형에서 참이다(L14·L16)', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    assert.equal(S.reasons.cia_unconfirmed?.where, 'wallet'); assert.equal(S.reasons.admin_unknown_uid?.where, 'aa');
+    for (const [wrapper, noSnap] of [[false, false], [false, true], [true, true]]) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper, noSnap, page: 'wallet' });
+      const u = S.reasonText(S.reasons.cia_unconfirmed, l), ua = Object.values(u).join(' ');
+      for (const f of ['title', 'cause', 'action']) assert.ok(u[f], `cia_unconfirmed.${f} (${wrapper} ${l})`);
+      assert.match(ua, l === 'ko' ? /처리(됐|했)는지는 알 수 없습니다/ : /not known whether/, ua);
+      assert.equal(/세션을 만들지 않았습니다|created no session|60/.test(ua), false, ua);
+      Object.assign(S, { wrapper, noSnap, page: null });
+      const a = S.reasonText(S.reasons.admin_unknown_uid, l), aa = Object.values(a).join(' ');
+      assert.match(a.title, /uid/); assert.equal(/Google|스냅|Snap/.test(aa), false, aa);
+      if (l === 'en') for (const v of [ua, aa]) assert.equal(/['’]/.test(v), false, `en 에 아포스트로피: ${v}`);
+    }
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
