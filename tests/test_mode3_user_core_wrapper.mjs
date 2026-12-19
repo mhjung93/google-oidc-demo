@@ -933,6 +933,43 @@ try {
     assert.ok(await sessionOf(E, live.ch), '체인을 못 읽었는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '체인을 못 읽었는데 세션 키를 지웠다');
     const rv = await revalidate(E, live.ch); assert.equal(rv.status, 200, j(rv.body));
   });
+  // 2026-12-19(L9 — 점검 B "보지 못한 것"): 연결은 되는데 답이 없는 체인 — 상태 읽기·서비스 확인의 팩토리 읽기·영수증 기록·속성 저장의 등록부 읽기가 끝없이 기다리지 않는다
+  await t('L9 답 없는 체인: status() 의 블록 번호·계정 주소, 서비스 확인(precheck)의 팩토리 읽기, recordTx 의 영수증 읽기가 멈춰도 상한 안에 끝난다(상태는 null 칸, 나머지는 503 chain_unavailable)', async () => {
+    const rs = BigInt(live.ch.r_s).toString();
+    const within = (p, ms = 20_000) => Promise.race([p, sleep(ms).then(() => ({ status: 'timeout', body: null }))]);
+    const all = await E.kv.get('sessions'), keepAccount = all[rs].account;
+    const bad = [];   // 자리마다 따로 본다(하나가 멈춰도 나머지를 본다)
+    try {
+      // status: 블록 번호가 멈춤 → head null. 세션 레코드에 계정 주소가 없으면 다시 묻는다 — 그 읽기(call)가 멈춤 → account null
+      E.chainFail = (p) => (p === 'getBlockNumber' ? 'hang' : false);
+      const s1 = await within(E.core.status()); if (s1.status !== 200 || s1.body.head !== null) bad.push(`status 블록 번호: ${j(s1).slice(0, 200)}`);
+      E.chainFail = null;
+      // 계정 주소는 코어 메모리에 캐시된다 — 새로 고친 화면(같은 kv 의 새 코어)에서, 레코드에 주소가 없고 그 읽기(call)가 멈춘다
+      delete all[rs].account; await E.kv.set('sessions', all);
+      const hangCall = new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return p === 'call' ? () => new Promise(() => {}) : v.bind(tgt); } });
+      const reloaded = createUserCore({ kv: E.kv, config, provider: hangCall, canonProvider: hangCall, fullProve, passkey: { derive: async () => { throw cancelled(); } } });
+      const s2 = await within(reloaded.status()); if (s2.status !== 200 || s2.body.sessions?.[rs]?.account !== null) bad.push(`status 계정 주소: ${j(s2).slice(0, 200)}`);
+      E.chainFail = (p) => (p === 'call' ? 'hang' : false);
+      // precheck: 팩토리의 값 읽기(call)가 멈춤 → 503 chain_unavailable
+      const pc = await within(E.core.precheck({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, factoryAddress: info.factoryAddress }));
+      if (pc.status !== 503 || pc.body?.reason !== 'chain_unavailable') bad.push(`precheck 팩토리: ${j(pc).slice(0, 200)}`);
+      // recordTx: 영수증 읽기가 멈춤 → 503 chain_unavailable
+      E.chainFail = (p) => (p === 'getTransactionReceipt' || p === 'getTransaction' ? 'hang' : false);
+      const rt = await within(E.core.recordTx({ r_s: rs, txHash: `0x${'ab'.repeat(32)}` }));
+      if (rt.status !== 503 || rt.body?.reason !== 'chain_unavailable') bad.push(`recordTx 영수증: ${j(rt).slice(0, 200)}`);
+    } finally { E.chainFail = null; const cur = await E.kv.get('sessions'); if (cur[rs]) { cur[rs].account = keepAccount; await E.kv.set('sessions', cur); } }
+    assert.deepEqual(bad, [], `멈춘 읽기를 끝없이 기다렸거나 다른 답: ${bad.join(' | ')}`);
+  });
+  await t('L9 답 없는 체인: 속성 저장의 등록부 읽기(블록 번호)가 멈춰도 상한 안에 끝난다 — 저장은 되고 "등록부에는 아직 반영하지 못했습니다"(notRetired chain_unavailable)', async () => {
+    const F = browser(undefined, 'Y2lkLUw5', Date.now, { chainProxy: true }); await F.core.passkeyConnect({ credentialId: F.cid, s_u: F.salt });
+    const a = await wlogin(F, 'g-l9'); assert.equal(a.v.status, 200, j(a.v.body));
+    try {
+      // 등록부 재생(lib/mode3_registry_sync.js)은 먼저 provider.getBlockNumber 를 부른다 — 그것을 붙잡는다(로그 읽기는 계약 객체가 원래 provider 로 가 이 대역으로 붙잡히지 않는다)
+      F.chainFail = (p) => (p === 'getBlockNumber' ? 'hang' : false);
+      const r = await Promise.race([F.core.wrapperAttrRecord({ profile: { birthYear: '1977', country: 'JP' } }), sleep(40_000).then(() => ({ status: 'timeout', body: null }))]);
+      assert.equal(r.status, 200, `등록부 읽기를 끝없이 기다렸다: ${j(r)}`); assert.equal(r.body.notRetired, 'chain_unavailable', j(r.body));
+    } finally { F.chainFail = null; }
+  });
   await t('응답을 잃은 뒤(서비스는 끝냈다) 다시 하면 already: true 로 끝나고 ended 가 적힌다(세션은 남는다) — 두 번째는 거래 없이', async () => {
     const rs = BigInt(live.ch.r_s).toString(), s = await sessionOf(E, live.ch);
     E.endMode = 'lose';

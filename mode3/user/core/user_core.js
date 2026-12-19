@@ -82,6 +82,8 @@ const WRAPPER_KEY_MAX_MS = 10 * 60_000;
 // 래퍼 발급 요청의 상한(2026-12-15) — zkIdP 의 게시 거래 기다림 상한(cia.js PUBLISH_TX_WAIT_MS 30초)과 게시 잠금 앞의 기다림을 넘기는 값. 사유 문장(cia_timeout)이 이 값을 말한다.
 // config.issueTimeoutMs 는 시험만 쓴다(서버는 내지 않는다)
 export const ISSUE_TIMEOUT_MS = 60_000;
+// 체인 읽기 한 번의 상한(2026-12-19 L9): 연결은 되는데 답이 없는 RPC — 상태(블록 번호·계정 주소)·서비스 확인의 팩토리 읽기·영수증 읽기. 세션 키 counter 읽기(chain.js SESSION_BOUND_MS 3초)보다 넉넉히
+const CHAIN_READ_MS = 5_000;
 export function createUserCore({ kv, config, provider, canonProvider = provider, fetch = globalThis.fetch, fullProve, now = Date.now, log = () => {}, passkey = null }) {
   if (!fullProve?.idp || !fullProve?.cred) throw new Error('createUserCore: fullProve.idp·fullProve.cred 가 필요하다');
   // 증명 기록(2026-11-18 사용자 요청 "각 zkp 를 확인할 수 있게"): 만든 증명과 공개 입력을 kv `proofs` 에 최근 PROOF_LOG_MAX 개 남긴다 — 화면의 "영지식 증명"
@@ -779,7 +781,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (factoryAddress !== null) {
       try {
         const f = chain.factory(factoryAddress);
-        const [fa, fl, fx, fy, tx, ty, fra, flt] = await Promise.all([f.arid(), f.log(), f.pkCIAX(), f.pkCIAY(), f.pkTraceX(), f.pkTraceY(), f.maxRootAge(), f.maxLifetime()]);
+        const [fa, fl, fx, fy, tx, ty, fra, flt] = await bounded(Promise.all([f.arid(), f.log(), f.pkCIAX(), f.pkCIAY(), f.pkTraceX(), f.pkTraceY(), f.maxRootAge(), f.maxLifetime()]), CHAIN_READ_MS);   // 상한(L9) — 넘기면 아래 catch 가 chain_unavailable
         // V10(2026-10-02 §5): 계정 컨트랙트는 대상 체인의 거울을 읽는다 — 팩토리의 log() 는 캐노니컬이 아니라 거울이어야 한다.
         if (fa !== BigInt(arid) || fl.toLowerCase() !== config.mirrorAddress.toLowerCase() || fx !== pk.x || fy !== pk.y || tx !== BigInt(pk_trace.x) || ty !== BigInt(pk_trace.y)) {
           return R(409, { reason: 'bad_factory' });
@@ -790,7 +792,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (BigInt(flt) < FACTORY_MAX_LIFETIME_BAND.min || BigInt(flt) > FACTORY_MAX_LIFETIME_BAND.max) return R(409, { reason: 'bad_factory', detail: 'maxLifetime out of band' });
       } catch (e) {
         // 체인에 닿지 못한 것과 값이 틀린 것을 나눈다(2026-12-02) — 체인이 내려가 있을 때 "팩토리를 믿을 수 없습니다" 라고 했다
-        const net = ['NETWORK_ERROR', 'SERVER_ERROR', 'TIMEOUT', 'UNKNOWN_ERROR'].includes(e?.code) || /fetch|network|ECONNREFUSED|missing response|could not detect network/i.test(String(e?.shortMessage ?? e?.message ?? ''));
+        const net = ['NETWORK_ERROR', 'SERVER_ERROR', 'TIMEOUT', 'UNKNOWN_ERROR'].includes(e?.code) || e?.message === 'timeout' || /fetch|network|ECONNREFUSED|missing response|could not detect network/i.test(String(e?.shortMessage ?? e?.message ?? ''));
         return net ? R(503, { reason: 'chain_unavailable', detail: e.shortMessage ?? e.message }) : R(409, { reason: 'bad_factory', detail: e.shortMessage ?? e.message });
       }
     }
@@ -1161,7 +1163,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       await vault.refresh();
       await pruneUnknownSessions();   // RP 가 잊은 세션(로그아웃·대체)은 목록에서도 바로 사라진다(2026-10-16)
       let head = null;
-      try { head = (await provider.getBlockNumber()).toString(); } catch { /* 체인 없음 */ }
+      // 체인 읽기는 상한 안에서(2026-12-19 L9 — 연결은 되는데 답이 없는 RPC 에서 상태 읽기가 끝없이 기다리지 않게). 못 읽으면 null
+      try { head = (await bounded(provider.getBlockNumber(), CHAIN_READ_MS)).toString(); } catch { /* 체인 없음 */ }
       const reg = await getReg();
       // 새로고침 버튼(sync=1, V9 §8.2): 강제로 다시 동기화해 등록부 확인 줄(lastRegistry)을 갱신한다. 실패해도 응답은 지금까지의 값으로 낸다.
       if (sync && config.logAddress && reg) {
@@ -1178,7 +1181,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       for (const [r_s, e] of Object.entries(await getSessions())) {
         if (!e || typeof e !== 'object' || !e.credential || typeof e.credential !== 'object') continue;   // 모양이 망가진 항목은 건너뛴다 — 하나 때문에 목록 전체가 500 이 되지 않게(B#10)
         // 세션의 PPID 계정 주소(CREATE2 라 배포 전에도 정해진다). 로그인 때 못 구했으면(RPC 실패) 여기서 다시 묻는다(캐시).
-        const account = e.account ?? (e.factoryAddress ? await chain.accountAddressOf(e.factoryAddress, e.PPID) : null);
+        const account = e.account ?? (e.factoryAddress ? await bounded(chain.accountAddressOf(e.factoryAddress, e.PPID), CHAIN_READ_MS).catch(() => null) : null);   // 상한(L9) — 못 읽으면 null(표기만 비운다)
         // ended(2026-12-10 스펙 §15.2): 이 지갑이 끝낸 세션 — { atNonce, txHash, at }. 끝내도 세션은 그 거래가 체인에서 거절될 때까지 남는다.
         sessions[r_s] = { account, arid: e.arid, PPID: e.PPID, max_height: e.credential.max_height, chainid: e.credential.chainid, allowAgent: e.allowAgent, factoryAddress: e.factoryAddress, attrGateAddress: e.attrGateAddress ?? null, sessionAddress: e.sessionAddress ?? null, issuedAt: e.issuedAt, pk_trace: e.pk_trace, serviceName: e.serviceName ?? null, origin: e.origin ?? null, allowedCountries: e.policy?.allowedCountries ?? null, minAge: e.policy?.minAge ?? null, ...(e.ended ? { ended: e.ended } : {}) };
       }
@@ -1965,8 +1968,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const s = (await getSessions())[rsKey];
       if (!s) return R(404, { reason: 'no_session' });
       if (!s.factoryAddress) return R(409, { reason: 'no_factory' });
-      const walletAddr = await chain.factory(s.factoryAddress).computeAddress(BigInt(s.PPID));
-      const [receipt, tx] = await Promise.all([provider.getTransactionReceipt(txHash), provider.getTransaction(txHash)]);
+      // 체인 읽기는 상한 안에서(2026-12-19 L9): 답 없는 RPC 에서 끝없이 기다리지 않고 503 chain_unavailable(다시 부르면 그때 읽는다). 그 밖의 오류는 지금처럼
+      let walletAddr, receipt, tx;
+      try {
+        walletAddr = await bounded(chain.factory(s.factoryAddress).computeAddress(BigInt(s.PPID)), CHAIN_READ_MS);
+        [receipt, tx] = await bounded(Promise.all([provider.getTransactionReceipt(txHash), provider.getTransaction(txHash)]), CHAIN_READ_MS);
+      } catch (e) { if (e?.message === 'timeout') return R(503, { reason: 'chain_unavailable', detail: 'timeout' }); throw e; }
       if (!receipt) return R(202, { pending: true, txHash, wallet: walletAddr });
       // 이 세션의 지갑으로 간 트랜잭션만 받는다 — 배포 tx 나 남의 트랜잭션을 실행 결과로 오인하지 않는다(리뷰 Minor)
       const txTo = receipt.to ?? tx?.to ?? null;

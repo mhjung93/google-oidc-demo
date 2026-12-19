@@ -7,6 +7,7 @@ import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
 import { factoryAt, walletAt, walletInterface } from '../../../lib/mode3_onchain.js';
 import { bounded } from '../../../lib/mode3_health.js';
 const SESSION_BOUND_MS = 3000;
+const REGISTRY_READ_MS = 15_000;   // 캐노니컬 등록부 재생 한 번(로그 읽기 포함)의 상한(L9)
 const tagged = (reason, msg) => Object.assign(new Error(msg ?? reason), { reason });
 export function createChain({ provider, canonProvider = provider, logAddress, mirrorAddress }) {
   const mirror = mirrorAddress ? new ethers.Contract(mirrorAddress, MODE3_ROOTS_ABI, provider) : null;
@@ -50,7 +51,8 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
      *  RPC 실패는 chain_unavailable 로 태그한다. */
     async canonicalRegistry() {
       const m = missing(); if (m) throw tagged('chain_unavailable', m);
-      try { return (await syncRegistryTree(canonProvider, logAddress)).tree; }
+      // 상한(2026-12-19 L9): 답 없는 RPC 에서 등록부 재생(창세기부터)이 끝없이 기다리지 않게 — 넘기면 chain_unavailable(부르는 쪽이 이미 그 사유를 다룬다)
+      try { return (await bounded(syncRegistryTree(canonProvider, logAddress), REGISTRY_READ_MS)).tree; }
       catch (e) { if (e.reason) throw e; throw tagged('chain_unavailable', e.shortMessage ?? e.message); }
     },
     /** 거울에서 그 등록부 root(10진)가 대체된 블록(regSupersededAt — 최신 root·이력 밖의 root 는 0n). 못 읽으면 던진다. */
