@@ -117,6 +117,13 @@ try {
         if (mode === 'rejectedhash') return new Response(JSON.stringify({ ok: true, txHash: b.wrongHash, rejected: b.wrongName ?? 'BadSignature' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         // 'oldalready'(판정 N7): 9부 전의 서비스 — 이미 끝난 세션에 거래 없이 200 already: true 로 답한다(서비스로 보내지 않는다)
         if (mode === 'oldalready') return new Response(JSON.stringify({ ok: true, txHash: null, atNonce: b.oldAtNonce ?? '0', already: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        // 'liename'(2026-12-20 판정 Q8): 서명 한 글자를 바꿔 실제 서비스로 보낸다(계정이 BadSignature 로 거절하는 진짜 거래) — 답의 rejected 만 b.wrongName 으로 바꿔 돌려준다
+        if (mode === 'liename') {
+          const q = JSON.parse(init.body), at = 10, ch = q.sig[at];
+          const res = await globalThis.fetch(url, { ...init, body: JSON.stringify({ ...q, sig: q.sig.slice(0, at) + (ch === '1' ? '2' : '1') + q.sig.slice(at + 1) }) });
+          const body = await res.json(); b.liedFrom = body;
+          return new Response(JSON.stringify({ ...body, ...(typeof body.rejected === 'string' ? { rejected: b.wrongName } : {}) }), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+        }
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
@@ -929,6 +936,21 @@ try {
       assert.equal('txHash' in r.body, false, `${what}: 이 세션 키의 끝내기가 아닌 거래를 그 끝내기로 보였다 — ${j(r.body)}`);
       assert.equal(r.body.ended, false, `${what}: 다시 읽은 세션 상태(살아 있음)가 없다 — ${j(r.body)}`); assert.equal('atNonce' in r.body, false);
     }
+    assert.equal((await sessionOf(E, a.ch)).ended, undefined, '끝나지 않은 세션에 ended 를 적었다');
+  });
+  // 2026-12-20(9부 셀프 피드백 2차 — 검토 B I-1 → 판정 Q8): 거절된 끝내기의 이름도 서비스의 말을 그대로 옮기지 않는다 — 해시를 이 세션 키의 끝내기로 확인했으면
+  //   그 블록 상태에 다시 걸어 읽은 이름을 싣는다. 서비스가 서명을 깨뜨린 끝내기를 보내고(체인은 BadSignature) "SessionAlreadyEnded" 라고 답해도 409 의 이름은 BadSignature·ended false
+  await t('Q8: 서비스가 서명을 깨뜨린 끝내기를 보내고 rejected SessionAlreadyEnded 라고 답하면 409 session_end_rejected 의 이름은 체인에서 읽은 BadSignature, ended false — 세션은 끝나지 않았다', async () => {
+    const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
+    E.endMode = 'liename'; E.wrongName = 'SessionAlreadyEnded';
+    let r; try { r = await E.core.endSession({ r_s: rs }); } finally { E.wrongName = null; }
+    assert.equal(E.liedFrom?.rejected, 'BadSignature', `시험 전제: 서비스가 보낸 거래를 계정이 BadSignature 로 거절했다 — ${j(E.liedFrom ?? null)}`);
+    assert.equal((await provider.getTransactionReceipt(E.liedFrom.txHash))?.status, 0);
+    assert.equal(r.status, 409, j(r.body)); assert.equal(r.body.reason, 'session_end_rejected');
+    assert.equal(r.body.rejected, 'BadSignature', `서비스가 댄 이름을 그대로 옮겼다: ${j(r.body)}`);
+    assert.equal(r.body.txHash, E.liedFrom.txHash, j(r.body)); assert.equal(r.body.ended, false, j(r.body)); assert.equal('atNonce' in r.body, false, j(r.body));
+    assert.equal(await boundOf(s.account, s.pk_i), 0n);
     assert.equal((await sessionOf(E, a.ch)).ended, undefined, '끝나지 않은 세션에 ended 를 적었다');
   });
   let live = null;
