@@ -139,7 +139,7 @@ async function userSend(up, value = '0.000001', to = TO) {
   await up.fill('#txTo', to); await up.fill('#txValue', value);
   await up.click('#txBtn');
 }
-const NOT_SENT_WORDS = /예상치 못한|전송 실패|보내지 못했|HTTP 202|아무것도 보내지/;
+const NOT_SENT_WORDS = /예상치 못한|요청을 끝내지 못했습니다|전송 실패|보내지 못했|HTTP 202|아무것도 보내지/;
 try {
   CHAIN_URL = (await wallet.get('/user/config')).body.chainRpcUrl; assert.ok(CHAIN_URL, '시험 전제: 지갑 설정에 chainRpcUrl 이 없다');
   const A = await newBrowserWith('c5'.repeat(32));
@@ -481,7 +481,7 @@ try {
       assert.deepEqual(s.buttons, ['authWrapPasskeyBtn', 'authWrapStopBtn'], j(s)); assert.equal(s.lost, false, j(s));
       assert.ok(s.text.includes('또 닫혔습니다') && s.text.includes('백업이 없어'), j(s));
       await popup.click('#authWrapStopBtn');
-      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v); assert.ok(!/예상치 못한/.test(v), v);
+      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v); assert.ok(!/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
       assert.equal(await page.$eval('#loginBtn', (b) => b.hidden || b.disabled), false, '로그인 버튼을 다시 쓸 수 없다');
       assert.equal(Q.hits.create, 0, j(Q.hits));
       await page.close();
@@ -509,7 +509,7 @@ try {
       await clickLogin(H, page);
       await Promise.race([hold.came, new Promise((_, x) => setTimeout(() => x(new Error('시험 전제: 승인 창이 계정이 있는지 묻지 않았다(30초)')), 30_000))]);
       const v = await settled(page, '#verdict', 60_000);
-      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다'), v); assert.ok(!v.includes('예상치 못한'), v);
+      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다'), v); assert.ok(!/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
       assert.ok(Date.now() - t0 < 50_000, `${Date.now() - t0}ms`);
       assert.deepEqual(H.hits, { create: 0, get: 0 }, `패스키를 물었다: ${j(H.hits)}`);
       assert.equal(posts(H, n0, '/cia/issue'), 0, '발급 요청을 보냈다');
@@ -680,11 +680,11 @@ try {
       try {
         await up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
         await userSend(up);
-        const v = await settled(up, '#txVerdict', 90_000); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한/.test(v), `/user ${mode}: ${v}`);
+        const v = await settled(up, '#txVerdict', 90_000); assert.ok(v.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한|요청을 끝내지 못했습니다/.test(v), `/user ${mode}: ${v}`);
         await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
         await page.bringToFront();
         const popup = await clickTx(A, page, '0.0001');
-        const s = await settled(page, '#txVerdict', 90_000); assert.ok(s.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한/.test(s), `서비스 ${mode}: ${s}`);
+        const s = await settled(page, '#txVerdict', 90_000); assert.ok(s.includes('서비스 서버에 닿지 못했습니다') && !/예상치 못한|요청을 끝내지 못했습니다/.test(s), `서비스 ${mode}: ${s}`);
         if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
       } finally { await A.ctx.unroute(RELAY); }
     }
@@ -696,7 +696,7 @@ try {
     await page.route('**/user/config', (r) => r.abort());
     await page.goto(`${wallet.base}/user`);
     await page.waitForSelector('#fatalCard', { state: 'visible', timeout: 15_000 });
-    const v = await flat(page, '#fatalCard'); assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !v.includes('예상치 못한'), v);
+    const v = await flat(page, '#fatalCard'); assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
     await page.close();
     const c = await A.ctx.newPage();
     await c.route('**/user/config', (r) => r.abort());
@@ -714,7 +714,7 @@ try {
     try {
       const popup = await clickLogin(A, page);
       const v = await settled(page, '#verdict', 60_000);
-      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !/예상치 못한/.test(v), v);
+      assert.ok(v.includes('zkIdP 서버에 닿지 못했습니다') && !/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
       if (!popup.isClosed()) await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
     } finally { await A.ctx.unroute(CFG); }
     await page.close();
@@ -931,7 +931,7 @@ try {
       await userSend(up);
       const v = await settled(up, '#txVerdict', 180_000);
       assert.ok(!(await up.$eval('#txVerdict', (e) => e.classList.contains('ok'))), `폐기된 계정의 세션 거래가 성공으로 보인다: ${v}`);
-      assert.ok(!/예상치 못한/.test(v), v);
+      assert.ok(!/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
       await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
       assert.equal(await up.$eval('#wrapRevokeAccountBtn', (e) => e.checkVisibility()), true, '폐기된 계정이라 "내 계정 폐기" 를 숨겼다');
       const u0 = up.url();
@@ -1072,7 +1072,7 @@ try {
       await up.waitForURL((u) => u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 30_000 });
       await waitText(up, '#storageVerdict', '처리됐는지 확인하지 못했습니다', 30_000);
       const v = await flat(up, '#storageVerdict');
-      assert.ok(v.includes('제한 시간 안에 답하지 않았습니다') && !/폐기하지 못했습니다|세션을 만들지 않았습니다|예상치 못한/.test(v), v);
+      assert.ok(v.includes('제한 시간 안에 답하지 않았습니다') && !/폐기하지 못했습니다|세션을 만들지 않았습니다|예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
     } finally { await h.drop(); }
     await up.close(); await E.ctx.close();
   });
@@ -1119,7 +1119,7 @@ try {
         await toUser();
         await waitText(up, '#loginsVerdict', '처리됐는지 확인하지 못했습니다', 30_000).catch((e) => bad.push(`${name}: ${e.message}`));
         const v = await flat(up, '#loginsVerdict');
-        if (!v.includes('제한 시간 안에 답하지 않았습니다') || /더하지 못했습니다|떼지 못했습니다|예상치 못한/.test(v)) bad.push(`${name}: ${v.slice(0, 200)}`);
+        if (!v.includes('제한 시간 안에 답하지 않았습니다') || /더하지 못했습니다|떼지 못했습니다|예상치 못한|요청을 끝내지 못했습니다/.test(v)) bad.push(`${name}: ${v.slice(0, 200)}`);
         if ((await up.$eval('#loginsAddBtn', (b) => b.dataset.busy ?? null)) !== null) bad.push(`${name}: 더하기 버튼이 풀리지 않았다`);
       } finally { await h.drop(); }
     };

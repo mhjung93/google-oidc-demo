@@ -582,9 +582,10 @@ t('패스키 사유: passkey_unsupported 조치는 두 주소를 다 말한다; 
 // 정적 서버의 1mb 초과 본문(413)·RPC 배치 상한(400)도 사전에 있다.
 t('internal 은 서버를 단정하지 않는다; payload_too_large·rpc_batch_too_large 가 있다', () => {
   const R = S.reasons;
-  assert.equal(/서버/.test(R.internal.ko.title + R.internal.ko.cause), false, R.internal.ko.title + ' / ' + R.internal.ko.cause);
-  assert.equal(/server/i.test(R.internal.en.title + R.internal.en.cause), false, R.internal.en.title + ' / ' + R.internal.en.cause);
-  assert.match(R.internal.ko.title, /예상치 못한 오류/); assert.match(R.internal.en.title, /unexpected error/i);
+  // 이 사유는 화면 안의 예외에서도 난다 — 서버만 탓하지 않는다(서버를 말하면 "또는 이 화면" 과 함께). 2026-12-20(판정 S19): 제목은 "예상치 못한 오류" 가 아니다(아래 3차 사례가 문장을 본다)
+  assert.equal(/서버/.test(R.internal.ko.title + R.internal.ko.cause) && !/서버\(또는 이 화면\)/.test(R.internal.ko.cause), false, R.internal.ko.title + ' / ' + R.internal.ko.cause);
+  assert.equal(/server/i.test(R.internal.en.title + R.internal.en.cause) && !/server \(or this page\)/i.test(R.internal.en.cause), false, R.internal.en.title + ' / ' + R.internal.en.cause);
+  assert.equal(/예상치 못한 오류/.test(R.internal.ko.title) || /unexpected/i.test(R.internal.en.title), false, `${R.internal.ko.title} / ${R.internal.en.title}`);
   for (const c of ['payload_too_large', 'rpc_batch_too_large']) { const r = R[c]; assert.ok(r, c); for (const l of S.langs) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${c}.${l}.${f}`); }
 });
 

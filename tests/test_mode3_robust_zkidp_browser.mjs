@@ -317,7 +317,7 @@ try {
   await pendingRp('http://127.0.0.1:3299', 'zkS16');   // 관리자 화면의 RP 표가 그려지게(openAdmin 이 그 표를 기다린다 — 이 묶음만 돌 때)
   // 감사자 화면(/auditor)은 사용자 앱이 붙은 zkIdP 에서만 나온다 — 그 화면의 두 사례만 쓰는 zkIdP 하나를 더 띄운다
   let ciaApp = null;
-  const auditorBase = async () => { if (!ciaApp) { execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'ignore' }); ciaApp = await startIsolatedCia({ wrapper: true, env: { CIA_USER_APP: '1' } }); } return ciaApp.base; };
+  const auditorBase = async () => { if (!ciaApp) { execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'ignore' }); ciaApp = await startIsolatedCia({ wrapper: true, env: { CIA_USER_APP: '1', CIA_PUBLIC_URL: 'http://localhost:{port}' } }); } return ciaApp.base.replace('127.0.0.1', 'localhost'); };   // 사용자 앱은 패스키 규칙상 IP 가 아닌 주소로만 뜬다
   await t('S16 관리자 화면: 새로 고칠 때 zkIdP 에 닿지 못하면 저장한 비밀번호를 지우지 않고 게이트에 그 사유 — 닿게 되면 다시 넣지 않아도 열린다', async () => {
     const ctx = await browser.newContext(); const p = await openAdmin(ctx);
     await p.route('**/cia/rps', (r) => r.abort());
