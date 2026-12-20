@@ -154,6 +154,12 @@ t('9부·그 검토의 문구 키에 ko·en 이 있고(영어에 아포스트로
     for (const l of ['ko', 'en']) assert.ok(typeof o[l] === 'string' && o[l].trim() !== '', `ui.${k}.${l} 가 비었다`);
     for (const [l, v] of Object.entries(o)) if (/^en(_|$)/.test(l)) assert.equal(/['’]/.test(v), false, `ui.${k}.${l} 에 아포스트로피: ${v}`);
   }
+  // 판정 Q15(2026-12-20): 래퍼 변형을 더하거나 고친 사유 — 래퍼 변형이 비지 않고 그 영어에 아포스트로피가 없다(래퍼가 아닌 화면의 원문은 이번에 손대지 않았다)
+  for (const k of ['relay_bad_target', 'relay_inactive', 'relay_unavailable', 'session_end_unknown']) {
+    const R = S.reasons[k]; assert.ok(R?.ko_wr && R?.en_wr, `${k} 에 래퍼 변형이 없다`);
+    for (const l of ['ko_wr', 'en_wr']) for (const f of ['title', 'cause', 'action']) assert.ok(typeof R[l][f] === 'string' && R[l][f].trim() !== '', `reasons.${k}.${l}.${f} 가 비었다`);
+    for (const v of Object.values(R.en_wr)) assert.equal(/['’]/.test(v), false, `reasons.${k}.en_wr 에 아포스트로피: ${v}`);
+  }
   for (const k of ['relay_unknown_session', 'relay_bad_calldata', 'relay_rate_limited', 'relay_gas', 'session_end_rejected', 'session_end_timeout']) {
     const R = S.reasons[k]; assert.ok(R, k);
     for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(typeof R[l]?.[f] === 'string' && R[l][f].trim() !== '', `reasons.${k}.${l}.${f} 가 비었다`);
@@ -166,6 +172,23 @@ t('9부·그 검토의 문구 키에 ko·en 이 있고(영어에 아포스트로
     assert.equal(/RP|릴레이/.test(Object.values(S.reasons[k].ko_wr).join(' ')), false, `${k}.ko_wr 에 RP·릴레이`);
     assert.equal(/\bRP\b|relay\b/i.test(Object.values(S.reasons[k].en_wr).join(' ').replace(/relays/g, '')), false, `${k}.en_wr 에 RP·relay`);
   }
+  // 2026-12-20(9부 셀프 피드백 2차 — 검토 B M-10 → 판정 Q15): 같은 검사를 중계·세션 끝내기의 사유 전부(relay_*·session_end_*·session_no_*)로 — 화면이 실제로 내는 문장(reasonText,
+  // 래퍼·사용자 화면 rp·wallet)으로 본다. 원문의 RP 는 사용자 화면에서 "서비스" 로 바뀌므로 남는 것은 "릴레이"·relay 다
+  {
+    const save = { w: S.wrapper, p: S.page }, hits = [];
+    try {
+      S.wrapper = true;
+      for (const page of ['rp', 'wallet']) {
+        S.page = page;
+        for (const k of Object.keys(S.reasons).filter((x) => /^(relay_|session_end_|session_no_)/.test(x))) {
+          const ko = Object.values(S.reasonText(S.reasons[k], 'ko')).join(' '), en = Object.values(S.reasonText(S.reasons[k], 'en')).join(' ');
+          if (/\bRP\b|릴레이/.test(ko)) hits.push(`${k}.ko(${page}): ${ko}`);
+          if (/\bRP\b|relay\b/i.test(en.replace(/relays/g, ''))) hits.push(`${k}.en(${page}): ${en}`);
+        }
+      }
+    } finally { S.wrapper = save.w; S.page = save.p; }
+    assert.deepEqual(hits, [], `사용자 화면의 중계·끝내기 사유에 RP·릴레이:\n${hits.join('\n')}`);
+  }
   const sol = fs.readFileSync(new URL('../contracts/Mode3Wallet.sol', import.meta.url), 'utf8');
   const errors = [...sol.matchAll(/^\s*error\s+([A-Za-z0-9_]+)\s*\(/gm)].map((m) => m[1]);
   assert.ok(errors.length >= 13, `오류 이름을 읽지 못했다: ${errors.join(',')}`);
@@ -174,6 +197,36 @@ t('9부·그 검토의 문구 키에 ko·en 이 있고(영어에 아포스트로
     const keys = reasonSentence[name] ?? [`tx_revert_${name}`];
     for (const k of keys) for (const l of ['ko', 'en']) assert.ok(typeof S.ui[k]?.[l] === 'string' && S.ui[k][l].trim() !== '', `계정의 오류 ${name} 에 문장 ${k}.${l} 이 없다`);
   }
+  // 2026-12-20(판정 Q19 — 검토 B M-11): 반대쪽 — tx_revert_<X>·tx_revert_<X>_action 의 X 는 계정의 오류 이름이다(오타 키는 화면이 고르지 않아 조용히 안 쓰이는 문장이 된다).
+  // 이름이 아닌 키: named(이름만 보이는 문장)·unknown(이름 모름)·SessionAlreadyEnded_plain(nonce 없는 끝남)
+  const notNames = new Set(['named', 'unknown', 'SessionAlreadyEnded_plain']);
+  const strays = Object.keys(S.ui).map((k) => /^tx_revert_(.+?)(_action)?$/.exec(k)).filter(Boolean).map((m) => m[1]).filter((x) => !notNames.has(x) && !errors.includes(x));
+  assert.deepEqual(strays, [], `계정의 오류 이름이 아닌 tx_revert_ 키: ${strays.join(', ')}`);
+});
+// 2026-12-20(9부 셀프 피드백 2차 — 판정 Q10·Q13·Q14·Q16): 문장이 뜨는 모든 갈래에서 참인 꼴
+t('9부 2차 문구: 다시 누르기 셋은 결과 칸이 끝났다고 알린다(추정 아님)·래퍼 할 일은 어느 화면에서든 참·서비스가 모르는 세션 키는 로그인돼 있든 아니든 참·이름 없는 확인 못 함', () => {
+  const save = { w: S.wrapper, p: S.page };
+  try {
+    S.wrapper = true; S.page = 'wallet';
+    const ui = (k, l) => S.text(S.ui[k], l), rs = (k, l) => S.reasonText(S.reasons[k], l);
+    for (const [k, get] of [['wallet_session_end_chain_unavailable', (l) => ui('wallet_session_end_chain_unavailable', l)], ['wallet_session_end_unconfirmed', (l) => ui('wallet_session_end_unconfirmed', l)], ['session_end_timeout.action', (l) => rs('session_end_timeout', l).action]]) {
+      assert.ok(get('ko').endsWith('계정이 그 끝내기 거래를 거절하고, 결과 칸이 이 세션이 이미 끝났다고 알립니다.') || get('ko').endsWith('계정이 다시 보낸 끝내기 거래를 거절하고, 결과 칸이 이 세션이 이미 끝났다고 알립니다.'), `${k}.ko: ${get('ko')}`);
+      assert.ok(get('en').endsWith('and the result box says the session already ended.'), `${k}.en: ${get('en')}`);
+      assert.equal(/보입니다|it shows/.test(get('ko') + get('en')), false, `${k}: 추정으로 읽히는 꼬리`);
+    }
+    assert.deepEqual([rs('relay_bad_calldata', 'ko').action, rs('relay_bad_calldata', 'en').action], ['같은 버튼으로 다시 보내세요.', 'Send again with the same button.'], 'relay_bad_calldata 래퍼 할 일(Q14) — /user 에서도 참');
+    assert.ok(rs('relay_gas', 'ko').action.startsWith('잠시 뒤 다시 보내세요(보낼 데이터가 크면 줄여서).') && /with less data/.test(rs('relay_gas', 'en').action), `relay_gas 래퍼 할 일(Q14): ${JSON.stringify([rs('relay_gas', 'ko').action, rs('relay_gas', 'en').action])}`);
+    assert.ok(ui('wallet_session_end_rejected_alive', 'ko').endsWith('되풀이되면 계정을 폐기해 막을 수 있습니다.') && ui('wallet_session_end_rejected_alive', 'en').endsWith('If it repeats, revoking the account blocks it.'), 'wallet_session_end_rejected_alive 꼬리(Q14)');
+    // Q16: 서비스 화면이 로그인돼 있지 않은 갈래(새로 고친 탭 — 서비스가 그 세션을 모른다)에서도 참 — 로그아웃은 "로그인돼 있으면" 의 조건 아래에만
+    const us = rs('relay_unknown_session', 'ko').action, use = rs('relay_unknown_session', 'en').action;
+    assert.ok(/^서비스 화면에서 다시 로그인한 뒤 다시 보내세요/.test(us) && /로그인된 채이면 먼저 맨 위의 "로그아웃"/.test(us), `relay_unknown_session.ko_wr.action: ${us}`);
+    assert.ok(/^Sign in on the service page again, then send again/.test(use) && /if the service page still shows you as signed in, press "Log out" at the top first/.test(use), `relay_unknown_session.en_wr.action: ${use}`);
+    // Q10: 확인하지 못한 끝내기의 이름 자리에 날 것의 unknown 이 오지 않게 — 이름 없는 문장이 따로 있다
+    assert.ok(ui('wallet_session_end_rejected_unseen_unnamed', 'ko') === '서비스는 끝내기 거래를 계정이 거절했다고 답했지만(되돌림 이름은 모름), 이 브라우저는 체인에서 그 거래를 확인하지 못했습니다.', 'unseen_unnamed.ko');
+    assert.ok(ui('wallet_session_end_rejected_unseen_unnamed', 'en') === 'The service answered that the account rejected the session end transaction (revert name unknown), but this browser could not confirm that transaction on the chain.', 'unseen_unnamed.en');
+    // Q15: relay_bad_target 의 래퍼 변형
+    assert.deepEqual(Object.values(rs('relay_bad_target', 'ko')), ['서비스가 받는 주소를 받지 않았습니다', '보낼 주소가 거래에 실린 PPID 로 이 서비스가 계산한 계정 주소와 다릅니다 — 다른 서비스의 세션이거나 거래 내용이 바뀌었습니다. 보내지 않았습니다.', '같은 버튼으로 다시 보내세요.']);
+  } finally { S.wrapper = save.w; S.page = save.p; }
 });
 // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 확인 창 → 패스키 → 체인 기록이다 — Google 을 말하지 않고, 서비스의 사유와 결과 문구가 ko·en 에 있다(영어에 아포스트로피 없음).
 t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Google 을 말하지 않는다; 진행·결과·사유가 ko·en 에 있다; 폐기 목록·Google 왕복 문구가 없다', () => {

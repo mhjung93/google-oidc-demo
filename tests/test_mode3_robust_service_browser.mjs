@@ -107,6 +107,26 @@ async function chainTrap(B, mode) {
   await B.ctx.route(match, handler);
   return async () => { release(); await B.ctx.unroute(match, handler); };
 }
+/** 이 브라우저의 체인 읽기 가운데 호출 데이터가 selectors 의 하나로 시작하는 eth_call 만 JSON-RPC 오류로 답한다(2026-12-20 판정 Q9·Q19 — 그 읽기만 못 하는 체인). 푸는 함수를 돌려준다. */
+async function chainFailCalls(B, selectors) {
+  const match = (u) => u.href.startsWith(CHAIN_URL);
+  const hit = (m) => m?.method === 'eth_call' && selectors.some((s) => String(m.params?.[0]?.data ?? m.params?.[0]?.input ?? '').toLowerCase().startsWith(s));
+  let failed = 0;
+  const handler = async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.continue();
+    let body; try { body = JSON.parse(req.postData() ?? 'null'); } catch { return route.continue(); }
+    const list = Array.isArray(body) ? body : [body];
+    if (!list.some(hit)) return route.continue();
+    try {
+      const resp = await route.fetch(); const out = await resp.json();
+      const fix = (o) => (hit(list.find((x) => x?.id === o?.id)) ? (failed++, { jsonrpc: '2.0', id: o.id, error: { code: -32000, message: 'test: this read is blocked' } }) : o);
+      await route.fulfill({ response: resp, body: JSON.stringify(Array.isArray(out) ? out.map(fix) : fix(out)) });
+    } catch { /* 창이 닫혔다 */ }
+  };
+  await B.ctx.route(match, handler);
+  return { failed: () => failed, release: () => B.ctx.unroute(match, handler) };
+}
 /** 출금을 누르고 승인 창을 돌려준다. */
 async function clickTx(B, page, value, to = TO) {
   await page.fill('#txTo', to); await page.fill('#txValue', value);
@@ -360,7 +380,8 @@ try {
     const h = await page.$eval('#txVerdict a', (a) => a.title); assert.match(h, /^0x[0-9a-f]{64}$/);
     assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
     assert.equal(await chainRevertName(h), 'InvalidProof', '체인의 되돌림 이름이 InvalidProof 가 아니다(판정 N17)');
-    assert.ok(v.includes('같은 버튼으로 다시 보낼 수 있습니다'), `할 일 문장이 없다(판정 N17): ${v}`);
+    // 할 일은 일반 문장(tx_rejected_chain_action)만의 꼬리로 본다(판정 Q19 — "같은 버튼으로 다시 보낼 수 있습니다" 는 UntrustedKeys 의 할 일에도 있다)
+    assert.ok(v.includes('되풀이되면 서비스 화면 맨 위의 "로그아웃"'), `할 일 문장(일반)이 없다(판정 N17·Q19): ${v}`);
     assert.equal(await loggedIn(page), true, '거절 뒤 로그아웃됐다');
     assert.equal(await page.evaluate(() => { const b = document.getElementById('txBtn'); return b.disabled || b.dataset.tourBusy === '1'; }), false, '출금 버튼이 풀리지 않았다');
     if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
@@ -391,7 +412,7 @@ try {
     await up.close(); await page.close();
   });
   // ---- 9부 검토 판정 N10·N12·N6·N11(2026-12-20) ----
-  await t('N10 출금의 중계 본문에서 증명의 zkIdP 키(pub[7])를 바꿈 — 체인이 UntrustedKeys 로 거절하고, 할 일은 "다시 로그인해도 같습니다"(로그인도 같은 키를 본다 — "로그아웃 뒤 다시 로그인" 이 아니다)', async () => {
+  await t('N10 출금의 중계 본문에서 증명의 zkIdP 키(pub[7])를 바꿈 — 체인이 UntrustedKeys 로 거절하고, 할 일은 "다시 로그인해도 같습니다"(로그인은 서비스가 믿는 키를, 계정은 배포 때 새긴 키를 본다 — 둘이 다르면 다시 로그인해도 다음 거래가 같은 이름으로 거절된다. "로그아웃 뒤 다시 로그인" 이 아니다)', async () => {
     const { page, popup, v, h } = await txMutated((d) => { const pub = [...d[5]]; pub[7] = BigInt(pub[7]) + 1n; return [d[0], d[1], d[2], d[3], d[4], pub]; });
     assert.equal(await chainRevertName(h), 'UntrustedKeys');
     assert.ok(v.includes('증명의 발급자 키가 이 계정이 믿는 zkIdP 키가 아닙니다.') && v.includes('다시 로그인해도 같습니다'), v);
@@ -445,6 +466,67 @@ try {
     const row = await p.evaluate((h) => [...document.querySelectorAll('#txs tbody tr')].find((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h))?.textContent ?? '', fake.txHash);
     assert.ok(row.includes('거절됨(이름 모름)') && !row.includes('unknown'), row);
     await p.unroute('**/api/mode3/txs'); await p.close();
+  });
+
+  // ---- 9부 셀프 피드백 2차 판정 Q9·Q10·Q12·Q19(2026-12-20) ----
+  await t('Q12 서비스 관리자 화면의 거래 목록: 영수증 전(pending)의 줄은 추정 때의 이름이 있어도 "대기" — "거절됨(…)" 은 영수증 뒤에만', async () => {
+    const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForSelector('#adminGate', { state: 'hidden', timeout: 20_000 });
+    const fake = { at: new Date().toISOString(), txHash: '0x' + 'ce'.repeat(32), account: '0x' + '11'.repeat(20), PPID: '1', kind: 'transfer', target: TO, value: '0', deployTxHash: null, status: 'pending', blockNumber: null, rejected: 'NonceMismatch' };
+    await p.route('**/api/mode3/txs', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ txs: [fake] }) }));
+    try {
+      await p.click('#refreshTxs');
+      await p.waitForFunction((h) => [...document.querySelectorAll('#txs code')].some((c) => c.title === h), fake.txHash, { timeout: 15_000 });
+      const row = await p.evaluate((h) => [...document.querySelectorAll('#txs tbody tr')].find((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h))?.textContent ?? '', fake.txHash);
+      assert.ok(row.includes('대기') && !row.includes('거절됨'), `영수증 전의 줄에 추정의 이름을 거절로 보였다: ${row}`);
+    } finally { await p.unroute('**/api/mode3/txs'); await p.close(); }
+  });
+  /** 서비스로 가는 끝내기의 서명을 깨뜨려 보내고(계정은 BadSignature 로 거절하는 진짜 거래) 답의 rejected 를 name 으로 바꿔 넘기는 route 처리기. */
+  const lieEnd = (name) => async (route) => {
+    const b = JSON.parse(route.request().postData() ?? '{}');
+    const sig = b.sig.slice(0, 10) + (b.sig[10] === 'a' ? 'b' : 'a') + b.sig.slice(11);
+    const resp = await route.fetch({ postData: JSON.stringify({ ...b, sig }) }); const out = await resp.json();
+    await route.fulfill({ response: resp, body: JSON.stringify({ ...out, ...(typeof out.rejected === 'string' ? { rejected: name } : {}) }) });
+  };
+  await t('Q9 살아 있는 세션: 서비스가 서명을 깨뜨린 끝내기를 보내고 "SessionAlreadyEnded" 라고 답하며 브라우저가 그 블록의 이름을 다시 읽지 못하면 — "이 세션은 이미 … 끝났습니다" 라고 단정하지 않고 "되돌림 이름: SessionAlreadyEnded." + "세션은 끝나지 않았습니다", 거래 링크', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    const trap = await chainFailCalls(A, [walletInterface.getFunction('endSession').selector]);
+    let v;
+    try { v = await endLiveVia(up, lieEnd('SessionAlreadyEnded')); } finally { await trap.release(); }
+    assert.ok(!v.includes('이 세션은 이미') && v.includes('되돌림 이름: SessionAlreadyEnded.') && v.includes('세션은 끝나지 않았습니다'), `살아 있는 세션을 서비스의 이름만으로 "이미 끝났다" 고 했다: ${v}`);
+    assert.ok(trap.failed() > 0, '시험 전제: 브라우저의 이름 다시 읽기(endSession eth_call)를 막지 못했다');
+    const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature', '시험 전제: 체인은 BadSignature 로 거절했다');
+    assert.equal(await up.evaluate(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '')), false, '살아 있는 세션을 끝냄으로 그렸다');
+    await up.close(); await page.close();
+  });
+  await t('Q19 거절된 끝내기 뒤 세션 상태를 다시 읽지 못하면(sessionBound 읽기 실패 — ended null) — "체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다" + 체인의 이름(BadSignature)·거래 링크, "끝나지 않았습니다" 라고 단정하지 않는다', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    const trap = await chainFailCalls(A, [walletInterface.getFunction('sessionBound').selector]);
+    let v;
+    try { v = await endLiveVia(up, lieEnd('BadSignature')); } finally { await trap.release(); }
+    assert.ok(trap.failed() > 0, '시험 전제: 세션 상태 읽기(sessionBound eth_call)를 막지 못했다');
+    assert.ok(v.includes('거래의 세션 키 서명이 거래 내용이나 이 세션 키와 맞지 않습니다.') && v.includes('체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다') && !v.includes('세션은 끝나지 않았습니다'), v);
+    const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature');
+    await up.close(); await page.close();
+  });
+  await t('Q19·Q10 해시 없는 거절 답: 이미 끝낸 세션이면(ended true) 상태 줄이 "이 세션은 이미 nonce … 에서 끝났습니다."; 이름이 없는 답(unknown)은 "(되돌림 이름은 모름)" — 날 것의 unknown 이 없다', async () => {
+    const page = await freshLogin(A);
+    const up = await openUser(A.ctx);
+    // 살아 있는 세션에 이름 없는 거절 답(해시 없음) — 확인하지 못했다는 문장의 이름 자리
+    let v = await endLiveVia(up, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), rejected: 'unknown' }) }));
+    assert.ok(v.includes('세션 끝내기를 체인에서 확인하지 못했습니다') && v.includes('(되돌림 이름은 모름)') && !v.includes('unknown') && v.includes('세션은 끝나지 않았습니다'), `이름 없는 답(판정 Q10): ${v}`);
+    // 진짜로 끝낸 뒤 해시 없는 거절 답 — 다시 읽은 상태(끝남)를 nonce 와 함께
+    await up.waitForFunction(() => { const bs = [...document.querySelectorAll('#sessionActions button')]; return bs.some((b) => /세션 끝내기/.test(b.textContent)) && !bs.some((b) => b.disabled); }, null, { timeout: 15_000 });
+    await up.evaluate(() => [...document.querySelectorAll('#sessionActions button')].find((x) => /세션 끝내기/.test(x.textContent)).click());
+    await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
+    await up.waitForFunction(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '') && [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent) && !b.disabled), null, { timeout: 15_000 });
+    v = await endLiveVia(up, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), rejected: 'BadSignature' }) }));
+    assert.ok(v.includes('세션 끝내기를 체인에서 확인하지 못했습니다') && /이 세션은 이미 nonce [0-9]+ 에서 끝났습니다\./.test(v) && !v.includes('세션은 끝나지 않았습니다'), `해시 없음 + 끝남: ${v}`);
+    assert.equal(await up.$('#sessionVerdict a'), null, '확인하지 못한 거래의 링크를 보였다');
+    await up.close(); await page.close();
   });
 
   // ---- 판정 P9: 응답 없는 상대 ----
