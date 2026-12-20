@@ -1058,15 +1058,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     } catch { /* 못 읽음 — 보이지 않는다 */ }
     return null;
   }
-  /** 계정이 거절한 끝내기 거래의 해시를 체인에서 확인한다(2026-12-20 9부 M6): 영수증이 있고 status 0 이고 받는 쪽이 그 계정이고, 거래의 입력이 이 세션 키(pk_i)의 endSession 이면
-   *  그 해시, 아니면 null(없음·못 읽음·다른 거래 — 같은 계정의 거절된 execute·다른 세션 키의 끝내기, 9부 검토 판정 N6). 상한은 위와 같은 3초. */
+  /** 계정이 거절한 끝내기 거래를 체인에서 확인한다(2026-12-20 9부 M6): 영수증이 있고 status 0 이고 받는 쪽이 그 계정이고, 거래의 입력이 이 세션 키(pk_i)의 endSession 이면
+   *  { txHash, tx, receipt }(부르는 쪽이 같은 거래를 다시 읽지 않고 그 블록에 다시 건다 — 9부 2차 판정 Q8), 아니면 null(없음·못 읽음·다른 거래 — 같은 계정의 거절된 execute·
+   *  다른 세션 키의 끝내기, 9부 검토 판정 N6). 상한은 위와 같은 3초. */
   async function rejectedTxOf(txHash, account, pk_i) {
     if (!txHash) return null;
     try {
       const [rc, tx] = await bounded(Promise.all([provider.getTransactionReceipt(txHash), provider.getTransaction(txHash)]), 3000);
       if (!rc || rc.status !== 0 || String(rc.to ?? '').toLowerCase() !== String(account).toLowerCase() || !tx) return null;
       const args = walletInterface.decodeFunctionData('endSession', tx.data);   // 선택자가 다르면 던진다 — 아래 catch 가 null
-      if (BigInt(args[0]) === BigInt(pk_i)) return txHash;
+      if (BigInt(args[0]) === BigInt(pk_i)) return { txHash, tx, receipt: rc };
     } catch { /* 못 읽음·끝내기가 아님 — 보이지 않는다 */ }
     return null;
   }
@@ -2149,12 +2150,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 409 session_end_rejected { rejected, txHash } — 확인하지 못하면 거래 해시를 보이지 않는다. 그 세션 키가 체인에서 이미 끝나 있으면(SessionAlreadyEnded — 다른 탭·기기·콘솔이 끝냈다)
       // 이 브라우저의 세션 기록에도 ended 를 적고(이미 적혀 있으면 그대로) atNonce 를 싣는다
       if (typeof body.rejected === 'string') {
-        const rejected = /^[A-Za-z0-9_]{1,64}$/.test(body.rejected) ? body.rejected : 'unknown';
+        let rejected = /^[A-Za-z0-9_]{1,64}$/.test(body.rejected) ? body.rejected : 'unknown';
         const shown = await rejectedTxOf(txHash, account, s.pk_i);
+        // 이름도 서비스의 말을 옮기지 않는다(9부 2차 판정 Q8 — recordTx 와 같다): 이 세션 키의 끝내기로 확인한 거래면 그 블록 상태에 같은 호출을 같은 한도로 다시 걸어 읽은 이름.
+        // 읽지 못했거나(던짐) 다시 건 호출이 되돌려지지 않으면(null) 서비스가 댄 이름을 그대로 둔다. 래퍼만(recordTx 의 다시 읽기처럼) — 다른 방식은 그대로다
+        if (WRAP && shown) { try { const named = await chain.revertNameAt(shown.tx, Number(shown.receipt.blockNumber)); if (named) rejected = named; } catch { /* 못 읽음 — 서비스의 이름 */ } }
         const bound = await chain.sessionBound(account, s.pk_i);
         const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
         if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
-        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
+        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown.txHash } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
       }
       // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
       // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 끝내기 거래가 나가(이미 끝났으면 계정이 SessionAlreadyEnded 로 거절한다) 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
