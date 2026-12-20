@@ -20,7 +20,8 @@ export async function relayAnswer(res) {
  *  · send(q): 준비한 거래를 중계에 보낸다 → 중계의 답 본문. 던지면 { ok: false, reason: 'relay_unavailable', detail, thrown: true }.
  *  · retry(기본 참): 503 registry_unpublished 면 2초 간격으로 최대 15번 다시 준비한다 — 그동안 세션은 남아 있다(옛 증명을 지금 보내면 실행돼 버린다).
  *    그리고 표시(expectReject) 없이 보낸 거래에 중계가 400 relay_gas + StaleRegistryRoot 로 답하면(정직한 경합 — 준비와 전송 사이에 남의 가입·저장으로 root 만 바뀌었다, D10)
- *    한 번만 새로 준비해 보낸다. 두 번째도 같으면 그 답으로 끝난다. 표시를 실은 거래의 같은 답은 "그 세션 키가 이 서비스에 로그인한 적이 없다" 는 뜻이라 다시 하지 않는다.
+ *    한 번만 새로 준비해 보낸다. 두 번째도 같으면 그 답으로 끝난다. 표시를 실은 거래에는 중계가 이 답을 내지 않는다(2026-12-20 9부 — 로그인한 세션 키면 실제 거래로 보내
+ *    계정이 거절하고, 로그인한 적 없는 세션 키면 400 relay_unknown_session) — 그래서 표시를 실은 거래는 다시 하지 않는다.
  *  · lagReason: 15번 기다려도 거울이 따라오지 않았을 때 준비 실패의 사유를 이것으로 바꾼다(래퍼 화면은 'mirror_lag' — registry_unpublished 의 문장은 로그인용이다:
  *    "새 자격증명이 … 다시 로그인하세요". 거래는 아무것도 보내지 않았고 세션은 남아 있다, 최종 검토 M-1). null 이면 그대로.
  *  · onWait(i)·onReprove()·onSending(): 진행 표시(기다림 i번째·다시 증명·보내는 중).
