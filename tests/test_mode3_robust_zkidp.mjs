@@ -259,6 +259,26 @@ try {
     const ok = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(ok.status, 200, j(ok.body));
   });
 
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S19·S22 ----
+  await t('S19 감사자의 답 모양이 틀리면(공개 조각·부분 복호를 읽지 못함) 열기는 500 internal 이 아니라 502 trace_auditors_unavailable', async () => {
+    await stopAuditors();
+    const fake = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(req.url.startsWith('/pk') ? JSON.stringify({ shares: [{ index: 1, X: 'not-a-point' }, { index: 2, X: null }] }) : JSON.stringify({ parts: [{ index: 1, D: 'x' }, { index: 2 }] })); });
+    await new Promise((r) => fake.listen(Number(AUD_PORT), '127.0.0.1', r));
+    try { const r = await cia.adminPost(`/cia/admin/trace/${id0}/open`); assert.equal(r.status, 502, j(r.body)); hasReason(r, 'trace_auditors_unavailable'); }
+    finally { await new Promise((r) => fake.close(r)); auditors = await startAuditors(); }
+  });
+  await t('S22 래퍼에서 닫힌 화면 주소(/account·/login)를 브라우저로 열면 날것 JSON 이 아니라 wrapper_mode 의 문장과 홈 링크가 든 작은 화면 — API 요청의 답은 그대로 JSON', async () => {
+    for (const p of ['/account', '/login']) {
+      const r = await fetch(`${cia.base}${p}`, { headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
+      const body = await r.text();
+      assert.equal(r.status, 403, `${p}: ${r.status}`);
+      assert.match(r.headers.get('content-type') ?? '', /text\/html/, `${p}: ${r.headers.get('content-type')}`);
+      assert.ok(body.includes('이 서버에는 없는 기능입니다') && /href="\/"/.test(body), `${p}: ${body.slice(0, 300)}`);
+      const api = await fetch(`${cia.base}${p}`, { headers: { Accept: 'application/json' } });
+      assert.equal(api.status, 403); assert.equal((await api.json()).reason, 'wrapper_mode');
+    }
+  });
+
   // ---- C#11 감사자의 실리지 않는 거래 ----
   await t('C#11: 응답 표시 거래가 블록에 실리지 않으면 그 응답은 상한 뒤 502 trace_respond_failed — 줄이 풀려 다른 감사자의 응답은 끝난다', async () => {
     const id1 = await requestOpen();

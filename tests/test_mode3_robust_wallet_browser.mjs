@@ -837,7 +837,7 @@ try {
   });
 
   // ---- 요구 반영 점검 3차(2026-12-20) 판정 S1·S4·S2·S7: /user 의 조건 공개·폐기 뒤의 보내기 카드·"내 계정 폐기" ----
-  const UNSAT = '속성 증명을 만들지 못했습니다';
+  const UNSAT = '내 속성으로 증명할 수 없습니다';   // disclosure_unsatisfiable 의 까닭(래퍼) — 빈 속성·조건 불만족을 가르지 않는 한 문장
   const relayPosts = (B, n0) => posts(B, n0, '/api/mode3/relay');
   /** /user 의 결과 칸을 비운다(다음 동작의 결과만 보려고). */
   const clearTxVerdict = (up) => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
@@ -865,8 +865,10 @@ try {
       await (await freshLogin(F)).close();   // 저장이 자격증명을 내렸다 — 새 값의 세션
       const up = await openUser(F.ctx);
       await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
-      for (const [what, set] of [['범위 밖 출생연도', async () => { await up.check('#dk0'); await up.fill('#discLo0', '2000'); await up.fill('#discHi0', '2005'); }],
-        ['다른 국가', async () => { await up.check('#dk1'); await up.selectOption('#discCountry', 'JP'); }]]) {
+      // 조건 칸은 접힌 절 안에 있다 — 값은 스크립트로 넣는다(사용자가 펼쳐 넣은 것과 같은 상태)
+      for (const [what, set] of [['범위 밖 출생연도', () => up.evaluate(() => { document.getElementById('dk0').checked = true; document.getElementById('discLo0').value = '2000'; document.getElementById('discHi0').value = '2005'; })],
+        // 국가는 집합 조건(허용 국가)으로 건다 — "조건 증명 보내기" 가 쓰는 길. 국가 줄(dk1)의 정확한 값 조건은 스키마가 범위 조건으로 받지 않는다(predicate_type — 이 판정 밖, 보고서 걱정)
+        ['허용 국가 밖', () => up.evaluate(() => { document.getElementById('setSlot').value = '1'; document.getElementById('setMembers').value = 'JP,US'; })]]) {
         await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setSlot').value = ''; });
         await set(); await clearTxVerdict(up);
         const n0 = F.reqs.length;
@@ -878,15 +880,17 @@ try {
         assert.ok(!/제외/.test(notes), `${what}: ${notes}`);
         await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
       }
-      // S4: 서비스의 허용 국가를 모르고 허용 원소 칸이 비어 있으면 내 국가로 채우고 보내지 않는다 — 그 사실과 할 일을 결과 칸에 한 줄
+      // S4: 서비스의 허용 국가를 모르고 허용 원소 칸이 비어 있으면 내 국가로 채우고 보내지 않는다 — 그 사실과 할 일을 결과 칸에 한 줄.
+      // 이 서비스는 로그인 때 허용 국가를 준다 — 저장된 세션 기록의 정책만 지워 "모르는" 세션을 만든다(옛 기록·정책 없는 서비스와 같다)
+      await up.evaluate(() => new Promise((ok, no) => { const o = indexedDB.open('mode3-user', 1); o.onerror = () => no(o.error); o.onsuccess = () => { const st = o.result.transaction('kv', 'readwrite').objectStore('kv'); const g = st.get('sessions'); g.onsuccess = () => { const v = g.result ?? {}; for (const x of Object.values(v)) x.policy = null; st.put(v, 'sessions').onsuccess = () => ok(); }; g.onerror = () => no(g.error); }; }));
+      await up.waitForTimeout(3000);   // 2초 주기 새로고침이 세션 목록을 다시 읽는다
       await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setMembers').value = ''; });
       await clearTxVerdict(up);
       const n1 = F.reqs.length;
       await up.click('#claimBtn');
-      await waitText(up, '#txVerdict', '트랜잭션 보내기', 10_000);
-      const g = await flat(up, '#txVerdict');
-      assert.ok(g.includes('KR') && /허용 국가/.test(g), g);
-      assert.equal(await up.$eval('#setMembers', (e) => e.value), 'KR');
+      await waitText(up, '#txVerdict', '허용 국가', 10_000);
+      const g = await flat(up, '#txVerdict'), filled = await up.$eval('#setMembers', (e) => e.value);
+      assert.ok(filled && g.includes(filled) && /허용 국가/.test(g), `${filled}: ${g}`);
       await up.waitForTimeout(1000);
       assert.equal(relayPosts(F, n1), 0, '짐작으로 채운 조건을 보냈다');
       await up.close();
@@ -914,7 +918,12 @@ try {
       await (await freshLogin(V)).close();
       const rv = await stack.cia.adminPost('/cia/revoke', { scope: 'account', uid: uidOf(google.provider, V.sub) });
       assert.equal(rv.status, 200, `시험 전제: 관리자 폐기 ${j(rv.body)}`);
-      { const page = await loggedOutPage(V); await clickLogin(V, page); const v = await settled(page, '#verdict', 120_000); assert.ok(v.includes('폐기된 계정'), `시험 전제: ${v}`); await page.close(); }
+      // 다음 로그인 — 서비스에서 로그아웃하지 않는다(로그아웃하면 서비스가 그 세션을 지우고 지갑도 따라 지운다): 이 브라우저의 서비스 저장값·쿠키만 지워 로그인 버튼이 보이게 한다
+      { const page = await openPage(V.ctx);
+        await page.evaluate(() => localStorage.removeItem('mode3.rp.session'));
+        for (const c of await V.ctx.cookies(rp.base)) if (c.name.endsWith('.sid') && !c.name.startsWith('cia')) await V.ctx.clearCookies({ name: c.name });
+        await page.reload(); await page.waitForSelector('#loginBtn:not([hidden])', { timeout: 15_000 });
+        await clickLogin(V, page); const v = await settled(page, '#verdict', 120_000); assert.ok(v.includes('폐기된 계정'), `시험 전제: ${v}`); await page.close(); }
       const up = await openUser(V.ctx);
       await up.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
       assert.equal(await up.$eval('#txCard', (e) => e.checkVisibility()), true, '폐기된 계정이라 보내기 카드를 숨겼다');
@@ -1002,6 +1011,23 @@ try {
       await popup.waitForSelector('#authWrapStopBtn', { timeout: 60_000 });
       await popup.click('#authWrapStopBtn');
       const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v);
+      await page.close();
+    } finally { await P.ctx.close(); await Q.ctx.close(); }
+  });
+
+  // ---- 판정 S23(먼저 확인 — 확인 결과는 보고서): 폐기된 계정의 Google 계정으로 그 패스키가 없는 브라우저에서 로그인 — 걸음 순서는 그대로(고르기 창이 먼저), 닫히면 계정 폐기 문장 ----
+  await t('S23 폐기된 계정 + 그 패스키가 없는 브라우저: 고르기 창이 닫히면 "패스키 다시 확인" 을 되풀이하지 않고 서비스 화면이 "폐기된 계정입니다" 로 끝난다', async () => {
+    const P = await newBrowserWith('e6'.repeat(32), 'google-user-s23'), Q = await newBrowserWith('e7'.repeat(32), 'google-user-s23');
+    try {
+      await (await freshLogin(P)).close();
+      const rv = await stack.cia.adminPost('/cia/revoke', { scope: 'account', uid: uidOf(google.provider, P.sub) });
+      assert.equal(rv.status, 200, `시험 전제: 관리자 폐기 ${j(rv.body)}`);
+      await alwaysCancel(Q, 'get');
+      const page = await loggedOutPage(Q);
+      await clickLogin(Q, page);
+      const v = await settled(page, '#verdict', 60_000);
+      assert.ok(v.includes('폐기된 계정'), v);
+      assert.equal(Q.hits.create, 0, `패스키를 만들었다: ${j(Q.hits)}`);
       await page.close();
     } finally { await P.ctx.close(); await Q.ctx.close(); }
   });

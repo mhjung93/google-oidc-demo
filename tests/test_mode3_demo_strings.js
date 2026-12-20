@@ -1275,4 +1275,37 @@ t('cia_unconfirmed·admin_unknown_uid 는 모든 방식 변형에서 참이다(L
   } finally { Object.assign(S, keep); }
 });
 
+// 2026-12-20(요구 반영 점검 3차 S6·S7·S10·S12·S13·S19): 새 사유와 바꾼 문장 — zkIdP 방식 화면(래퍼 변형)에서 글자 그대로 참이고, 사용자 화면에 RP·릴레이가 없다
+t('요구 반영 3차: 새 사유·바꾼 문장은 래퍼 화면에서 참이다(S6·S7·S10·S12·S13·S19)', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    const pages = { session_key_unreadable: ['wallet', 'rp'], revoke_not_registered: ['wallet'], account_already_revoked: ['wallet'], withdraw_reverted: ['rp'], predicate_unmet: ['rp'], no_rp_session: ['rp'], internal: ['wallet', 'rp'] };
+    for (const [k, ps] of Object.entries(pages)) for (const page of ps) for (const l of ['ko', 'en']) {
+      const R = S.reasons[k]; assert.ok(R, `${k} 가 없다`);
+      assert.ok(R[`${l}_wr`], `${k}.${l}_wr 가 없다`);
+      Object.assign(S, { wrapper: true, noSnap: true, page });
+      const r = S.reasonText(R, l), all = Object.values(r).join(' ');
+      for (const f of ['title', 'cause', 'action']) assert.ok(r[f], `${k}.${l}.${f} (${page})`);
+      assert.equal(/\bRP\b|릴레이|relay/i.test(all), false, `${k} 사용자 화면에 RP·릴레이: ${all}`);
+      if (l === 'en') assert.equal(/['’]/.test(all), false, `${k}.en 에 아포스트로피: ${all}`);
+      if (k === 'predicate_unmet') { assert.match(all, l === 'ko' ? /속성 증명/ : /attribute proof/, all); assert.match(all, l === 'ko' ? /내 속성/ : /My attributes/, all); assert.equal(/요구 조건을 끄|turn the requirement off/i.test(all), false, all); }
+      if (k === 'no_rp_session') {
+        for (const w of (l === 'ko' ? ['다시 시작', '다른 탭', '다른 기기', '쿠키'] : ['restarted', 'another tab', 'another device', 'cookie'])) assert.ok(all.includes(w), `${k}.${l}: "${w}" 갈래가 없다 — ${all}`);
+        assert.match(r.action, l === 'ko' ? /로그아웃/ : /Log out/, r.action);
+      }
+      if (k === 'withdraw_reverted') assert.match(all, l === 'ko' ? /되돌려/ : /reverted/, all);
+    }
+    // internal: 어느 방식 변형에서도 "예상치 못한" 이 아니다 — 끝내지 못했다·새로 읽어 확인·같은 버튼
+    for (const [wrapper, noSnap] of [[false, false], [false, true], [true, true]]) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper, noSnap, page: 'wallet' });
+      const all = Object.values(S.reasonText(S.reasons.internal, l)).join(' ');
+      assert.equal(/예상치 못한|예상하지 못한|unexpected/i.test(all), false, `internal (${wrapper} ${l}): ${all}`);
+      assert.match(all, l === 'ko' ? /끝내지 못했습니다/ : /did not finish/, all); assert.match(all, l === 'ko' ? /새로/ : /reload|again/i, all); assert.match(all, l === 'ko' ? /같은 버튼/ : /same button/, all);
+      if (l === 'en') assert.equal(/['’]/.test(all), false, `internal.en 에 아포스트로피: ${all}`);
+    }
+    for (const k of ['wallet_claim_guessed', 'rp_zklogin_card_busy', 'admin_tamper_summary_unpublished', 'admin_restore_summary_unpublished', 'op_session_lost']) for (const l of ['ko', 'en']) assert.ok(S.ui[k]?.[l], `ui.${k}.${l}`);
+    assert.equal(/게시했습니다/.test(S.ui.admin_tamper_summary_unpublished.ko + S.ui.admin_restore_summary_unpublished.ko), false, '게시하지 못한 문장이 "게시했습니다"');
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

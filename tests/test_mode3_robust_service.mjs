@@ -7,7 +7,7 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { ethers } from 'ethers';
 import { createShare } from '../lib/mode3_trace.js';
-import { PUB_INDEX } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, walletInterface } from '../lib/mode3_onchain.js';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
@@ -84,7 +84,7 @@ async function zkLogin(B, who, arid) {
   const p = await proveV11(iss, { arid, pk_CIA, provider, logAddress: cia.logAddress });
   const r = await B.post(rp, '/api/mode3/login', { proof: p.proof, publicSignals: p.publicSignals, sig: await signChallenge(iss.session.wallet, ch.r_s), r_s: ch.r_s, id_token: iss.cred.id_token });
   assert.equal(r.body?.ok, true, j(r.body));
-  return { r_s: String(r.body.r_s), PPID: r.body.PPID, account: r.body.account };
+  return { r_s: String(r.body.r_s), PPID: r.body.PPID, account: r.body.account, pk_i: String(p.publicSignals[PUB_INDEX.PK_I]) };
 }
 /** zkLogin 방식 로그인(보관 계정의 쿠키 세션). */
 async function zklLogin(B, who, arid) {
@@ -209,6 +209,56 @@ try {
     assert.equal(await krw(), krw0, '원화가 빠졌다');
     const ok = await B.post(rp, '/api/mode3/ledger', { body: `buy:0.001:${Date.now()}`, r_s: a.r_s });
     assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.ok, true);
+  });
+
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S9·S11·S12 ----
+  /** 이 세션(PPID·pk_i)의 execute 본문 — nonce 가 틀렸다(계정이 맨 먼저 NonceMismatch 로 거절할 거래 — 증명·서명도 틀렸다). */
+  const accountAt = (PPID) => new ethers.Contract(A.factoryAddress, ['function computeAddress(uint256) view returns (address)'], provider).computeAddress(BigInt(PPID));
+  const junkExecute = (PPID, pk_i) => {
+    const pub = Array.from({ length: PUB_INDEX.COUNT }, () => 1n); pub[PUB_INDEX.PPID] = BigInt(PPID); pub[PUB_INDEX.PK_I] = BigInt(pk_i);
+    return walletInterface.encodeFunctionData('execute', [{ to: ethers.Wallet.createRandom().address, value: 0n, data: '0x', nonce: 5n }, `0x${'11'.repeat(65)}`, [1n, 2n], [[1n, 2n], [3n, 4n]], [1n, 2n], pub]);
+  };
+  await t('S9 체인 RPC 가 끊기면 중계는 500 internal 이 아니라 503 chain_unavailable', async () => {
+    const lg = await zkLogin(jar(), await person('g-s9-relay'), A.arid);
+    proxy.fail = () => true;
+    let r;
+    const to = await accountAt(lg.PPID);
+    try { r = await rp.post('/api/mode3/relay', { to, data: junkExecute(lg.PPID, lg.pk_i) }); } finally { proxy.fail = null; }
+    assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], j(r.body));
+  });
+  await t('S9 체인 RPC 가 끊기면 세션 끝내기는 500 internal 이 아니라 503 chain_unavailable', async () => {
+    const lg = await zkLogin(jar(), await person('g-s9-end'), A.arid);
+    proxy.fail = () => true;
+    let r;
+    try { r = await rp.post('/api/mode3/session/end', { PPID: String(lg.PPID), pk_i: lg.pk_i, sig: `0x${'11'.repeat(65)}` }); } finally { proxy.fail = null; }
+    assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], j(r.body));
+  });
+  await t('S11 계정 배포가 블록에 실리지 않으면(채굴 멈춤) 중계는 상한(60초) 뒤 배포 거래 해시를 실은 503 chain_unavailable 로 끝나고, 같은 본문의 다음 요청은 새로 처리된다', async () => {
+    const lg = await zkLogin(jar(), await person('g-s11'), A.arid);
+    const data = junkExecute(lg.PPID, lg.pk_i);
+    const to = await accountAt(lg.PPID);
+    assert.equal(await provider.getCode(to), '0x', `시험 전제: 배포되지 않은 계정 ${to}`);
+    await provider.send('evm_setAutomine', [false]);
+    let r;
+    try {
+      const t0 = Date.now();
+      r = await Promise.race([rp.post('/api/mode3/relay', { to, data }), new Promise((ok) => setTimeout(() => ok({ status: 'timeout', body: null }), 100_000))]);
+      assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], `${Date.now() - t0}ms ${j(r.body)}`);
+      assert.match(String(r.body.deployTxHash ?? ''), /^0x[0-9a-f]{64}$/, j(r.body));
+    } finally { await provider.send('evm_setAutomine', [true]); await provider.send('evm_mine', []); }
+    const again = await rp.post('/api/mode3/relay', { to, data });
+    assert.equal(again.status, 200, `자리가 풀리지 않았거나 다른 답: ${j(again.body)}`); assert.ok(again.body.txHash, j(again.body));
+  });
+  await t('S12 보관 출금: 받는 쪽이 돈을 받지 않는 컨트랙트여도 미리 자르지 않고 실제로 내서 블록에서 되돌려진다 — 502 withdraw_reverted + 거래 해시(영수증 status 0)', async () => {
+    const who = await person('g-s12'); await wrapIssue(who, A.arid);   // zkLogin 방식은 zkIdP 계정이 있어야 한다
+    const Z = jar(); await zklLogin(Z, who, A.arid);
+    assert.equal((await Z.post(rp, '/api/rp/ledger', { body: `deposit:${Date.now()}` })).status, 200);
+    const b = await Z.post(rp, '/api/rp/ledger', { body: `buy:0.01:${Date.now()}` }); assert.equal(b.status, 200, j(b.body));
+    const r = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${A.factoryAddress}:1000:${Date.now()}` });
+    assert.deepEqual([r.status, r.body?.reason], [502, 'withdraw_reverted'], j(r.body));
+    assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-fA-F]{64}$/, j(r.body));
+    const rc = await provider.getTransactionReceipt(r.body.txHash);
+    assert.equal(rc?.status, 0, `영수증 ${j(rc)}`);
   });
 
   // A#10: 서비스 재시작 뒤(계정 주소 캐시가 비었다) 체인이 끊긴 동안 관리자 로그인 기록 — 목록 전체가 500 이 아니라 주소만 비운 목록

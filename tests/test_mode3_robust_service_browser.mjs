@@ -832,6 +832,50 @@ try {
     await page.keyboard.press('Escape');
     await page.close();
   });
+
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S14·S10 — S10 은 서비스를 다시 띄우므로 맨 끝에 둔다 ----
+  await t('S14 다시 확인 승인 창이 열린 채 "로그아웃" — 그 창도 닫힌다(그전에는 출금 창만 닫았다)', async () => {
+    const page = await freshLogin(A);
+    // 다른 사람의 로그인(발급)이 등록부를 바꾼다 — 이 세션의 입금은 다시 확인(revalidate_required)을 부른다
+    const O = await newBrowserWith('b5'.repeat(32));
+    try { const op = await openPage(O.ctx); await loginOn(O, op, 'google-user-S14'); await op.close(); } finally { await O.ctx.close(); }
+    await stack.relayIfBehind?.();
+    const untrap = await chainTrap(A, 'hold');   // 승인 창이 패스키·증명까지 가지 않고 열린 채 머문다
+    try {
+      const [popup] = await Promise.all([A.ctx.waitForEvent('page', { timeout: 60_000 }), page.click('#depositBtn')]);
+      await waitText(page, '#ledgerVerdict', '다시 확인', 30_000);
+      await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])', { timeout: 15_000 });
+      await popup.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
+      assert.equal(popup.isClosed(), true, '로그아웃 뒤에도 다시 확인 창이 열려 있다');
+    } finally { await untrap(); }
+    await page.close();
+  });
+  await t('S10 서비스가 다시 시작돼 이 로그인을 모르는 채 새로 고치면 로그인된 화면으로 열고 입금은 "서비스가 이 로그인을 모릅니다" — 로그아웃 버튼을 눌러야 로그아웃; 서비스 정보·목록을 못 읽어도 로그인된 화면; 로그인 쿠키는 30일 수명', async () => {
+    const page = await freshLogin(A);
+    const ck = (await A.ctx.cookies(rp.base)).find((c) => c.name.endsWith('.sid'));
+    assert.ok(ck && ck.expires > Date.now() / 1000 + 29 * 86400, `세션 쿠키(브라우저를 닫으면 사라진다): ${j(ck)}`);
+    const rs = await savedRs(page);
+    await stack.restartRp();
+    assert.equal(await serverHas(rs), false, '시험 전제: 다시 띄운 서비스가 그 세션을 안다');
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('logoutBtn')?.offsetParent !== null, null, { timeout: 15_000 }).catch(() => {});
+    assert.equal(await loggedIn(page), true, '로그아웃 버튼을 누르지 않았는데 로그아웃된 화면이다');
+    assert.equal(await savedRs(page), rs, '저장된 로그인을 지웠다');
+    await page.click('#depositBtn');
+    const v = await settled(page, '#ledgerVerdict');
+    assert.ok(v.includes('서비스가 이 로그인을 모릅니다') && v.includes('로그아웃'), v);
+    assert.equal(await loggedIn(page), true);
+    // 서비스 서버를 읽지 못한 새로 고침도 로그인된 화면
+    await page.route('**/api/mode3/sessions', (r) => r.abort());
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('logoutBtn')?.offsetParent !== null, null, { timeout: 15_000 }).catch(() => {});
+    assert.equal(await loggedIn(page), true, '목록을 읽지 못한 새로 고침이 로그아웃된 화면이다');
+    await page.unroute('**/api/mode3/sessions');
+    await page.click('#logoutBtn'); await page.waitForSelector('#loginBtn:not([hidden])', { timeout: 15_000 });
+    await page.reload(); await page.waitForTimeout(1500);
+    assert.equal(await loggedIn(page), false, '로그아웃했는데 되살아났다');
+    await page.close();
+  });
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();

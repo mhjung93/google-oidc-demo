@@ -8,6 +8,7 @@ import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
 import { startIsolatedCia } from './helpers/isolated_cia.mjs';
 import { createShare } from '../lib/mode3_trace.js';
+import { execFileSync } from 'node:child_process';
 
 const ONLY = process.env.MODE3_CASES ? new RegExp(process.env.MODE3_CASES) : null;
 let fails = 0; async function t(n, f) { if (ONLY && !ONLY.test(n)) return; try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
@@ -310,6 +311,83 @@ try {
     assert.deepEqual(bad, []);
     await ctx.close();
   });
+
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S16·S20·S17·S18·S21 ----
+  const unlocked = (p) => p.evaluate(() => !document.body.classList.contains('admin-locked'));
+  await pendingRp('http://127.0.0.1:3299', 'zkS16');   // 관리자 화면의 RP 표가 그려지게(openAdmin 이 그 표를 기다린다 — 이 묶음만 돌 때)
+  // 감사자 화면(/auditor)은 사용자 앱이 붙은 zkIdP 에서만 나온다 — 그 화면의 두 사례만 쓰는 zkIdP 하나를 더 띄운다
+  let ciaApp = null;
+  const auditorBase = async () => { if (!ciaApp) { execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'ignore' }); ciaApp = await startIsolatedCia({ wrapper: true, env: { CIA_USER_APP: '1' } }); } return ciaApp.base; };
+  await t('S16 관리자 화면: 새로 고칠 때 zkIdP 에 닿지 못하면 저장한 비밀번호를 지우지 않고 게이트에 그 사유 — 닿게 되면 다시 넣지 않아도 열린다', async () => {
+    const ctx = await browser.newContext(); const p = await openAdmin(ctx);
+    await p.route('**/cia/rps', (r) => r.abort());
+    await p.reload();
+    await waitText(p, '#adminGate .gate-verdict', /서버에 연결하지 못했습니다/, 30_000);
+    assert.equal(await p.evaluate((s) => Object.values(sessionStorage).includes(s), cia.adminSecret), true, '저장한 비밀번호를 지웠다');
+    assert.equal(await unlocked(p), false);
+    await p.unroute('**/cia/rps');
+    await p.waitForSelector('#rps table', { timeout: 30_000 });
+    assert.equal(await unlocked(p), true);
+    await ctx.close();
+  });
+  await t('S16 감사자 화면: 새로 고칠 때 닿지 못하면 비밀번호를 지우지 않고 사유 — 닿게 되면 다시 넣지 않아도 열린다', async () => {
+    const ctx = await browser.newContext(); const p = await ctx.newPage(); p.on('dialog', (d) => d.accept());
+    let mode = 'ok';
+    await p.route('**/cia/auditor/requests', (r) => (mode === 'down' ? r.abort() : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ requests: [], auto: false, active: [1, 2] }) })));
+    await p.goto(`${await auditorBase()}/auditor`);
+    await p.fill('#adminGate .gate-pwd', 'auditor-pwd-s16'); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForFunction(() => !document.body.classList.contains('admin-locked'), null, { timeout: 15_000 });
+    mode = 'down';
+    await p.reload();
+    await waitText(p, '#adminGate .gate-verdict', /서버에 연결하지 못했습니다/, 30_000);
+    assert.equal(await p.evaluate(() => Object.values(sessionStorage).includes('auditor-pwd-s16')), true, '저장한 비밀번호를 지웠다');
+    mode = 'ok';
+    await p.waitForFunction(() => !document.body.classList.contains('admin-locked'), null, { timeout: 30_000 });
+    await ctx.close();
+  });
+  await t('S20 감사자 화면: 답하지 않는 서버에 낸 비밀번호 확인은 상한(30초) 뒤 "서버에 연결하지 못했습니다" — "처리 중" 에 머물지 않는다', async () => {
+    const ctx = await browser.newContext(); const p = await ctx.newPage();
+    await p.route('**/cia/auditor/requests', () => { /* 답하지 않는다 */ });
+    await p.goto(`${await auditorBase()}/auditor`);
+    await p.fill('#adminGate .gate-pwd', 'auditor-pwd-s20'); await p.click('#adminGate .gate-form button[type=submit]');
+    await waitText(p, '#adminGate .gate-verdict', /서버에 연결하지 못했습니다/, 50_000);
+    await ctx.close();
+  });
+  await t('S17 운영자 화면: 로그인돼 있던 운영자가 401 을 받아 로그인 화면으로 돌아가면 그 결과 칸에 까닭과 할 일(다시 로그인)', async () => {
+    const ctx = await browser.newContext(); const p = await openOperator(ctx, 'op-s17', 'operator-s17-1');
+    await p.route('**/cia/rp/me', (r) => r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'login required', reason: 'login_required' }) }));
+    await p.waitForSelector('#opLoginView:not([hidden])', { timeout: 20_000 });
+    await waitText(p, '#opVerdict', /다시 로그인/, 10_000);
+    await ctx.close();
+  });
+  await t('S18 관리자 "바꿔치기"·"되돌리기": 게시가 되지 않았으면(published:false) "게시했습니다" 라고 하지 않는다', async () => {
+    const ctx = await browser.newContext();
+    const acct = { uid: '424242', id: null, disabled: false, slot: 7, tampered: false, registryLeaf: '5', logins: [] };
+    await ctx.route('**/cia/accounts', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ accounts: [acct] }) }));
+    for (const op of ['tamper', 'restore']) await ctx.route(`**/cia/admin/registry/${op}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ slot: 7, leaf: '9', regRoot: '1', published: false }) }));
+    const p = await openAdmin(ctx);
+    await p.waitForSelector('#accounts table', { timeout: 20_000 });
+    const bad = [];
+    for (const [label, title] of [['슬롯 바꿔치기', /바꿔치기/], ['되돌리기', /되돌렸/]]) {
+      await p.evaluate(() => { const e = document.getElementById('adminVerdict'); e.textContent = ''; e.className = ''; });
+      await p.locator(`#accounts button:has-text("${label}")`).first().click();
+      await waitText(p, '#adminVerdict', title, 15_000);
+      const v = await text(p, '#adminVerdict');
+      if (/게시했습니다/.test(v) || !/게시하지 못했습니다/.test(v)) bad.push(`${label}: ${v.slice(0, 200)}`);
+    }
+    assert.deepEqual(bad, []);
+    await ctx.close();
+  });
+  await t('S21 관리자 "거울 다시 맞추기": 상태(/mode3/health)를 못 읽었으면 버튼을 숨기지 않는다', async () => {
+    const ctx = await browser.newContext();
+    await ctx.route('**/mode3/health', (r) => r.abort());
+    const p = await openAdmin(ctx);
+    await p.click('#stateBtn');
+    await sleep(2000);
+    assert.equal(await p.$eval('#relayBtn', (b) => b.hidden), false, '상태를 못 읽었는데 거울 버튼이 숨었다');
+    await ctx.close();
+  });
+  await ciaApp?.stop().catch(() => {});
 } finally {
   await browser?.close().catch(() => {});
   await cia?.stop().catch(() => {});
