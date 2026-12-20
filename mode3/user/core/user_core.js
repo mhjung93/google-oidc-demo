@@ -1058,13 +1058,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     } catch { /* 못 읽음 — 보이지 않는다 */ }
     return null;
   }
-  /** 계정이 거절한 거래의 해시를 체인에서 확인한다(2026-12-20 9부 M6): 영수증이 있고 status 0 이고 받는 쪽이 그 계정이면 그 해시, 아니면 null(없음·못 읽음·다른 거래). 상한은 위와 같은 3초. */
-  async function rejectedTxOf(txHash, account) {
+  /** 계정이 거절한 끝내기 거래의 해시를 체인에서 확인한다(2026-12-20 9부 M6): 영수증이 있고 status 0 이고 받는 쪽이 그 계정이고, 거래의 입력이 이 세션 키(pk_i)의 endSession 이면
+   *  그 해시, 아니면 null(없음·못 읽음·다른 거래 — 같은 계정의 거절된 execute·다른 세션 키의 끝내기, 9부 검토 판정 N6). 상한은 위와 같은 3초. */
+  async function rejectedTxOf(txHash, account, pk_i) {
     if (!txHash) return null;
     try {
-      const rc = await bounded(provider.getTransactionReceipt(txHash), 3000);
-      if (rc && rc.status === 0 && String(rc.to ?? '').toLowerCase() === String(account).toLowerCase()) return txHash;
-    } catch { /* 못 읽음 — 보이지 않는다 */ }
+      const [rc, tx] = await bounded(Promise.all([provider.getTransactionReceipt(txHash), provider.getTransaction(txHash)]), 3000);
+      if (!rc || rc.status !== 0 || String(rc.to ?? '').toLowerCase() !== String(account).toLowerCase() || !tx) return null;
+      const args = walletInterface.decodeFunctionData('endSession', tx.data);   // 선택자가 다르면 던진다 — 아래 catch 가 null
+      if (BigInt(args[0]) === BigInt(pk_i)) return txHash;
+    } catch { /* 못 읽음·끝내기가 아님 — 보이지 않는다 */ }
     return null;
   }
   /** 에이전트 sessionMatchesRequester 의 등가(origin 은 Origin 헤더 자리). 남의 RP 세션은 "없는 것"과 같이 다룬다. 있는 단서는 전부 본다:
@@ -2030,6 +2033,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         let named = null;
         if (WRAP && tx && receipt.blockNumber != null) { try { named = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { named = null; } }
         if (WRAP && named && !CHAIN_SESSION_REJECTS.has(named)) rejection = { rejected: named };
+        // 읽은 이름이 세 이름 가운데 하나면 그 이름의 판정만 본다(9부 검토 판정 N8) — 지금 상태의 다른 사유로 바꿔 보이지 않는다(예: Expired 로 되돌려진 뒤 세션을 끝내도 SessionBounded 가 아니다).
+        // 상태가 그 이름을 받쳐 주지 않거나 counter 를 못 읽으면 null(아래와 같은 규칙)
+        else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && bound !== 0n ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null }; }
+        else if (WRAP && named === 'Expired') rejection = receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height) ? { rejected: 'Expired', maxHeight: String(s.credential.max_height) } : { rejected: null };
+        else if (WRAP && named === 'StaleRegistryRoot') rejection = receipt.blockNumber != null && (await staleRejection(tx, receipt, s)) ? { rejected: 'StaleRegistryRoot' } : { rejected: null };
         else {
           const bound = await chain.sessionBound(walletAddr, s.pk_i);
           if (bound === null) rejection = { rejected: null };
@@ -2091,11 +2099,13 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 c + 1 을 적는다(c = 끝낸 순간의 계정 nonce). zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
      *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션 레코드에 ended = { atNonce, txHash, at } 를 적는다 — 지갑은 서비스가 아니라
      *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
-     *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 ended 를 적지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 다음 요청이 already: true 다).
+     *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 ended 를 적지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 래퍼는 다음 끝내기 거래가 SessionAlreadyEnded 로 거절돼
+     *  409 session_end_rejected 이고 그때 ended 를 적는다. 9부 전의 서비스는 already: true 로 답했다).
      *  2026-12-10(스펙 §15.2): 끝내도 세션·세션 키·π 캐시를 지우지 않는다 — 그 세션의 거래는 체인에서 SessionBounded 로 거절된다(2026-12-18 부터 그 뒤에도 지우지 않는다 — 서비스에서 로그아웃하거나 다시 로그인하면 지운다).
      *  이미 ended 인 세션은 서비스에 가지 않고 패스키도 묻지 않고 200 already: true(적어 둔 atNonce·txHash, rpNotified false) — 다른 방식만.
      *  2026-12-20(9부 M6): 서비스는 끝내기를 미리 자르지 않는다 — 틀린 서명·이미 끝난 세션의 끝내기도 거래로 나가 계정이 거절하고, 서비스가 200 { rejected, txHash } 로 답한다.
-     *  그때 이 함수는 409 session_end_rejected { rejected, txHash(체인에서 확인한 것만), atNonce(그 키가 이미 끝나 있으면) }. 래퍼는 ended 인 세션도 서비스에 보낸다(계정이 SessionAlreadyEnded 로 거절한다).
+     *  그때 이 함수는 409 session_end_rejected { rejected, txHash(체인에서 이 세션 키의 끝내기로 확인한 것만), atNonce(그 키가 이미 끝나 있으면), ended(다시 읽은 세션 상태 — true·false, 못 읽으면 null) }.
+     *  txHash 가 없으면 화면은 "체인이 거절했다" 고 단정하지 않는다(서비스의 답만 있다 — 판정 N6). 래퍼는 ended 인 세션도 서비스에 보낸다(계정이 SessionAlreadyEnded 로 거절한다).
      *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다), 계정 주소도 팩토리 주소도 없는 세션은 409 session_no_account.
      *  돌려주는 txHash 는 영수증에서 이 계정·이 세션 키의 SessionEnded 를 확인한 것만이다(sessionEndTxOf — 아니면 null).
      *  onStep(선택): 화면의 진행 줄 — 'passkey'(래퍼: 세션 키를 꺼내려고 패스키를 묻기 직전), 'chain'(서비스에 보내 체인 기록을 기다리기 직전). 던져도 동작은 계속한다. */
@@ -2119,7 +2129,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 체인 id 는 이 세션의 자격증명이 묶인 체인(발급 때 chain.chainId() 로 정했다) — 계정이 있는 체인이다.
       const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i) });
       step('chain');
-      // 서비스는 거래 영수증을 기다린 뒤 답한다(최대 30초, 계정 배포가 함께면 더) — 넉넉히 기다리고, 넘기면 닿지 못한 것과 같이 둔다(다시 하면 already: true).
+      // 서비스는 거래 영수증을 기다린 뒤 답한다(최대 30초, 계정 배포가 함께면 더) — 넉넉히 기다리고, 넘기면 닿지 못한 것과 같이 둔다(다시 하면 끝내기 거래가 나가 이미 끝났으면 SessionAlreadyEnded 로 거절된다).
       const ctl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctl ? setTimeout(() => ctl.abort(), 60_000) : null;
       let res, body;
@@ -2140,14 +2150,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 이 브라우저의 세션 기록에도 ended 를 적고(이미 적혀 있으면 그대로) atNonce 를 싣는다
       if (typeof body.rejected === 'string') {
         const rejected = /^[A-Za-z0-9_]{1,64}$/.test(body.rejected) ? body.rejected : 'unknown';
-        const shown = await rejectedTxOf(txHash, account);
+        const shown = await rejectedTxOf(txHash, account, s.pk_i);
         const bound = await chain.sessionBound(account, s.pk_i);
         const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
         if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
-        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown } : {}), ...(atNonce !== null ? { atNonce } : {}) });
+        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
       }
       // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
-      // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 서비스가 already: true 로 답하고 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
+      // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 끝내기 거래가 나가(이미 끝났으면 계정이 SessionAlreadyEnded 로 거절한다) 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
       const bound = await chain.sessionBound(account, s.pk_i);
       if (bound === null) return R(503, { reason: 'chain_unavailable' });
       if (bound === 0n) return R(502, { reason: 'session_end_failed', detail: 'unconfirmed' });
@@ -2157,7 +2167,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const already = body.already === true;
       const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
       const atNonce = (bound - 1n).toString();
-      await updateSessions((all) => { if (all[rsKey]) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; });
+      // 이미 ended 기록이 있으면 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게. 거절 갈래와 같다)
+      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; });
       // rpNotified: 이 요청이 서비스에 닿아 서비스가 체인에 기록했다(서비스는 그 세션을 잊지 않는다 — 스펙 §15.4).
       return R(200, { ended: true, txHash: shown, atNonce, already, rpNotified: true });
     },
