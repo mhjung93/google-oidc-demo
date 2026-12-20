@@ -697,7 +697,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const whoNow = () => { const w = document.createElement('span'); w.id = 'authWrapGoogleWhoNow'; w.className = 'muted'; w.style.overflowWrap = 'anywhere'; w.textContent = tt('user_wrap_google_who_now', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 이 확인한 계정: ${tokenEmail(idToken) ?? ''}`; return w; };
       /** 패스키 창이 떠 있는 동안의 진행 줄 + 그 아래 어느 Google 계정인지(K9 — 글로만: 링크를 누르면 패스키 창이 뜬 채 화면을 떠난다). */
       const sayWho = (key, fallback) => { say(key, fallback); statusEl().append(document.createElement('br'), whoNow()); };
-      const connectPasskey = async (mode, note = null, { backup = false } = {}) => {
+      // disabled(2026-12-20 판정 S23): 계정 묻기가 "폐기된 계정" 이라고 답했다 — 고르기 창은 그대로 먼저 열고(걸음 순서를 바꾸지 않는다), 닫히거나 실패하면 패스키 문장이 아니라 계정 폐기 문장으로 끝낸다
+      const connectPasskey = async (mode, note = null, { backup = false, disabled = false } = {}) => {
         // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8): { credentialId, info }. 있으면 다시 하는 버튼이 새로 만들지 않고 그 패스키로 확인만 한다
         let madeLeft = null, tried = false, picksClosed = 0;
         const directPick = mode === 'existing' && note === null;   // 계정이 있다고 들은 뒤 곧바로 여는 고르기 창(auid_pinned 뒤의 다시 고르기가 아니다)
@@ -745,6 +746,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             else made = await passkey.create({ beforeVerify: () => { sayWho('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } });
           } catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
+            if (useExisting && directPick && disabled) { statusEl().hidden = true; showHint(null, whyOf({ status: 403, body: { reason: 'account_disabled' } }), null); return { fail: { ok: false, reason: 'account_disabled' }, closeMs: 15_000 }; }
             if ((useExisting && directPick) || mode === 'new') picksClosed++;
             // 만든 뒤의 확인에서 멈췄다(2026-12-19 L2 — 점검 B#8): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 그것으로 확인만 한다(하나 더 만들지 않는다)
             if (!useExisting && !useMade && typeof e?.credentialId === 'string') madeLeft = { credentialId: e.credentialId, info: e.info ?? null };
@@ -768,7 +770,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const ha = await core.wrapperHasAccount({ idToken });
         if (ha.status !== 200) { step('계정 확인 실패'); log(errText(ha.status, ha.body)); return reply(fail(ha, 'login_failed')); }
         if (serviceGone()) return stopGone();   // 묻는 동안 서비스 창이 닫혔다 — 패스키를 묻지 않는다
-        const cp = await connectPasskey(ha.body.exists ? 'existing' : 'new', null, { backup: ha.body.backup === true }); if (cp.fail) return reply(cp.fail);
+        const cp = await connectPasskey(ha.body.exists ? 'existing' : 'new', null, { backup: ha.body.backup === true, disabled: ha.body.disabled === true }); if (cp.fail) return reply(cp.fail, cp.closeMs ? { closeMs: cp.closeMs } : {});
       }
       const rec = await attrRecord();
       let cancels = 0;   // 로그인 패스키 확인이 취소된 횟수(B#9)

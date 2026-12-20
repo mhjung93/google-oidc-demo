@@ -684,9 +684,16 @@ if (USER_APP) {
 // 래퍼 방식에서 닫는 경로(스펙 zkwrapper §4): 아이디·비밀번호 계정, 로그인 화면·인증 창, 등록·슬롯(π_IdP), 증명 로그인, 패스키 가입, 일반 OIDC. 서비스 등록·관리자·개봉·발급·폐기는 그대로다.
 const WRAPPER_BLOCKED = [/^\/cia\/signup(\/|$)/, /^\/cia\/user\//, /^\/cia\/register$/, /^\/cia\/slot$/, /^\/oidc\//, /^\/login(\/|$)/, /^\/user(\/info)?\/?$/, /^\/account(\/|$)/];   // /user/config(사용자 앱의 공개 설정)는 막지 않는다. 사용자 앱이 붙으면(USER_APP) /user 는 위 mountUserApp 이 먼저 받는다 — "내 세션 관리"(2026-11-24)
 // Express 는 대소문자와 끝 슬래시를 가리지 않고 경로를 맞춘다(/CIA/Register·/cia/register/ 도 같은 처리기로 간다) — 같은 식으로 고른 주소에 대고 본다(2026-11-20 보안 검토).
+// 브라우저로 연 화면 주소(GET 이고 HTML 을 먼저 받는 요청 — 옛 링크·북마크, 2026-12-20 판정 S22)는 날것 JSON 대신 wrapper_mode 의 문장과 홈 링크가 든 작은 화면. API 요청의 답은 그대로 JSON
+const WRAPPER_MODE_PAGE = `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>zkIdP</title></head><body>
+<h1>이 서버에는 없는 기능입니다</h1><p>zkIdP 에는 아이디·비밀번호 계정과 로그인 화면이 없습니다 — 본인 확인은 Google 이 합니다. 서비스 페이지의 로그인 버튼으로 시작하세요.</p>
+<p lang="en">Not available on this server — zkIdP has no ID/password accounts or sign-in screen; Google confirms who you are. Start from the sign-in button on a service page.</p>
+<p><a href="/">zkIdP 홈으로 / zkIdP home</a></p></body></html>`;
 if (WRAPPER) app.use((req, res, next) => {
   const p = req.path.toLowerCase().replace(/\/+$/, '') || '/';
-  return WRAPPER_BLOCKED.some((re) => re.test(p)) ? res.status(403).json({ error: 'not available in wrapper mode', reason: 'wrapper_mode' }) : next();
+  if (!WRAPPER_BLOCKED.some((re) => re.test(p))) return next();
+  if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.status(403).type('html').send(WRAPPER_MODE_PAGE);
+  return res.status(403).json({ error: 'not available in wrapper mode', reason: 'wrapper_mode' });
 });
 // JSON 본문만 받는 경로용(2026-11-19: 증명 로그인·일반 OIDC 결정) — 다른 사이트의 폼 POST 는 여기서 끝난다(이 서버는 그 경로들에 CORS 를 열지 않는다).
 const jsonBodyOnly = (req, res, next) => (req.is('application/json') ? next() : res.status(415).json({ error: 'json only', reason: 'json_only' }));
@@ -1831,7 +1838,9 @@ async function hasAccountWrapper(req, res) {
   // backup(2026-12-19 2차 K8): 다른 패스키의 발급이 받을 auid_pinned 답(auidPinned)에 복구 목록이 비지 않고 실리는가 — 승인 창은 그 목록이 있을 때만 복구 화면을 띄운다.
   // 폐기된 계정의 발급은 그보다 먼저 account_disabled 로 끝나므로 거짓이다. 봉투의 종류·내용은 싣지 않는다
   const backup = exists && !acct.disabled && (acct.envelopes ?? []).length > 0;
-  return res.json({ exists, backup });
+  // disabled(2026-12-20 판정 S23): 폐기된 계정이면 싣는다(Google·요청 키 서명으로 본인 확인을 한 답이라 새로 새는 정보가 아니다) — 승인 창은 걸음 순서를 바꾸지 않고(고르기 창이 먼저),
+  // 고르기가 닫히거나 실패하면 패스키 문장 대신 계정 폐기 문장으로 끝낸다. 폐기되지 않은 계정의 답은 그대로다
+  return res.json({ exists, backup, ...(exists && acct.disabled ? { disabled: true } : {}) });
 }
 // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5, 래퍼 방식만) ----
 // 비교용 변형: 흐름은 우리 것 그대로인데 토큰의 aud 를 가리지 않는다 — zkIdP 가 어느 서비스의 로그인인지 안다(그것이 비교의 요점이다). 발급(/cia/issue)을 거치지 않는다(D8):
@@ -2019,15 +2028,21 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
       if (!a.ok) throw new Error(`auditors /pk HTTP ${a.status}`);
       pkj = await a.json(); sh = b.ok ? await b.json() : { parts: [] };
     } catch (e) { return res.status(502).json({ error: e.message, reason: 'trace_auditors_unavailable' }); }
+    // 체인에 "냈다" 고 표시한 감사자의 조각만 쓴다(shareBits) — 체인의 응답 기록과 실제 조합이 어긋나지 않게. DLEQ 는 이 요청(체인·등록부·번호)에 묶여 있다(검토 M-3).
+    // 감사자의 답(공개 조각·부분 복호)을 먼저 읽는다 — 모양이 틀려 읽지 못하면 500 internal 이 아니라 감사자에 닿지 못한 것과 같은 trace_auditors_unavailable(2026-12-20 판정 S19)
+    let parts, shareXs;
+    try {
+      const noted = (p) => Number.isInteger(p?.index) && p.index >= 1 && p.index <= 3 && ((Number(q.shareBits) >> (p.index - 1)) & 1) === 1;
+      parts = (sh.parts ?? []).filter(noted);
+      shareXs = Object.fromEntries((pkj.shares ?? []).map((s) => [s.index, ptFromJson(s.X)]));
+    } catch (e) { return res.status(502).json({ error: `auditor answer: ${e.message}`, reason: 'trace_auditors_unavailable' }); }
+    // 체인에는 둘 넘게 응답했다고 남았는데 감사자 프로세스가 그 조각을 갖고 있지 않다(다시 떴다 — 조각은 메모리에만 있다, 2026-12-19 점검 C#12): "아직 응답하지 않았다" 가 아니다
+    if ([1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1).length >= 2 && parts.length < 2) return res.status(409).json({ error: 'auditor partial decryptions are gone', reason: 'trace_shares_lost' });
+    let partVals;
+    try { partVals = parts.map(partFromJson); } catch (e) { return res.status(502).json({ error: `auditor answer: ${e.message}`, reason: 'trace_auditors_unavailable' }); }
     let opened;
     try {
-      // 체인에 "냈다" 고 표시한 감사자의 조각만 쓴다(shareBits) — 체인의 응답 기록과 실제 조합이 어긋나지 않게. DLEQ 는 이 요청(체인·등록부·번호)에 묶여 있다(검토 M-3).
-      const noted = (p) => Number.isInteger(p?.index) && p.index >= 1 && p.index <= 3 && ((Number(q.shareBits) >> (p.index - 1)) & 1) === 1;
-      const parts = (sh.parts ?? []).filter(noted);
-      // 체인에는 둘 넘게 응답했다고 남았는데 감사자 프로세스가 그 조각을 갖고 있지 않다(다시 떴다 — 조각은 메모리에만 있다, 2026-12-19 점검 C#12): "아직 응답하지 않았다" 가 아니다
-      if ([1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1).length >= 2 && parts.length < 2) return res.status(409).json({ error: 'auditor partial decryptions are gone', reason: 'trace_shares_lost' });
-      opened = await openFromParts({ pk, shareXs: Object.fromEntries((pkj.shares ?? []).map((s) => [s.index, ptFromJson(s.X)])), c1: { x: rec.c1x, y: rec.c1y }, c2: rec.c2,
-        parts: parts.map(partFromJson), ctx: traceCtx({ chainId: TRACE_CHAIN, registry: TRACE_REGISTRY, id }) });
+      opened = await openFromParts({ pk, shareXs, c1: { x: rec.c1x, y: rec.c1y }, c2: rec.c2, parts: partVals, ctx: traceCtx({ chainId: TRACE_CHAIN, registry: TRACE_REGISTRY, id }) });
     } catch (e) { if (e?.reason) return res.status(409).json({ error: e.reason, reason: e.reason }); throw e; }
     const auid = opened.auid.toString();
     const hit = Object.entries(state.accounts).find(([, a]) => a.auid === auid);

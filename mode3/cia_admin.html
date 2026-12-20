@@ -367,9 +367,9 @@
         // 파괴적 조작은 uid 입력칸 + 계정 폐기 버튼 하나로 모은다 — 표에서는 그 칸을 채우기만 한다.
         act.appendChild(button('admin_select_btn', 'btn-ghost', () => { $('uid').value = a.uid; $('uid').focus(); }));
         act.appendChild(document.createTextNode(' '));
-        act.appendChild(button('admin_tamper_btn', 'danger', (ev) => { const b = ev.currentTarget; if (busyBtn(b) || !Demo.confirmDanger('confirm_tamper')) return; run('admin_tamper_failed', () => call('POST', '/cia/admin/registry/tamper', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_tamper_title', () => ({ summary: Demo.t('admin_tamper_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, b); }));
+        act.appendChild(button('admin_tamper_btn', 'danger', (ev) => { const b = ev.currentTarget; if (busyBtn(b) || !Demo.confirmDanger('confirm_tamper')) return; run('admin_tamper_failed', () => call('POST', '/cia/admin/registry/tamper', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_tamper_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_tamper_summary_unpublished' : 'admin_tamper_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, b); }));
         act.appendChild(document.createTextNode(' '));
-        act.appendChild(button('admin_restore_btn', 'btn-ghost', (ev) => run('admin_restore_failed', () => call('POST', '/cia/admin/registry/restore', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_restore_title', () => ({ summary: Demo.t('admin_restore_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, ev.currentTarget)));
+        act.appendChild(button('admin_restore_btn', 'btn-ghost', (ev) => run('admin_restore_failed', () => call('POST', '/cia/admin/registry/restore', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_restore_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_restore_summary_unpublished' : 'admin_restore_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, ev.currentTarget)));
       }
       host.replaceChildren(t);
     }
@@ -610,7 +610,7 @@
       // V10(2026-10-02): 거울 한 줄씩 — 서비스는 거울만 읽으므로 "캐노니컬 대비 −n" 이 등록부 반영 지연이다.
       const mi = $('mirrorInfo');
       mi.textContent = '';
-      $('relayBtn').hidden = !(ciaMirrors ?? []).length;
+      $('relayBtn').hidden = Array.isArray(ciaMirrors) && ciaMirrors.length === 0;   // 상태를 읽었고 거울이 0개일 때만 숨긴다 — 못 읽었으면 두고, 누르면 서버가 답한다(2026-12-20 판정 S21)
       for (const m of ciaMirrors ?? []) {
         const line = document.createElement('div');
         tte(line, m.epoch === null ? 'admin_mirror_unreadable' : Number(m.behind) === 0 ? 'admin_mirror_line_same' : 'admin_mirror_line', { chain: m.chainId, epoch: m.epoch, behind: m.behind, block: m.lastPublishedBlock });

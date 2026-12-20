@@ -150,10 +150,18 @@
         if (!pwd) { if (!silent) D.verdict(v, { ok: false, title: 'admin_gate_bad' }); return; }
         if (!silent) D.verdict(v, { pending: true, title: D.t('working') });
         let r; try { r = await verify(pwd); } catch { r = 'admin_gate_unavailable'; }
-        if (r === true) { v.innerHTML = ''; unlock(pwd); return; }
-        if (silent) { keep(null); v.innerHTML = ''; return; }
+        if (r === true) { clearTimeout(retryTimer); v.innerHTML = ''; unlock(pwd); return; }
+        // 새로 고칠 때의 조용한 확인(2026-12-20 판정 S16): "비밀번호가 틀림" 일 때만 저장한 비밀번호를 지운다. 닿지 못함·꺼짐이면 남기고 그 까닭을 보이며 5초 뒤 다시 확인한다
+        // (서버가 돌아오면 다시 넣지 않아도 열린다 — 그전에는 말없이 지우고 잠갔다). 그사이 저장값이 바뀌었거나(로그아웃·다른 비밀번호) 열렸으면 다시 확인하지 않는다
+        if (silent && r === 'admin_gate_bad') { keep(null); v.innerHTML = ''; return; }
+        if (silent) {
+          D.verdict(v, { ok: false, title: typeof r === 'string' ? r : 'admin_gate_unavailable', summary: D.t('gate_kept_retry') });
+          clearTimeout(retryTimer); retryTimer = setTimeout(() => { if (kept() === pwd && document.body.classList.contains('admin-locked')) attempt(pwd, { silent: true }); }, 5000);
+          return;
+        }
         D.verdict(v, { ok: false, title: typeof r === 'string' ? r : 'admin_gate_unavailable' });
       }
+      let retryTimer = null;
       q('.gate-form').addEventListener('submit', (e) => { e.preventDefault(); attempt(q('.gate-pwd').value); });
       document.body.classList.add('admin-locked'); el.hidden = false;
       const k = kept(); if (k) attempt(k, { silent: true }); else q('.gate-pwd').focus();

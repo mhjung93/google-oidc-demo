@@ -1650,8 +1650,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const p = await wrapperPre(idToken); if (p.err) return p.err;
       const sig = await signDigest(p.wk.privateKey, accountDigest(p.pub.wrapperAud));
       const q = await wrapperPost('/cia/wrapper/has_account', { id_token: idToken, pk_e: p.wk.pkE, sig }); if (q.err) return q.err;
-      const { exists, backup } = q.r.body ?? {};
-      return typeof exists === 'boolean' && typeof backup === 'boolean' ? R(200, { exists, backup }) : R(502, { reason: 'cia_unavailable', detail: 'exists·backup 이 없는 답' });
+      const { exists, backup, disabled } = q.r.body ?? {};
+      return typeof exists === 'boolean' && typeof backup === 'boolean' ? R(200, { exists, backup, ...(disabled === true ? { disabled: true } : {}) }) : R(502, { reason: 'cia_unavailable', detail: 'exists·backup 이 없는 답' });   // disabled: 폐기된 계정(판정 S23)
     },
     /** zkLogin 방식의 1단계(승인 창이 Google 로 가기 전) — zklFront 의 검사만. 패스키를 묻지 않는다. 통과면 200 { ok: true }. */
     async zklPrecheck(body, { verifiedOrigin = null } = {}) {
