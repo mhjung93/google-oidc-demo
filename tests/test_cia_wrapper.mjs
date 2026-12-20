@@ -389,7 +389,8 @@ try {
     const again = await call({ key: ok.k, token: ok.id_token }); assert.equal(again.r.status, 409, j(again.r.body)); assert.equal(again.r.body.reason, 'wrapper_token_used');
     // has_account(2026-12-19): 폐기된 계정도 "있다" — 승인 창은 고르기로 가고 그 뒤 로그인이 account_disabled 로 끝난다
     // backup 은 거짓이다: 폐기된 계정의 발급은 auid_pinned(복구 목록) 전에 account_disabled 로 끝난다
-    assert.deepEqual((await hasAcct(hana.sub)).r.body, { exists: true, backup: false });
+    // disabled(2026-12-20 요구 반영 점검 3차 판정 S23): 폐기된 계정이면 실린다 — 고르기 창이 닫혀도 승인 창이 계정 폐기 문장으로 끝낸다
+    assert.deepEqual((await hasAcct(hana.sub)).r.body, { exists: true, backup: false, disabled: true });
   });
   // ---- salt 봉투(계획 2026-11-24 zkwrapper salt-envelope Task 2) ----
   /** POST /cia/wrapper/envelope — 요청 키·그 키에 묶인 토큰·envelopeDigest 서명. key·token 을 주면 같은 요청 키·토큰을 다시 쓴다.
