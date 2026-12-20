@@ -9,6 +9,8 @@ import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
 import { walletInterface } from '../lib/mode3_onchain.js';
+import { uidOf } from '../lib/mode3_oidc_nonce.js';
+import { newRecoveryCode } from '../lib/mode3_salt_envelope.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -832,6 +834,176 @@ try {
       await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
     } finally { await h.release(); }
     await up.close();
+  });
+
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S1·S4·S2·S7: /user 의 조건 공개·폐기 뒤의 보내기 카드·"내 계정 폐기" ----
+  const UNSAT = '속성 증명을 만들지 못했습니다';
+  const relayPosts = (B, n0) => posts(B, n0, '/api/mode3/relay');
+  /** /user 의 결과 칸을 비운다(다음 동작의 결과만 보려고). */
+  const clearTxVerdict = (up) => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
+  await t('S1 /user "조건 증명 보내기": 속성이 하나도 없으면 조건을 빼고 보내지 않고 "속성 증명을 만들지 못했습니다" 한 사유 — 줄 옆에 "제외했습니다" 가 없고 거래 0건', async () => {
+    const E = await newBrowserWith('d1'.repeat(32));
+    try {
+      await (await freshLogin(E)).close();
+      const up = await openUser(E.ctx);
+      await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
+      const n0 = E.reqs.length;
+      await up.click('#claimBtn');
+      const v = await settled(up, '#txVerdict', 60_000);
+      assert.ok(v.includes(UNSAT), v);
+      const notes = await up.evaluate(() => [document.getElementById('discNote0').textContent, document.getElementById('discNote1').textContent].join('|'));
+      assert.ok(!/제외/.test(notes), `빈 속성과 조건 불만족을 나눠 말했다: ${notes}`);
+      assert.equal(relayPosts(E, n0), 0, '거래를 냈다');
+      await up.close();
+    } finally { await E.ctx.close(); }
+  });
+  await t('S1 /user "트랜잭션 보내기": 범위 밖 출생연도·다른 국가를 체크하면 조건을 빼고 보내지 않고(전에는 조건 없이 성공) "속성 증명을 만들지 못했습니다" — 거래 0건; S4 허용 국가를 짐작으로 채우면 결과 칸에 한 줄', async () => {
+    const F = await newBrowserWith('d2'.repeat(32));
+    try {
+      await (await freshLogin(F)).close();
+      { const u = await openUser(F.ctx); await u.fill('#wa_birthYear', '1990'); await u.selectOption('#wa_country', 'KR'); await u.click('#attrSaveBtn'); await waitText(u, '#attrCardVerdict', '저장했습니다', 150_000); await u.close(); }
+      await (await freshLogin(F)).close();   // 저장이 자격증명을 내렸다 — 새 값의 세션
+      const up = await openUser(F.ctx);
+      await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
+      for (const [what, set] of [['범위 밖 출생연도', async () => { await up.check('#dk0'); await up.fill('#discLo0', '2000'); await up.fill('#discHi0', '2005'); }],
+        ['다른 국가', async () => { await up.check('#dk1'); await up.selectOption('#discCountry', 'JP'); }]]) {
+        await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setSlot').value = ''; });
+        await set(); await clearTxVerdict(up);
+        const n0 = F.reqs.length;
+        await userSend(up);
+        const v = await settled(up, '#txVerdict', 60_000);
+        assert.ok(v.includes(UNSAT), `${what}: ${v}`);
+        assert.equal(relayPosts(F, n0), 0, `${what}: 거래를 냈다`);
+        const notes = await up.evaluate(() => [document.getElementById('discNote0').textContent, document.getElementById('discNote1').textContent].join('|'));
+        assert.ok(!/제외/.test(notes), `${what}: ${notes}`);
+        await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+      }
+      // S4: 서비스의 허용 국가를 모르고 허용 원소 칸이 비어 있으면 내 국가로 채우고 보내지 않는다 — 그 사실과 할 일을 결과 칸에 한 줄
+      await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setMembers').value = ''; });
+      await clearTxVerdict(up);
+      const n1 = F.reqs.length;
+      await up.click('#claimBtn');
+      await waitText(up, '#txVerdict', '트랜잭션 보내기', 10_000);
+      const g = await flat(up, '#txVerdict');
+      assert.ok(g.includes('KR') && /허용 국가/.test(g), g);
+      assert.equal(await up.$eval('#setMembers', (e) => e.value), 'KR');
+      await up.waitForTimeout(1000);
+      assert.equal(relayPosts(F, n1), 0, '짐작으로 채운 조건을 보냈다');
+      await up.close();
+    } finally { await F.ctx.close(); }
+  });
+  await t('S7 /user "내 계정 폐기" 는 등록이 없는 브라우저에서도 보이고, 누르면 Google 로 떠나지 않고 "폐기할 계정의 등록이 없습니다" 한 사유', async () => {
+    const X = await newBrowserWith('d3'.repeat(32));
+    try {
+      const up = await X.ctx.newPage();
+      await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      await up.click('#lockPkNewBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
+      await up.waitForFunction(() => document.getElementById('wrapRevokeAccountBtn')?.checkVisibility() === true, null, { timeout: 15_000 });
+      const u0 = up.url(), n0 = X.reqs.length;
+      await up.click('#wrapRevokeAccountBtn');
+      await waitText(up, '#storageVerdict', '폐기할 계정의 등록이 없습니다', 10_000);
+      await up.waitForTimeout(500);
+      assert.equal(up.url(), u0, 'Google 로 떠났다');
+      assert.equal(X.reqs.slice(n0).filter((r) => r.method === 'POST' && /\/cia\//.test(r.url)).length, 0, 'zkIdP 에 요청을 보냈다');
+      await up.close();
+    } finally { await X.ctx.close(); }
+  });
+  await t('S2·S7 관리자가 폐기한 계정: 다음 로그인이 "폐기된 계정" 으로 거절된 뒤에도 /user 의 "트랜잭션 보내기" 카드가 보이고, 남은 세션으로 보내면 사유 문장이나 체인의 거절로 끝난다; "내 계정 폐기" 도 보이고 누르면 "이미 폐기된 계정입니다"', async () => {
+    const V = await newBrowserWith('d4'.repeat(32), 'google-user-s2');
+    try {
+      await (await freshLogin(V)).close();
+      const rv = await stack.cia.adminPost('/cia/revoke', { scope: 'account', uid: uidOf(google.provider, V.sub) });
+      assert.equal(rv.status, 200, `시험 전제: 관리자 폐기 ${j(rv.body)}`);
+      { const page = await loggedOutPage(V); await clickLogin(V, page); const v = await settled(page, '#verdict', 120_000); assert.ok(v.includes('폐기된 계정'), `시험 전제: ${v}`); await page.close(); }
+      const up = await openUser(V.ctx);
+      await up.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
+      assert.equal(await up.$eval('#txCard', (e) => e.checkVisibility()), true, '폐기된 계정이라 보내기 카드를 숨겼다');
+      await clearTxVerdict(up);
+      await userSend(up);
+      const v = await settled(up, '#txVerdict', 180_000);
+      assert.ok(!(await up.$eval('#txVerdict', (e) => e.classList.contains('ok'))), `폐기된 계정의 세션 거래가 성공으로 보인다: ${v}`);
+      assert.ok(!/예상치 못한/.test(v), v);
+      await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+      assert.equal(await up.$eval('#wrapRevokeAccountBtn', (e) => e.checkVisibility()), true, '폐기된 계정이라 "내 계정 폐기" 를 숨겼다');
+      const u0 = up.url();
+      await up.click('#wrapRevokeAccountBtn');
+      await waitText(up, '#storageVerdict', '이미 폐기된 계정입니다', 10_000);
+      await up.waitForTimeout(500);
+      assert.equal(up.url(), u0, 'Google 로 떠났다');
+      await up.close();
+    } finally { await V.ctx.close(); }
+  });
+  // ---- 판정 S5: 같은 버튼만 되풀이되는 승인 창 화면 — 두 번째 취소부터 "그만두기" ----
+  /** 이 브라우저의 패스키 창(kind 'create' 또는 'get')이 늘 취소된다. */
+  const alwaysCancel = (B, kind) => B.ctx.addInitScript((k) => {
+    const c = navigator.credentials;
+    c[k] = () => Promise.reject(new DOMException('cancelled (test)', 'NotAllowedError'));
+  }, kind);
+  /** 승인 창에서 "다시" 버튼을 한 번 누르고 둘째 취소 뒤 "그만두기" 가 나오는지 본 뒤 누른다 — 서비스 화면이 판정으로 끝나는지. */
+  async function stopAfterSecondCancel(popup, page, retrySel) {
+    await popup.waitForSelector(retrySel, { timeout: 60_000 });
+    assert.equal(await popup.$('#authWrapStopBtn'), null, '첫 취소에 그만두기가 벌써 있다');
+    await popup.click(retrySel);
+    await popup.waitForSelector('#authWrapStopBtn', { timeout: 30_000 });
+    await popup.click('#authWrapStopBtn');
+    const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v);
+  }
+  await t('S5 계정을 만드는 길: 패스키 만들기가 거듭 취소되면 두 번째 취소부터 "그만두기" — 누르면 서비스 화면이 판정으로 끝난다', async () => {
+    const N = await newBrowserWith('d5'.repeat(32));
+    try {
+      await alwaysCancel(N, 'create');
+      const page = await loggedOutPage(N);
+      const popup = await clickLogin(N, page);
+      await stopAfterSecondCancel(popup, page, '#authWrapPasskeyBtn');
+      await page.close();
+    } finally { await N.ctx.close(); }
+  });
+  await t('S5 zkLogin 방식: 패스키 확인이 거듭 취소되면 두 번째 취소부터 "그만두기" — 누르면 서비스 화면이 판정으로 끝난다', async () => {
+    const Z = await newBrowserWith('d9'.repeat(32));
+    try {
+      await (await freshLogin(Z)).close();
+      await Z.ctx.addInitScript((origin) => {
+        if (location.origin !== origin) return;
+        let deny = false; try { deny = localStorage.getItem('test.denyGet') === '1'; } catch { deny = false; }
+        if (deny) Object.defineProperty(navigator.credentials, 'get', { configurable: true, value: () => Promise.reject(new DOMException('cancelled (test)', 'NotAllowedError')) });
+      }, new URL(wallet.base).origin);
+      const w = await Z.ctx.newPage(); await w.goto(`${wallet.base}/user`); await w.evaluate(() => localStorage.setItem('test.denyGet', '1')); await w.close();
+      const page = await loggedOutPage(Z);
+      asUser(Z);
+      await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+      const [popup] = await Promise.all([Z.ctx.waitForEvent('page'), page.click('#zklBtn')]);
+      await stopAfterSecondCancel(popup, page, '#authWrapRetryBtn');
+      await page.close();
+    } finally { await Z.ctx.close(); }
+  });
+  await t('S5 복구 화면: 복구가 거듭 실패하면(틀린 복구 코드) 두 번째부터 "그만두기" — 누르면 서비스 화면이 판정으로 끝난다', async () => {
+    const P = await newBrowserWith('e4'.repeat(32), 'google-user-s5r'), Q = await newBrowserWith('e5'.repeat(32), 'google-user-s5r');
+    try {
+      await (await freshLogin(P)).close();
+      const u = await openUser(P.ctx);
+      asUser(P);
+      await u.$eval('#backupCodeBtn', (b) => b.click());
+      await u.waitForSelector('#authBackupCode', { timeout: 60_000 });
+      const code = (await text(u, '#authBackupCode')).trim();
+      await u.click('#authBackupCodeWrittenBtn'); await u.waitForSelector('#authBackupCodeInput', { timeout: 10_000 });
+      await u.fill('#authBackupCodeInput', code); await u.click('#authBackupCodeSaveBtn');
+      await waitText(u, '#backupVerdict', '백업을 더했습니다', 60_000);
+      await u.close();
+      const wrong = newRecoveryCode();   // 형식·검사 글자는 맞지만 이 계정의 봉투를 열지 못하는 코드(envelope_open_failed — 다시 할 수 있는 실패)
+      const page = await loggedOutPage(Q);
+      const popup = await clickLogin(Q, page);
+      await popup.waitForSelector('#authRecoverList button[data-kind="code"]', { timeout: 120_000 });
+      await popup.click('#authRecoverList button[data-kind="code"]');
+      await popup.waitForSelector('#authRecoverCode', { state: 'visible', timeout: 10_000 });
+      await popup.fill('#authRecoverCode', wrong); await popup.click('#authRecoverCodeBtn');
+      await popupSays(popup, '맞지 않습니다', 60_000);
+      assert.equal(await popup.$('#authWrapStopBtn'), null, '첫 실패에 그만두기가 벌써 있다');
+      await popup.fill('#authRecoverCode', wrong); await popup.click('#authRecoverCodeBtn');
+      await popup.waitForSelector('#authWrapStopBtn', { timeout: 60_000 });
+      await popup.click('#authWrapStopBtn');
+      const v = await settled(page, '#verdict', 30_000); assert.ok(!v.includes('로그인 성공'), v);
+      await page.close();
+    } finally { await P.ctx.close(); await Q.ctx.close(); }
   });
 
   // ---- L10(2026-12-19 남긴 것 5부): /user "트랜잭션 보내기" 의 중계가 답하지 않으면 상한(60초) 뒤 "보냈을 수 있습니다" — 시계는 Playwright 의 가짜 시계로 당긴다(이 사례만의 브라우저) ----

@@ -144,6 +144,14 @@ try {
         await new Promise((ok) => { if (signal.aborted) ok(); else signal.addEventListener('abort', ok, { once: true }); });
         throw signal.reason ?? new DOMException('aborted', 'AbortError');
       }
+      // hangGet(한 번만, 2026-12-20 판정 S3): 본문 없는 요청(GET) 가운데 주소가 그 꼬리인 것을 서버로 보내지 않고 답하지 않는다 — 상한(signal)이 있으면 그것이 끊을 때 던지고, 없으면 끝나지 않는다
+      if (!mine && b.hangGet && u.endsWith(b.hangGet)) {
+        b.hangGet = null; b.hungGet = (b.hungGet ?? 0) + 1;
+        const signal = init?.signal;
+        if (!signal) return new Promise(() => {});
+        await new Promise((ok) => { if (signal.aborted) ok(); else signal.addEventListener('abort', ok, { once: true }); });
+        throw signal.reason ?? new DOMException('aborted', 'AbortError');
+      }
       if (mine && b.blockIssue && u.endsWith('/cia/issue')) { b.blockIssue = false; throw new TypeError('fetch failed(테스트 — 발급 서버에 닿지 못했다)'); }
       // issueAnswer(한 번만, 2026-12-19 B#11): 다음 /cia/issue 를 서버로 보내지 않고 이 답(status·body 글자)을 준다 — 앞단의 HTML 502·사유 없는 403 을 흉내 낸다
       if (mine && b.issueAnswer && u.endsWith('/cia/issue')) { const a = b.issueAnswer; b.issueAnswer = null; return new Response(a.body, { status: a.status, headers: { 'Content-Type': 'text/html' } }); }
@@ -1925,7 +1933,7 @@ try {
     assert.equal(M.calls - c0, 0, '끝낸 세션의 다시 확인이 패스키를 물었다'); assert.equal(M.proves - p0, 0, '증명을 만들었다');
     assert.ok(await sessionOf(M, o.ch), '끝낸 세션을 지웠다(2026-12-18 부터 남는다)'); assert.notEqual(await skOf(M, rs), undefined, '세션 키를 지웠다');
   });
-  await t('내려간 자격증명의 세션인데 증명 캐시가 없음(후속 G3 a): 거래 준비가 패스키를 묻지 않고(0번) 403 revoked — 세션·세션 키를 지운다; 정직한 세션은 그대로 한 번', async () => {
+  await t('내려간 자격증명의 세션인데 증명 캐시가 없음(후속 G3 a): 거래 준비가 패스키를 묻지 않고(0번) 403 revoked — 세션·세션 키를 남긴다; 정직한 세션은 그대로 한 번', async () => {
     const N = browser(undefined, 'Y2lkLUczQUE'); await N.core.passkeyConnect({ credentialId: N.cid, s_u: N.salt });
     const o = await wlogin(N, 'g-g3a'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
     const h = await wlogin(N, 'g-g3a'); assert.equal(h.v.status, 200, j(h.v.body));   // 같은 서비스에 다시 — o 의 세션은 서비스 하나에 세션 하나로 바뀐다
@@ -2400,6 +2408,48 @@ try {
     await S1.kv.set('sessions', { 111: { arid: '1', PPID: '2' }, 222: 'x' });
     const r = await S1.core.status();
     assert.equal(r.status, 200, j(r.body)); assert.deepEqual(r.body.txs, []); assert.deepEqual(r.body.sessions, {});
+  });
+  // ---- 요구 반영 점검 3차(2026-12-20) 판정 S3: 상한 없는 읽기 — zkIdP 공개 설정(public_keys)·개봉 알림의 등록부 읽기 ----
+  await t('S3 zkIdP 가 공개 설정(/cia/public_keys)에 답하지 않으면 계정 묻기는 상한 안에 502 cia_unavailable(끝없이 기다리지 않는다)', async () => {
+    const HK = browser(undefined, 'Y2lkLVMzSw');
+    const tok = await tokenFor(HK, 'g-s3-keys');
+    HK.hangGet = '/cia/public_keys';
+    const t0 = Date.now();
+    const out = await Promise.race([HK.core.wrapperHasAccount({ idToken: tok }), sleep(45_000).then(() => ({ status: 'timeout', body: null }))]);
+    assert.equal(HK.hungGet, 1, '시험 전제: public_keys 요청을 붙잡았다');
+    assert.equal(out.status, 502, `멈춘 요청을 끝없이 기다렸거나 다른 답(${Date.now() - t0}ms): ${j(out)}`); assert.equal(out.body.reason, 'cia_unavailable');
+  });
+  await t('S3 pk_CIA 읽기(설정에 pkCia 가 없을 때)도 상한 안에 cia_unavailable 로 던진다', async () => {
+    const { createIdp } = await import('../mode3/user/core/idp.js');
+    const hang = (url, init) => new Promise((ok, no) => { init?.signal?.addEventListener('abort', () => no(init.signal.reason ?? new DOMException('aborted', 'AbortError')), { once: true }); });
+    const idp = createIdp({ ciaUrl: 'http://127.0.0.1:9', fetch: hang });
+    const t0 = Date.now();
+    const got = await Promise.race([idp.pkCia().then(() => 'resolved', (e) => e?.reason ?? 'threw'), sleep(45_000).then(() => 'timeout')]);
+    assert.equal(got, 'cia_unavailable', `${got} (${Date.now() - t0}ms)`);
+    const pk = await Promise.race([idp.publicKeys().then(() => 'resolved', () => 'threw'), sleep(45_000).then(() => 'timeout')]);
+    assert.equal(pk, 'threw', `publicKeys: ${pk}`);
+  });
+  await t('S3 개봉 알림(traceAlerts): 등록부 읽기가 답하지 않으면 상한 안에 503 chain_unavailable', async () => {
+    const TA = browser(undefined, 'Y2lkLVMzVA', Date.now, { chainProxy: true, cfg: { trace: { ...(config.trace ?? {}), registry: ethers.Wallet.createRandom().address } } });
+    TA.chainFail = (p) => (p === 'call' ? 'hang' : false);
+    const t0 = Date.now();
+    const out = await Promise.race([TA.core.traceAlerts(), sleep(45_000).then(() => ({ status: 'timeout', body: null }))]);
+    assert.equal(out.status, 503, `멈춘 읽기를 끝없이 기다렸다(${Date.now() - t0}ms): ${j(out)}`); assert.equal(out.body.reason, 'chain_unavailable');
+  });
+  // ---- 판정 S6: 세션 키가 이 패스키로 열리지 않는 세션 — 지갑이 세션 레코드를 스스로 지우지 않는다(사유로 답한다) ----
+  await t('S6 세션 키 암호문이 이 패스키로 열리지 않으면 거래 준비·세션 끝내기는 409 session_key_unreadable — 세션 레코드는 남는다(전에는 지우고 no_session)', async () => {
+    const SKB = browser(undefined, 'Y2lkLVM2Sw'); await SKB.core.passkeyConnect({ credentialId: SKB.cid, s_u: SKB.salt });
+    const o = await wlogin(SKB, 'g-s6'); assert.equal(o.r.status, 200, j(o.r.body)); assert.equal(o.v.status, 200, j(o.v.body));
+    const rs = BigInt(o.ch.r_s).toString();
+    const rec = await skOf(SKB, rs); assert.ok(rec, '시험 전제: 세션 키 암호문이 있다');
+    const ct = new Uint8Array(rec.ct); ct[0] ^= 1;
+    await SKB.kv.set(`sk:${rs}`, { ...rec, ct });   // 손상(또는 다른 패스키로 잠긴 것) — 이 패스키의 금고 키로 열리지 않는다
+    const tx = await newTx(SKB, o.ch);
+    assert.equal(tx.status, 409, j(tx.body)); assert.equal(tx.body.reason, 'session_key_unreadable', j(tx.body));
+    assert.ok(await sessionOf(SKB, o.ch), '세션 레코드를 지웠다');
+    const end = await SKB.core.endSession({ r_s: rs });
+    assert.equal(end.body?.reason, 'session_key_unreadable', j(end));
+    assert.ok(await sessionOf(SKB, o.ch), '끝내기가 세션 레코드를 지웠다');
   });
   await t('래퍼 설정이 아닌 코어에서는 wrapperBegin·wrapperLogin 이 409 not_wrapper_mode', async () => {
     const kv = createMemKv();

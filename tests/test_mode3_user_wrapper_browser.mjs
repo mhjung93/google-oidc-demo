@@ -1713,10 +1713,11 @@ try {
       assert.equal(C.hits.get - g1, 0, `패스키를 물었다: ${j(C.hits)}`);
       // 폐기 뒤의 화면(2026-11-29): 맨 위에서 폐기됐다고 말한다 — 새로 고쳐도 그대로다. 해도 거절될 동작(속성 저장·Google 계정 더하기)은 2026-12-18 부터 잠그지 않고 누르면 까닭을 말한다
       await page.waitForFunction(() => document.getElementById('accountRevokedCard')?.checkVisibility() === true, null, { timeout: 15_000 });
-      assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: false, save: false, add: false });
+      assert.deepEqual(await page.evaluate(() => ({ revoke: document.getElementById('wrapRevokeAccountBtn').checkVisibility(), save: document.getElementById('attrSaveBtn').disabled, add: document.getElementById('loginsAddBtn').disabled })), { revoke: true, save: false, add: false });   // 2026-12-20 판정 S7: "내 계정 폐기" 도 늘 보이고 누르면 까닭을 말한다(그전에는 숨었다)
       { const n0 = C.reqs.length, u0 = page.url();
         await page.evaluate(() => document.getElementById('attrSaveBtn').click()); await waitText(page, '#attrCardVerdict', '폐기된 계정입니다', 10_000);
         await page.evaluate(() => document.getElementById('loginsAddBtn').click()); await waitText(page, '#loginsVerdict', '폐기된 계정입니다', 10_000);
+        await page.click('#wrapRevokeAccountBtn'); await waitText(page, '#storageVerdict', '이미 폐기된 계정입니다', 10_000);
         await page.waitForTimeout(500);
         assert.equal(page.url(), u0, '폐기된 계정인데 Google 로 떠났다');
         // 저장(사본 put·은퇴)·계정 더하기(Google 로 떠날 준비)를 보내지 않았다 — 2초 새로고침의 읽기(봉투·사본 get)는 세지 않는다
