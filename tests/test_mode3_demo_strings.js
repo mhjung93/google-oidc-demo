@@ -141,6 +141,40 @@ t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없�
     for (const [where, v] of en(S.ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${where} 에 아포스트로피: ${v}`);
   }
 });
+// 2026-12-20(9부 검토 B M13 → 판정 N13·N17): 9부와 그 검토가 쓰거나 고친 키는 ko·en 이 모두 비어 있지 않다(en 이 빠지면 위의 아포스트로피 사례가 빈 값을 그냥 지나간다).
+// 그리고 계정 컨트랙트(Mode3Wallet.sol)의 오류 이름마다 문장이 있다 — 세 사유(SessionBounded·Expired·StaleRegistryRoot)는 그 사유 문장, 나머지는 tx_revert_<이름>.
+// 나중에 오류가 늘면 이름만 보이는 tx_revert_named 로 조용히 떨어지지 않게 여기서 실패한다
+t('9부·그 검토의 문구 키에 ko·en 이 있고(영어에 아포스트로피 없음), 계정 컨트랙트의 오류 이름마다 문장이 있다', () => {
+  const uiKeys = ['tx_rejected_chain', 'tx_rejected_chain_action', 'tx_revert_named', 'tx_revert_unknown', 'tx_status_rejected', 'tx_status_rejected_unnamed', 'tx_revert_RootTooOld_action', 'tx_revert_UntrustedKeys_action',
+    'wallet_session_end_rejected_svc', 'wallet_session_end_rejected_unchanged', 'wallet_session_end_rejected_alive', 'wallet_session_end_rejected_unread', 'wallet_session_end_rejected_unseen_svc', 'wallet_session_end_rejected_unseen',
+    'wallet_session_end_chain_unavailable', 'wallet_session_end_unconfirmed'];
+  for (const k of Object.keys(S.ui).filter((x) => x.startsWith('tx_revert_'))) if (!uiKeys.includes(k)) uiKeys.push(k);
+  for (const k of uiKeys) {
+    const o = S.ui[k]; assert.ok(o, k);
+    for (const l of ['ko', 'en']) assert.ok(typeof o[l] === 'string' && o[l].trim() !== '', `ui.${k}.${l} 가 비었다`);
+    for (const [l, v] of Object.entries(o)) if (/^en(_|$)/.test(l)) assert.equal(/['’]/.test(v), false, `ui.${k}.${l} 에 아포스트로피: ${v}`);
+  }
+  for (const k of ['relay_unknown_session', 'relay_bad_calldata', 'relay_rate_limited', 'relay_gas', 'session_end_rejected', 'session_end_timeout']) {
+    const R = S.reasons[k]; assert.ok(R, k);
+    for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(typeof R[l]?.[f] === 'string' && R[l][f].trim() !== '', `reasons.${k}.${l}.${f} 가 비었다`);
+    for (const l of ['ko_wr', 'en_wr']) if (R[l]) for (const f of ['title', 'cause', 'action']) assert.ok(typeof R[l][f] === 'string' && R[l][f].trim() !== '', `reasons.${k}.${l}.${f} 가 비었다`);
+    for (const l of ['en', 'en_wr']) for (const v of Object.values(R[l] ?? {})) assert.equal(/['’]/.test(v), false, `reasons.${k}.${l} 에 아포스트로피: ${v}`);
+  }
+  // 사용자 화면(래퍼 변형)에 "RP"·"릴레이" 가 보이지 않는다(판정 N13 — B M5): 승인 창이 이 사유를 서비스 화면에 그대로 넘긴다
+  for (const k of ['relay_bad_calldata', 'relay_rate_limited']) {
+    assert.ok(S.reasons[k].ko_wr && S.reasons[k].en_wr, `${k} 에 래퍼 변형이 없다`);
+    assert.equal(/RP|릴레이/.test(Object.values(S.reasons[k].ko_wr).join(' ')), false, `${k}.ko_wr 에 RP·릴레이`);
+    assert.equal(/\bRP\b|relay\b/i.test(Object.values(S.reasons[k].en_wr).join(' ').replace(/relays/g, '')), false, `${k}.en_wr 에 RP·relay`);
+  }
+  const sol = fs.readFileSync(new URL('../contracts/Mode3Wallet.sol', import.meta.url), 'utf8');
+  const errors = [...sol.matchAll(/^\s*error\s+([A-Za-z0-9_]+)\s*\(/gm)].map((m) => m[1]);
+  assert.ok(errors.length >= 13, `오류 이름을 읽지 못했다: ${errors.join(',')}`);
+  const reasonSentence = { SessionBounded: ['tx_rejected_bounded', 'tx_rejected_bounded_plain'], Expired: ['tx_rejected_expired', 'tx_rejected_expired_plain'], StaleRegistryRoot: ['tx_rejected_stale'] };
+  for (const name of errors) {
+    const keys = reasonSentence[name] ?? [`tx_revert_${name}`];
+    for (const k of keys) for (const l of ['ko', 'en']) assert.ok(typeof S.ui[k]?.[l] === 'string' && S.ui[k][l].trim() !== '', `계정의 오류 ${name} 에 문장 ${k}.${l} 이 없다`);
+  }
+});
 // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 확인 창 → 패스키 → 체인 기록이다 — Google 을 말하지 않고, 서비스의 사유와 결과 문구가 ko·en 에 있다(영어에 아포스트로피 없음).
 t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Google 을 말하지 않는다; 진행·결과·사유가 ko·en 에 있다; 폐기 목록·Google 왕복 문구가 없다', () => {
   const ui = S.ui, R = S.reasons;

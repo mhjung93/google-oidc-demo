@@ -8,6 +8,7 @@ import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
+import { walletInterface } from '../lib/mode3_onchain.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -557,6 +558,71 @@ try {
     const t0 = Date.now(); let last = null;
     for (;;) { last = await txRow(up, hash); if (last && pred(last)) return last; if (Date.now() - t0 > timeout) throw new Error(`보낸 트랜잭션에 ${what} 줄이 없다 (${timeout}ms): ${j(last)}`); await up.waitForTimeout(500); }
   };
+  // ---- 9부 검토 판정 N10·N11(2026-12-20): /user "트랜잭션 보내기" 의 체인 거절 — 할 일은 이름마다, 이름을 읽지 못한 거절은 목록에 "이름 모름" ----
+  const Q_FIELD = 21888242871839275222246405745257275088696311157297823662689037894645226208583n;
+  /** /user 가 서비스로 보내는 중계 본문의 execute 인자를 mutate(d) 로 바꾼다. 되돌리는 함수를 돌려준다. */
+  const relayMutate = async (page, mutate) => {
+    const handler = async (route) => {
+      const req = route.request();
+      if (req.method() !== 'POST') return route.continue();
+      const b = JSON.parse(req.postData() ?? '{}');
+      await route.continue({ postData: JSON.stringify({ ...b, data: walletInterface.encodeFunctionData('execute', mutate(walletInterface.decodeFunctionData('execute', b.data))) }) });
+    };
+    await page.route('**/api/mode3/relay', handler);
+    return () => page.unroute('**/api/mode3/relay', handler);
+  };
+  /** 지갑 코어가 되돌린 거래를 그 블록 상태에 다시 거는 호출(eth_call — 블록 번호·execute 선택자)에만 이름 없는 되돌림(0x)으로 답한다 — 이름을 읽지 못한 거절('unknown')을 만든다. */
+  const nameReadTrap = async (page) => {
+    const EXEC = walletInterface.getFunction('execute').selector;
+    const isNameRead = (m) => m?.method === 'eth_call' && /^0x[0-9a-f]+$/i.test(String(m.params?.[1] ?? '')) && String(m.params?.[0]?.data ?? '').startsWith(EXEC);
+    const match = (u) => u.href.startsWith(CHAIN_URL);
+    const handler = async (route) => {
+      const req = route.request();
+      let body; try { body = JSON.parse(req.postData() ?? 'null'); } catch { return route.continue(); }
+      const list = Array.isArray(body) ? body : [body];
+      if (req.method() !== 'POST' || !list.some(isNameRead)) return route.continue();
+      try {
+        const resp = await route.fetch(); const out = await resp.json();
+        const fix = (o) => (isNameRead(list.find((x) => x?.id === o?.id)) ? { jsonrpc: '2.0', id: o.id, error: { code: 3, message: 'execution reverted', data: '0x' } } : o);
+        await route.fulfill({ response: resp, body: JSON.stringify(Array.isArray(out) ? out.map(fix) : fix(out)) });
+      } catch { /* 창이 닫혔다 */ }
+    };
+    await page.route(match, handler);
+    return () => page.unroute(match, handler);
+  };
+  await t('N10 /user "트랜잭션 보내기": 중계 본문의 zkIdP 키(pub[7])를 바꾸면 체인이 UntrustedKeys 로 거절하고 할 일은 "다시 로그인해도 같습니다"(로그아웃 뒤 다시 로그인이 아니다); 목록은 "거절됨(UntrustedKeys)"', async () => {
+    await (await freshLogin(A)).close();
+    const up = await openUser(A.ctx);
+    const undo = await relayMutate(up, (d) => { const pub = [...d[5]]; pub[7] = BigInt(pub[7]) + 1n; return [d[0], d[1], d[2], d[3], d[4], pub]; });
+    try {
+      await userSend(up);
+      await waitText(up, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000);
+    } finally { await undo(); }
+    const v = await flat(up, '#txVerdict');
+    assert.ok(v.includes('증명의 발급자 키가 이 계정이 믿는 zkIdP 키가 아닙니다.') && v.includes('다시 로그인해도 같습니다'), v);
+    assert.ok(!v.includes('누른 뒤 다시 로그인하세요'), `고치지 못하는 할 일(로그아웃 뒤 다시 로그인)을 시켰다: ${v}`);
+    const h = await up.$eval('#txVerdict a', (a) => a.title);
+    await waitTxRow(up, h, (r) => r.result.includes('거절됨(UntrustedKeys)'), '거절됨(UntrustedKeys)');
+    await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+    await up.close();
+  });
+  await t('N11 /user "트랜잭션 보내기": 되돌림 이름을 읽지 못한 거절은 결과 칸이 "되돌림 사유를 읽지 못했습니다" 이고 "보낸 트랜잭션" 목록은 "거절됨(이름 모름)" — 날 것의 unknown 이 아니다', async () => {
+    await (await freshLogin(A)).close();
+    const up = await openUser(A.ctx);
+    const undo = await relayMutate(up, (d) => [d[0], d[1], [d[2][0], Q_FIELD - d[2][1]], d[3], d[4], d[5]]);
+    const untrap = await nameReadTrap(up);
+    try {
+      await userSend(up);
+      await waitText(up, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000);
+    } finally { await undo(); await untrap(); }
+    const v = await flat(up, '#txVerdict');
+    assert.ok(v.includes('되돌림 사유를 읽지 못했습니다'), v);
+    const h = await up.$eval('#txVerdict a', (a) => a.title);
+    const row = await waitTxRow(up, h, (r) => r.result.includes('거절됨('), '거절됨(…)');
+    assert.ok(row.result.includes('거절됨(이름 모름)') && !row.result.includes('unknown'), j(row));
+    await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+    await up.close();
+  });
   await t('L7 기록 못 한 거래: 출금 승인 창이 해시를 받자마자 닫혀도(영수증 전) /user "보낸 트랜잭션" 에 링크와 "확인 전" 으로 남고, 그 세션이 사라져도 남으며, 영수증이 나오면 결과로 바뀐다 — /user 보내기도 같다', async () => {
     const page = await freshLogin(A);
     // 결과가 "성공" 이 되게 화면의 계정 주소에 ETH 를 넣는다(같은 서비스·같은 Google 계정이라 /user 보내기도 같은 계정이다)

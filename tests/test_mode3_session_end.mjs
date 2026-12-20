@@ -604,6 +604,17 @@ try {
   const GWEI = 10n ** 9n;
   let N3U = null;
   const mineWith = async (run) => { await provider.send('evm_setAutomine', [false]); try { return await run(); } finally { await provider.send('evm_mine', []); await provider.send('evm_setAutomine', [true]); } };
+  // 서비스의 영수증 기다림(ethers waitForTransaction)은 새 블록 소식에 걸려 있다 — 자동 채굴을 끈 동안 등록됐으면 그 뒤 블록이 하나 더 나야 깨어난다(실제 체인에서는 블록이 계속 난다).
+  // 그래서 목록의 기록이 정해질 때까지 빈 블록을 하나씩 낸다
+  const adminTxMining = async (txHash) => {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const rec = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === txHash);
+      if (rec && rec.status !== 'pending') return rec;
+      assert.ok(Date.now() < deadline, `관리자 거래 목록의 상태 — 20초 안에 오지 않았다: ${j(rec ?? null)}`);
+      await provider.send('evm_mine', []); await new Promise((r) => setTimeout(r, 500));
+    }
+  };
   await t('N3(가): 가스 추정은 통과했는데 블록에서 되돌려진 중계 거래(그 앞에 끝내기가 실림) — 관리자 목록의 rejected 를 그 블록 상태에 다시 걸어 읽은 이름(SessionBounded)으로 채운다', async () => {
     const su = await cia.post('/cia/signup', { id: 'n3-mine', pwd: 'n3-mine-pw' }); assert.equal(su.status, 201, j(su.body));
     N3U = userOf(await cia.registerUser(su.body.uid, 'n3-mine-pw'), su.body.uid);
@@ -621,7 +632,7 @@ try {
     assert.equal(r.status, 200, j(r.body)); assert.equal('rejected' in r.body, false, `시험 전제: 가스 추정은 통과했다 — ${j(r.body)}`);
     const rc = await provider.waitForTransaction(r.body.txHash);
     assert.equal(rc.status, 0, '시험 전제: 끝내기가 먼저 실려 중계 거래가 되돌려졌다'); assert.equal(await revertOf(rc), 'SessionBounded');
-    const rec = await adminTx(r.body.txHash);
+    const rec = await adminTxMining(r.body.txHash);
     assert.equal(rec.status, 'failed', j(rec)); assert.equal(rec.rejected, 'SessionBounded', j(rec));
   });
   await t('N3(나): 가스 추정은 거절이었는데(대기 중인 끝내기) 실려 성공한 중계 거래 — 관리자 목록의 rejected 는 null, 상태 success', async () => {
@@ -637,7 +648,7 @@ try {
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', `시험 전제(재현): 가스 추정이 대기 중인 끝내기를 봤다 — ${j(r.body)}`);
     const rc = await provider.waitForTransaction(r.body.txHash);
     assert.equal(rc.status, 1, '시험 전제: 중계 거래가 끝내기보다 먼저 실려 실행됐다');
-    const rec = await adminTx(r.body.txHash);
+    const rec = await adminTxMining(r.body.txHash);
     assert.equal(rec.status, 'success', j(rec)); assert.equal(rec.rejected, null, `실려 성공한 거래가 거절로 남았다: ${j(rec)}`);
   });
   // 2026-12-20(판정 N5 (가)): 서로 다른 본문(다른 세션 키) 두 끝내기가 같은 미배포 계정에 동시에 — 둘 다 배포를 보내도 팩토리의 deploy 가 멱등이라 500 이 아니다
