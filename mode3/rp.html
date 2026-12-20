@@ -100,7 +100,7 @@
       <div id="zkloginVerdict"></div>
       <div id="zkloginResult" hidden></div>
       <div id="zkloginServerVerdict"></div>
-      <p class="zk-actions" id="zkloginActions" hidden><button type="button" id="zkloginServerBtn" class="btn-ghost" data-i18n="rp_zklogin_server_btn">증명 서버로 만들기</button> <button type="button" id="zkloginVerifyAgainBtn" class="btn-ghost" data-i18n="rp_zklogin_verify_again_btn" hidden>서비스 확인 다시</button> <button type="button" id="zkloginRetryServerBtn" class="btn-ghost" data-i18n="rp_zklogin_retry_server_btn" hidden>증명 서버로 다시 하기</button> <button type="button" id="zkloginCloseBtn" class="btn-ghost" data-i18n="rp_zklogin_close_btn">닫기</button></p>
+      <p class="zk-actions" id="zkloginActions" hidden><button type="button" id="zkloginServerBtn" class="btn-ghost" data-i18n="rp_zklogin_server_btn">증명 서버로 만들기</button> <button type="button" id="zkloginVerifyAgainBtn" class="btn-ghost" data-i18n="rp_zklogin_verify_again_btn" hidden>서비스 확인 다시</button> <button type="button" id="zkloginRetryServerBtn" class="btn-ghost" data-i18n="rp_zklogin_retry_server_btn" hidden>증명 서버로 다시 하기</button> <button type="button" id="zkloginCloseBtn" class="btn-ghost" data-i18n="rp_zklogin_close_btn">닫기</button> <span id="zkloginBusyNote" class="muted" role="status"></span></p>
     </section>
 
     <aside id="assets" class="card assets-panel">
@@ -631,15 +631,16 @@
       if (!saved?.r_s) return;
       try {
         const { sessions } = await (await fetch('/api/mode3/sessions', { signal: limit(RP_READ_MS) })).json();
-        if (!(sessions ?? []).some((x) => x.r_s === `${String(saved.r_s).slice(0, 8)}…`)) {   // 서버에 없는 세션(재시작·폐기)
-          try { localStorage.removeItem(SESSION_KEY); } catch { /* */ }
-          // 2026-12-11(스펙 attr-save-retires-credential D11): 말없이 로그아웃된 화면으로 연다 — 띠도 "세션이 끝났습니다" 줄도 없다(2026-11-23 부터 래퍼는 그렇게 말했었다).
-          // 세션이 끝난 것은 거절된 거래·요청의 결과 칸만 말한다. 데모 초기화인지도 가리지 않는다(어느 쪽이든 화면은 같다)
-          // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 서비스는 끝낸·만료된 세션을 잊지 않으므로 여기 오는 것은 서비스가 새로 시작됐거나(데모 초기화·재시작),
-          // 다른 탭에서 로그아웃했거나 같은 계정으로 새로 로그인한 때뿐이다
-          return;
+        if (!(sessions ?? []).some((x) => x.r_s === `${String(saved.r_s).slice(0, 8)}…`)) {   // 서버에 없는 세션
+          // 2026-12-20(판정 S10 — 사용자 지시 "로그아웃 버튼 누르기 전에는 항상 로그인 상태"): 데모 초기화(서비스 번호 arid 가 바뀜 — 운영자가 전부 지웠다)일 때만 로그아웃된 화면으로 연다.
+          // 그 밖(서비스가 다시 시작됨·다른 기기나 브라우저에서 같은 계정으로 새로 로그인·로그인 쿠키가 사라짐)은 로그인된 화면으로 열고, 누르는 동작마다 no_rp_session 사유가 나온다
+          // (열어 둔 탭이 지금 하는 것과 같다 — checkSessionAlive). 그전에는 저장값을 지우고 말없이 로그아웃된 화면으로 열었다
+          if (saved.arid != null && info?.arid != null && String(saved.arid) !== String(info.arid)) {
+            try { localStorage.removeItem(SESSION_KEY); } catch { /* */ }
+            return;
+          }
         }
-      } catch { return; }   // RP 서버를 못 읽으면 복원하지 않는다(다음 로드에 다시 시도)
+      } catch { /* 서비스 서버를 읽지 못했다 — 로그인된 화면으로 연다(누르는 동작이 사유를 말한다, 판정 S10) */ }
       lastPPID = saved.PPID ?? null; lastAccount = saved.account ?? null; lastDisclosure = 'disclosure' in saved ? saved.disclosure : undefined;
       setSession(saved.r_s, saved.allowAgent ?? null);
     }
@@ -1138,7 +1139,10 @@
       // 끝나지 않은 지난 증명의 안내는 그 버튼이 보일 때만 그 버튼을 가리킨다(둘째 차례 m-6) — rp_info 를 받은 뒤 다시 그린다
       if ($('zkloginCard').dataset.interrupted) { const v = $('zkloginVerdict'); if (v.__verdictArgs) Demo.verdict(v, v.__verdictArgs); }
     }
-    function zkSetBusy(b) { zkBusy = b; renderZkChoice(); renderZkActions(); }
+    function zkSetBusy(b) { zkBusy = b; renderZkChoice(); renderZkActions(); if (!b) $('zkloginBusyNote').textContent = ''; }
+    /** 증명 중에 누른 카드 버튼(2026-12-20 판정 S15): 아무 일 없이 끝내지 않고 진행 중이라는 한 줄 — 증명이 끝나면(zkSetBusy(false)·8초 뒤) 지운다 */
+    let zkBusyNoteTimer = null;
+    function zkBusyPress() { $('zkloginBusyNote').textContent = tt('rp_zklogin_card_busy') || 'zkLogin 증명을 만드는 중입니다 — 끝난 뒤 다시 누르세요.'; clearTimeout(zkBusyNoteTimer); zkBusyNoteTimer = setTimeout(() => { if (!zkBusy) $('zkloginBusyNote').textContent = ''; }, 8000); }
     // 화면 읽기 프로그램에 알리기(셋째 차례 M5): 같은 글이면 다시 쓰지 않는다(매초 그리는 진행 줄이 다시 읽히지 않게). 판정은 again 으로 늘 알린다
     let zkLiveLast = '';
     function zkAnnounce(text, again = false) { if (!text || (!again && text === zkLiveLast)) return; zkLiveLast = text; $('zkloginLive').textContent = text; }
@@ -1317,7 +1321,8 @@
     // "증명 서버로 만들기": 확인 없이 바로 토큰·salt 를 증명 서버로. 브라우저 증명이 도는 동안은 누를 수 없다(zkBusy).
     $('zkloginServerBtn').addEventListener('click', async () => {
       const ctx = zkCtx;
-      if (zkBusy || !ctx?.jwt || !ctx.serverAllowed) return;
+      if (zkBusy) { zkBusyPress(); return; }
+      if (!ctx?.jwt || !ctx.serverAllowed) return;
       ctx.lastFail = null; zkSetBusy(true);
       try { await zkServerProve(); }
       catch (e) { const chosen = Boolean(ctx.serverChosen); ctx.lastFail = e?.reason ?? 'zklogin_page_error'; setVerdict($('zkloginServerVerdict'), false, 'rp_zklogin_server_failed', () => zkFailArgs(e, chosen)); zkAnnounceVerdict($('zkloginServerVerdict')); }
@@ -1326,7 +1331,8 @@
     // "서비스 확인 다시"(셋째 차례 M1): 이미 만든 브라우저 증명({ proof, publicSignals })을 서비스에 다시 보낸다 — 새 증명을 만들지 않고, 되면 그 브라우저 결과로 카드를 채운다
     $('zkloginVerifyAgainBtn').addEventListener('click', async () => {
       const ctx = zkCtx;
-      if (zkBusy || !ctx?.browser || ctx.zkAddr) return;
+      if (zkBusy) { zkBusyPress(); return; }
+      if (!ctx?.browser || ctx.zkAddr) return;
       ctx.lastFail = null; zkTitle('rp_zklogin_title'); zkShow('working'); zkSetBusy(true);
       setVerdict($('zkloginVerdict'), null, 'rp_zklogin_working', { pending: true, summary: tt('rp_zklogin_p_verify') }); zkAnnounce(tt('rp_zklogin_p_verify'), true);
       try {
@@ -1338,7 +1344,7 @@
       } catch (e) { zkBusy = false; renderZkChoice(); zkFail(e); }
     });
     $('zkloginCloseBtn').addEventListener('click', () => {
-      if (zkBusy) return;
+      if (zkBusy) { zkBusyPress(); return; }
       zkCtx = null; const c = $('zkloginCard'); c.hidden = true; delete c.dataset.state; delete c.dataset.result; delete c.dataset.interrupted; delete $('zkloginServerVerdict').dataset.result;
       $('zkloginResult').textContent = ''; clearVerdict($('zkloginVerdict')); clearVerdict($('zkloginServerVerdict'));
     });
@@ -1906,7 +1912,9 @@
           // 상한을 넘긴 보관 출금(L10 — 판정 P1): 서비스가 그사이 거래를 냈을 수 있다 — "전송 실패" 가 아니라 보냈을 수 있다고 말하고 잔액을 다시 읽는다
           if (rb.unconfirmed) { setVerdict($('txVerdict'), null, 'tx_unconfirmed', { pending: true, reason: rb.reason }); refreshLedger(); return; }
           if (!rb.ok) {
-            setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
+            // 낸 거래가 체인에서 되돌려졌으면(withdraw_reverted — 판정 S12) 그 거래의 링크와 해시 줄을 함께
+            setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash) }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
+            if (/^0x[0-9a-fA-F]{64}$/.test(rb.txHash ?? '')) { lastTxHash = rb.txHash; $('txHashCode').textContent = Demo.short(rb.txHash); $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false; }
             return;
           }
           setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: ethText }) || `거래소 보관에서 ${ethText} ETH 를 보냈습니다.`, detail: rb }));   // 누른 때의 금액(점검 A#13)
@@ -2049,6 +2057,8 @@
       // 출금 창이 열려 있으면(2026-12-19 점검 A#8): 아직 중계에 보내지 않았으면 창을 닫아 멈춘다(그 결과는 로그인 카드에 "보내지 않았습니다"). 이미 보냈으면 창을 그대로 두어
       // 영수증까지 마치게 하고 그 결과를 로그인 카드에 그린다(sendZkTx 의 out) — 그전에는 승인 창이 로그아웃 뒤에도 출금을 보내고 결과가 숨은 칸에 그려졌다
       if (windowRun?.kind === 'tx' && windowRun.open && !windowRun.progress) { windowRun.stoppedByLogout = true; try { activePopup?.close(); } catch { /* 이미 닫혔다 */ } }
+      // 다시 확인 창(2026-12-20 판정 S14): 로그아웃한 세션의 다시 확인은 이어 갈 곳이 없다 — 그 창도 닫는다(요청은 보내지 않았다 — 창이 닫혔다는 결과로 끝난다)
+      if (windowRun?.kind === 'recheck' && windowRun.open) { try { activePopup?.close(); } catch { /* 이미 닫혔다 */ } }
       const r_s = currentSession; rpMe = null; setSession(null);
       // 서버에 닿지 못했으면(2026-12-19 점검 A#4): 화면은 로그아웃하되 서비스가 아직 이 로그인을 기억할 수 있다고 말한다 — 새로 고치면 쿠키의 세션으로 되살아난다(adoptCookieSession)
       let reached = true;

@@ -491,7 +491,10 @@ app.use(express.json({ limit: '256kb' }));
 // 쿠키 세션(2026-11-10): 소셜 로그인·zkIdP 로그인 모두 { rpAccount, via } 를 둔다. 이름을 RP 마다 다르게 — localhost 에서는 포트가 달라도
 // 쿠키를 함께 쓰므로 같은 이름이면 zkONE·zkTWO·IdP(cia.sid) 세션이 서로 덮어쓴다. 비밀이 기동마다 바뀌면 재기동 뒤 옛 쿠키는 무효(계정·장부는 파일에 남는다).
 const SESSION_COOKIE = `${RP_NAME.toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'rp'}.sid`;
-app.use(session({ name: SESSION_COOKIE, secret: process.env.MODE3_RP_SESSION_SECRET || randomBytes(32).toString('hex'), resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'lax' } }));
+// 쿠키 수명 30일(2026-12-20 판정 S10 — 로그아웃 버튼 전에는 로그인 그대로): 그전에는 수명 없는 브라우저 세션 쿠키라 브라우저를 닫으면 사라져, 다시 연 화면은 로그인돼 보이는데
+// 입금·구매·잔액이 쿠키 없음으로 거절됐다. 저장소는 여전히 메모리라 서비스를 다시 띄우면 사라진다(그때는 누르는 동작이 no_rp_session 사유를 말한다)
+const SESSION_COOKIE_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+app.use(session({ name: SESSION_COOKIE, secret: process.env.MODE3_RP_SESSION_SECRET || randomBytes(32).toString('hex'), resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'lax', maxAge: SESSION_COOKIE_MAX_AGE_MS } }));
 // 리뷰(2026-11-03 E-M7): 이 페이지들을 남의 프레임에 넣지 못하게(클릭재킹) — 팝업·새 창으로만 쓰이고 프레임 임베드는 없다.
 app.use((req, res, next) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); next(); });
 
@@ -768,6 +771,8 @@ const parseEth = (str) => { const m = /^([0-9]+)(?:\.([0-9]{1,18}))?$/.exec(str)
 const fmtEth = (wei) => ethers.formatEther(wei).replace(/\.?0+$/, '') || '0';
 const accountOf = (PPID) => (reg.factoryAddress ? new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider).computeAddress(BigInt(PPID)) : Promise.resolve(null));
 const TX_WAIT_MS = 60_000, PLAIN_SEND_GAS = 21_000n;
+// 받는 쪽이 되돌리는 보관 출금의 가스 한도(2026-12-20 판정 S12): 추정이 되돌림이면 미리 자르지 않고 이 한도로 낸다 — 블록에서 되돌려져 영수증 status 0 과 해시로 끝난다
+const CUSTODY_REJECT_GAS = 100_000n;
 /** 보관 계정이 낼 수수료 — 검사한 값을 그대로 거래에 적는다(검사와 실제가 어긋나지 않게). */
 async function custodyFees() {
   const f = await provider.getFeeData();
@@ -877,12 +882,24 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     // 일반 주소로 보내면 정확히 21000 — 추정값(노드에 따라 21001)을 쓰면 화면의 "보낼 수 있는 최대" 를 그대로 보낼 때 가스 부족이 된다. 받는 쪽이 컨트랙트면 추정한다.
     let gasLimit = PLAIN_SEND_GAS;
     try { if ((await provider.getCode(to)) !== '0x') gasLimit = await provider.estimateGas({ from, to, value: wei }); }
-    catch (e) { if (!noFunds(e)) return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } }; }   // 받는 컨트랙트가 거절한다 등 — 잔액 부족은 삼키고 낸다(노드가 답한다)
+    catch (e) {
+      // 받는 컨트랙트가 되돌린다(2026-12-20 판정 S12 — 사용자 지시 "실제로 내고 거절당하는 걸로"): 미리 자르지 않고 정해 둔 한도로 낸다. 잔액 부족은 삼키고 낸다(노드가 답한다).
+      // 되돌림이 아닌 실패(RPC 불통 등)만 거래 없이 끝낸다
+      if (rejectNameOf(e) !== null) gasLimit = CUSTODY_REJECT_GAS;
+      else if (!noFunds(e)) return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } };
+    }
     { const f = freshLedgerBody(account, body, Number(wd[3])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     const r = await sendAndWait(() => custody.signerOf(account, provider).sendTransaction({ to, value: wei, gasLimit, ...fees }));
+    // hardhat 노드는 되돌려진 거래를 채굴하고도 제출에 오류로 답한다(그 오류의 data.txHash — 중계와 같다): 해시가 있으면 낸 거래다 — 영수증으로 되돌려졌는지 본다
+    if (!r.tx && sentTxHashOf(r.error)) {
+      const h = sentTxHashOf(r.error), rc = await bounded(provider.getTransactionReceipt(h), 3000).catch(() => null);
+      Object.assign(r, { tx: { hash: h }, rc, state: rc ? (rc.status === 1 ? 'success' : 'failed') : 'unknown' });
+    }
     if (r.tx) recordRelayedTx({ at: new Date().toISOString(), txHash: r.tx.hash, account: from, PPID: null, kind: 'custody_withdraw', target: to, value: wei.toString(), deployTxHash: null, status: r.state === 'unknown' ? 'pending' : r.state, blockNumber: r.rc?.blockNumber ?? null });
     if (r.state === 'none' && noFunds(r.error)) return bad('insufficient_custody', { balance: await ledgerView(account) });
-    if (r.state === 'none' || r.state === 'failed') return { status: 502, body: { ok: false, reason: 'withdraw_failed', ...(r.tx ? { txHash: r.tx.hash } : {}), detail: r.error?.shortMessage ?? null } };
+    // 블록에서 되돌려졌다(받는 쪽이 받지 않았다) — 거래 해시와 지금 잔액(가스만 빠졌다)을 싣는다
+    if (r.state === 'failed') return { status: 502, body: { ok: false, reason: 'withdraw_reverted', txHash: r.tx.hash, balance: await ledgerView(account).catch(() => null) } };
+    if (r.state === 'none') return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: r.error?.shortMessage ?? null } };
     if (r.state === 'unknown') return { status: 502, body: { ok: false, reason: 'withdraw_unconfirmed', txHash: r.tx.hash } };
     return { body: { ok: true, echo: body, txHash: r.tx.hash, balance: await ledgerView(account) } };
   }
@@ -1053,11 +1070,13 @@ app.post('/api/mode3/trace/open', requireRpAdmin, async (req, res) => {
     if (rec.arid.toString() !== String(reg?.arid) || rec.ppid.toString() !== String(PPID)) return res.status(403).json({ ok: false, reason: 'trace_not_mine' });
     const relayer = await provider.getSigner(RELAYER_INDEX);
     const r = await sendAndWait(() => registry.connect(relayer).requestOpen(account, ethers.id(reason)));
+    // 체인이 답하지 않았다(낸 뒤 확인하지 못함·되돌림이 아닌 제출 실패 — 판정 S9): 거절이 아니라 chain_unavailable(낸 거래가 있으면 그 해시)
+    if (r.state === 'unknown' || (r.state === 'none' && chainFailed(r.error))) return res.status(503).json({ ok: false, reason: 'chain_unavailable', ...(r.tx ? { txHash: r.tx.hash } : {}) });
     if (r.state !== 'success') return res.status(502).json({ ok: false, reason: 'trace_open_failed', ...(r.tx ? { txHash: r.tx.hash } : {}) });
     const ev = r.rc.logs.map((l) => { try { return registry.interface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'OpenRequested');
     console.log(`[trace] 개봉 요청 #${ev ? Number(ev.args.id) : '?'} · 계정 ${account} · PPID ${PPID} · 사유: ${JSON.stringify(reason)}`);
     res.json({ ok: true, txHash: r.tx.hash, id: ev ? Number(ev.args.id) : null, account, requester: await relayer.getAddress() });
-  } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
+  } catch (e) { if (chainFailed(e)) return res.status(503).json({ ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e.message }); res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 // 2026-12-17(스펙 ppid-account-trace §12): 이 서비스가 낸 개봉 요청의 목록(관리자). 체인에서 읽고(번호·계정 주소·블록·감사자 응답), 요청마다 상태와 — 열린 뒤에만 — 결과(로그인 계정의 email·uid)를
 // 서비스 지갑의 서명으로 zkIdP 에 물어 붙인다. 결과는 저장하지 않는다(물을 때마다 받아 온다). zkIdP 에 닿지 못하면 체인에서 읽은 것만 보이고 그 사유를 싣는다.
@@ -1180,6 +1199,11 @@ const rejectNameOf = (e) => {
   if (e.data.length < 10) return 'unknown';
   try { return walletInterface.parseError(e.data)?.name ?? 'unknown'; } catch { return 'unknown'; }
 };
+/** 되돌림이 아닌 체인 실패인가(RPC 불통·답 없음·상한 초과 — 2026-12-20 판정 S9): 세션 끝내기의 rejected === null 갈래와 같은 기준(rejectNameOf 가 null)에서, ethers 오류(code 가 있다)와
+ *  상한 초과(bounded 의 'timeout')만 넣는다 — 코드의 버그(TypeError 등)는 그대로 500 internal. */
+const chainFailed = (e) => rejectNameOf(e) === null && (typeof e?.code === 'string' || e?.message === 'timeout');
+/** 체인 실패의 답 — 503 chain_unavailable, 이미 낸 거래가 있으면 그 해시. */
+const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : {}) } });
 /** 이 서비스에 로그인한 적 있는 (PPID, pk_i) 인가 — 메모리의 세션 또는 로그인 로그의 색인(loggedInKeys). 중계·세션 끝내기의 같은 문턱. */
 const knownSessionKey = (PPID, pk_i) => loggedInKeys.has(loginKey(PPID, pk_i)) || [...sessions.values()].some((x) => x.PPID === PPID && x.pk_i === pk_i);
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
@@ -1220,8 +1244,13 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     res.status(status).json(body);
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
-/** 중계 한 번(본문 형식은 부른 쪽이 봤다) — { status, body }. 체인 작업의 예외는 던진다(부른 쪽의 500 internal). */
-async function relayOnce({ to, data, expectReject, dec }) {
+/** 중계 한 번(본문 형식은 부른 쪽이 봤다) — { status, body }. 되돌림이 아닌 체인 실패(RPC 불통·배포 대기 상한)는 503 chain_unavailable(낸 배포 거래가 있으면 그 해시 — 2026-12-20 판정 S9·S11),
+ *  그 밖의 예외는 던진다(부른 쪽의 500 internal). */
+async function relayOnce(args) {
+  const sent = { deployTxHash: null, txHash: null };
+  try { return await relayOnceRun(args, sent); } catch (e) { if (chainFailed(e)) return chainDown(e, sent); throw e; }
+}
+async function relayOnceRun({ to, data, expectReject, dec }, sent) {
   const out = (status, body) => ({ status, body });
   const factory = new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider);
   const ppid = BigInt(dec.pub[PUB_INDEX.PPID]);
@@ -1236,7 +1265,8 @@ async function relayOnce({ to, data, expectReject, dec }) {
   if ((await provider.getCode(to)) === '0x') {
     // 로그인한 적 없는 키가 미배포 계정에(위 머리말): 증명이 틀리면 거절될 거래가 분명하다 — 배포하지 않고 끝낸다(남의 한도를 깎지 않게 자리를 돌려준다)
     if (!known && !(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(to); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
-    const dtx = await factory.connect(relayer).deploy(ppid); await dtx.wait(); deployTxHash = dtx.hash;
+    // 배포 대기에 상한(판정 S11): 블록이 실리지 않으면 TX_WAIT_MS 뒤 ethers 의 TIMEOUT — relayOnce 가 그 해시를 실은 503 으로 끝내고, 겹친 요청의 자리(relayInflight)가 풀린다
+    const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await dtx.wait(1, TX_WAIT_MS); deployTxHash = dtx.hash;
   }
   let gas, rejected = null;
   try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
@@ -1312,8 +1342,12 @@ app.post('/api/mode3/session/end', relayCors, async (req, res) => {
     res.status(status).json(body);
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
-/** 세션 끝내기 한 번(형식은 부른 쪽이 봤다) — { status, body }. 체인 작업의 예외는 던진다(부른 쪽의 500 internal). */
-async function sessionEndOnce({ PPID, pk_i, sig }) {
+/** 세션 끝내기 한 번(형식은 부른 쪽이 봤다) — { status, body }. 되돌림이 아닌 체인 실패는 503 chain_unavailable(낸 거래가 있으면 그 해시 — 판정 S9), 그 밖의 예외는 던진다(500 internal). */
+async function sessionEndOnce(args) {
+  const sent = { deployTxHash: null, txHash: null };
+  try { return await sessionEndOnceRun(args, sent); } catch (e) { if (chainFailed(e)) return chainDown(e, sent); throw e; }
+}
+async function sessionEndOnceRun({ PPID, pk_i, sig }, sent) {
   const out = (status, body) => ({ status, body });
   if (!knownSessionKey(PPID, pk_i)) return out(409, { ok: false, reason: 'session_end_unknown' });
   const account = await accountOfCached(PPID);   // 주소는 PPID 로 정해진다(팩토리가 바뀌면 캐시 키도 바뀐다)
@@ -1323,7 +1357,7 @@ async function sessionEndOnce({ PPID, pk_i, sig }) {
   if (!takeRelaySlot(account)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   const relayer = await provider.getSigner(RELAYER_INDEX);
   let deployTxHash = null;
-  if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); await dtx.wait(); deployTxHash = dtx.hash; }
+  if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); sent.deployTxHash = dtx.hash; await dtx.wait(1, TX_WAIT_MS); deployTxHash = dtx.hash; }   // 상한(판정 S11)
   const data = walletInterface.encodeFunctionData('endSession', [BigInt(pk_i), sig]);
   let gas, rejected = null;
   try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to: account, data }); }
