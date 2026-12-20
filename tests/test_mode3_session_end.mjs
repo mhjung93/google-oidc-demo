@@ -31,18 +31,20 @@ const until = async (what, cond, ms = 20_000) => {
 /**
  * 끄고 켤 수 있는 RPC 중계(2026-12-07 RCL 제거 뒤 남긴 지적) — 서비스의 CIA_RPC_URL 로 주고 메서드 단위로 끊는다. 평소에는 그대로 :8545 로 중계한다.
  * block(methods): 그 메서드만 JSON-RPC 오류로 돌려준다(배치 안의 다른 요청은 그대로 중계). failFrom(method): 그 메서드를 처음 본 요청부터 전부 오류.
- * open(): 다시 그대로. 테스트 도우미에 서비스의 RPC 를 끊는 수단이 없어 여기 둔다.
+ * stall(method, { after }): 답하지 않고 쥔다(아래). open(): 다시 그대로(쥔 것도 답한다). 테스트 도우미에 서비스의 RPC 를 끊는 수단이 없어 여기 둔다.
  */
 async function startRpcProxy(upstream) {
-  let blocked = new Set(), failFrom = null, failing = false, stalled = null, held = [];
+  let blocked = new Set(), failFrom = null, failing = false, stalled = null, stallAfter = null, held = [];
   const server = http.createServer(async (req, res) => {
     try {
       const chunks = []; for await (const c of req) chunks.push(c);
       const raw = Buffer.concat(chunks).toString('utf8');
       const msg = JSON.parse(raw);
       const list = Array.isArray(msg) ? msg : [msg];
-      // stall(method): 그 메서드가 든 요청은 답하지 않고 쥐고 있다(2026-12-20 판정 N2 — 답 없이 멈춘 RPC). open() 이 쥔 것을 위로 보내 답한다
-      if (stalled && list.some((m) => m.method === stalled)) { held.push({ raw, res }); return; }
+      // stall(method, { after }): 그 메서드가 든 요청은 답하지 않고 쥐고 있다(2026-12-20 판정 N2 — 답 없이 멈춘 RPC). open() 이 쥔 것을 위로 보내 답한다.
+      // after 를 주면 그 메서드가 든 요청이 한 번 지나간 뒤부터 쥔다(판정 Q5 — 영수증은 주고 그 뒤의 읽기를 붙잡는다)
+      if (stalled && stallAfter && list.some((m) => m.method === stallAfter)) stallAfter = null;
+      else if (stalled && !stallAfter && list.some((m) => m.method === stalled)) { held.push({ raw, res }); return; }
       if (failFrom && list.some((m) => m.method === failFrom)) failing = true;
       const isBlocked = (m) => failing || blocked.has(m.method);
       const pass = list.filter((m) => !isBlocked(m));
@@ -62,9 +64,9 @@ async function startRpcProxy(upstream) {
     url: `http://127.0.0.1:${server.address().port}`,
     block(methods) { blocked = new Set(methods); },
     failFrom(method) { failFrom = method; failing = false; },
-    stall(method) { stalled = method; },
+    stall(method, { after = null } = {}) { stalled = method; stallAfter = after; },
     open() {
-      blocked = new Set(); failFrom = null; failing = false; stalled = null;
+      blocked = new Set(); failFrom = null; failing = false; stalled = null; stallAfter = null;
       for (const { raw, res } of held.splice(0)) {
         fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw }).then((up) => up.text())
           .then((txt) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(txt); }, (e) => { res.writeHead(502); res.end(String(e.message)); });
@@ -736,6 +738,21 @@ try {
     }
   });
 
+  // 2026-12-20(9부 셀프 피드백 2차 — 검토 A m-1 → 판정 Q1): 세션 끝내기의 거절 거래도 중계와 같은 한도(rejectGasLimit — 실행 가스 + 기본 가스, EIP-7623 바닥값 이상)다.
+  //   기동 검사가 받는 낮은 값(25000 — 끝내기 본문 196바이트의 바닥값 25990 보다 작다)으로 띄워도 노드가 거래를 받지 않아 500 이 되지 않는다
+  await t('Q1: MODE3_RELAY_REJECT_GAS=25000 으로 띄운 서비스에서도 거절될 끝내기(이미 끝난 세션)는 실제 거래 — 200 rejected SessionAlreadyEnded, 한도 = 실행 가스 + 기본 가스, 같은 한도로 다시 건 이름이 같다(500 이 아니다)', async () => {
+    await stack.restartRp({ MODE3_RELAY_RATE: '', MODE3_RELAY_REJECT_GAS: '25000' });
+    try {
+      const r = await end(await endBody(PPID, A.session));
+      const rc = await endRejected(r, 'SessionAlreadyEnded');
+      const tx = await provider.getTransaction(rc.hash);
+      let z = 0n, nz = 0n;
+      for (let i = 2; i < tx.data.length; i += 2) { if (tx.data.slice(i, i + 2) === '00') z++; else nz++; }
+      const std = 21000n + 4n * z + 16n * nz + 25_000n, floor = 21000n + 10n * (z + 4n * nz);
+      assert.equal(tx.gasLimit, std > floor ? std : floor, `끝내기 거절 거래의 한도가 실행 가스 + 기본 가스가 아니다: ${tx.gasLimit}`);
+    } finally { await stack.restartRp({ MODE3_RELAY_REJECT_GAS: '' }); }
+  });
+
   // ---- 체인을 읽지 못할 때(2026-12-07 RCL 제거 뒤 남긴 지적): 서비스를 RPC 중계 뒤로 다시 띄워(한도는 기본값으로 되돌린다 — 재기동이 메모리의 한도 창도 비운다)
   // 메서드 단위로 끊는다. eth_getCode 는 sessionEnded 만 쓴다(검증기의 root 읽기는 eth_blockNumber·eth_call) — 그것만 끊으면 sessionEnded 가 null 인 자리를 본다.
   await t('체인을 못 읽으면(sessionEnded → null) 로그인은 503 chain_unavailable — 세션을 만들지 않는다; 다시 읽히면 같은 세션 키로 로그인된다', async () => {
@@ -822,6 +839,53 @@ try {
     assert.ok(ms < 45_000, `상한(30초)보다 오래 걸렸다: ${ms} ms`);
     assert.equal((await provider.waitForTransaction(r.body.detail)).status, 1, '그 해시는 실제로 들어간 끝내기 거래다');
     await endRejected(await end(body), 'SessionAlreadyEnded');
+  });
+
+  // 2026-12-20(9부 셀프 피드백 2차 — 검토 A m-3 → 판정 Q3): 504 로 끝난 끝내기의 기록도 영수증이 나중에 오면 이름을 채운다(중계의 영수증 콜백과 같은 규칙).
+  //   장면: 영수증 읽기를 붙잡은 채 자동 채굴을 끄고, 서비스의 끝내기(가스 추정은 통과 — 아직 끝나지 않았다)가 대기열에 들어간 뒤 같은 끝내기를 높은 우선 수수료로 먼저 실어
+  //   서비스의 거래가 블록에서 SessionAlreadyEnded 로 되돌려지게 한다. 30초 뒤 504, 그 뒤 영수증을 풀면 관리자 목록의 그 줄에 이름이 채워진다
+  await t('Q3: 504 session_end_timeout 으로 끝난 끝내기가 블록에서 되돌려졌으면(앞에 같은 끝내기가 실림) 나중에 온 영수증으로 관리자 목록의 그 줄이 failed·rejected SessionAlreadyEnded 가 된다', async () => {
+    const H4 = await loginAtService(stack, u, { provider }); assert.equal(H4.r.body.ok, true, j(H4.r.body));
+    const body = await endBody(PPID, H4.session);
+    const pendingOfRelayer = async () => Number(await provider.send('eth_getTransactionCount', [relayerAddr, 'pending']));
+    const n0 = await pendingOfRelayer();
+    proxy.stall('eth_getTransactionReceipt');
+    let r;
+    try {
+      await provider.send('evm_setAutomine', [false]);
+      let p;
+      try {
+        p = end(body);
+        const deadline = Date.now() + 20_000;
+        while (await pendingOfRelayer() === n0) { assert.ok(Date.now() < deadline, '서비스의 끝내기 거래가 대기열에 들어오지 않았다'); await new Promise((ok) => setTimeout(ok, 200)); }
+        await walletAt(account, await provider.getSigner(7)).endSession(H4.session.pk_i, body.sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
+        await provider.send('evm_mine', []);
+      } finally { await provider.send('evm_setAutomine', [true]); }
+      r = await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('60초 안에 답이 없다')), 60_000))]);
+      assert.equal(r.status, 504, j(r.body)); assert.equal(r.body.reason, 'session_end_timeout');
+      const rec0 = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.detail);
+      assert.equal(rec0?.status, 'pending', `시험 전제: 영수증을 붙잡은 동안 목록의 줄은 pending — ${j(rec0 ?? null)}`);
+    } finally { proxy.open(); }
+    const rc = await provider.waitForTransaction(r.body.detail);
+    assert.equal(rc.status, 0, '시험 전제: 앞에 실린 끝내기 때문에 서비스의 끝내기가 블록에서 되돌려졌다'); assert.equal(await revertOf(rc), 'SessionAlreadyEnded');
+    const rec = await adminTx(r.body.detail);
+    assert.equal(rec.status, 'failed', j(rec)); assert.equal(rec.rejected, 'SessionAlreadyEnded', `나중에 온 영수증의 이름을 채우지 않았다: ${j(rec)}`);
+  });
+  // 2026-12-20(판정 Q5): 영수증 뒤의 읽기(이름 다시 읽기·endedAt)도 상한(3초) 안 — 영수증은 주고 그 뒤 eth_call 을 붙잡으면 이름은 그대로(추정의 이름), atNonce 는 없다
+  await t('Q5: 영수증 뒤의 eth_call 이 답 없이 멈춰도 거절된 끝내기가 상한 안에 200 rejected SessionAlreadyEnded 로 끝난다(atNonce 는 읽지 못해 없다)', async () => {
+    const H5 = await loginAtService(stack, u, { provider }); assert.equal(H5.r.body.ok, true, j(H5.r.body));
+    const body = await endBody(PPID, H5.session);
+    const ok = await end(body); assert.equal(ok.status, 200, j(ok.body)); assert.equal('rejected' in ok.body, false, j(ok.body));
+    proxy.stall('eth_call', { after: 'eth_getTransactionReceipt' });
+    const t0 = Date.now();
+    let r;
+    try { r = await Promise.race([end(body), new Promise((_, rej) => setTimeout(() => rej(new Error('60초 안에 답이 없다 — 영수증 뒤 읽기 하나가 멈추면 끝내기가 상한을 잃는다')), 60_000))]); }
+    finally { proxy.open(); }
+    const ms = Date.now() - t0;
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionAlreadyEnded', j(r.body)); assert.match(r.body.txHash, /^0x[0-9a-f]{64}$/);
+    assert.equal('atNonce' in r.body, false, `붙잡힌 읽기의 atNonce 를 실었다: ${j(r.body)}`);
+    assert.ok(ms < 20_000, `영수증 뒤 읽기의 상한(3초)보다 훨씬 오래 걸렸다: ${ms} ms`);
+    assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
   });
 
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {

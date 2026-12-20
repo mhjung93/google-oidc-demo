@@ -229,6 +229,26 @@ try {
     const ok = await relay({ to: p.walletAddr, data: p.calldata });
     assert.equal(ok.status, 200, `상한을 넘은 요청이 자리를 썼다: ${JSON.stringify(ok.body)}`); assert.equal((await waitReceipt(ok.body.txHash)).status, 1);
   });
+  // 2026-12-20(9부 셀프 피드백 2차 — 검토 A m-8 → 판정 Q18): 위 경계 사례의 이름은 계정이 가장 먼저 보는 NonceMismatch 다 — 큰 본문에서도 실행 가스 600000 이
+  //   증명 검증(계정의 마지막 검사)까지 모자라지 않은지는 따로 본다: 상한 바로 아래 크기 + 맞는 nonce·맞는 세션 키 서명 + 곡선 위의 틀린 증명 → 실제 거래, 같은 한도로 그 블록에 다시 건 이름이 InvalidProof.
+  //   쓴 가스는 EIP-7623 바닥값이 정해 한도와 같다(실행이 가스를 다 썼는지는 gasUsed 로 가를 수 없다) — 이름과 값만 남긴다
+  await t('Q18: 상한 바로 아래 크기의 본문 + 맞는 서명 + 곡선 위의 틀린 증명 — 실제 거래이고 같은 한도로 그 블록에 다시 건 이름이 InvalidProof(가스 부족이 아니다)', async () => {
+    await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '' });
+    const big = async (bytes) => onCurveBad(decodeExecuteCalldata((await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L0.proof, publicSignals: L0.publicSignals, session: L0.session, data: '0x' + 'ab'.repeat(bytes) })).calldata));
+    let lo = 0, hi = 4096;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (rejectLimitOf(await big(mid * 32)) <= GAS_CAP) lo = mid; else hi = mid; }
+    const data = await big(lo * 32), to = (await prepare()).body.walletAddr;
+    const nonce0 = await walletAt(to, provider).nonce();
+    const r = await relay({ to, data });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rejected, 'InvalidProof', JSON.stringify(r.body));
+    const rc = await waitReceipt(r.body.txHash), tx = await provider.getTransaction(r.body.txHash);
+    let z = 0n, nz = 0n;
+    for (let i = 2; i < data.length; i += 2) { if (data.slice(i, i + 2) === '00') z++; else nz++; }
+    console.log(`      큰 본문 InvalidProof: payload.data ${lo * 32} 바이트 → 한도 ${tx.gasLimit}(상한 ${GAS_CAP}), 실행에 넘어간 가스(한도 − 표준 기본 가스) ${tx.gasLimit - (21000n + 4n * z + 16n * nz)}, gasUsed ${rc.gasUsed}, 다시 건 이름 ${await revertOf(rc)}`);
+    assert.equal(rc.status, 0); assert.equal(tx.gasLimit, rejectLimitOf(data));
+    assert.equal(await revertOf(rc), 'InvalidProof', '같은 한도로 다시 건 이름이 InvalidProof 가 아니다(실행 가스가 모자랐을 수 있다)');
+    assert.equal(await walletAt(to, provider).nonce(), nonce0, '거절된 거래가 계정 nonce 를 올렸다');
+  });
   // 2026-12-20(9부 검토 A I-2 → 판정 N16): 로그인한 적 없는 키의 거절될 요청은 자리를 돌려준다 — 낮은 한도(2)에서 여럿 보낸 뒤 그 계정의 정상 거래 둘이 모두 200
   await t('N16: 모르는 세션 키의 거절될 요청 넷(400 relay_unknown_session) 뒤에도 로그인한 키의 거래 둘이 200(MODE3_RELAY_RATE=2) — 남의 한도를 깎지 않는다', async () => {
     await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '2' });
@@ -246,10 +266,12 @@ try {
   // 2026-12-20(9부 검토 A m-4 → 판정 N4): 관리자 거래 목록(GET /api/mode3/txs)은 최근 것만 남긴다 — 기본 5000건, 시험은 MODE3_RELAY_TXS_MAX=3
   await t('N4: 관리자 거래 목록의 길이 상한(MODE3_RELAY_TXS_MAX=3) — 넷을 보내면 가장 오래된 것부터 버리고 최근 셋만 남는다', async () => {
     await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '', MODE3_RELAY_TXS_MAX: '3' });
-    const hashes = [];
-    for (let i = 0; i < 4; i++) { const p = (await prepare()).body; const r = await relay({ to: p.walletAddr, data: p.calldata }); assert.equal(r.status, 200, JSON.stringify(r.body)); await waitReceipt(r.body.txHash); hashes.push(r.body.txHash); }
-    const txs = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs;
-    assert.deepEqual(txs.map((x) => x.txHash), hashes.slice(1), JSON.stringify(txs.map((x) => x.txHash)));
+    try {
+      const hashes = [];
+      for (let i = 0; i < 4; i++) { const p = (await prepare()).body; const r = await relay({ to: p.walletAddr, data: p.calldata }); assert.equal(r.status, 200, JSON.stringify(r.body)); await waitReceipt(r.body.txHash); hashes.push(r.body.txHash); }
+      const txs = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs;
+      assert.deepEqual(txs.map((x) => x.txHash), hashes.slice(1), JSON.stringify(txs.map((x) => x.txHash)));
+    } finally { await stack.restartRp({ MODE3_RELAY_TXS_MAX: '' }); }   // 2026-12-20(판정 Q18 — 검토 A m-7): 상한 3 이 뒤 사례로 새지 않게(restartRp 는 env 를 누적한다)
   });
   // 2026-12-20(9부 검토 범위 밖 → 판정 N5 (나)): to 의 형식 검사(isAddr)는 대소문자를 가리지 않는다 — 체크섬이 틀린 대소문자 섞인 주소도 같은 주소로 받는다(500 이 아니다)
   await t('N5(나): 체크섬이 틀린 대소문자 섞인 to — 500 internal 이 아니라 그 주소로 중계한다(200)', async () => {
@@ -260,6 +282,9 @@ try {
     assert.throws(() => ethers.getAddress(flipped), '시험 전제: 체크섬이 틀린 주소');
     const r = await relay({ to: flipped, data: p.calldata });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal((await waitReceipt(r.body.txHash)).status, 1);
+    // 2026-12-20(판정 Q6 — 검토 A m-6): 관리자 목록의 계정은 체크섬 표기(다른 줄 — 끝내기·구매 — 과 같은 꼴). 들어온 대소문자도 소문자도 아니다
+    const rec = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.txHash);
+    assert.equal(rec?.account, ethers.getAddress(p.walletAddr.toLowerCase()), `목록의 계정 표기가 체크섬이 아니다: ${JSON.stringify(rec ?? null)}`);
   });
   // 2026-12-20(판정 N5 (가)): 서로 다른 본문 두 요청이 같은 미배포 계정에 동시에 — 둘 다 배포를 보내도 팩토리의 deploy 가 멱등이라 500 이 아니다(A#25 는 같은 본문이라 하나로 묶였다)
   await t('N5(가): 서로 다른 본문 두 중계가 같은 미배포 계정에 동시에 — 500 internal 이 없고 둘 다 200(하나는 실행, 다른 하나는 체인이 거절하거나 실행)', async () => {
