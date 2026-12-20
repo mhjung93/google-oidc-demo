@@ -1118,18 +1118,20 @@ app.get('/api/mode3/trace/requests', requireRpAdmin, async (req, res) => {
 //   같은 본문의 요청이 보내는 중에 겹쳐 오면(연타·두 탭) 하나만 보내고 같은 답을 돌려준다(relayInflight — 보낸 뒤에는 자리를 비운다).
 //   남는 거름(거래로 만들 수 없거나 이 서비스의 것이 아닌 것): 본문 형식·선택자(relay_bad_calldata), 남의 계정(relay_bad_target), 추적 기록 없음(trace_required),
 //   이 서비스에 로그인한 적 없는 (PPID, pk_i) 의 거절될 거래(relay_unknown_session — 그 거래·한도 소모 없음, 증명이 맞는 미배포 계정이면 배포 하나는 나간다(아래). 성공할 거래는 지금처럼 묻지 않는다),
-//   한도(relay_rate_limited·relay_gas cap — 거절될 거래의 한도는 실행 가스 RELAY_REJECT_GAS + 그 거래의 기본 가스이고, 그 합이 상한을 넘어도 relay_gas(cap) 이다 — 판정 N1).
+//   한도(relay_rate_limited·relay_gas cap — 거절될 거래의 한도 = max(실행 가스 RELAY_REJECT_GAS + 표준 기본 가스, EIP-7623 바닥값)이고, 그 한도가 상한을 넘어도 relay_gas(cap) 이다 — 판정 N1.
+//   세션 끝내기의 거절 거래도 같은 식이다 — 2차 판정 Q1).
 //   로그인한 적 없는 키가 아직 배포되지 않은 계정에 보내면 배포하기 전에는 성공할지 알 수 없다 — 그때만 증명을 오프체인으로 확인해, 틀리면(거절될 거래가 분명하다) 같은 relay_unknown_session 으로
 //   배포 없이 끝낸다(2026-10-26 리뷰 E2 의 공격 — PPID 만 바꿔 가며 릴레이어 가스로 빈 계정을 배포시키기 — 를 그대로 막는다).
 //   잃는 것: (PPID, pk_i) 는 체인에 공개돼 있다(execute 의 공개 입력) — 그것만 알면 서명·증명 없이 그 계정의 분당 한도만큼 거절 거래를 내게 할 수 있고(중계 계정의 가스, 그 계정 사용자의
-//   중계·세션 끝내기 자리), 거래 하나의 비용은 본문 크기로 한도 가까이 올릴 수 있다. 2026-12-20 사용자가 이 상한(분당 10건·거절 거래의 실행 가스 600000 + 기본 가스, 합은 중계 상한 1200000 이하)을 받아들였다.
+//   중계·세션 끝내기 자리), 거래 하나의 비용은 본문 크기로 한도 가까이 올릴 수 있다. 2026-12-20 사용자가 이 상한(분당 10건·거절 거래의 한도 max(실행 가스 600000 + 표준 기본 가스, EIP-7623 바닥값), 그 한도는 중계 상한 1200000 이하)을 받아들였다.
 // 2026-12-11(스펙 attr-save-retires-credential §6·D6): StaleRegistryRoot 는 요청 몸에 지갑의 표시 expectReject: 'StaleRegistryRoot' 가 있을 때만 보낸다. 중계는 "자격증명이 내려감" 과
 //   "정직한 경합(prepare 와 send 사이 남의 변경으로 root 만 바뀜 — rootWindow 0 이면 매번)" 을 가를 수 없다 — 둘 다 같은 되돌림이다. 표시가 없으면 400 relay_gas 이고 자리를 돌려주며,
 //   지갑이 새 root 로 한 번 자동으로 다시 증명해 보낸다(D10 — 성공으로 가는 길이라 9부에서도 그대로 둔다). 표시가 있어도 다른 이름으로 되돌려지면 그 이름으로 보낸다.
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
 // 거절될 거래의 가스 — 주면 정수이고 21000 ≤ 값 ≤ 중계 상한이어야 한다. 아니면 기동하지 않는다(조용히 자르거나 고치지 않는다). 2026-12-20(판정 N1) 부터 중계의 거절 거래에는
-// 이 값이 실행에 넘기는 가스이고 한도는 여기에 그 거래의 기본 가스를 더한 값이다(rejectGasLimit). 세션 끝내기의 거절 거래는 본문 크기가 고정(약 200바이트)이라 이 값을 한도로 그대로 쓴다.
+// 이 값이 실행에 넘기는 가스이고 한도는 rejectGasLimit(아래 — 표준 기본 가스를 더하고 EIP-7623 바닥값 이상)이다. 세션 끝내기의 거절 거래도 같은 한도다(2차 판정 Q1 — 그전에는 이 값을
+// 한도로 그대로 써서 바닥값(본문 196바이트에 약 2.6만)보다 낮은 값이면 노드가 받지 않아 500 이었다). 끝내기 본문은 크기가 고정이라 상한 비교는 하지 않는다.
 // 주지 않으면 600000 과 중계 상한 가운데 작은 값(상한을 낮춰 띄운 서비스가 이 값 때문에 기동을 거부하지 않게).
 // 2026-12-20(9부 M5): 그전 기본 200000 은 증명 검증까지 가는 InvalidProof 에 모자랐다 — 잰 값: 곡선 위의 틀린 증명의 거절 421922, 성공한 execute 432555(증명 검증이 계정의 마지막 검사라
 // 어떤 거절도 그 앞에서 멈춘다). 모자라면 검증기 안의 프리컴파일이 가스 부족으로 실패하고 검증기가 false 를 돌려 "가스 부족" 이 InvalidProof 로 보인다. 600000 은 그 값의 약 1.4 배다.
@@ -1140,8 +1142,14 @@ const RELAY_REJECT_GAS = (() => {
   if (g === null || g < 21_000n || g > RELAY_GAS_CAP) { console.error(`[rp] MODE3_RELAY_REJECT_GAS(${raw}) 는 21000 이상 중계 가스 상한(${RELAY_GAS_CAP}) 이하의 정수여야 한다`); process.exit(1); }
   return g;
 })();
+// 작은 execute 본문(payload.data 없음)의 표준 기본 가스(2차 판정 Q2) — 잰 값: 그 거절 거래의 한도 634,236 = 600,000 + 34,236(9부 검토 고치기 보고, hardhat osaka). 증명 값에 따라 수십 가스 다를 수 있다.
+// RELAY_REJECT_GAS 에 이것을 더한 값이 중계 상한을 넘으면 거절될 중계 거래는 어느 것도 체인에 가지 못하고 relay_gas(cap) 로 끝난다 — 기동은 막지 않고(사용자 결정 몫) 한 줄 알린다.
+const SMALL_EXECUTE_BASE_GAS = 34_236n;
+if (RELAY_REJECT_GAS + SMALL_EXECUTE_BASE_GAS > RELAY_GAS_CAP) {
+  console.warn(`[rp] 경고: MODE3_RELAY_REJECT_GAS(${RELAY_REJECT_GAS}) + 작은 execute 본문의 기본 가스(약 ${SMALL_EXECUTE_BASE_GAS})가 중계 가스 상한(${RELAY_GAS_CAP})을 넘는다 — 이 구성에서는 거절될 중계 거래가 모두 relay_gas(cap) 로 끝난다(체인에 보내지 않는다)`);
+}
 const MARKED_REJECT = 'StaleRegistryRoot';   // 지갑의 표시(expectReject)가 있을 때만 보내는 되돌림
-/** 거절될 중계 거래의 가스 한도(2026-12-20 9부 검토 판정 N1) — 실행에 넘길 RELAY_REJECT_GAS + 거래의 기본 가스(노드가 실행 전에 떼는 값: 21000 + 호출 데이터 0 바이트 4·그 밖 16).
+/** 거절될 중계·세션 끝내기 거래의 가스 한도(2026-12-20 9부 검토 판정 N1, 끝내기는 2차 Q1) — 실행에 넘길 RELAY_REJECT_GAS + 거래의 기본 가스(노드가 실행 전에 떼는 값: 21000 + 호출 데이터 0 바이트 4·그 밖 16).
  *  다만 EIP-7623 바닥값 21000 + 10 × (0 바이트 + 4 × 그 밖) 보다 작으면 노드가 거래를 받지 않는다(hardhat 기본 hardfork osaka 에서 재어 확인함 — 한도가 1 모자라면 받지 않는다).
  *  그전에는 RELAY_REJECT_GAS 하나였다 — 서명 검사가 없어진 뒤(9부) 본문을 키운 요청이 노드에서 거절돼 500 이 되거나, 실행 가스가 모자라 가스 부족으로 되돌려졌다. */
 function rejectGasLimit(data) {
@@ -1150,9 +1158,10 @@ function rejectGasLimit(data) {
   const withExec = 21_000n + 4n * zero + 16n * other + RELAY_REJECT_GAS, floor = 21_000n + 10n * (zero + 4n * other);
   return withExec > floor ? withExec : floor;
 }
-/** 블록에서 되돌려진 거래의 되돌림 이름 — 그 블록 상태에 같은 호출을 다시 걸어 읽는다(되돌려지지 않거나 이름이 없으면 'unknown'). 세션 끝내기와 중계의 관리자 목록이 같이 쓴다. */
-async function revertNameAtBlock(from, to, data, blockTag) {
-  try { await provider.call({ from, to, data, blockTag }); return 'unknown'; } catch (e) { return rejectNameOf(e) ?? 'unknown'; }
+/** 블록에서 되돌려진 거래의 되돌림 이름 — 그 블록 상태에 같은 호출을 보낸 거래의 가스 한도로 다시 걸어 읽는다(되돌려지지 않거나 이름이 없으면 'unknown'). 세션 끝내기와 중계의 관리자 목록이 같이 쓴다.
+ *  한도를 넘기는 까닭(2차 판정 Q4): 노드 기본 가스로 다시 걸면 블록 안에서 가스 때문에 되돌려진 거래가 통과해 'unknown' 이 된다 — 지갑 chain.revertNameAt·시험의 revertOf 와 같은 조건. 던지지 않는다. */
+async function revertNameAtBlock(from, to, data, blockTag, gasLimit) {
+  try { await provider.call({ from, to, data, blockTag, gasLimit }); return 'unknown'; } catch (e) { return rejectNameOf(e) ?? 'unknown'; }
 }
 // 보내는 중인 요청(2026-12-20 9부 M3): 같은 본문(to·data·표시) → 그 처리의 답 Promise<{ status, body }>. 처리가 끝나면 지운다 — 보낸 뒤 다시 오면 새 거래다.
 const relayInflight = new Map();
@@ -1184,7 +1193,7 @@ function takeRelaySlot(account) {
   hits.push(now); relayHits.set(key, hits);
   return true;
 }
-/** takeRelaySlot 이 쓴 자리 하나를 돌려준다 — 그 요청이 남의 몫을 깎으면 안 되는 이유(틀린 서명)로 거절됐을 때. */
+/** takeRelaySlot 이 쓴 자리 하나를 돌려준다 — 거래를 보내지 않고 끝낸 요청(모르는 키·표시 없는 경합 StaleRegistryRoot·거절될 거래의 한도가 상한 초과)일 때(2차 판정 Q7). */
 function giveBackRelaySlot(account) {
   const hits = relayHits.get(account.toLowerCase());
   if (hits?.length) hits.pop();
@@ -1204,9 +1213,10 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     if (!isAddr(to) || typeof data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(data)) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'format' });
     const dec = decodeExecuteCalldata(data);
     if (!dec || dec.pub.length !== PUB_INDEX.COUNT) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'selector' });
-    // to 는 소문자로 다룬다(판정 N5 (나)): isAddr 는 대소문자를 가리지 않는 40자리 hex 다 — 체크섬이 틀린 대소문자 섞인 주소를 ethers 가 받지 않아 500 이 되던 것을 같은 주소로 받는다
-    const account = to.toLowerCase();
-    const { status, body } = await joinInflight(relayInflight, `${account}|${data.toLowerCase()}|${expectReject ?? ''}`, () => relayOnce({ to: account, data, expectReject, dec }));
+    // to 는 소문자로 받아 체크섬 표기로 다룬다(판정 N5 (나)·2차 Q6): isAddr 는 대소문자를 가리지 않는 40자리 hex 다 — 체크섬이 틀린 대소문자 섞인 주소를 ethers 가 받지 않아 500 이 되던 것을
+    // 같은 주소로 받고, 관리자 목록의 계정은 다른 줄(끝내기·구매)처럼 체크섬으로 남긴다. 겹친 요청의 열쇠는 소문자다
+    const account = ethers.getAddress(to.toLowerCase());
+    const { status, body } = await joinInflight(relayInflight, `${account.toLowerCase()}|${data.toLowerCase()}|${expectReject ?? ''}`, () => relayOnce({ to: account, data, expectReject, dec }));
     res.status(status).json(body);
   } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
@@ -1259,7 +1269,7 @@ async function relayOnce({ to, data, expectReject, dec }) {
     let executed = null;
     try { executed = rc?.status === 1 ? parseExecuteReceipt(rc, to).executed?.success ?? null : null; } catch { executed = null; }
     if (rc?.status === 1) rec.rejected = null;
-    else if (rc && !rec.rejected) rec.rejected = await revertNameAtBlock(relayerAddr, to, data, rc.blockNumber);
+    else if (rc && !rec.rejected) rec.rejected = await revertNameAtBlock(relayerAddr, to, data, rc.blockNumber, gasLimit);
     rec.blockNumber = rc?.blockNumber ?? null;
     rec.status = rc?.status === 1 && executed !== false ? 'success' : 'failed';
   }, () => { rec.status = 'failed'; });
@@ -1322,34 +1332,45 @@ async function sessionEndOnce({ PPID, pk_i, sig }) {
     // 되돌림이 아닌 실패(RPC 불통 등): 거래를 보내지 않는다. 다시 읽기조차 던지면 503 chain_unavailable, 읽히면 502 session_end_failed(그 글자)
     if (rejected === null) { try { await boundOf(); } catch { return out(503, { ok: false, reason: 'chain_unavailable' }); } return out(502, { ok: false, reason: 'session_end_failed', detail: revertName(e) }); }
   }
+  // 거절될 끝내기의 한도는 중계와 같은 식(2차 판정 Q1 — rejectGasLimit). 끝내기 본문은 196바이트로 고정이라 상한 비교는 두지 않는다
+  const gasLimit = rejected ? rejectGasLimit(data) : (gas * 12n) / 10n;
+  const relayerAddr = await relayer.getAddress();
   let txHash;
-  try { txHash = (await relayer.sendTransaction({ to: account, data, gasLimit: rejected ? RELAY_REJECT_GAS : (gas * 12n) / 10n })).hash; }
+  try { txHash = (await relayer.sendTransaction({ to: account, data, gasLimit })).hash; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }   // hardhat 노드는 되돌려진 거래를 채굴하고도 오류로 답한다(중계와 같다)
   // 관리자 거래 목록(relayedTxs)에 남긴다 — 중계 거래와 같은 모양, 받는 쪽은 계정 자신(값 0). 그것이 부른 계정 배포는 deployTxHash 로.
   const rec = { at: new Date().toISOString(), txHash, account, PPID, kind: 'session_end', target: account, value: '0', deployTxHash, status: 'pending', blockNumber: null, rejected };
   recordRelayedTx(rec);
-  const settle = (r) => { rec.blockNumber = r?.blockNumber ?? null; rec.status = r?.status === 1 ? 'success' : 'failed'; };
+  // 영수증으로 기록을 정한다(2차 판정 Q3 — 중계의 영수증 콜백과 같은 꼴): status 1 이면 rejected 를 비우고, status 0 인데 이름이 없으면(추정은 통과했는데 블록에서 되돌려짐) 그 블록 상태에
+  // 보낸 한도로 다시 걸어 이름을 채운다(3초 상한 — 넘기면 'unknown', 판정 Q5). 상태는 이름을 정한 뒤에 바꾼다 — pending 이 아닌 기록을 보면 이름도 정해져 있다. 503·504 뒤 나중에 온 영수증도 이것을 쓴다
+  const settleNamed = async (r) => {
+    if (r?.status === 1) rec.rejected = null;
+    else if (r && !rec.rejected) rec.rejected = await bounded(revertNameAtBlock(relayerAddr, account, data, r.blockNumber, gasLimit), 3000).catch(() => 'unknown');
+    rec.blockNumber = r?.blockNumber ?? null; rec.status = r?.status === 1 ? 'success' : 'failed';
+  };
+  const settleLater = () => provider.waitForTransaction(txHash).then(settleNamed).catch(() => { rec.status = 'failed'; });
   // 영수증(최대 30초). 못 읽으면(RPC 불통) 거래가 들어갔는지 모른다 — 503 chain_unavailable 에 그 해시를 싣는다. 시간 초과는 504 이고 목록의 상태는 영수증이 오는 대로 채운다
   let rc = null;
   try {
-    // 읽기 하나가 답 없이 멈춰도 상한 안에서 끝난다(2026-12-20 9부 검토 판정 N2 — 그전의 tx.wait(1, 상한) 과 같다): 남은 시간을 넘기면 아래 504 갈래
+    // 영수증 읽기 하나가 답 없이 멈춰도 상한 안에서 끝난다(2026-12-20 9부 검토 판정 N2 — 그전의 tx.wait(1, 상한) 과 같다): 남은 시간을 넘기면 아래 504 갈래.
+    // 영수증 뒤의 읽기 둘(이름 다시 읽기·endedAt)은 3초씩이다(2차 판정 Q5)
     const deadline = Date.now() + SESSION_END_WAIT_MS;
     for (let left = SESSION_END_WAIT_MS; !rc && left > 0; left = deadline - Date.now()) {
       try { rc = await bounded(provider.getTransactionReceipt(txHash), left); } catch (e) { if (e?.message === 'timeout' && e.code === undefined) break; throw e; }
       if (!rc) await new Promise((r) => setTimeout(r, 300));
     }
-  } catch { provider.waitForTransaction(txHash).then(settle, () => { rec.status = 'failed'; }); return out(503, { ok: false, reason: 'chain_unavailable', txHash }); }
-  if (!rc) { provider.waitForTransaction(txHash).then(settle, () => { rec.status = 'failed'; }); return out(504, { ok: false, reason: 'session_end_timeout', detail: txHash }); }
-  settle(rc);
+  } catch { settleLater(); return out(503, { ok: false, reason: 'chain_unavailable', txHash }); }
+  if (!rc) { settleLater(); return out(504, { ok: false, reason: 'session_end_timeout', detail: txHash }); }
+  await settleNamed(rc);
   if (rc.status !== 1) {
-    // 계정이 거절했다 — 가스 추정이 통과했는데 되돌려졌으면(다른 요청이 먼저 끝냈다 등) 그 블록 상태에 다시 걸어 이름을 읽는다
-    if (!rejected) { rejected = await revertNameAtBlock(await relayer.getAddress(), account, data, rc.blockNumber); rec.rejected = rejected; }
-    const at = await endedAt();
+    // 계정이 거절했다 — 가스 추정이 통과했는데 되돌려졌으면(다른 요청이 먼저 끝냈다 등) settleNamed 가 그 블록 상태에 다시 걸어 읽은 이름
+    rejected = rec.rejected;
+    const at = await bounded(endedAt(), 3000).catch(() => null);
     return out(200, { ok: true, txHash, rejected, ...(at !== null ? { atNonce: at } : {}) });
   }
   const ev = rc.logs.filter((l) => l.address.toLowerCase() === account.toLowerCase())
     .map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
-  const atNonce = ev ? BigInt(ev.args.atNonce).toString() : await endedAt();
+  const atNonce = ev ? BigInt(ev.args.atNonce).toString() : await bounded(endedAt(), 3000).catch(() => null);
   return out(200, { ok: true, txHash, atNonce });
 }
 
