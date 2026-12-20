@@ -713,7 +713,7 @@ try {
     const cases = [
       ['rp_unreachable', (route) => route.abort('connectionrefused'), '서비스에 닿지 않아 끝내지 못했습니다'],
       ['unconfirmed', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: j({ ok: true, txHash: '0x' + 'ab'.repeat(32), atNonce: '0', already: false }) }), '서비스는 끝냈다고 답했지만 체인에서 아직 확인되지 않았습니다'],
-      ['chain_unavailable', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: j({ ok: false, reason: 'chain_unavailable' }) }), '다시 누르세요: 아직 끝나지 않았으면 끝내고, 이미 끝났으면 계정이 그 끝내기 거래를 거절하며'],   // 2026-12-20(9부 검토 판정 N13 — B M6): 다시 누르면 끝내기 거래가 나간다
+      ['chain_unavailable', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: j({ ok: false, reason: 'chain_unavailable' }) }), '다시 누르세요: 아직 끝나지 않았으면 끝내고, 이미 끝났으면 계정이 그 끝내기 거래를 거절하고, 결과 칸이 이 세션이 이미 끝났다고 알립니다.'],   // 2026-12-20(9부 검토 판정 N13 — B M6): 다시 누르면 끝내기 거래가 나간다(2차 Q13: 꼬리를 확정으로)
     ];
     for (const [name, handler, needle] of cases) {
       // 앞 시도의 버튼 잠금은 결과를 그린 뒤 목록을 다시 그리며 풀린다 — 풀린 버튼을 누른다(잠긴 버튼의 click 은 아무 일도 하지 않는다)
