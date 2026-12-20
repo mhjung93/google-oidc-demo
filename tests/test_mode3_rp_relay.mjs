@@ -1,5 +1,6 @@
-// tests/test_mode3_rp_relay.mjs — RP 릴레이(스펙 2026-10-15 §5.1, 계획 R6): 양성 1 + 음성 6(비활성·대상·셀렉터·arid·가스 상한·속도 제한)·CORS.
-// 2026-10-26 리뷰 E2: 증명이 틀린 calldata 는 배포 전에 relay_bad_proof. E1: 로그인 proof 정규화(로그 줄 크기 상한·비정규 숫자 400).
+// tests/test_mode3_rp_relay.mjs — RP 릴레이(스펙 2026-10-15 §5.1, 계획 R6): 양성 + 음성(비활성·대상·셀렉터·가스 상한·속도 제한)·CORS.
+// 2026-12-20(스펙 §15.3 9부): 로그인한 세션 키의 거래는 가스 추정이 무슨 이름으로 되돌려지든 실제 거래로 나가 계정이 거절한다(그전의 relay_bad_proof·relay_bad_sig·arid 대조는 없앴다).
+// 2026-10-26 리뷰 E2: 로그인한 적 없는 세션 키가 미배포 계정에 보내는 틀린 증명은 배포 전에 relay_unknown_session(2026-12-20 전에는 relay_bad_proof). E1: 로그인 proof 정규화(로그 줄 크기 상한·비정규 숫자 400).
 // 라이브러리로 로그인해 만든 진짜 calldata 를 쓴다(tests/helpers/mode3_flow.mjs 의 loginAtService·executeCalldata — 2026-12-07 전에는 file 모드 에이전트의
 // /wallet/tx/prepare 였다. 에이전트는 이 브랜치에서 맞추지 않는다). 증명은 nonce 를 묶지 않아 로그인 때의 π 하나로 모든 거래를 만든다. :8545 와 build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
@@ -193,6 +194,86 @@ try {
     const n0 = await sentByRelayer();
     const third = await relay(stale); assert.equal(third.status, 429, JSON.stringify(third.body)); assert.equal(third.body.reason, 'relay_rate_limited');
     assert.equal(await sentByRelayer(), n0, '한도를 넘은 요청이 거래를 냈다');
+  });
+  // ---- 2026-12-20(9부 검토 A I-1 → 판정 N1): 거절될 거래의 가스 한도 = 실행에 넘길 MODE3_RELAY_REJECT_GAS + 거래의 기본 가스. 기본 가스는 노드가 실행 전에 떼는 값 —
+  //      21000 + 호출 데이터 0 바이트 4·그 밖 16 이고, hardhat(기본 hardfork osaka)은 EIP-7623 바닥값 21000 + 10 × (0 바이트 + 4 × 그 밖) 보다 작은 한도의 거래를 받지 않는다(재어 확인함).
+  //      그 합이 중계 상한(MODE3_RELAY_GAS_CAP 기본 1200000)을 넘으면 거래 없이 400 relay_gas(cap) 이고 속도 제한의 자리를 돌려준다.
+  const REJECT_GAS = 600_000n, GAS_CAP = 1_200_000n;
+  const rejectLimitOf = (data) => {
+    let z = 0n, nz = 0n;
+    for (let i = 2; i < data.length; i += 2) { if (data.slice(i, i + 2) === '00') z++; else nz++; }
+    const std = 21000n + 4n * z + 16n * nz + REJECT_GAS, floor = 21000n + 10n * (z + 4n * nz);
+    return std > floor ? std : floor;
+  };
+  await t('N1: 로그인한 키 + 큰 payload.data + 틀린 nonce — 한도가 상한 아래면 실제 거래(한도 = 실행 가스 + 기본 가스, 같은 한도로 다시 건 되돌림 이름 = 응답의 NonceMismatch), 위면 거래 없는 400 relay_gas(cap)·자리 그대로(MODE3_RELAY_RATE=2) — 어느 크기에서도 500 이 아니다', async () => {
+    await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '2' });
+    const big = async (bytes) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L0.proof, publicSignals: L0.publicSignals, session: L0.session, nonce: 999n, data: '0x' + 'ab'.repeat(bytes) });
+    // 경계 찾기: payload.data 의 바이트 수(32 의 배수 — ABI 가 32 바이트로 채운다)를 반으로 나눠 가며 한도가 상한 이하인 가장 큰 크기를 찾는다
+    let lo = 0, hi = 4096;   // hi × 32 바이트 = 128KB(본문 상한 256kb 의 hex 크기)
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (rejectLimitOf((await big(mid * 32)).calldata) <= GAS_CAP) lo = mid; else hi = mid; }
+    const below = await big(lo * 32), above = await big(hi * 32);
+    console.log(`      경계: payload.data ${lo * 32} 바이트 → 한도 ${rejectLimitOf(below.calldata)} / ${hi * 32} 바이트 → ${rejectLimitOf(above.calldata)} (상한 ${GAS_CAP})`);
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 3; i++) {
+      const r = await relay({ to: above.walletAddr, data: above.calldata });
+      assert.equal(r.status, 400, `위 #${i}: ${JSON.stringify(r.body)}`); assert.equal(r.body.reason, 'relay_gas'); assert.match(String(r.body.detail), new RegExp(`^gas ${rejectLimitOf(above.calldata)} > cap ${GAS_CAP}$`));
+    }
+    assert.equal(await sentByRelayer(), n0, '상한을 넘는 거절 거래를 보냈다');
+    const r = await relay({ to: below.walletAddr, data: below.calldata });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rejected, 'NonceMismatch', JSON.stringify(r.body));
+    const rc = await waitReceipt(r.body.txHash), tx = await provider.getTransaction(r.body.txHash);
+    assert.equal(rc.status, 0); assert.equal(tx.gasLimit, rejectLimitOf(below.calldata), '거절 거래의 한도가 실행 가스 + 기본 가스가 아니다');
+    assert.equal(await revertOf(rc), 'NonceMismatch', '가스 부족으로 되돌려졌다(같은 한도로 다시 건 이름이 응답과 다르다)');
+    // 자리 그대로: 분당 2 가운데 위의 셋은 자리를 쓰지 않았다 — 아래의 거절 거래 하나 + 정상 거래 하나가 들어간다
+    const p = (await prepare()).body;
+    const ok = await relay({ to: p.walletAddr, data: p.calldata });
+    assert.equal(ok.status, 200, `상한을 넘은 요청이 자리를 썼다: ${JSON.stringify(ok.body)}`); assert.equal((await waitReceipt(ok.body.txHash)).status, 1);
+  });
+  // 2026-12-20(9부 검토 A I-2 → 판정 N16): 로그인한 적 없는 키의 거절될 요청은 자리를 돌려준다 — 낮은 한도(2)에서 여럿 보낸 뒤 그 계정의 정상 거래 둘이 모두 200
+  await t('N16: 모르는 세션 키의 거절될 요청 넷(400 relay_unknown_session) 뒤에도 로그인한 키의 거래 둘이 200(MODE3_RELAY_RATE=2) — 남의 한도를 깎지 않는다', async () => {
+    await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '2' });
+    const N = await loginAtService(stack, u, { provider, submit: false });
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: N.proof, publicSignals: N.publicSignals, session: N.session, nonce: 999n });
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 4; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 400, `#${i}: ${JSON.stringify(r.body)}`); assert.equal(r.body.reason, 'relay_unknown_session'); }
+    assert.equal(await sentByRelayer(), n0, '모르는 키의 거래를 보냈다');
+    for (let i = 0; i < 2; i++) {
+      const p = (await prepare()).body;
+      const r = await relay({ to: p.walletAddr, data: p.calldata });
+      assert.equal(r.status, 200, `정상 거래 #${i} — 모르는 키의 요청이 자리를 썼다: ${JSON.stringify(r.body)}`); assert.equal((await waitReceipt(r.body.txHash)).status, 1);
+    }
+  });
+  // 2026-12-20(9부 검토 A m-4 → 판정 N4): 관리자 거래 목록(GET /api/mode3/txs)은 최근 것만 남긴다 — 기본 5000건, 시험은 MODE3_RELAY_TXS_MAX=3
+  await t('N4: 관리자 거래 목록의 길이 상한(MODE3_RELAY_TXS_MAX=3) — 넷을 보내면 가장 오래된 것부터 버리고 최근 셋만 남는다', async () => {
+    await stack.restartRp({ MODE3_RELAY_GAS_CAP: '', MODE3_RELAY_RATE: '', MODE3_RELAY_TXS_MAX: '3' });
+    const hashes = [];
+    for (let i = 0; i < 4; i++) { const p = (await prepare()).body; const r = await relay({ to: p.walletAddr, data: p.calldata }); assert.equal(r.status, 200, JSON.stringify(r.body)); await waitReceipt(r.body.txHash); hashes.push(r.body.txHash); }
+    const txs = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs;
+    assert.deepEqual(txs.map((x) => x.txHash), hashes.slice(1), JSON.stringify(txs.map((x) => x.txHash)));
+  });
+  // 2026-12-20(9부 검토 범위 밖 → 판정 N5 (나)): to 의 형식 검사(isAddr)는 대소문자를 가리지 않는다 — 체크섬이 틀린 대소문자 섞인 주소도 같은 주소로 받는다(500 이 아니다)
+  await t('N5(나): 체크섬이 틀린 대소문자 섞인 to — 500 internal 이 아니라 그 주소로 중계한다(200)', async () => {
+    const p = (await prepare()).body;
+    const hex = p.walletAddr.slice(2);
+    const i = [...hex].findIndex((ch) => /[a-fA-F]/.test(ch));
+    const flipped = '0x' + hex.slice(0, i) + (hex[i] === hex[i].toLowerCase() ? hex[i].toUpperCase() : hex[i].toLowerCase()) + hex.slice(i + 1);
+    assert.throws(() => ethers.getAddress(flipped), '시험 전제: 체크섬이 틀린 주소');
+    const r = await relay({ to: flipped, data: p.calldata });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal((await waitReceipt(r.body.txHash)).status, 1);
+  });
+  // 2026-12-20(판정 N5 (가)): 서로 다른 본문 두 요청이 같은 미배포 계정에 동시에 — 둘 다 배포를 보내도 팩토리의 deploy 가 멱등이라 500 이 아니다(A#25 는 같은 본문이라 하나로 묶였다)
+  await t('N5(가): 서로 다른 본문 두 중계가 같은 미배포 계정에 동시에 — 500 internal 이 없고 둘 다 200(하나는 실행, 다른 하나는 체인이 거절하거나 실행)', async () => {
+    const su = await cia.post('/cia/signup', { id: 'n5-relay', pwd: 'n5-relay-pw' }); assert.equal(su.status, 201, JSON.stringify(su.body));
+    const u3 = userOf(await cia.registerUser(su.body.uid, 'n5-relay-pw'), su.body.uid);
+    const L = await loginAtService(stack, u3, { provider }); assert.equal(L.r.body.ok, true, JSON.stringify(L.r.body));
+    const mk = (to) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session, to });
+    const x1 = await mk('0x00000000000000000000000000000000000000a1'), x2 = await mk('0x00000000000000000000000000000000000000a2');
+    assert.notEqual(x1.calldata, x2.calldata); assert.equal(await provider.getCode(x1.walletAddr), '0x', '시험 전제: 계정이 아직 없다');
+    const rs = await Promise.all([relay({ to: x1.walletAddr, data: x1.calldata }), relay({ to: x2.walletAddr, data: x2.calldata })]);
+    for (const r of rs) { assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.ok, true, JSON.stringify(r.body)); }
+    const sts = await Promise.all(rs.map(async (r) => (await waitReceipt(r.body.txHash)).status));
+    assert.deepEqual(sts.sort(), [0, 1], `하나는 실행되고 하나는 NonceMismatch 로 거절돼야 한다: ${JSON.stringify(rs.map((r) => r.body))}`);
+    assert.equal(await walletAt(x1.walletAddr, provider).nonce(), 1n);
   });
   // E1(2026-10-26): 로그인 proof 는 정규형으로 다시 만들어 검증·기록한다 — 원문을 기록하면 패딩 proof 가 개봉 요청(IdP 256kb)을 413 으로 막는다.
   const LOGIN_LOG = path.join(stack.dir, 'mode3_rp_logins.jsonl');

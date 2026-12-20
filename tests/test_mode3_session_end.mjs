@@ -34,13 +34,15 @@ const until = async (what, cond, ms = 20_000) => {
  * open(): 다시 그대로. 테스트 도우미에 서비스의 RPC 를 끊는 수단이 없어 여기 둔다.
  */
 async function startRpcProxy(upstream) {
-  let blocked = new Set(), failFrom = null, failing = false;
+  let blocked = new Set(), failFrom = null, failing = false, stalled = null, held = [];
   const server = http.createServer(async (req, res) => {
     try {
       const chunks = []; for await (const c of req) chunks.push(c);
       const raw = Buffer.concat(chunks).toString('utf8');
       const msg = JSON.parse(raw);
       const list = Array.isArray(msg) ? msg : [msg];
+      // stall(method): 그 메서드가 든 요청은 답하지 않고 쥐고 있다(2026-12-20 판정 N2 — 답 없이 멈춘 RPC). open() 이 쥔 것을 위로 보내 답한다
+      if (stalled && list.some((m) => m.method === stalled)) { held.push({ raw, res }); return; }
       if (failFrom && list.some((m) => m.method === failFrom)) failing = true;
       const isBlocked = (m) => failing || blocked.has(m.method);
       const pass = list.filter((m) => !isBlocked(m));
@@ -60,7 +62,14 @@ async function startRpcProxy(upstream) {
     url: `http://127.0.0.1:${server.address().port}`,
     block(methods) { blocked = new Set(methods); },
     failFrom(method) { failFrom = method; failing = false; },
-    open() { blocked = new Set(); failFrom = null; failing = false; },
+    stall(method) { stalled = method; },
+    open() {
+      blocked = new Set(); failFrom = null; failing = false; stalled = null;
+      for (const { raw, res } of held.splice(0)) {
+        fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw }).then((up) => up.text())
+          .then((txt) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(txt); }, (e) => { res.writeHead(502); res.end(String(e.message)); });
+      }
+    },
     close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
   };
 }
@@ -78,6 +87,13 @@ const adminTx = async (txHash) => {
   return rec;
 };
 const rejectedGas = {};   // 거절된 거래의 gasUsed(보고용) — 사유별
+/** 거절될 중계 거래의 가스 한도(2026-12-20 판정 N1) — 실행에 넘길 600000 + 거래의 기본 가스(21000 + 호출 데이터 0 바이트 4·그 밖 16), 다만 EIP-7623 바닥값 21000 + 10 × (0 바이트 + 4 × 그 밖) 이상. */
+const rejectLimitOf = (data) => {
+  let z = 0n, nz = 0n;
+  for (let i = 2; i < data.length; i += 2) { if (data.slice(i, i + 2) === '00') z++; else nz++; }
+  const std = 21000n + 4n * z + 16n * nz + 600_000n, floor = 21000n + 10n * (z + 4n * nz);
+  return std > floor ? std : floor;
+};
 /** 영수증의 블록 상태에 같은 호출을 같은 가스 한도로 다시 걸어 읽은 되돌림 이름(되돌려지지 않으면 null). */
 const revertOf = async (rc) => {
   const tx = await provider.getTransaction(rc.hash);
@@ -226,7 +242,7 @@ try {
   });
 
   // 로그인한 적 없는 세션 키: 증명은 만들 수 있어도(발급만 받고 이 서비스에 로그인하지 않음) 거절될 거래를 보내는 길에 들지 않는다 — 2026-12-20(9부 M2) 부터 사유 이름 relay_unknown_session
-  await t('이 서비스에 로그인한 적 없는 세션 키의 끝난 세션 거래: 400 relay_unknown_session(SessionBounded) — 거래 없음, 한도도 쓰지 않는다', async () => {
+  await t('이 서비스에 로그인한 적 없는 세션 키의 끝난 세션 거래: 400 relay_unknown_session(SessionBounded) — 거래 없음(한도를 쓰지 않는 것은 아래 낮은 한도(2) 사례 N16 이 본다)', async () => {
     const k = createSessionKey();
     const L = await loginAtService(stack, u, { provider, session: k, submit: false });
     await (await walletAt(account, await provider.getSigner(7)).endSession(k.pk_i, (await endBody(PPID, k)).sig)).wait();
@@ -330,8 +346,8 @@ try {
   });
 
   // 2026-12-12(최종 검토 M-5): 그 답은 속도 제한의 자리를 돌려준다 — 정직한 경합이면 지갑이 한 번 자동으로 다시 보내므로(D10) 한 번의 출금이 두 칸을 쓰지 않게.
-  //   분당 한도(10)를 넘게 보내도 429 가 아니다(앞 사례가 이 계정의 자리를 하나 썼다).
-  await t('옛 증명 거래 + 표시 없음: 지금처럼 400 relay_gas(detail StaleRegistryRoot) — 거래 없음(정직한 경합이 체인에 실패 거래를 남기지 않게), 그 계정의 중계 한도도 쓰지 않는다(12번 보내도 429 가 아니다)', async () => {
+  //   (이 파일의 분당 한도는 50 이라 여기서는 한도를 보지 않는다 — 낮은 한도(2)에서 그 뒤 정상 요청이 200 인지를 아래 N16 사례가 본다.)
+  await t('옛 증명 거래 + 표시 없음: 지금처럼 400 relay_gas(detail StaleRegistryRoot) — 거래 없음(정직한 경합이 체인에 실패 거래를 남기지 않게; 한도를 쓰지 않는 것은 아래 낮은 한도(2) 사례 N16 이 본다)', async () => {
     assert.ok(RT, '시험 전제: 준비 사례');
     const x = await staleTx(RT.K);
     assert.equal(await (async () => { try { await provider.call({ to: x.walletAddr, data: x.calldata }); return null; } catch (e) { return walletInterface.parseError(e.data)?.name; } })(), STALE, '시험 전제: 지금 상태에서 StaleRegistryRoot 로 되돌려진다');
@@ -398,7 +414,7 @@ try {
     assert.equal(r.body.ok, true); assert.equal(r.body.rejected, STALE); assert.equal(r.body.deployed, false); assert.equal(r.body.deployTxHash, null);
     const rc = await provider.waitForTransaction(r.body.txHash);
     assert.equal(rc.status, 0, '내려간 자격증명의 거래가 실행됐다'); assert.equal(await revertOf(rc), STALE);
-    assert.equal((await provider.getTransaction(r.body.txHash)).gasLimit, 600_000n, '거절될 거래의 고정 가스 한도(2026-12-20 9부 M5 부터 600000)가 아니다');
+    assert.equal((await provider.getTransaction(r.body.txHash)).gasLimit, rejectLimitOf(x.calldata), '거절될 거래의 가스 한도(2026-12-20 판정 N1 부터 실행 가스 600000 + 그 거래의 기본 가스)가 아니다');
     rejectedGas.StaleRegistryRoot = rc.gasUsed;
     assert.equal(await sentByRelayer(), n0 + 1, '중계 계정이 거래 하나를 냈어야 한다');
     assert.equal(await walletAt(RT.acct, provider).nonce(), 1n, '거절된 거래가 계정 nonce 를 올렸다');
@@ -583,6 +599,61 @@ try {
     assert.equal((await post('http://evil.example')).headers.get('access-control-allow-origin'), null);
   });
 
+  // ---- 2026-12-20(9부 검토 A m-2·B M12 → 판정 N3): 관리자 거래 목록의 rejected 는 영수증을 따른다 — 자동 채굴을 잠시 끄고 블록 안의 거래 순서(수수료 순)로
+  //      "추정은 통과했는데 블록에서 되돌려짐"·"추정은 거절이었는데 실려 성공" 을 만든다. 사용자는 따로 가입시킨다(앞 사례의 계정 nonce 를 건드리지 않게)
+  const GWEI = 10n ** 9n;
+  let N3U = null;
+  const mineWith = async (run) => { await provider.send('evm_setAutomine', [false]); try { return await run(); } finally { await provider.send('evm_mine', []); await provider.send('evm_setAutomine', [true]); } };
+  await t('N3(가): 가스 추정은 통과했는데 블록에서 되돌려진 중계 거래(그 앞에 끝내기가 실림) — 관리자 목록의 rejected 를 그 블록 상태에 다시 걸어 읽은 이름(SessionBounded)으로 채운다', async () => {
+    const su = await cia.post('/cia/signup', { id: 'n3-mine', pwd: 'n3-mine-pw' }); assert.equal(su.status, 201, j(su.body));
+    N3U = userOf(await cia.registerUser(su.body.uid, 'n3-mine-pw'), su.body.uid);
+    const K = await loginAtService(stack, N3U, { provider }); assert.equal(K.r.body.ok, true, j(K.r.body));
+    const x0 = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
+    const r0 = await relay({ to: x0.walletAddr, data: x0.calldata }); assert.equal(r0.status, 200, j(r0.body)); assert.equal((await provider.waitForTransaction(r0.body.txHash)).status, 1);   // 배포를 먼저(자동 채굴을 끈 동안 기다리지 않게)
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
+    const sig = (await endBody(K.r.body.PPID, K.session)).sig;
+    const r = await mineWith(async () => {
+      const rr = await relay({ to: x.walletAddr, data: x.calldata });
+      // 같은 블록에서 중계 거래보다 앞에 실리도록 높은 우선 수수료로 끝낸다
+      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
+      return rr;
+    });
+    assert.equal(r.status, 200, j(r.body)); assert.equal('rejected' in r.body, false, `시험 전제: 가스 추정은 통과했다 — ${j(r.body)}`);
+    const rc = await provider.waitForTransaction(r.body.txHash);
+    assert.equal(rc.status, 0, '시험 전제: 끝내기가 먼저 실려 중계 거래가 되돌려졌다'); assert.equal(await revertOf(rc), 'SessionBounded');
+    const rec = await adminTx(r.body.txHash);
+    assert.equal(rec.status, 'failed', j(rec)); assert.equal(rec.rejected, 'SessionBounded', j(rec));
+  });
+  await t('N3(나): 가스 추정은 거절이었는데(대기 중인 끝내기) 실려 성공한 중계 거래 — 관리자 목록의 rejected 는 null, 상태 success', async () => {
+    assert.ok(N3U, '시험 전제: 앞 사례');
+    const K = await loginAtService(stack, N3U, { provider }); assert.equal(K.r.body.ok, true, j(K.r.body));
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
+    const sig = (await endBody(K.r.body.PPID, K.session)).sig;
+    const r = await mineWith(async () => {
+      // 우선 수수료 0 의 끝내기를 먼저 대기열에 둔다 — 가스 추정(대기 중 상태)은 SessionBounded 로 되돌려지고, 블록에서는 중계 거래가 앞에 실린다
+      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 0n, maxFeePerGas: 500n * GWEI });
+      return relay({ to: x.walletAddr, data: x.calldata });
+    });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', `시험 전제(재현): 가스 추정이 대기 중인 끝내기를 봤다 — ${j(r.body)}`);
+    const rc = await provider.waitForTransaction(r.body.txHash);
+    assert.equal(rc.status, 1, '시험 전제: 중계 거래가 끝내기보다 먼저 실려 실행됐다');
+    const rec = await adminTx(r.body.txHash);
+    assert.equal(rec.status, 'success', j(rec)); assert.equal(rec.rejected, null, `실려 성공한 거래가 거절로 남았다: ${j(rec)}`);
+  });
+  // 2026-12-20(판정 N5 (가)): 서로 다른 본문(다른 세션 키) 두 끝내기가 같은 미배포 계정에 동시에 — 둘 다 배포를 보내도 팩토리의 deploy 가 멱등이라 500 이 아니다
+  await t('N5(가): 서로 다른 세션 키의 끝내기 둘이 같은 미배포 계정에 동시에 — 500 internal 이 없고 둘 다 200·둘 다 끝난다', async () => {
+    const su = await cia.post('/cia/signup', { id: 'n5-end', pwd: 'n5-end-pw' }); assert.equal(su.status, 201, j(su.body));
+    const nu = userOf(await cia.registerUser(su.body.uid, 'n5-end-pw'), su.body.uid);
+    const P = await loginAtService(stack, nu, { provider }); assert.equal(P.r.body.ok, true, j(P.r.body));
+    const Q = await loginAtService(stack, nu, { provider }); assert.equal(Q.r.body.ok, true, j(Q.r.body));
+    const acct = await factory.computeAddress(BigInt(P.r.body.PPID));
+    assert.equal(await provider.getCode(acct), '0x', '시험 전제: 계정이 아직 없다');
+    const [bp, bq] = [await endBody(P.r.body.PPID, P.session), await endBody(Q.r.body.PPID, Q.session)];
+    const rs = await Promise.all([end(bp), end(bq)]);
+    for (const r of rs) { assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.ok, true, j(r.body)); assert.equal('rejected' in r.body, false, j(r.body)); }
+    for (const k of [P.session, Q.session]) assert.notEqual(await walletAt(acct, provider).sessionBound(k.pk_i), 0n);
+  });
+
   // 2026-12-07 검토 반영: 세션 끝내기 중계는 이 서비스에 로그인한 적 있는 (PPID, pk_i) 만 받는다 — 메모리의 세션 또는 로그인 로그의 색인.
   // PPID 는 체인에 공개돼 있어(execute 의 공개 입력) 배포된 계정에 아무 키나 받으면 누구나 그 계정의 중계 한도와 중계 계정의 가스를 쓰게 할 수 있다.
   let D, E;
@@ -620,6 +691,38 @@ try {
     const r2 = await end(await endBody(PPID, E.session));
     assert.equal(r2.status, 429, j(r2.body)); assert.equal(r2.body.reason, 'relay_rate_limited');
     assert.equal(await walletAt(account, provider).sessionBound(E.session.pk_i), 0n);
+  });
+
+  // ---- 2026-12-20(9부 검토 A I-2 → 판정 N16): "한도를 쓰지 않는다" 를 낮은 한도(2)에서 다시 — 그 뒤 같은 계정의 정상 요청이 200 이어야 자리를 돌려준 것이다
+  //      (재기동이 메모리의 세션과 한도 창을 비운다 — 로그인한 적 있는지는 로그인 로그의 색인으로 안다)
+  await t('N16: 낮은 한도(MODE3_RELAY_RATE=2) — 로그인한 적 없는 세션 키의 끝난 세션 거래 넷(400 relay_unknown_session) 뒤에도 같은 계정의 정상 거래 둘이 200', async () => {
+    await stack.restartRp({ MODE3_RELAY_RATE: '2' });
+    const k = createSessionKey();
+    const L = await loginAtService(stack, u, { provider, session: k, submit: false });
+    await (await walletAt(account, await provider.getSigner(7)).endSession(k.pk_i, (await endBody(PPID, k)).sig)).wait();
+    const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: k });
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 4; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_unknown_session', detail: 'SessionBounded' }); }
+    assert.equal(await sentByRelayer(), n0, '모르는 세션 키의 거래를 보냈다');
+    const G = await loginAtService(stack, u, { provider }); assert.equal(G.r.body.ok, true, j(G.r.body));
+    for (let i = 0; i < 2; i++) {
+      const y = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: G.proof, publicSignals: G.publicSignals, session: G.session });
+      const r = await relay({ to: y.walletAddr, data: y.calldata });
+      assert.equal(r.status, 200, `정상 거래 #${i} — 모르는 키의 요청이 자리를 썼다: ${j(r.body)}`); assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 1);
+    }
+  });
+  await t('N16: 낮은 한도(2) — 표시 없는 옛 증명 거래 넷(400 relay_gas StaleRegistryRoot) 뒤에도 그 계정의 표시 있는 같은 거래 둘이 200 rejected StaleRegistryRoot(지갑의 한 번 다시 — D10)', async () => {
+    assert.ok(RT, '시험 전제: 옛 증명 준비 사례');
+    await stack.restartRp({ MODE3_RELAY_RATE: '2' });
+    const x = await staleTx(RT.Z);
+    const n0 = await sentByRelayer();
+    for (let i = 0; i < 4; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_gas', detail: STALE }); }
+    assert.equal(await sentByRelayer(), n0, '표시 없는 옛 증명 거래를 보냈다');
+    for (let i = 0; i < 2; i++) {
+      const r = await relay({ to: x.walletAddr, data: x.calldata, expectReject: STALE });
+      assert.equal(r.status, 200, `표시 있는 거래 #${i} — 표시 없는 요청이 자리를 썼다: ${j(r.body)}`); assert.equal(r.body.rejected, STALE, j(r.body));
+      assert.equal((await provider.waitForTransaction(r.body.txHash)).status, 0);
+    }
   });
 
   // ---- 체인을 읽지 못할 때(2026-12-07 RCL 제거 뒤 남긴 지적): 서비스를 RPC 중계 뒤로 다시 띄워(한도는 기본값으로 되돌린다 — 재기동이 메모리의 한도 창도 비운다)
@@ -692,6 +795,22 @@ try {
     assert.notEqual(await walletAt(account, provider).sessionBound(H2.session.pk_i), 0n);
     const again = await end(await endBody(PPID, H2.session));
     await endRejected(again, 'SessionAlreadyEnded');
+  });
+
+  // 2026-12-20(9부 검토 A m-1 → 판정 N2): 영수증 읽기 하나가 답 없이 멈춰도 끝내기는 SESSION_END_WAIT_MS(30초) 안에 504 갈래로 끝난다(그 거래 해시를 싣는다)
+  await t('N2: 세션 끝내기의 영수증 읽기가 답 없이 멈춰도 30초 상한 안에 504 session_end_timeout(그 거래 해시) — 다시 보내면 실제 거래가 SessionAlreadyEnded 로 거절된다', async () => {
+    const H3 = await loginAtService(stack, u, { provider }); assert.equal(H3.r.body.ok, true, j(H3.r.body));
+    const body = await endBody(PPID, H3.session);
+    proxy.stall('eth_getTransactionReceipt');
+    const t0 = Date.now();
+    let r;
+    try { r = await Promise.race([end(body), new Promise((_, rej) => setTimeout(() => rej(new Error('60초 안에 답이 없다 — 영수증 읽기 하나가 멈추면 끝내기가 상한을 잃는다')), 60_000))]); }
+    finally { proxy.open(); }
+    const ms = Date.now() - t0;
+    assert.equal(r.status, 504, j(r.body)); assert.equal(r.body.reason, 'session_end_timeout'); assert.match(String(r.body.detail), /^0x[0-9a-f]{64}$/);
+    assert.ok(ms < 45_000, `상한(30초)보다 오래 걸렸다: ${ms} ms`);
+    assert.equal((await provider.waitForTransaction(r.body.detail)).status, 1, '그 해시는 실제로 들어간 끝내기 거래다');
+    await endRejected(await end(body), 'SessionAlreadyEnded');
   });
 
   await t('검증기가 없으면(팩토리 상수 조회 실패) 503 relay_inactive — 마지막 사례(env 누적)', async () => {
