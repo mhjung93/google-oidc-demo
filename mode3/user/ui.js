@@ -471,7 +471,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
       cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
-      if (x.rejected) { const why = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why }) || `거절됨(${why})`; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라(9부 검토 판정 N11)   // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를
+      // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를 상태 칸에 보인다
+      if (x.rejected) { const why = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why }) || `거절됨(${why})`; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라 "이름 모름"(9부 검토 판정 N11)
       // 확인 전(2026-12-19 L7): 보냈지만 영수증을 아직 읽지 못한 거래 — 결과 대신 "확인 전" 과 탐색기 링크(다시 읽을 때 영수증이 나오면 결과로 바뀐다)
       if (x.pending === true) { b.className = 'badge muted'; b.textContent = tt('wallet_tx_result_pending') || '확인 전'; }
       res.appendChild(b);
@@ -959,11 +960,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
           // 이 세션 키의 끝내기로 체인에서 확인하지 못했다(코어가 해시를 싣지 않았다 — 판정 N6): "체인이 거절했습니다" 라고 단정하지 않고 서비스의 답이라고 말한다
           if (!hash) {
             const state = b.ended === true ? (b.atNonce != null ? tt('tx_revert_SessionAlreadyEnded', { n: String(b.atNonce) }) : tt('tx_revert_SessionAlreadyEnded_plain')) : stateLine();
-            return { ...(svc ? { title: tt('wallet_session_end_rejected_unseen_svc', { svc }) || `${svc} 세션 끝내기를 체인에서 확인하지 못했습니다` } : {}), summary: [tt('wallet_session_end_rejected_unseen', { name }), state].filter(Boolean).join(' ') };
+            // 이름이 없는 답(unknown)은 날 것의 unknown 을 넣지 않고 이름 없는 문장으로(9부 2차 판정 Q10)
+            const unseen = name === 'unknown' ? tt('wallet_session_end_rejected_unseen_unnamed') : tt('wallet_session_end_rejected_unseen', { name });
+            return { ...(svc ? { title: tt('wallet_session_end_rejected_unseen_svc', { svc }) || `${svc} 세션 끝내기를 체인에서 확인하지 못했습니다` } : {}), summary: [unseen, state].filter(Boolean).join(' ') };
           }
-          const why = name === 'SessionAlreadyEnded' ? (b.atNonce != null ? tt('tx_revert_SessionAlreadyEnded', { n: String(b.atNonce) }) : tt('tx_revert_SessionAlreadyEnded_plain'))
+          // "이 세션은 이미 … 끝났습니다" 는 다시 읽은 세션이 끝나 있을 때만(9부 2차 판정 Q9): 이름이 SessionAlreadyEnded 여도 살아 있거나 못 읽었으면 그 이름을 까닭으로 단정하지 않고
+          // 이름만 보이고 상태 줄을 붙인다(코어가 그 블록의 이름을 다시 읽지 못하면 서비스가 댄 이름이 온다 — Q8)
+          const why = name === 'SessionAlreadyEnded' ? (b.ended !== true ? tt('tx_revert_named', { name }) : b.atNonce != null ? tt('tx_revert_SessionAlreadyEnded', { n: String(b.atNonce) }) : tt('tx_revert_SessionAlreadyEnded_plain'))
             : tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
-          return { ...(svc ? { title: tt('wallet_session_end_rejected_svc', { svc }) || `${svc} 세션 끝내기가 체인에서 거절됐습니다` } : {}), summary: [tt('tx_rejected_chain', { why }), tt('wallet_session_end_rejected_unchanged'), name === 'SessionAlreadyEnded' ? '' : stateLine()].filter(Boolean).join(' '),
+          return { ...(svc ? { title: tt('wallet_session_end_rejected_svc', { svc }) || `${svc} 세션 끝내기가 체인에서 거절됐습니다` } : {}), summary: [tt('tx_rejected_chain', { why }), tt('wallet_session_end_rejected_unchanged'), b.ended === true ? '' : stateLine()].filter(Boolean).join(' '),
             link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } };
         });
       } else if (b?.reason === 'rp_unreachable') setVerdict(el, false, fail, () => ({ summary: tt('wallet_session_end_unreachable') || '서비스에 닿지 않아 끝내지 못했습니다 — 세션은 그대로입니다.' }));

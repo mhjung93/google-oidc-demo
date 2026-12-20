@@ -264,7 +264,8 @@
         const st = row.insertCell(); const b = document.createElement('span');
         b.className = `badge ${x.status === 'success' ? 'ok' : x.status === 'failed' ? 'bad' : 'muted'}`; tte(b, `rp_tx_status_${x.status}`); if (!b.textContent) b.textContent = x.status; st.appendChild(b);
         // 2026-12-10(스펙 §15.3): 계정이 거절한 중계 거래(끝낸 세션 SessionBounded·지난 유효 블록 Expired)는 상태 칸에 그 사유를 — 사용자 페이지 "보낸 트랜잭션" 과 같은 말
-        if (x.rejected) tte(b, 'tx_status_rejected', { why: x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : String(x.rejected) });   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라(9부 검토 판정 N11)
+        // 영수증 전(pending)의 줄은 추정 때의 이름이 있어도 상태("대기")만 — /user "보낸 트랜잭션" 이 영수증 전에 결과 대신 "확인 전" 을 보이는 것과 같은 규칙(9부 2차 판정 Q12). 이름을 읽지 못한 거절은 "이름 모름"(N11)
+        if (x.rejected && x.status !== 'pending') tte(b, 'tx_status_rejected', { why: x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : String(x.rejected) });
         const hx = row.insertCell(); const hc = document.createElement('code'); hc.textContent = Demo.short(x.txHash); hc.title = x.txHash; hx.appendChild(hc);
         const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
         cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
