@@ -2026,7 +2026,8 @@
         if (!REJECTED_REASONS.has(result.rejected)) {
           const name = String(result.rejected ?? 'unknown');
           const why = tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
-          return { summary: [tt('tx_rejected_chain', { why }), tt('tx_rejected_unchanged'), tt('tx_rejected_chain_action')].filter(Boolean).join(' '), ...link, detail: result };
+          // 할 일은 이름마다(9부 검토 판정 N10): tx_revert_<이름>_action 이 있으면 그것(RootTooOld — 로그아웃할 필요 없음, UntrustedKeys — 다시 로그인해도 같음), 없으면 일반 문장
+          return { summary: [tt('tx_rejected_chain', { why }), tt('tx_rejected_unchanged'), tt(`tx_revert_${name}_action`) || tt('tx_rejected_chain_action')].filter(Boolean).join(' '), ...link, detail: result };
         }
         const bounded = result.rejected === 'SessionBounded', n = result.atNonce ?? null, h = result.maxHeight ?? null;
         const why = bounded ? (n !== null ? tt('tx_rejected_bounded', { n }) : tt('tx_rejected_bounded_plain')) : (h !== null ? tt('tx_rejected_expired', { h }) : tt('tx_rejected_expired_plain'));
