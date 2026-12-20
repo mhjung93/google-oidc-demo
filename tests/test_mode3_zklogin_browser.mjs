@@ -790,9 +790,11 @@ try {
     assert.equal(await page.evaluate(() => location.hash), '', '조각(토큰)이 주소에 남았다');
     const main = await flat('#verdict');
     assert.ok(!main.includes('Google 로그인 요청을 찾지 못했습니다') && !main.includes('Google 계정으로 로그인'), `숨은 Google 버튼을 가리킨다: ${main}`);
-    // 복원(restoreSession)이 돌았다: 서버에 없는 세션이라 저장값을 지운다(그전에는 이 길에서 복원을 건너뛰어 남았다)
-    await page.waitForFunction(() => localStorage.getItem('mode3.rp.session') === null, null, { timeout: 10_000 });
+    // 복원(restoreSession)이 돌았다: 서버의 세션 목록을 읽는다(그전에는 이 길에서 복원을 건너뛰었다). 2026-12-20(요구 반영 점검 3차 판정 S10): 서버에 없는 세션이어도
+    // 데모 초기화(arid 가 바뀜)가 아니면 저장값을 지우지 않고 로그인된 화면으로 연다 — 그래서 목록을 읽었는지만 보고, 뒤 사례를 위해 이 시험이 넣은 저장값은 여기서 지운다
+    await page.waitForFunction((u) => performance.getEntriesByType('resource').some((e) => e.name === u), `${rp.base}/api/mode3/sessions`, { timeout: 10_000 }).catch(() => {});
     assert.ok(reqs.slice(n0).some((x) => x.url === `${rp.base}/api/mode3/sessions`), '세션 복원이 서버의 세션 목록을 읽지 않았다');
+    await page.evaluate(() => localStorage.removeItem('mode3.rp.session'));
     assert.ok(!reqs.slice(n0).some((x) => x.url.includes('/api/rp/google') || x.url.includes('/zklogin/')), '이 귀환이 무언가를 보냈다');
     await shot('zk_foreign_return'); await shot('zk_foreign_return_narrow', { narrow: true });
     await page.click('#zkloginCloseBtn');

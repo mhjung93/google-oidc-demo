@@ -1931,17 +1931,20 @@ try {
   });
   // 2026-11-25(사용자 지적): 데모를 초기화한 뒤 zkONE 을 열면 "세션 복구" 배너가 떴다 — 초기화(서비스가 다시 등록돼 arid 가 바뀜)와 진짜 만료를 구분한다
   // 2026-12-11(스펙 attr-save-retires-credential D11): 서비스가 모르는 저장된 세션은 까닭(초기화·만료·재시작)과 관계없이 띠·알림 없이 로그아웃된 화면으로 연다(그전에는 arid 가 같으면 "세션 복구" 띠)
-  await t('초기화 전 세션이 남은 브라우저: 서비스가 모르는 저장된 세션은 서비스 번호(arid)와 관계없이 띠·알림 없이 옛 기록만 지우고 로그아웃 상태로 연다 — 열어 둔 탭은 초기화 때만 말없이 로그아웃한다', async () => {
+  // 2026-12-20(요구 반영 점검 3차 판정 S10 — "로그아웃 버튼 누르기 전에는 항상 로그인 상태"): 서비스 번호(arid)가 바뀐 저장값(초기화)만 지우고 로그아웃 상태로 연다 —
+  // 같은 arid·arid 가 없는 옛 기록·아직 등록되지 않은 서비스는 로그인된 화면으로 연다(누르는 동작이 no_rp_session 사유를 말한다). 띠·알림은 어느 쪽에도 없다
+  await t('초기화 전 세션이 남은 브라우저: 서비스가 모르는 저장된 세션은 arid 가 바뀌었을 때(초기화)만 띠·알림 없이 옛 기록을 지우고 로그아웃 상태로 연다, 그 밖은 로그인된 화면 — 열어 둔 탭은 초기화 때만 말없이 로그아웃한다', async () => {
     const SK = 'mode3.rp.session', open = async (saved, { arid = undefined } = {}) => {
       const ctx = await browser.newContext(), p = await ctx.newPage();
       if (arid !== undefined) await p.route('**/api/mode3/rp_info', async (x) => { const y = await x.fetch(); await x.fulfill({ response: y, json: { ...(await y.json()), arid } }); });
       await ctx.addInitScript(([k, v]) => { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem(k, v); localStorage.setItem('mode3.walletKind', 'zkwrapper'); } }, [SK, JSON.stringify({ r_s: '1234567890123', allowAgent: '0', PPID: '1', account: null, kind: 'zkwrapper', ...saved })]);
-      await p.goto(`${rp.base}/`); await p.waitForFunction((k) => localStorage.getItem(k) === null, SK, { timeout: 15_000 }); await p.waitForTimeout(1500);
-      const st = await p.evaluate(() => ({ bar: document.getElementById('sessionBar') !== null, verdict: document.getElementById('verdict').textContent.trim(), login: document.getElementById('loginBtn').checkVisibility() })); await ctx.close(); return st;
+      await p.goto(`${rp.base}/`);
+      await p.waitForFunction((k) => localStorage.getItem(k) === null || document.getElementById('logoutBtn')?.offsetParent !== null, SK, { timeout: 15_000 }); await p.waitForTimeout(1500);
+      const st = await p.evaluate((k) => ({ bar: document.getElementById('sessionBar') !== null, verdict: document.getElementById('verdict').textContent.trim(), login: document.getElementById('loginBtn').checkVisibility(), kept: localStorage.getItem(k) !== null }), SK); await ctx.close(); return st;
     };
-    const old = await open({ arid: '999' }); assert.equal(old.bar, false, '초기화인데 배너가 뜬다'); assert.equal(old.verdict, ''); assert.equal(old.login, true);
-    for (const [what, saved] of [['같은 arid(초기화 아님)', { arid: String(info1.arid) }], ['arid 가 없는 옛 기록', {}]]) { const st = await open(saved); assert.deepEqual(st, { bar: false, verdict: '', login: true }, `${what}: ${j(st)}`); }
-    assert.equal((await open({ arid: String(info1.arid) }, { arid: null })).bar, false, '아직 등록되지 않은 서비스(승인 전 초기화 직후)');
+    const old = await open({ arid: '999' }); assert.deepEqual(old, { bar: false, verdict: '', login: true, kept: false }, `초기화: ${j(old)}`);
+    for (const [what, saved] of [['같은 arid(초기화 아님)', { arid: String(info1.arid) }], ['arid 가 없는 옛 기록', {}]]) { const st = await open(saved); assert.deepEqual(st, { bar: false, verdict: '', login: false, kept: true }, `${what}: ${j(st)}`); }
+    { const st = await open({ arid: String(info1.arid) }, { arid: null }); assert.deepEqual(st, { bar: false, verdict: '', login: false, kept: true }, `아직 등록되지 않은 서비스(승인 전 초기화 직후): ${j(st)}`); }
     // 로그인하면 arid 를 함께 적고, 그 탭을 열어 둔 채 초기화되면(세션 목록이 비고 arid 가 바뀜) 배너 없이 로그아웃 상태로 돌아간다
     const B = await newBrowserWith('f6'.repeat(32));
     try {

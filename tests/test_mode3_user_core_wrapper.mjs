@@ -671,12 +671,14 @@ try {
     const st = await V.core.status(); assert.equal(st.status, 200); assert.equal(V.calls - c, 0, '상태 읽기가 패스키를 물었다');
     vFirst = again;
   });
-  await t('다른 패스키의 암호문(옮겨 온 레코드·손상)은 없는 세션이다: 재검증 404 no_session, 그 세션과 레코드를 지운다 — 다시 로그인하면 된다', async () => {
+  // 2026-12-20(요구 반영 점검 3차 판정 S6 — 로그아웃 버튼 전에는 로그인 그대로): 지우지 않고 사유로 답한다(그전에는 404 no_session 으로 세션·레코드를 지웠다). 다시 로그인하면 새 세션이 그 자리를 바꾼다
+  await t('다른 패스키의 암호문(옮겨 온 레코드·손상)은 열 수 없는 세션이다: 재검증 409 session_key_unreadable, 세션과 레코드는 남는다 — 같은 서비스에 다시 로그인하면 새 세션이 바꾼다', async () => {
     const rs = BigInt(vFirst.ch.r_s).toString(), other = await keysFromPrf2(rnd32());
     await createPrfVault(V.kv).putSessionKey(other.vaultKey, rs, '0x' + '11'.repeat(32));
-    const rv = await revalidate(V, vFirst.ch); assert.equal(rv.status, 404, j(rv.body)); assert.equal(rv.body.reason, 'no_session');
-    assert.equal((await V.kv.get('sessions'))[rs], undefined, '열리지 않는 세션이 남았다'); assert.equal(await V.kv.get(`sk:${rs}`), undefined);
+    const rv = await revalidate(V, vFirst.ch); assert.equal(rv.status, 409, j(rv.body)); assert.equal(rv.body.reason, 'session_key_unreadable');
+    assert.ok((await V.kv.get('sessions'))[rs], '열리지 않는 세션을 지웠다'); assert.notEqual(await V.kv.get(`sk:${rs}`), undefined, '그 레코드를 지웠다');
     vFirst = await wlogin(V, 'g-vault'); assert.equal(vFirst.r.status, 200, j(vFirst.r.body)); assert.equal(vFirst.v.status, 200, j(vFirst.v.body));
+    assert.equal((await V.kv.get('sessions'))[rs], undefined, '새 로그인이 옛 세션을 바꾸지 않았다'); assert.equal(await V.kv.get(`sk:${rs}`), undefined);
   });
   await t('옛 자동 금고 옮기기: 저장소에 옛 키(unlock)와 덩어리(secrets)가 있으면 다음 패스키 확인이 레코드별 암호문으로 옮기고 옛 것을 지운다 — 세션이 그대로 산다', async () => {
     const rs = BigInt(vFirst.ch.r_s).toString(), pv = createPrfVault(V.kv), k2 = await V.keys2();
