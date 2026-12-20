@@ -62,6 +62,7 @@ try {
    *  ends: 서비스의 세션 끝내기(/api/mode3/session/end)로 간 본문. endMode(한 번만): 'unreachable' 이면 서비스로 보내지 않고 fetch 가 실패하고, 'lose' 면 보낸 뒤 응답을 잃는다(fetch 가 실패),
    *  'fake' 면 서비스로 보내지 않고 체인에 아무것도 내지 않은 채 200 성공을 꾸며 답한다(거짓말하는 서비스). 'unknown' 이면 서비스로 보내지 않고 409 session_end_unknown 으로
    *  답한다(그 세션을 모르는 서비스 — b.wrongHash 가 있으면 답에 txHash 로 싣는다). 'wronghash' 면 서비스로 보내 끝내게 하고, 답의 txHash 만 b.wrongHash(다른 거래의 해시)로 바꿔친다.
+   *  'rejectedhash' 는 서비스로 보내지 않고 200 { rejected: b.wrongName, txHash: b.wrongHash } 로, 'oldalready' 는 9부 전 서비스처럼 200 { already: true, txHash: null } 로 꾸며 답한다(2026-12-20 판정 N6·N7).
    *  chainProxy: 체인 RPC 를 가로챈다 — chainFail(method, args) 가 'hang' 이면 그 호출이 끝나지 않고, 참이면 거절된다(chainDown 과 따로, 둘 다 없으면 그대로 간다).
    *  proves: π_RP(fullProve.cred)를 부른 횟수 — 증명을 새로 만들었는지 센다. beforeSend(url, body): 발급 서버로 가는 요청마다 보내기 직전에 기다린다(그 사이 다른 기기의 동작을 끼운다).
    *  urls: 이 브라우저의 코어가 보낸 모든 요청의 주소(GET 포함). */
@@ -112,6 +113,10 @@ try {
         if (mode === 'fake') return new Response(JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), atNonce: '0', already: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         if (mode === 'unknown') return new Response(JSON.stringify({ ok: false, reason: 'session_end_unknown', ...(b.wrongHash ? { txHash: b.wrongHash } : {}) }), { status: 409, headers: { 'Content-Type': 'application/json' } });
         if (mode === 'wronghash') { const res = await globalThis.fetch(url, init); const body = await res.json(); return new Response(JSON.stringify({ ...body, txHash: b.wrongHash }), { status: res.status, headers: { 'Content-Type': 'application/json' } }); }
+        // 'rejectedhash'(2026-12-20 판정 N6): 서비스로 보내지 않고 "체인이 거절했다" 고 꾸며 답한다 — txHash 는 b.wrongHash(이 세션 키의 끝내기가 아닌 거래), rejected 는 b.wrongName
+        if (mode === 'rejectedhash') return new Response(JSON.stringify({ ok: true, txHash: b.wrongHash, rejected: b.wrongName ?? 'BadSignature' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        // 'oldalready'(판정 N7): 9부 전의 서비스 — 이미 끝난 세션에 거래 없이 200 already: true 로 답한다(서비스로 보내지 않는다)
+        if (mode === 'oldalready') return new Response(JSON.stringify({ ok: true, txHash: null, atNonce: b.oldAtNonce ?? '0', already: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
@@ -842,7 +847,7 @@ try {
     assert.equal((await provider.getTransactionReceipt(again.body.txHash))?.status, 0, '거절된 끝내기 거래가 체인에 없다');
     assert.equal(E.ends.length, n2 + 1, '이미 끝낸 세션의 끝내기를 서비스로 보내지 않았다'); assert.equal(E.calls - c2, 1, '세션 키를 꺼내는 패스키는 한 번');
     assert.deepEqual((await sessionOf(E, a.ch)).ended, after.ended, '거절된 끝내기가 ended 기록을 바꿨다');
-    endedCase = { a, rs, s };
+    endedCase = { a, rs, s, rejectedEnd: again.body.txHash };
   });
   // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 거절을 본 지갑이 세션을 지우지 않는다(그전에는 sessionRemoved true·세션 없음) —
   // 다시 보내면 중계가 새 거래로 보내고(2026-12-20 9부 M3) recordTx 가 같은 사유를 다시 가린다
@@ -890,6 +895,16 @@ try {
     assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.rejected, 'NonceMismatch', j(rec.body)); assert.equal('atNonce' in rec.body, false, j(rec.body));
     assert.equal((await txOf(E, relay.body.txHash))?.rejected, 'NonceMismatch');
   });
+  // 2026-12-20(9부 검토 A m-6 → 판정 N7): 9부 전의 서비스(이미 끝난 세션에 거래 없이 already: true)와 새 래퍼 지갑 — 성공 갈래가 처음 끝낸 거래 해시를 지우지 않는다
+  await t('N7: 이미 끝낸 세션을 옛 서비스가 already: true 로 답해도 ended 기록(처음 끝낸 거래 해시)을 덮어쓰지 않는다', async () => {
+    assert.ok(endedCase, '시험 전제: 앞 사례의 끝낸 세션');
+    const before = (await sessionOf(E, endedCase.a.ch)).ended;
+    assert.match(String(before?.txHash), /^0x[0-9a-f]{64}$/, `시험 전제: 처음 끝낸 거래 해시가 기록돼 있다 — ${j(before)}`);
+    E.endMode = 'oldalready'; E.oldAtNonce = before.atNonce;
+    let r; try { r = await E.core.endSession({ r_s: endedCase.rs }); } finally { E.oldAtNonce = null; }
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.already, true);
+    assert.deepEqual((await sessionOf(E, endedCase.a.ch)).ended, before, '옛 서비스의 already 답이 처음 끝낸 거래의 기록을 덮어썼다');
+  });
   await t('M7: 살아 있는 세션의 틀린 증명 거래(곡선 위의 다른 점) — 중계가 보내 계정이 InvalidProof 로 거절 → recordTx 가 rejected InvalidProof(그전에는 사유 없음), 세션이 남고 보낸 거래 기록에 InvalidProof', async () => {
     const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
     const rs = BigInt(a.ch.r_s).toString();
@@ -898,6 +913,23 @@ try {
     assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.status, 0); assert.equal(rec.body.ok, false); assert.equal(rec.body.rejected, 'InvalidProof', j(rec.body));
     assert.ok(await sessionOf(E, a.ch), '거절을 본 뒤 세션을 지웠다');
     assert.equal((await txOf(E, relay.body.txHash))?.rejected, 'InvalidProof');
+  });
+  // 2026-12-20(9부 검토 A m-5 → 판정 N6): 거절된 끝내기의 해시는 그 거래의 입력이 이 세션 키의 endSession 일 때만 보인다 — 같은 계정의 거절된 execute·다른 세션 키의 거절된 끝내기는 아니다.
+  // 보이지 못하면 화면이 "체인이 거절했다" 고 단정하지 않도록 txHash 를 싣지 않고, 다시 읽은 세션 상태(ended: true·false·null)를 싣는다
+  await t('N6: 서비스가 이 세션 키의 끝내기가 아닌 거절 거래의 해시를 주면(같은 계정의 거절된 execute·다른 세션 키의 거절된 끝내기) 409 session_end_rejected 에 txHash 가 없고 ended false — 세션은 끝나지 않았다', async () => {
+    assert.ok(endedCase?.rejectedTx && endedCase?.rejectedEnd, '시험 전제: 앞 사례의 거절된 execute·끝내기 거래');
+    const a = await wlogin(E, 'g-end'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
+    assert.equal(s.account, endedCase.s.account, '시험 전제: 같은 계정');
+    for (const [what, hash, name] of [['거절된 execute', endedCase.rejectedTx, 'BadSignature'], ['다른 세션 키의 거절된 끝내기', endedCase.rejectedEnd, 'SessionAlreadyEnded']]) {
+      assert.equal((await provider.getTransactionReceipt(hash))?.status, 0, `시험 전제: ${what} 은 같은 계정으로 간 거절 거래다`);
+      E.endMode = 'rejectedhash'; E.wrongHash = hash; E.wrongName = name;
+      let r; try { r = await E.core.endSession({ r_s: rs }); } finally { E.wrongHash = null; E.wrongName = null; }
+      assert.equal(r.status, 409, `${what}: ${j(r.body)}`); assert.equal(r.body.reason, 'session_end_rejected'); assert.equal(r.body.rejected, name);
+      assert.equal('txHash' in r.body, false, `${what}: 이 세션 키의 끝내기가 아닌 거래를 그 끝내기로 보였다 — ${j(r.body)}`);
+      assert.equal(r.body.ended, false, `${what}: 다시 읽은 세션 상태(살아 있음)가 없다 — ${j(r.body)}`); assert.equal('atNonce' in r.body, false);
+    }
+    assert.equal((await sessionOf(E, a.ch)).ended, undefined, '끝나지 않은 세션에 ended 를 적었다');
   });
   let live = null;
   await t('서비스에 닿지 않으면 502 rp_unreachable — 세션·세션 키가 남고 체인에서도 끝나지 않아, 재검증이 그대로 된다', async () => {
@@ -1293,6 +1325,10 @@ try {
     assert.equal('repeat' in again.relay.body, false, j(again.relay.body)); assert.notEqual(again.relay.body.txHash, relay.body.txHash); assert.equal(again.relay.body.rejected, 'Expired');
     assert.equal(again.rec.body.rejected, 'Expired', j(again.rec.body)); assert.equal(again.rec.body.maxHeight, mh.toString());
     assert.ok(await sessionOf(X, a.ch), '다시 보낸 뒤 세션을 지웠다');
+    // 2026-12-20(9부 검토 A m-7 → 판정 N8): 체인에서 읽은 이름이 세 이름 가운데 하나면 그 이름의 판정만 본다 — 그 뒤 세션을 끝내도 Expired 로 되돌려진 거래가 SessionBounded 로 바뀌지 않는다
+    const ended = await X.core.endSession({ r_s: rs }); assert.equal(ended.status, 200, j(ended.body));
+    const later = await X.core.recordTx({ r_s: rs, txHash: relay.body.txHash });
+    assert.equal(later.status, 200, j(later.body)); assert.equal(later.body.rejected, 'Expired', `끝낸 뒤 다시 읽은 Expired 거래가 다른 이름으로 보였다 — ${j(later.body)}`); assert.equal(later.body.maxHeight, mh.toString());
   });
   // ---- 2026-12-11 스펙 attr-save-retires-credential §5·§10 — "내 속성" 저장이 지금 자격증명을 등록부에서 내린다(rootWindow 0 스택). 그 자격증명의 세션 거래는 옛 증명
   //      그대로 나가 계정이 StaleRegistryRoot 로 거절하고, recordTx 가 그 거절을 체인에서 확인한 뒤 세션을 지운다. 정직한 경합(남의 변경으로 root 만 바뀜)은 지금처럼 다시 증명한다 ----
