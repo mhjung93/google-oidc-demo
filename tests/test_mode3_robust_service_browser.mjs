@@ -23,8 +23,10 @@ async function launchBrowser() {
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
 const browser = await launchBrowser();
 const EXPLORER = 'http://explorer.test';
+// 분당 한도 50(2026-12-20 9부 2차): 거절될 거래와 세션 끝내기도 같은 계정별 분당 창의 한 칸을 쓴다 — 한 계정에 몰린 9부·2차 사례들이 한 분 안에 기본값 10 을 넘어
+// 끝내기가 429 relay_rate_limited 로 끝났다(묶음 실행에서 Q19 둘이 그렇게 실패). 한도 자체는 test_mode3_rp_relay·test_mode3_session_end 가 본다(tests/test_mode3_session_end.mjs 와 같은 까닭)
 const stack = await startIsolatedMode3Stack({ userMode: 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
-  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0' },
+  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0', MODE3_RELAY_RATE: '50' },
   ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER } });
 const { wallet, rp } = stack;
 const google = stack.oidc;
@@ -496,7 +498,7 @@ try {
     let v;
     try { v = await endLiveVia(up, lieEnd('SessionAlreadyEnded')); } finally { await trap.release(); }
     assert.ok(!v.includes('이 세션은 이미') && v.includes('되돌림 이름: SessionAlreadyEnded.') && v.includes('세션은 끝나지 않았습니다'), `살아 있는 세션을 서비스의 이름만으로 "이미 끝났다" 고 했다: ${v}`);
-    assert.ok(trap.failed() > 0, '시험 전제: 브라우저의 이름 다시 읽기(endSession eth_call)를 막지 못했다');
+    assert.ok(trap.failed() > 0, `시험 전제: 브라우저의 이름 다시 읽기(endSession eth_call)를 막지 못했다 — 결과 칸: ${v}`);
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature', '시험 전제: 체인은 BadSignature 로 거절했다');
     assert.equal(await up.evaluate(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '')), false, '살아 있는 세션을 끝냄으로 그렸다');
     await up.close(); await page.close();
@@ -507,7 +509,7 @@ try {
     const trap = await chainFailCalls(A, [walletInterface.getFunction('sessionBound').selector]);
     let v;
     try { v = await endLiveVia(up, lieEnd('BadSignature')); } finally { await trap.release(); }
-    assert.ok(trap.failed() > 0, '시험 전제: 세션 상태 읽기(sessionBound eth_call)를 막지 못했다');
+    assert.ok(trap.failed() > 0, `시험 전제: 세션 상태 읽기(sessionBound eth_call)를 막지 못했다 — 결과 칸: ${v}`);
     assert.ok(v.includes('거래의 세션 키 서명이 거래 내용이나 이 세션 키와 맞지 않습니다.') && v.includes('체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다') && !v.includes('세션은 끝나지 않았습니다'), v);
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature');
     await up.close(); await page.close();
