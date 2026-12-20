@@ -389,12 +389,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (WRAP) {
       if (attrSchema) attrSchema.slots.forEach((slot, k) => { if (slot.type !== 'unused') return; const dd = $('attr' + k)?.closest('dd'); if (dd) { dd.hidden = true; if (dd.previousElementSibling?.tagName === 'DT') dd.previousElementSibling.hidden = true; } });
       $('attrEmptyNote').hidden = !(s?.registered && Array.isArray(lastAttrs) && lastAttrs.every((a) => String(a) === '0'));
-      const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = !s?.registered || Boolean(s?.accountRevoked);
+      // 2026-12-20(판정 S7): "내 계정 폐기" 는 늘 보인다 — 등록이 없거나 이미 폐기된 계정이면 누를 때 까닭을 말한다(그전에는 숨었다)
+      const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = false;
       // 폐기된 계정: 맨 위에서 그렇게 말한다. 해도 거절될 동작(속성 저장·Google 계정 더하기)은 2026-12-18 부터 잠그지 않고 누를 때 까닭을 말한다(그전에는 disabled)
       $('accountRevokedCard').hidden = !s?.accountRevoked;
-      // 할 수 없는 일의 안내도 바꾼다 — 비활성 버튼 옆에 까닭을 말하고, 보낼 세션이 없는 보내기 카드는 감춘다(2026-12-01)
+      // 할 수 없는 일의 안내도 바꾼다 — 버튼 옆에 까닭을 말한다(2026-12-01). 보내기 카드는 폐기된 계정에서도 감추지 않는다(2026-12-20 판정 S2 — 남은 세션의 거래는 사유 문장이나 체인의 거절로 끝난다)
       { const h = document.querySelector('[data-i18n="user_logins_add_hint"], [data-i18n="user_logins_add_hint_revoked"]'); if (h) { const k = s?.accountRevoked ? 'user_logins_add_hint_revoked' : 'user_logins_add_hint'; if (h.dataset.i18n !== k) { h.dataset.i18n = k; h.textContent = tt(k) || h.textContent; } } }
-      $('txCard').hidden = Boolean(s?.accountRevoked);
       { const n = document.querySelector('[data-i18n="wallet_sessions_note"]'); if (n) n.hidden = Boolean(s?.accountRevoked); }   // "로그인은 서비스 페이지에서 시작합니다" 가 "로그인할 수 없습니다" 바로 아래에 있었다
     }
     // 래퍼 방식(2026-11-24): 속성 기본값이 없다 — 빈 칸은 "넣지 않음" 으로 보인다
@@ -886,10 +886,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (WRAP) { try { const r = await core.wrapperEnvelopes(); lastEnvelopes = r.status === 200 ? r.body.envelopes : null; } catch { lastEnvelopes = null; } }
     if (WRAP) { try { const r = await core.wrapperLogins(); lastLogins = r.status === 200 && r.body.registered ? r.body.logins : null; } catch { lastLogins = null; } }
     // 개봉 알림: 체인을 읽는 일이라 10초에 한 번만(2초 주기 새로고침마다 읽지 않는다)
-    if (WRAP && config.trace?.registry && Date.now() - traceAt > 10_000) {
-      traceAt = Date.now();
-      // 기다리지 않는다 — 체인을 읽는 동안 화면의 다른 갱신이 멈추지 않게(검토 M-2). 다 읽으면 카드만 다시 그린다.
-      core.traceAlerts().then((r) => { lastTrace = r.status === 200 ? r.body : { enabled: true, error: r.body?.reason ?? 'chain_unavailable', alerts: [] }; }, () => { lastTrace = { enabled: true, error: 'chain_unavailable', alerts: [] }; }).then(() => renderTrace());
+    if (WRAP && config.trace?.registry && !traceReading && Date.now() - traceAt > 10_000) {
+      traceAt = Date.now(); traceReading = true;
+      // 기다리지 않는다 — 체인을 읽는 동안 화면의 다른 갱신이 멈추지 않게(검토 M-2). 다 읽으면 카드만 다시 그린다. 앞의 읽기가 끝나기 전에는 새로 읽지 않는다(2026-12-20 판정 S3 — 코어의 읽기에는 상한이 있다)
+      core.traceAlerts().then((r) => { lastTrace = r.status === 200 ? r.body : { enabled: true, error: r.body?.reason ?? 'chain_unavailable', alerts: [] }; }, () => { lastTrace = { enabled: true, error: 'chain_unavailable', alerts: [] }; }).then(() => { traceReading = false; renderTrace(); });
     }
     // 그리기가 던져도(망가진 저장값 — 2026-12-19 점검 B#10) 래퍼 화면이 "불러오는 중" 에 머물지 않게 finally 에서 첫 그리기를 끝낸 것으로 친다
     try {
@@ -1108,7 +1108,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('loginsLimitNote').hidden = !full;   // 2026-12-18: 가득 찼거나 폐기된 계정이어도 버튼은 잠그지 않는다 — 누르면 서버와 같은 사유(link_limit·account_disabled)를 말한다
   }
   // ---- 개봉 알림(2026-11-26 스펙 ppid-account-trace §5): 이 브라우저의 PPID 에 온 개봉 요청 — 코어가 체인에서 읽어 거른 것 ----
-  let lastTrace = null, traceAt = 0, traceDrawn = null;
+  let lastTrace = null, traceAt = 0, traceDrawn = null, traceReading = false;
   function renderTrace() {
     const card = $('traceCard'); if (!card) return;
     const on = WRAP && Boolean(config.trace?.registry) && Boolean(lastStatus?.registered) && lastTrace?.enabled === true;
@@ -1210,8 +1210,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   $('discCountry').addEventListener('change', () => { countryTouched = true; });
 
   // U3: 보내기 전에 체크된 조건을 lastAttrs 와 다시 대조한다 — 안 맞으면 체크 해제 + 행 옆에 안내(코어의 disclosure_unsatisfiable 이 페이지 경로에서는 안 나오게).
+  // 래퍼(2026-12-20 판정 S1 — 사용자 결정 "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리"): 조건을 풀어 보내지 않는다 — 맞지 않는 조건(빈 속성·범위 밖·국가 불일치)은
+  // 코어가 거래를 만들기 전에 disclosure_unsatisfiable 한 사유로 끝낸다. 다른 방식은 그대로
   function sanitizeDisclose() {
     $('discNote0').textContent = ''; $('discNote1').textContent = '';
+    if (WRAP) return;
     // 래퍼 방식(2026-11-24): 넣지 않은 출생연도(0)는 어떤 범위도 만족시키지 않는다 — 코어가 disclosure_unsatisfiable(2026-12-18 전에는 attrs_unset)로 멈추기 전에 화면에서 뺀다
     if (WRAP && $('dk0').checked && lastAttrs && String(lastAttrs[0] ?? '0') === '0') {
       $('dk0').checked = false; $('discNote0').textContent = tt('wallet_disc_unset') || '속성을 넣지 않아 제외했습니다.';
@@ -1416,6 +1419,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 래퍼 방식(2026-11-30): 이름이 "보내기" 인 버튼이 칸만 채우고 "트랜잭션 보내기" 를 한 번 더 누르게 하지 않는다 — 채우고 바로 보낸다(패스키 확인이 승인이다).
     // 단 허용 집합을 짐작으로 채웠을 때는 보내지 않는다 — 사용자가 칸을 보고 "보내기" 를 누른다(리뷰 2026-12-01 M-3)
     if (WRAP && !guessed) $('txBtn').click();
+    // 보내지 않을 때는 결과 칸에 무엇을 채웠고 무엇을 누르면 되는지 한 줄(2026-12-20 판정 S4 — 그전에는 칸만 채우고 아무 말이 없었다)
+    else if (WRAP) setVerdict($('txVerdict'), null, 'wallet_claim_guessed_title', () => ({ summary: tt('wallet_claim_guessed', { m: $('setMembers').value }) }));
   });
 
   // 주 동작이 먼저(2026-12-01 — 다른 카드는 채운 버튼이 앞이다: [ETH 구매] [잔액 새로고침]). 래퍼만 — 다른 방식의 화면 순서는 그대로
@@ -1672,7 +1677,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     document.title = tt('wrap_title_user') || 'zkIdP — 사용자 페이지';   // H5
     // H3: "시연: 비밀 바꾸기" 는 시연자의 장면이다 — /user?demo=1 일 때만(전문가 보기 토글은 2026-11-05 에 없어졌다)
     if (new URLSearchParams(location.search).get('demo') !== '1') $('demoCard').hidden = true;
-    const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => googleTrip(rb, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
+    // 폐기할 계정이 없으면(이 브라우저에 등록이 없다·이미 폐기된 계정) Google 로 떠나지 않고 묻지도 않고 그 자리에 까닭(2026-12-20 판정 S7)
+    const revokeRefused = () => (!lastStatus ? null : !lastStatus.registered ? 'revoke_not_registered' : lastStatus.accountRevoked ? 'account_already_revoked' : null);   // 상태를 아직 못 읽었으면 떠난다(코어·서버가 정한다)
+    const revokeTrip = (b) => { const why = revokeRefused(); if (why) { setVerdict(tripEl('account'), false, TRIPS.account.fail, { reason: why }); return; } googleTrip(b, 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'); };
+    const rb = $('wrapRevokeAccountBtn'); if (rb) rb.addEventListener('click', () => revokeTrip(rb));
     // 백업 카드(salt 봉투, 2026-11-24 Task 5): 더하는 동작이라 묻지 않고 바로 떠난다(R5 — 설명은 카드에 있다). 돌아온 화면에서 패스키(클릭마다 한 번)
     // 2026-12-18: 가득 찼거나(백업 5개·로그인 계정 5개) 폐기된 계정이면 Google 로 떠나지 않고 서버와 같은 사유를 그 자리에 말한다(그전에는 버튼을 잠갔다)
     const tripRefused = (kind, reason) => { setVerdict(tripEl(kind), false, TRIPS[kind].fail, { reason }); };
@@ -1711,7 +1719,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 패스키로 열 수 없을 때(R1 — 끊는 일은 Google 만): 등록이 있으면 계정 폐기, 없으면 패스키 연결 끊기. 상태를 아직 못 읽었으면 보이지 않는다
       const reg = Boolean(lastStatus?.registered), revoked = Boolean(lastStatus?.accountRevoked);
       $('userLockLost').hidden = noPk || !pkState || !lastStatus || (reg && revoked);
-      $('lockRevokeBtn').hidden = !reg; $('lockPkDisconnectBtn').hidden = reg;
+      $('lockRevokeBtn').hidden = false; $('lockPkDisconnectBtn').hidden = reg;   // "내 계정 폐기" 는 늘 둔다 — 등록이 없으면 누를 때 까닭(2026-12-20 판정 S7)
       const key = reg ? 'user_lock_lost_reg' : 'user_lock_lost_noreg', note = $('userLockLostNote');
       if (note.dataset.i18n !== key) { note.dataset.i18n = key; note.textContent = tt(key) || ''; }
     };
@@ -1741,7 +1749,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     };
     $('userUnlockBtn').addEventListener('click', () => openWrapView());
     $('userLockBtn').addEventListener('click', () => { setOpen(false); apply(); });
-    $('lockRevokeBtn').addEventListener('click', () => googleTrip($('lockRevokeBtn'), 'account', { type: 'mode3-revoke-account' }, tt('confirm_wrap_revoke_account') || '되돌릴 수 없습니다. 내 계정을 폐기할까요?'));
+    $('lockRevokeBtn').addEventListener('click', () => revokeTrip($('lockRevokeBtn')));
     $('lockPkDisconnectBtn').addEventListener('click', async () => {
       const btn = $('lockPkDisconnectBtn'); if (btn.dataset.busy === '1') return;   // 끊는 중 재클릭은 무시(2026-12-18)
       clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';

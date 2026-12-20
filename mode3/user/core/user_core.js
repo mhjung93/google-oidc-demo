@@ -84,6 +84,8 @@ const WRAPPER_KEY_MAX_MS = 10 * 60_000;
 export const ISSUE_TIMEOUT_MS = 60_000;
 // 체인 읽기 한 번의 상한(2026-12-19 L9): 연결은 되는데 답이 없는 RPC — 상태(블록 번호·계정 주소)·서비스 확인의 팩토리 읽기·영수증 읽기. 세션 키 counter 읽기(chain.js SESSION_BOUND_MS 3초)보다 넉넉히
 const CHAIN_READ_MS = 5_000;
+// 개봉 알림의 등록부 읽기 상한(2026-12-20 판정 S3): 요청 최대 200건을 읽는다(요청마다 체인 읽기) — 한 번의 읽기보다 길게 둔다
+const TRACE_READ_MS = 15_000;
 // 세션의 상태로 사유를 가리는 계정의 되돌림 셋(recordTx — 끝낸 세션의 nonce·유효 블록·등록부에서 내려간 자격증명). 그 밖의 되돌림 이름은 이름 그대로 돌려준다(2026-12-20 9부 M7)
 const CHAIN_SESSION_REJECTS = new Set(['SessionBounded', 'Expired', 'StaleRegistryRoot']);
 // 래퍼 서버 요청의 상한(2026-12-19 L14) — 백업·로그인 계정·zkLogin 방식 토큰은 zkIdP 가 체인을 기다리지 않는다(Google 키 받기 5초뿐) → 20초.
@@ -281,11 +283,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   async function updateSessions(fn) { await kvUpdate('sessions', (v) => { const s = v ?? {}; fn(s); return s; }); }
   async function updateSecrets(fn) { const s = await vault.readSecrets(); s.sessionKeys ??= {}; fn(s); await vault.writeSecrets(s); }
   // 세션 키(래퍼 2026-12-03 안 1a: 레코드별 암호문 — 읽기·쓰기는 그 동작의 금고 키(keys.vaultKey)로, 지우기는 키 없이). 그 밖의 모드는 금고의 secrets.sessionKeys 그대로.
-  /** 세션 개인키 | null. 래퍼: 이 패스키로 열리지 않는 암호문(다른 패스키의 것·손상)은 없는 세션이다 — 레코드까지 지운다(서비스에는 no_session 이 가고 "세션 복구" 가 뜬다). */
+  /** 세션 개인키 | null. 래퍼: 세션 레코드가 있는데 이 패스키로 열리지 않는 암호문(다른 패스키의 것·손상)이면 throw('session_key_unreadable') — 레코드는 지우지 않는다
+   *  (2026-12-20 판정 S6 — 로그아웃 버튼 전에는 로그인 그대로. 그전에는 레코드까지 지우고 no_session 이었다). 서비스에서 로그아웃한 뒤 다시 로그인하면 새 세션이 그 자리를 바꾼다. */
   const sessionKeyOf = async (rsKey, keys = null) => {
     if (!WRAP) return (await vault.readSecrets()).sessionKeys?.[rsKey] ?? null;
     const priv = await pv.sessionKey((keys ?? await keysNow()).vaultKey, rsKey);
-    if (priv === null && (await getSessions())[rsKey]) await deleteSession(rsKey);
+    if (priv === null && (await getSessions())[rsKey]) throw tag('session_key_unreadable');
     return priv;
   };
   const putSessionKey = async (rsKey, priv, keys) => { if (WRAP) await pv.putSessionKey(keys.vaultKey, rsKey, priv); else await updateSecrets((s) => { s.sessionKeys[rsKey] = priv; }); };
@@ -2366,7 +2369,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       for (const [p, v] of Object.entries((await kv.get('tracePpids')) ?? {})) if (typeof v?.account === 'string') mine.set(v.account.toLowerCase(), { ppid: p, serviceName: v.serviceName ?? null, origin: v.origin ?? null });
       for (const x of Object.values(await getSessions())) if (typeof x?.account === 'string' && !mine.has(x.account.toLowerCase())) mine.set(x.account.toLowerCase(), { ppid: x.PPID ? String(x.PPID) : null, serviceName: x.serviceName ?? null, origin: x.origin ?? null });
       try {
-        const all = await listOpenRequests(traceRegistryAt(addr, provider));
+        const all = await bounded(listOpenRequests(traceRegistryAt(addr, provider)), TRACE_READ_MS);   // 상한(2026-12-20 판정 S3) — 넘기면 아래 catch 가 chain_unavailable
         const hit = (q) => mine.get(String(q.account).toLowerCase());
         return R(200, { enabled: true, registry: addr, watching: mine.size, alerts: all.filter(hit).map((q) => ({ ...q, ppid: hit(q).ppid, service: hit(q).serviceName, origin: hit(q).origin })) });
       } catch (e) { return R(503, { reason: 'chain_unavailable', detail: e.message }); }
@@ -2714,6 +2717,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (e?.reason === 'zk_assets_unavailable') return R(503, { reason: 'zk_assets_unavailable', detail: e.message });
       if (e?.reason === 'proof_timeout') return R(503, { reason: 'proof_timeout', detail: e.message });   // 증명 워커가 상한 안에 답하지 않았다(2026-12-19 L3 — prover_client.js)
       if (WRAP && e?.reason === 'chain_unavailable') return R(503, { reason: 'chain_unavailable', detail: e.message });   // 상한을 넘긴 체인 id 읽기 등(2026-12-19 L18 — chain.js 가 태그한다)
+      if (WRAP && e?.reason === 'session_key_unreadable') return R(409, { reason: 'session_key_unreadable' });   // 세션 키가 이 패스키로 열리지 않는다 — 세션은 남긴다(2026-12-20 판정 S6)
       log(`[user-core] ${name} 처리되지 않은 오류: ${e?.stack ?? e}`);
       return R(500, { reason: 'internal', detail: e?.message ?? String(e) });
     }

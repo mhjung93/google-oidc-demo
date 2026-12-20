@@ -262,11 +262,13 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   if (WRAP) document.title = tt('wrap_title_popup') || 'zkIdP — 승인 창';
   const say = (key, fallback) => { const e = statusEl(); e.replaceChildren(document.createTextNode(tt(key) || fallback)); e.hidden = false; step(fallback); };
   /** 진행 줄에 설명과 버튼 하나를 그리고 눌릴 때까지 기다린다(패스키 만들기는 사람이 누른 뒤에 한다). */
-  const waitClick = (id, label, key, fallback) => new Promise((resolve) => {
+  // stop(2026-12-20 판정 S5): 참이면 "그만두기" 를 함께 둔다 — 누르면 false 로 끝난다(다시 하는 버튼은 true)
+  const waitClick = (id, label, key, fallback, { stop = false } = {}) => new Promise((resolve) => {
     const e = statusEl(), b = document.createElement('button');
     b.type = 'button'; b.id = id; b.textContent = label;
-    e.replaceChildren(document.createTextNode(tt(key) || fallback), document.createElement('br'), b); e.hidden = false;
-    b.addEventListener('click', () => resolve(), { once: true });
+    const s = stop ? (() => { const x = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); x.addEventListener('click', () => resolve(false), { once: true }); return x; })() : null;
+    e.replaceChildren(document.createTextNode(tt(key) || fallback), document.createElement('br'), b, ...(s ? [' ', s] : [])); e.hidden = false;
+    b.addEventListener('click', () => resolve(true), { once: true });
   });
   /** 1단계: (패스키가 없으면 만들고) 패스키 → uid 예약 → 등록·로그인 증명 → 공개값을 남기고 Google 로 간다. 실패는 zkIdP 페이지에 사유로 돌려준다. */
   async function startSignup(req, evOrigin, oidcCfg, reply) {
@@ -575,7 +577,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     row.append(lab, ' ', go, document.createElement('br'), codeNote);
     input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); go.click(); } });
     input.addEventListener('input', () => { codeNote.textContent = ''; });
-    let note = null;
+    let note = null, failures = 0;   // failures: 다시 할 수 있는 실패의 횟수 — 두 번째부터 "그만두기"(2026-12-20 판정 S5, 주 로그인 길과 같은 규칙)
     for (;;) {
       const list = document.createElement('p'); list.id = 'authRecoverList'; list.className = 'auth-actions';
       const choice = await new Promise((resolve) => {
@@ -593,8 +595,10 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           list.append(b);
           go.onclick = () => { if (input.value.trim()) { codeNote.textContent = ''; resolve({ ids: codes.map((e) => e.id), code: input.value }); } else { codeNote.textContent = tt('user_recover_code_empty') || '복구 코드를 넣으세요 — 적어 둔 코드를 칸에 넣고 "복구" 를 누르세요.'; input.focus(); } };
         }
+        if (failures >= 2) { const x = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); x.addEventListener('click', () => resolve({ stop: true }), { once: true }); list.append(' ', x); }
         drawStatus(tt('user_recover_intro') || '이 Google 계정에는 백업이 있습니다 — 백업으로 같은 계정을 되찾습니다.', noteEl(note), list, row);
       });
+      if (choice.stop) { input.value = ''; return { stopped: true }; }
       say('user_recover_working', '백업을 열고 로그인하는 중입니다 — 세션 토큰을 받고 증명을 만듭니다(수 초 걸립니다).');
       let r = null;
       for (const id of choice.ids) {
@@ -604,6 +608,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       }
       const reason = r.body?.reason ?? null;
       if (r.status !== 200 && typeof reason === 'string' && (reason.startsWith('passkey_') || RECOVER_AGAIN.has(reason))) {
+        failures++;
         note = choice.code !== null && reason === 'envelope_open_failed' ? (tt('user_recover_code_wrong') || '코드가 맞지 않습니다 — 적어 둔 코드를 다시 확인하세요.') : whyOf(r);
         if (choice.code !== null) row.hidden = false;
         continue;
@@ -617,6 +622,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
    *  패스키를 취소하면 같은 자리에서 다시 묻는다(토큰·요청 키는 아직 쓰지 않았다). 그 밖의 거절은 사유 그대로 — auid_pinned 도 복구·연결 끊기로 잇지 않는다. */
   async function finishZkl({ req, pend, idToken, googleMs, reply, serviceGone, stopGone }) {
     // 계정·폐기·패스키 연결은 코어(zklFront)가 Google 가기 전과 여기서 한 번 더 본다 — 이 창은 패스키를 만들거나 고르지 않는다
+    let cancels = 0;   // 패스키 취소 횟수 — 두 번째부터 "그만두기"(2026-12-20 판정 S5, 주 로그인 길과 같은 규칙)
     for (;;) {
       if (serviceGone()) return stopGone();
       say('user_zkl_working', '패스키를 확인하고 zkIdP 의 세션 토큰을 받는 중입니다…');
@@ -629,7 +635,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       }
       if (r.body?.reason === 'passkey_cancelled') {
         const [k, fb] = zklCmp(req) ? ['user_zkl_cmp_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어 갑니다.'] : ['user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'];
-        await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', k, fb); continue;
+        cancels++;
+        if (!(await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', k, fb, { stop: cancels >= 2 }))) { step('패스키 확인을 그만뒀다.'); return reply({ ok: false, reason: 'user_denied' }); }
+        continue;
       }
       step('zkLogin 방식 로그인 실패'); log(errText(r.status, r.body));
       if (r.body?.reason === 'zkl_no_account') { statusEl().hidden = true; showHint(null, whyOf(r), null); return reply(fail(r, 'login_failed'), { closeMs: 15_000 }); }
@@ -701,11 +709,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             const btn = mkBtn('authWrapPasskeyBtn', label);
             btn.addEventListener('click', () => resolve('go'), { once: true });
             const lost = directPick && mode === 'existing' && backup ? (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapLostPasskeyBtn'; a.textContent = tt('user_wrap_lost_passkey') || '이 계정의 패스키를 잃었나요? 새 패스키를 만들어 백업으로 되찾기'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('lost'); }, { once: true }); return a; })() : null;
-            const stop = directPick && mode === 'existing' && !backup && picksClosed >= 2 ? (() => { const b = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); b.addEventListener('click', () => resolve('stop'), { once: true }); return b; })() : null;
+            // 그만두기: 곧바로 연 고르기 창(백업 없음)과 계정을 만드는 길(2026-12-20 판정 S5)은 두 번째 취소부터
+            const stop = picksClosed >= 2 && ((directPick && mode === 'existing' && !backup) || mode === 'new') ? (() => { const b = mkBtn('authWrapStopBtn', tt('user_wrap_stop_btn') || '그만두기', true); b.addEventListener('click', () => resolve('stop'), { once: true }); return b; })() : null;
             // 어느 Google 계정으로 확인됐는지 보이고, 바꿀 길을 둔다(2026-11-30) — 계정 고르기 화면을 요청하지 않게 된 뒤로는 Google 에 로그인돼 있던 계정이 묻지 않고 온다
             const who = document.createElement('span'); who.id = 'authWrapGoogleWho'; who.className = 'muted'; who.style.overflowWrap = 'anywhere';   // 긴 이메일이 창을 옆으로 밀지 않게(2026-12-02)
             who.append(document.createTextNode(`${tt('user_wrap_google_who', { who: tokenEmail(idToken) ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 계정: ${tokenEmail(idToken) ?? ''}`} `), (() => { const a = document.createElement('a'); a.href = '#'; a.id = 'authWrapOtherGoogleBtn'; a.textContent = tt('user_wrap_other_google') || '다른 계정으로'; a.addEventListener('click', (ev) => { ev.preventDefault(); resolve('google'); }, { once: true }); return a; })());   // 덜 쓰는 길이라 버튼이 아니라 링크로(그만두기 링크와 같은 무게)
-            const n = stop ? (tt('user_wrap_pick_cancelled_again') || '패스키 창이 또 닫혔습니다. 이 Google 계정의 패스키가 이 기기에 없으면 패스키 창에서 휴대폰 같은 다른 기기를 골라(QR 코드) 그 기기의 패스키를 쓸 수 있습니다. 그 패스키를 모두 잃었다면 이 계정에는 백업이 없어 되찾을 수 없습니다.') : note;
+            const n = stop && mode === 'existing' ? (tt('user_wrap_pick_cancelled_again') || '패스키 창이 또 닫혔습니다. 이 Google 계정의 패스키가 이 기기에 없으면 패스키 창에서 휴대폰 같은 다른 기기를 골라(QR 코드) 그 기기의 패스키를 쓸 수 있습니다. 그 패스키를 모두 잃었다면 이 계정에는 백업이 없어 되찾을 수 없습니다.') : note;
             e.replaceChildren(document.createTextNode(n ?? ''), document.createElement('br'), btn, ...(stop ? [' ', stop] : []), document.createElement('br'), ...(lost ? [lost, document.createElement('br')] : []), who);
             e.hidden = false;
           });
@@ -736,7 +745,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
             else made = await passkey.create({ beforeVerify: () => { sayWho('user_wrap_passkey_verify', '패스키를 만들었습니다 — 이 인증기는 만들 때 값을 주지 않아, 방금 만든 패스키로 한 번 더 확인합니다.'); } });
           } catch (e) {
             step(useExisting ? '패스키 확인 실패' : '패스키 만들기 실패'); log(e?.message ?? String(e));
-            if (useExisting && directPick) picksClosed++;
+            if ((useExisting && directPick) || mode === 'new') picksClosed++;
             // 만든 뒤의 확인에서 멈췄다(2026-12-19 L2 — 점검 B#8): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 그것으로 확인만 한다(하나 더 만들지 않는다)
             if (!useExisting && !useMade && typeof e?.credentialId === 'string') madeLeft = { credentialId: e.credentialId, info: e.info ?? null };
             if ((e?.reason ?? 'passkey_cancelled') === 'passkey_cancelled') { note = madeLeft ? (tt('user_wrap_pick_cancelled_made') || '패스키 창이 닫혔습니다. 방금 만든 패스키는 인증기에 남아 있습니다 — 아래의 "방금 만든 패스키로 확인하고 로그인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.') : (tt('user_wrap_pick_cancelled') || '패스키 창이 닫혔습니다 — 아래에서 다시 누르면 이어서 로그인합니다.'); continue; }
@@ -792,6 +801,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const envs = lg.status === 409 && lg.body?.reason === 'auid_pinned' && Array.isArray(lg.body.recover?.envelopes) ? lg.body.recover.envelopes : [];
         if (envs.length) {
           const rr = await recoverWrapper({ req, pend, idToken, envelopes: envs });
+          if (rr.stopped) { step('복구를 그만뒀다.'); return reply({ ok: false, reason: 'user_denied' }); }
           if (rr.status === 200) {
             const toRp = toService(rr.body);
             await postPresence(core);

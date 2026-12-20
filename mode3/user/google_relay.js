@@ -10,12 +10,15 @@
   let target = null;
   try { target = atob(state.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')); } catch { target = null; }
   let allowed = [], walletOrigin = null, wrapMode = false, wrapId = null;
+  // 설정 읽기 둘에 상한(2026-12-20 판정 S3): 연결은 받고 답하지 않는 서버에 이 화면이 "돌아가는 중…" 에 머물지 않게 — 넘기면 읽지 못한 것과 같다
+  const READ_MS = 10_000;
+  const getJson = async (url) => { const c = new AbortController(); const tm = setTimeout(() => c.abort(), READ_MS); try { return await (await fetch(url, { cache: 'no-store', signal: c.signal })).json(); } finally { clearTimeout(tm); } };
   try {
-    const cfg = await (await fetch('/user/config', { cache: 'no-store' })).json(); allowed = cfg.rpOrigins ?? []; walletOrigin = typeof cfg.walletOrigin === 'string' ? cfg.walletOrigin : null;
+    const cfg = await getJson('/user/config'); allowed = cfg.rpOrigins ?? []; walletOrigin = typeof cfg.walletOrigin === 'string' ? cfg.walletOrigin : null;
     wrapMode = cfg.wrapper === true; wrapId = typeof cfg.wrapperClientId === 'string' && cfg.wrapperClientId ? cfg.wrapperClientId : null;
     // 지갑 서버와 발급 서버가 따로 떠 있으면 설정에 클라이언트 ID 가 없다 — 발급 서버의 공개 설정에서 읽는다
-    if (wrapMode && wrapId === null) { try { const k = await (await fetch(`${cfg.ciaUrl}/cia/public_keys`, { cache: 'no-store' })).json(); wrapId = typeof k?.oidc?.clientId === 'string' && k.oidc.clientId ? k.oidc.clientId : null; } catch { wrapId = null; } }
-  } catch { allowed = []; }
+    if (wrapMode && wrapId === null) { try { const k = await getJson(`${cfg.ciaUrl}/cia/public_keys`); wrapId = typeof k?.oidc?.clientId === 'string' && k.oidc.clientId ? k.oidc.clientId : null; } catch { wrapId = null; } }
+  } catch { allowed = []; }   // 읽지 못함·상한 초과 — 아래의 "돌아갈 서비스를 알 수 없습니다 — 처음 누른 화면에서 다시" 로 끝난다(모든 방식이 같다)
   // 2026-11-20(스펙 passkey-google-signup G8): zkIdP 가입의 Google 확인은 지갑 창이 시작한다 — state 가 지갑 오리진이면 그 창(/?authorize=1)으로 돌려보낸다.
   // 받는 쪽(지갑 창)은 자기 sessionStorage 에 남겨 둔 state 와 맞을 때만 토큰을 쓴다(서비스와 같은 규칙).
   const toWallet = Boolean(target) && walletOrigin !== null && target === walletOrigin;
