@@ -610,16 +610,19 @@ try {
     await (await freshLogin(A)).close();
     const up = await openUser(A.ctx);
     const undo = await relayMutate(up, (d) => [d[0], d[1], [d[2][0], Q_FIELD - d[2][1]], d[3], d[4], d[5]]);
+    // 이름 읽기를 막는 동안만 'unknown' 이다 — 그 뒤의 상태 새로고침이 다시 읽으면 더 나은 이름(InvalidProof)으로 바꾼다(코어의 recordTx 규칙). 그래서 목록을 본 뒤에 푼다
     const untrap = await nameReadTrap(up);
     try {
-      await userSend(up);
-      await waitText(up, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000);
-    } finally { await undo(); await untrap(); }
-    const v = await flat(up, '#txVerdict');
-    assert.ok(v.includes('되돌림 사유를 읽지 못했습니다'), v);
-    const h = await up.$eval('#txVerdict a', (a) => a.title);
-    const row = await waitTxRow(up, h, (r) => r.result.includes('거절됨('), '거절됨(…)');
-    assert.ok(row.result.includes('거절됨(이름 모름)') && !row.result.includes('unknown'), j(row));
+      try {
+        await userSend(up);
+        await waitText(up, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000);
+      } finally { await undo(); }
+      const v = await flat(up, '#txVerdict');
+      assert.ok(v.includes('되돌림 사유를 읽지 못했습니다'), v);
+      const h = await up.$eval('#txVerdict a', (a) => a.title);
+      const row = await waitTxRow(up, h, (r) => r.result.includes('거절됨('), '거절됨(…)');
+      assert.ok(row.result.includes('거절됨(이름 모름)') && !row.result.includes('unknown'), j(row));
+    } finally { await untrap(); }
     await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
     await up.close();
   });
