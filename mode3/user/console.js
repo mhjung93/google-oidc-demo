@@ -38,6 +38,7 @@ const HELP = [
   ['await roots(x)', 'console_help_roots', 'await roots(x)'], ['await verify(x)', 'console_help_verify', 'await verify(x)'],
   ['y = withRoot(x, root)', 'console_help_withroot', 'y = withRoot(x, (await roots(x)).regRootNow)'], ['await send(x)', 'console_help_send', 'await send(x)'],
   ['await session(x)', 'console_help_session', 'await session(x)'],
+  ["await why('0x…')", 'console_help_why', null],   // 셀프 피드백 4차 O24: 지난 거래가 왜 실패했는가
 ];
 const HELP_TRACE = [
   ['r = await traceRecord(x)', 'console_help_trec', 'r = await traceRecord(x)'], ["await traceRequest(x, '사유')", 'console_help_treq', "await traceRequest(x, '콘솔 시연')"],

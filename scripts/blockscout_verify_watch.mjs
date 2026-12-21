@@ -6,7 +6,7 @@
 //   node scripts/blockscout_verify_watch.mjs        BS_URL(기본 http://127.0.0.1:4000) BS_RPC(http://127.0.0.1:8547) BS_POLL_MS(3000)
 //   BS_VERIFY_WAIT_MS(60000 — 제출 뒤 검증 완료를 기다리는 시간) BS_INDEX_WAIT_MS(600000 — Blockscout 가 그 주소를 색인하기를 기다리는 시간)
 import { ethers } from 'ethers';
-import { loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, walletDeployOf, FACTORY_GETTERS } from '../lib/blockscout_verify.mjs';
+import { loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, walletDeployOf, FACTORY_GETTERS, parkedItem, revivedItem, RETRY_PARK_MS_DEFAULT } from '../lib/blockscout_verify.mjs';
 
 const BS_URL = (process.env.BS_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '');
 const BS_RPC = process.env.BS_RPC || 'http://127.0.0.1:8547';
@@ -14,6 +14,8 @@ const POLL_MS = Number(process.env.BS_POLL_MS) || 3000;
 const VERIFY_WAIT_MS = Number(process.env.BS_VERIFY_WAIT_MS) || 60_000;
 const INDEX_WAIT_MS = Number(process.env.BS_INDEX_WAIT_MS) || 600_000;
 const MAX_TRIES = 5;   // 주소별 제출 횟수(B9) — 색인 대기는 여기 넣지 않는다
+const RETRY_MS = Number(process.env.BS_RETRY_MS) || RETRY_PARK_MS_DEFAULT;   // 포기한 주소를 다시 보는 간격(2026-12-21 O25 — 그전에는 영영 버렸다)
+const parked = new Map();      // 주소(소문자) → { item, retryAt } — 포기한 주소(색인 안 됨·제출 횟수 초과)
 
 const log = (...a) => console.log(new Date().toLocaleTimeString('en-GB'), ...a);   // 이 PC 의 시각(HH:MM:SS) — 다른 데모 로그와 같다
 const arts = loadArtifacts();
@@ -81,7 +83,7 @@ async function step(item) {
   let info = null;
   try { const r = await fetch(`${BS_URL}/api/v2/addresses/${item.address}`, { signal: AbortSignal.timeout(10_000) }); if (r.ok) info = await r.json(); } catch { info = null; }
   if (!info?.is_contract) {   // 아직 색인 안 됨(리셋 직후·팩토리가 만든 지갑) — 제출 횟수에 넣지 않고 따로 기다린다(B9)
-    if (now - item.seenAt > INDEX_WAIT_MS) { log(`${tag} skip(not_indexed)`); return true; }
+    if (now - item.seenAt > INDEX_WAIT_MS) { log(`${tag} skip(not_indexed) — ${Math.round(RETRY_MS / 1000)}s 뒤 다시 본다`); return 'park'; }
     return false;
   }
   if (info.is_verified) { log(`${tag} ${item.tries ? 'ok' : 'skip(already_verified)'}`); return true; }
@@ -90,7 +92,7 @@ async function step(item) {
     log(`${tag} WARN(not_verified_after_${Math.round(VERIFY_WAIT_MS / 1000)}s, try ${item.tries}/${MAX_TRIES})`);
     item.state = 'new';
   }
-  if (item.tries >= MAX_TRIES) { log(`${tag} WARN(gave_up)`); return true; }
+  if (item.tries >= MAX_TRIES) { log(`${tag} WARN(gave_up) — ${Math.round(RETRY_MS / 1000)}s 뒤 다시 본다`); return 'park'; }
   item.tries++;
   try { await submit(item); item.state = 'submitted'; item.submittedAt = Date.now(); log(`${tag} submitted(try ${item.tries}/${MAX_TRIES})`); }
   catch (e) { log(`${tag} WARN(submit: ${e.message}, try ${item.tries}/${MAX_TRIES})`); }
@@ -99,9 +101,11 @@ async function step(item) {
 
 async function tick() {
   const head = await provider.getBlockNumber();
-  if (head + 1 < next) { log(`체인이 새로 시작됐다(head ${head} < ${next}) — 0번부터 다시 본다`); next = 0; items.clear(); factories.clear(); }
+  if (head + 1 < next) { log(`체인이 새로 시작됐다(head ${head} < ${next}) — 0번부터 다시 본다`); next = 0; items.clear(); factories.clear(); parked.clear(); }
   for (; next <= head; next++) await scanBlock(next);   // 한 회차에 새 블록만(B9)
-  for (const [k, item] of items) if (await step(item)) items.delete(k);
+  // 쉬던 주소(O25): 때가 되면 처음 상태로 다시 대기열에
+  for (const [k, p] of parked) if (Date.now() >= p.retryAt && !items.has(k)) { parked.delete(k); const it = revivedItem(p.item, Date.now()); items.set(k, it); log(`verify ${it.name} ${it.address} retry(round ${it.rounds})`); }
+  for (const [k, item] of items) { const r = await step(item); if (r === true) items.delete(k); else if (r === 'park') { items.delete(k); parked.set(k, parkedItem(item, Date.now(), RETRY_MS)); } }
 }
 
 log(`감시 시작 — 체인 ${BS_RPC}, Blockscout ${BS_URL}, 주기 ${POLL_MS}ms, 대상 ${arts.map((a) => a.name).join('·')}`);

@@ -287,6 +287,8 @@ start_chain $APP_PORT $APP_CHAIN app
 BS_DIR=".local/blockscout"; BS_RESET_OK=0; BS_RCL_OK=0
 # 탐색기 주소(2026-11-18): 사용자 페이지(web·passkey-web)의 증명 기록이 거래 링크를 여기에 건다. Blockscout 가 없으면 비어 있다(BLOCKSCOUT_URL 로 바꾼다).
 BS_EXPLORER=$([ -f "$BS_DIR/compose.yml" ] && echo "${BLOCKSCOUT_URL:-http://127.0.0.1:4000}")
+# 등록부 체인 탐색기(2026-12-21 셀프 피드백 4차 O20): zkIdP 관리자 화면이 등록부 게시 거래의 링크를 여기에 건다(아래 3b-2 의 :4001). BLOCKSCOUT_RCL=0 이면 비운다.
+BS_RCL_EXPLORER=$([ -f "$BS_DIR/compose.yml" ] && [ "${BLOCKSCOUT_RCL:-1}" != 0 ] && echo "${BLOCKSCOUT_RCL_URL:-http://127.0.0.1:4001}")
 if [ "${BLOCKSCOUT_RESET:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ] && command -v docker >/dev/null 2>&1; then
   if (cd "$BS_DIR" && docker compose -p "$BS_PROJECT" down -v >"$LOGS/blockscout_reset.log" 2>&1 && docker compose -p "$BS_PROJECT" up -d >>"$LOGS/blockscout_reset.log" 2>&1); then
     BS_RESET_OK=1; echo "Blockscout 초기화($BS_PROJECT): 색인을 비우고 다시 띄웠다(http://127.0.0.1:4000 — 새 체인을 0번부터 색인한다)"
@@ -494,7 +496,7 @@ elif [ "$WALLET_MODE" = passkey-web ] && [ "$ZW" = 1 ]; then
   DOTENV_CONFIG_PATH="$LOGS/empty.env" CIA_LOG_ADDRESS="$LOGADDR" MODE3_MIRROR_ADDRESS="$MIRROR" CIA_MIRRORS="$MIRRORS" CIA_RPC_URL="http://127.0.0.1:$REV_PORT" CIA_CHAIN_RPCS="$APP_CHAIN=http://127.0.0.1:$APP_PORT" \
     CIA_ADMIN_SECRET="$ADMIN" MODE3_AUDITOR_PAGE_SECRET="$AUDITOR_PAGE" CIA_ADMIN_OPEN="${ADMIN_OPEN:-0}" CIA_STATE_FILE="$ZW_DIR/cia_state.json" CIA_KEYS_FILE="$ZW_DIR/cia_keys.json" CIA_PUBLIC_URL="$WALLET_ORIGIN" MODE3_WALLET_AGENT_ORIGIN="$WALLET_ORIGIN" \
     MODE3_OIDC_CLIENT_ID="$ZKWRAPPER_GOOGLE_CLIENT_ID" MODE3_OIDC_REDIRECT_URI="$GOOGLE_RELAY" MODE3_RP_GOOGLE_CLIENT_ID_DENY="$ZW_DENY" \
-    MODE3_CHAIN_RPC_BROWSER="http://127.0.0.1:$APP_PORT" MODE3_REV_RPC_BROWSER="http://127.0.0.1:$REV_PORT" MODE3_DEMO_GENERATION="$(date +%s)" MODE3_EXPLORER_URL="$BS_EXPLORER" \
+    MODE3_CHAIN_RPC_BROWSER="http://127.0.0.1:$APP_PORT" MODE3_REV_RPC_BROWSER="http://127.0.0.1:$REV_PORT" MODE3_DEMO_GENERATION="$(date +%s)" MODE3_EXPLORER_URL="$BS_EXPLORER" MODE3_REGISTRY_EXPLORER_URL="$BS_RCL_EXPLORER" \
     MODE3_TTL_BLOCKS="${TTL_BLOCKS:-5}" MODE3_HEIGHT_GRID="${HEIGHT_GRID:-5}" MODE3_ZKWRAPPER_PORT=$USER_PORT MODE3_BIND_HOST=0.0.0.0 \
     MODE3_TLS_CERT="$TLS_OUT/zkwrapper.crt" MODE3_TLS_KEY="$TLS_OUT/zkwrapper.key" NODE_EXTRA_CA_CERTS="$ZKD_CA_DIR/ca.crt" \
     MODE3_TRACE_REGISTRY="$TRACE_REG" MODE3_AUDITOR_URL="http://127.0.0.1:${AUDITOR_PORT:-5300}" MODE3_AUDITOR_TOKEN="${AUDITOR_TOKEN:-}" MODE3_ZKLOGIN_PROVER_URL="$ZKLOGIN_PROVER_URL" \

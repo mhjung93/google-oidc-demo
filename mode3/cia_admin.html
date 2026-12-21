@@ -81,6 +81,9 @@
         <!-- 2026-12-18: 감사자 화면(감사자 1·2·3 이 따로 응답) — zkIdP 서버(래퍼 방식)에서만 있다. 보이는 것은 아래 health 확인 뒤(체인 콘솔 링크와 같은 모양: 새 탭) -->
         <p class="muted" id="auditorLinkLine" hidden><a id="auditorLink" href="/auditor" target="_blank" rel="noopener" data-i18n="admin_trace_auditor_link">감사자 화면 (새 탭)</a></p>
         <p class="muted" id="traceNote" hidden></p>   <!-- 2026-12-19(점검 C#4): 목록을 읽지 못했을 때 그 사유 — 보이던 목록은 그대로 둔다 -->
+        <!-- 셀프 피드백 4차 O23: 목록은 최근 200건뿐 — 총 건수와, 목록에서 밀려난 요청을 번호로 여는 칸 -->
+        <p class="muted" id="traceTotal" hidden></p>
+        <p><label><span data-i18n="admin_trace_by_id">요청 번호</span> <input id="traceOpenId" size="8" inputmode="numeric" autocomplete="off" /></label> <button id="traceOpenIdBtn" type="button" class="danger" data-i18n="admin_trace_open_by_id_btn">번호로 열기</button></p>
         <ul id="traceReqs"></ul>
       </div>
     </section>
@@ -367,9 +370,9 @@
         // 파괴적 조작은 uid 입력칸 + 계정 폐기 버튼 하나로 모은다 — 표에서는 그 칸을 채우기만 한다.
         act.appendChild(button('admin_select_btn', 'btn-ghost', () => { $('uid').value = a.uid; $('uid').focus(); }));
         act.appendChild(document.createTextNode(' '));
-        act.appendChild(button('admin_tamper_btn', 'danger', (ev) => { const b = ev.currentTarget; if (busyBtn(b) || !Demo.confirmDanger('confirm_tamper')) return; run('admin_tamper_failed', () => call('POST', '/cia/admin/registry/tamper', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_tamper_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_tamper_summary_unpublished' : 'admin_tamper_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, b); }));
+        act.appendChild(button('admin_tamper_btn', 'danger', (ev) => { const b = ev.currentTarget; if (busyBtn(b) || !Demo.confirmDanger('confirm_tamper')) return; run('admin_tamper_failed', () => call('POST', '/cia/admin/registry/tamper', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_tamper_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_tamper_summary_unpublished' : 'admin_tamper_summary', { uid: a.uid, slot: body.slot }), ...chainLink(body?.publishTx, 'registry'), ...publishNote(body), detail: safeDetail(body) })); loadAccounts(); loadState(); }, b); }));
         act.appendChild(document.createTextNode(' '));
-        act.appendChild(button('admin_restore_btn', 'btn-ghost', (ev) => run('admin_restore_failed', () => call('POST', '/cia/admin/registry/restore', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_restore_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_restore_summary_unpublished' : 'admin_restore_summary', { uid: a.uid, slot: body.slot }), detail: safeDetail(body) })); loadAccounts(); loadState(); }, ev.currentTarget)));
+        act.appendChild(button('admin_restore_btn', 'btn-ghost', (ev) => run('admin_restore_failed', () => call('POST', '/cia/admin/registry/restore', { uid: a.uid }), ({ body }) => { setVerdict($('adminVerdict'), true, 'admin_restore_title', () => ({ summary: Demo.t(body?.published === false ? 'admin_restore_summary_unpublished' : 'admin_restore_summary', { uid: a.uid, slot: body.slot }), ...chainLink(body?.publishTx, 'registry'), ...publishNote(body), detail: safeDetail(body) })); loadAccounts(); loadState(); }, ev.currentTarget)));
       }
       host.replaceChildren(t);
     }
@@ -394,7 +397,8 @@
       if (!Demo.confirmDanger('confirm_revoke')) return;
       run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'account' }), ({ body }) => {
         progress.revoked = true;
-        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t(body?.published ? 'admin_revoke_summary_published' : 'admin_revoke_summary', { uid }), detail: safeDetail(body) }));
+        // O21: 게시함(그 거래 링크) · 게시할 것이 없음(물린 자격증명 없음) · 게시 실패(까닭·풀에 남은 거래) — 세 문장
+        setVerdict($('adminVerdict'), true, 'revoked_ok', () => ({ summary: Demo.t(body?.published ? 'admin_revoke_summary_published' : body?.publishSkipped ? 'admin_revoke_summary_none' : 'admin_revoke_summary', { uid }), ...chainLink(body?.publishTx, 'registry'), ...publishNote(body), detail: safeDetail(body) }));
         loadAccounts(); loadState();
       }, $('revokeBtn'));
     });
@@ -514,6 +518,22 @@
     let traceWaiting = false, traceSig = null, traceDelivery = false;   // traceDelivery(2026-12-17): 열린 결과를 요청한 서비스가 받아 가는 구성인가(서버의 delivery — 래퍼 방식의 추적 기록 전용)
     let traceOn = false;   // 등록부가 켜진 구성으로 한 번이라도 읽었다(2026-12-19 점검 C#4)
     setInterval(() => { if (traceWaiting && !document.hidden && hasSecret()) loadTrace(); }, 4000);
+    /** 추적 기록 개봉 요청 하나를 연다(목록의 "열기" 와 번호 칸이 같이 쓴다 — 되돌릴 수 없어 확인 창). */
+    function openTrace(id, b) {
+      if (busyBtn(b) || !Demo.confirmDanger('confirm_trace_open')) return;
+      run('admin_open_failed', () => call('POST', `/cia/admin/trace/${id}/open`), async ({ body }) => {
+        await loadTrace(); refreshBadges();
+        const who = body.resolved ? body.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') : null;
+        const delivery = traceDelivery ? ` ${Demo.t(body.resolved ? 'admin_trace_open_delivery' : 'admin_trace_open_delivery_none')}` : '';   // 찾지 못한 개봉에는 이메일이 간다고 하지 않는다(검토 M-5)   // 2026-12-17: 결과가 요청한 서비스에 전달된다(래퍼 방식의 추적 기록 전용에서만)
+        setVerdict($('adminVerdict'), true, 'admin_trace_open_done', () => ({ summary: `${who ? (Demo.t('admin_trace_opened', { who }) || `열림 — ${who}`) : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원')}${delivery}` }));
+      }, b);
+    }
+    // 번호로 열기(O23): 칸이 숫자가 아니면 보내지 않고 그 까닭(형식), 숫자면 서버에 묻는다(없는 번호는 서버가 trace_unknown_request)
+    $('traceOpenIdBtn').addEventListener('click', () => {
+      const v = $('traceOpenId').value.trim();
+      if (!/^[0-9]{1,9}$/.test(v)) { setVerdict($('adminVerdict'), false, 'admin_open_failed', { reason: 'trace_bad_request' }); return; }
+      openTrace(Number(v), $('traceOpenIdBtn'));
+    });
     async function loadTrace() {
       const box = $('traceBox'), note = $('traceNote'); if (!hasSecret()) { box.hidden = true; return; }
       let r = null; try { r = await adminJson('GET', '/cia/admin/trace/requests'); } catch { r = null; }
@@ -528,6 +548,8 @@
       }
       traceOn = true; note.hidden = true; note.textContent = '';
       box.hidden = false;
+      // O23: 총 n건 중 최근 m건(목록은 최근 200건)
+      { const tl = $('traceTotal'), total = Number.isInteger(r.body.total) ? r.body.total : null; tl.hidden = total === null; tl.textContent = total === null ? '' : Demo.t('admin_trace_total', { total: String(total), n: String(r.body.requests.length) }); }
       // 열리지 않은 요청이 있는 동안은 스스로 다시 읽는다(traceWaiting — 감사자 응답이 모이는 것이 "모두 새로고침" 없이 보인다). 바뀐 것이 없으면 다시 그리지 않는다(누르려는 버튼이 바뀌지 않게)
       // 2026-12-17: 열렸지만 서비스가 아직 결과를 받아 가지 않은 요청이 있는 동안에도 다시 읽는다 — "서비스가 결과를 받아 갔습니다" 가 스스로 보이게
       traceDelivery = r.body.delivery === true;
@@ -552,15 +574,7 @@
           // 여는 것은 되돌릴 수 없다(그 계정이 누구인지 기록된다) — 발급 기록 방식의 "승인" 과 같은 규칙: 확인 창 · 빨간 버튼 · 결과를 말한다(2026-11-29)
           // 2026-12-19(점검 C#5, 판정 P12): 열리지 않은 요청에는 늘 "열기" 를 둔다 — 감사자 둘의 응답 전에도 누르면 서버의 409 사유(trace_shares_short 등)를 보인다. 기다리는 중이라는 글은 버튼 옆 보조 문장으로
           const b = document.createElement('button'); b.type = 'button'; b.className = 'danger'; b.textContent = Demo.t('admin_trace_open_btn') || '열기';
-          b.addEventListener('click', () => {
-            if (busyBtn(b) || !Demo.confirmDanger('confirm_trace_open')) return;
-            run('admin_open_failed', () => call('POST', `/cia/admin/trace/${q.id}/open`), async ({ body }) => {
-              await loadTrace(); refreshBadges();
-              const who = body.resolved ? body.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') : null;
-              const delivery = traceDelivery ? ` ${Demo.t(body.resolved ? 'admin_trace_open_delivery' : 'admin_trace_open_delivery_none')}` : '';   // 찾지 못한 개봉에는 이메일이 간다고 하지 않는다(검토 M-5)   // 2026-12-17: 결과가 요청한 서비스에 전달된다(래퍼 방식의 추적 기록 전용에서만)
-              setVerdict($('adminVerdict'), true, 'admin_trace_open_done', () => ({ summary: `${who ? (Demo.t('admin_trace_opened', { who }) || `열림 — ${who}`) : (Demo.t('admin_trace_unresolved') || '열림 — 계정 표에 없는 신원')}${delivery}` }));
-            }, b);
-          });
+          b.addEventListener('click', () => openTrace(q.id, b));
           li.append(b);
           // 2026-12-21(T7): 감사자 둘이 거절했으면(감사자 프로세스의 메모리) "기다리는 중" 이 아니라 열 수 없다고 말한다
           if (Math.max(q.shares.length, q.ready.length) < 2) { const nr = (q.rejected ?? []).length, s = document.createElement('span'); s.className = 'muted'; s.textContent = ` ${nr >= 2 ? Demo.t('admin_trace_rejected', { n: String(nr) }) : (Demo.t('admin_trace_waiting') || '감사자 둘의 승인을 기다리는 중입니다.')}`; li.append(s); }
@@ -604,6 +618,18 @@
     }
     $('openingsBtn').addEventListener('click', loadOpenings);
 
+    // ---- 셀프 피드백 4차 O20·O21: 체인 거래의 링크(등록부 체인 'registry'·응용 체인 'app' — /cia/state 의 explorers, 없으면 글자만)와 게시 결과 한 줄 ----
+    function chainLink(hash, which) {
+      const h = /^0x[0-9a-fA-F]{64}$/.test(hash ?? '') ? hash : null; if (!h) return {};
+      const ex = ciaState?.explorers?.[which] ?? null;
+      return { link: { label: Demo.t('admin_tx_label'), text: Demo.short(h), title: h, href: ex ? `${ex}/tx/${h}` : null } };
+    }
+    /** 게시 실패의 까닭 한 줄 — 사유 제목, 되돌림 이름, 풀에 남은 거래. */
+    function publishWhy(reason, revertName, pendingTx) {
+      return [Demo.reason(reason)?.title ?? reason, revertName ? Demo.t('admin_revert_name', { name: revertName }) : '', pendingTx ? Demo.t('admin_publish_error_pending', { tx: Demo.short(pendingTx) }) : ''].filter(Boolean).join(' ');
+    }
+    /** 폐기·바꿔치기·되돌리기의 답에서 게시를 못 했을 때의 덧붙임(O21) — 게시할 것이 없었던 경우는 아니다. */
+    const publishNote = (body) => (body?.publishReason ? { note: Demo.t('admin_publish_failed_note', { why: publishWhy(body.publishReason, body.revertName, body.pendingTx) }) } : {});
     // ---- 등록부 게시(2026-12-07 스펙 no-rcl: 폐기 트리·리프 수는 없다 — /cia/state 의 regRoot·registrySlots·pendingSlots) ----
     function renderState() {
       const host = $('stateKv');
@@ -633,6 +659,17 @@
         const dd = document.createElement('dd');
         if (v === null || v === undefined) tte(dd, 'admin_unknown'); else dd.textContent = String(v);
         host.appendChild(dd);
+      }
+      // O20·O21: 마지막 게시 거래(링크)와 마지막 게시 실패(시각·사유·풀에 남은 거래) — 하트비트·발급·저장에 딸린 게시가 실패해도 여기서 보인다
+      const kv = (key, fill) => { const dt = document.createElement('dt'); tte(dt, key); const dd = document.createElement('dd'); fill(dd); host.append(dt, dd); };
+      kv('admin_kv_last_publish', (dd) => {
+        const h = /^0x[0-9a-fA-F]{64}$/.test(ciaState.lastPublishTx ?? '') ? ciaState.lastPublishTx : null, ex = ciaState.explorers?.registry ?? null;
+        if (!h) { tte(dd, 'admin_unknown'); return; }
+        const a = document.createElement(ex ? 'a' : 'code'); a.textContent = Demo.short(h); a.title = h; if (ex) { a.href = `${ex}/tx/${h}`; a.target = '_blank'; a.rel = 'noopener'; } dd.appendChild(a);
+      });
+      if (ciaState.lastPublishError) {
+        const e = ciaState.lastPublishError;
+        kv('admin_kv_last_publish_error', (dd) => { dd.className = 'bad-text'; dd.textContent = Demo.t('admin_publish_error_line', { at: fmtAt(e.at), why: publishWhy(e.reason, e.revertName, e.pendingTx) }); });
       }
     }
     async function loadState() {
@@ -847,14 +884,16 @@
       const res = await run('admin_publish_failed', () => call('POST', '/cia/publish', {}), ({ body }) => {
         if (body?.published) progress.revoked = true;
         for (const el of [$('adminVerdict'), $('publishVerdict')]) setVerdict(el, true, 'admin_publish_title', () => (body?.published
-          ? { summary: Demo.t('admin_publish_summary', { epoch: body.epoch, n: body.slots ?? 0 }), detail: safeDetail(body) }
+          ? { summary: Demo.t('admin_publish_summary', { epoch: body.epoch, n: body.slots ?? 0 }), ...chainLink(body.txHash, 'registry'), detail: safeDetail(body) }   // O20: 그 게시 거래(등록부 체인)
           : { summary: Demo.t('admin_publish_none'), detail: safeDetail(body) }));
         loadState(); loadAccounts();
         setTimeout(loadState, 1500);   // 거울 중계는 게시 직후에 끝난다 — 방금 읽은 거울 줄은 "캐노니컬 대비 −1" 일 수 있어 한 번 더 읽는다(2026-11-15)
       }, $('publishBtn'));
       // 실패도 버튼 아래에 — 사유는 맨 위 카드에 있다. 상한을 넘겼으면(L10) "실패" 가 아니라 확인하지 못했다고
       if (res?.unconfirmed) setVerdict($('publishVerdict'), null, 'request_unconfirmed', { pending: true, reason: 'cia_unavailable' });
-      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_publish_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
+      // O20·O22: 되돌려진 게시는 그 이름을, 풀에 남은 게시는 그 거래의 링크를 함께
+      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_publish_failed', res ? () => ({ reason: reasonFor(res), ...(res.body?.revertName ? { summary: publishWhy(reasonFor(res), res.body.revertName) } : {}), ...chainLink(res.body?.txHash, 'registry') }) : hasSecret() ? { reason: 'cia_unavailable' } : {});
+      loadState();   // 마지막 게시 실패 줄(O21)
     });
 
     // 2026-11-22(11-18 리뷰 4번): 거울 강제 중계(/cia/admin/relay). 캐노니컬 epoch 를 이미 따라잡은 거울이면 하트비트를 하나 더 올린 뒤 옮긴다 —
@@ -864,11 +903,12 @@
       $('publishVerdict').innerHTML = '';
       const res = await run('admin_relay_failed', () => call('POST', '/cia/admin/relay', {}), ({ body }) => {
         const list = (body?.mirrors ?? []).map((m) => `${m.chainId} → ${m.epoch}`).join(', ');
-        for (const el of [$('adminVerdict'), $('publishVerdict')]) setVerdict(el, true, 'admin_relay_title', () => ({ summary: Demo.t('admin_relay_summary', { list }), detail: safeDetail(body) }));
+        const relayed = (body?.mirrors ?? []).find((m) => /^0x[0-9a-fA-F]{64}$/.test(m.txHash ?? ''));   // O20: 거울 거래(응용 체인) — 건너뛴 거울은 거래가 없다
+        for (const el of [$('adminVerdict'), $('publishVerdict')]) setVerdict(el, true, 'admin_relay_title', () => ({ summary: Demo.t('admin_relay_summary', { list }), ...chainLink(relayed?.txHash, 'app'), detail: safeDetail(body) }));
         loadState();
       }, $('relayBtn'));
       if (res?.unconfirmed) setVerdict($('publishVerdict'), null, 'request_unconfirmed', { pending: true, reason: 'cia_unavailable' });
-      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_relay_failed', res ? { reason: reasonFor(res) } : hasSecret() ? { reason: 'cia_unavailable' } : {});
+      else if (!res || res.status < 200 || res.status >= 300) setVerdict($('publishVerdict'), false, 'admin_relay_failed', res ? () => ({ reason: reasonFor(res), ...(res.body?.revertName ? { summary: publishWhy(reasonFor(res), res.body.revertName) } : {}) }) : hasSecret() ? { reason: 'cia_unavailable' } : {});
     });
 
     // 2026-11-15: 탭으로 돌아오면 상태를 다시 읽는다 — 다른 탭(사용자 페이지)에서 계정을 폐기한 뒤 이 탭으로 와도

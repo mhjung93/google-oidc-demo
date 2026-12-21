@@ -60,13 +60,18 @@ const bounded = (p, ms) => new Promise((resolve, reject) => { const t = setTimeo
 // 2026-12-19(L22 — C#11 이 남긴 것): signer.sendTransaction·tx.wait 는 상한이 지나도 그 거래를 묻는 폴러(4초마다)를 프로세스에 남겼다(실리지 않는 거래면 끝없이).
 // 해시만 받고(sendUncheckedTransaction) 영수증은 마감까지만 직접 묻는다 — 마감이 지나면 더 묻지 않는다
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+// 셀프 피드백 4차 O20·O22: 승인 표시 거래의 해시를 남겨 답에 싣는다(감사자 i 의 요청 id → 해시). 실패는 시간 초과(나중에 실릴 수 있다 — 해시와 함께)와 되돌림(이름)을 가른다
+const noteTxs = new Map();
+const noteErr = (msg, extra) => Object.assign(new Error(msg), extra);
 async function sendNote(signer, id, digest) {
   const deadline = Date.now() + TX_WAIT_MS;
-  const hash = await signer.sendUncheckedTransaction(await registry.connect(signer).noteShare.populateTransaction(id, digest));
+  let hash;
+  try { hash = await signer.sendUncheckedTransaction(await registry.connect(signer).noteShare.populateTransaction(id, digest)); }
+  catch (e) { if (e?.code === 'CALL_EXCEPTION') throw noteErr('note tx reverted', { revertName: e?.revert?.name ?? 'unknown' }); throw e; }
   for (;;) {
     const rc = await provider.getTransactionReceipt(hash).catch(() => null);
-    if (rc) { if (rc.status !== 1) throw new Error('note tx reverted'); return rc; }
-    if (Date.now() >= deadline) throw new Error('note tx timeout');
+    if (rc) { if (rc.status !== 1) throw noteErr('note tx reverted', { txHash: hash, revertName: 'unknown' }); return rc; }
+    if (Date.now() >= deadline) throw noteErr('note tx timeout', { txHash: hash });
     await sleepMs(Math.min(500, Math.max(0, deadline - Date.now())));
   }
 }
@@ -80,7 +85,7 @@ async function respond(id, i) {
   if (CONF > 0 && Number(q.requestedAt) + CONF > await provider.getBlockNumber()) throw new Error('not final yet');
   const r = await registry.recordOf(q.account);   // 2026-12-04: 요청·기록의 키는 계정 주소
   const part = partToJson(await partialDecryptTrace(shares[i], { x: r.c1x, y: r.c1y }, traceCtx({ chainId: CHAIN_ID, registry: REGISTRY, id })));
-  if (!((Number(q.shareBits) >> (i - 1)) & 1)) await bounded((async () => sendNote(await signerOf(i), id, ethers.id(JSON.stringify(part))))(), TX_WAIT_MS);
+  if (!((Number(q.shareBits) >> (i - 1)) & 1)) { const rc = await bounded((async () => sendNote(await signerOf(i), id, ethers.id(JSON.stringify(part))))(), TX_WAIT_MS + 2000); noteTxs.set(`${id}:${i}`, rc.hash); }
   have[i] = part; parts.set(id, have);
   log(`요청 ${id}: 감사자 ${i} 가 부분 복호를 냈다`);
   return part;
@@ -137,9 +142,12 @@ app.post('/respond/:id/:i', async (req, res) => {
   catch (e) {
     const msg = String(e?.shortMessage ?? e?.message ?? e).slice(0, 160); log(`WARN 요청 ${id} 감사자 ${i}: ${msg}`);
     if (msg === 'already rejected') return res.status(409).json({ error: 'already rejected', reason: 'trace_already_rejected' });
+    // O22: 승인 표시 거래의 시간 초과(풀에 남아 나중에 실릴 수 있다 — 해시)와 되돌림(이름)을 가른다
+    if (msg === 'note tx timeout') return res.status(502).json({ error: 'note pending', reason: 'trace_respond_pending', ...(e?.txHash ? { txHash: e.txHash } : {}) });
+    if (msg === 'note tx reverted') return res.status(502).json({ error: 'note reverted', reason: 'trace_respond_reverted', revertName: e?.revertName ?? 'unknown', ...(e?.txHash ? { txHash: e.txHash } : {}) });
     return msg === 'not final yet' ? res.status(409).json({ error: 'not final yet', reason: 'trace_not_final' }) : res.status(502).json({ error: 'respond failed', reason: 'trace_respond_failed' });
   }
-  res.json({ id, i, ...decided(id) });
+  res.json({ id, i, ...decided(id), noteTx: noteTxs.get(`${id}:${i}`) ?? null });   // O20: 승인 표시 거래(이번에 낸 것 — 이미 낸 표시면 그때의 해시, 프로세스를 다시 띄웠으면 null)
 });
 // 거절(2026-12-21 T7): 같은 검사 뒤 메모리에 남긴다 — 이미 승인했으면 409 trace_already_approved, 체인을 읽지 못하면 502 trace_unavailable
 app.post('/reject/:id/:i', async (req, res) => {

@@ -564,6 +564,24 @@ async function headOf(chainStr) {
 }
 /** 경로 밖으로 던져진 실패의 사유(2026-12-19 점검 C#2·C#6): 던진 쪽이 정한 reason, 없으면 체인에 닿지 못한 것(503·ethers 의 연결·서버 오류)은 chain_unavailable, 그 밖은 internal. */
 const failReason = (e) => e?.reason ?? (e?.status === 503 || ['NETWORK_ERROR', 'SERVER_ERROR'].includes(e?.code) ? 'chain_unavailable' : 'internal');
+// 등록부 로그·거울의 되돌림 이름(셀프 피드백 4차 O22) — 컨트랙트(contracts/Mode3Log.sol·Mode3Mirror.sol)의 오류를 모두 담는다(MODE3_LOG_ABI 에는 일부만 있다)
+const CHAIN_ERRORS = new ethers.Interface(['error EpochNotIncreasing(uint64 got, uint64 have)', 'error BadSignature()', 'error LengthMismatch()', 'error PendingRevocationNotApplied(uint32 slot)', 'error SlotIsRetired(uint32 slot)']);
+const revertNameOf = (e) => { if (e?.revert?.name) return e.revert.name; const d = typeof e?.data === 'string' ? e.data : typeof e?.info?.error?.data === 'string' ? e.info.error.data : null; if (!d || d.length < 10) return 'unknown'; try { return CHAIN_ERRORS.parseError(d)?.name ?? 'unknown'; } catch { return 'unknown'; } };
+/** 게시·거울 거래의 실패 사유(O22): 상한을 넘겨 풀에 남은 거래 → publish_pending, 가스 추정(또는 블록)에서 되돌려짐 → publish_reverted + 되돌림 이름, 그 밖은 failReason. */
+function publishFailOf(e) {
+  if (e?.pendingTx) return { reason: 'publish_pending' };
+  if (e?.code === 'CALL_EXCEPTION') return { reason: 'publish_reverted', revertName: revertNameOf(e) };
+  return { reason: failReason(e) };
+}
+// 마지막 게시 실패(O21) — 메모리. 게시가 성공하면 지운다. /cia/state 가 싣고 관리자 "등록부 게시" 카드가 한 줄로 보인다
+let lastPublishError = null;
+// 탐색기 주소(O20): 응용 체인(계정·거울·추적 기록 — MODE3_EXPLORER_URL)과 등록부 체인(캐노니컬 로그 — MODE3_REGISTRY_EXPLORER_URL). 시작 스크립트가 :4000·:4001 을 넘긴다
+const explorerOf = (v) => { const s = String(v ?? '').replace(/\/+$/, ''); return /^https?:\/\/[^\s/]+/.test(s) ? s : null; };
+const EXPLORERS = { app: explorerOf(process.env.MODE3_EXPLORER_URL), registry: explorerOf(process.env.MODE3_REGISTRY_EXPLORER_URL) };
+function notePublishError(e) { lastPublishError = { at: new Date().toISOString(), ...publishFailOf(e), ...(e?.pendingTx ? { pendingTx: e.pendingTx } : {}) }; }
+/** 폐기·바꿔치기·되돌리기·속성 저장의 답에 싣는 게시 결과(O21): 게시했으면 그 거래, 게시할 것이 없었으면 publishSkipped, 실패했으면 사유와 풀에 남은 거래. */
+const publishInfo = (pub, tried = true) => ({ published: Boolean(pub.published), ...(pub.txHash ? { publishTx: pub.txHash } : {}),
+  ...(!tried || (!pub.published && !pub.error) ? { publishSkipped: true } : {}), ...(pub.error ? { publishReason: pub.reason ?? 'internal', ...(pub.revertName ? { revertName: pub.revertName } : {}), ...(pub.pendingTx ? { pendingTx: pub.pendingTx } : {}) } : {}) });
 /** 사용자당 활성 자격증명 하나(설계 §3.1). 없으면 null. */
 function activeCred(uid) {
   return (state.accounts[uid]?.creds ?? []).find((c) => !c.revoked) ?? null;
@@ -589,7 +607,8 @@ async function publishSafely() {
     // 상한을 넘긴 게시(후속 검토 I-1·M-1): 그 거래는 풀에 남아 나중에 실릴 수 있다 — 해시·nonce 를 남기고(그 nonce 뒤에 다음 거래들이 줄 선다) pendingTx 로 알린다
     const pend = e?.pendingTx ? ` — 거래 ${e.pendingTx}(nonce ${e.pendingNonce}, epoch ${e.pendingEpoch})는 아직 실리지 않았다(나중에 실릴 수 있다)` : '';
     console.warn(`[cia] 즉시 게시 실패(다음 하트비트가 재시도): ${e.message}${pend}`);
-    return { published: false, error: e.message, ...(e?.pendingTx ? { pendingTx: e.pendingTx, pendingEpoch: e.pendingEpoch } : {}) };
+    notePublishError(e);
+    return { published: false, error: e.message, ...publishFailOf(e), ...(e?.pendingTx ? { pendingTx: e.pendingTx, pendingEpoch: e.pendingEpoch } : {}) };
   }
 }
 /** 활성 자격증명을 revoked 로 돌린다(V9: 폐기 트리에 넣지 않는다 — 슬롯을 0 으로 두는 것이 호출자의 몫). 돌려주는 값은 물린 개수. */
@@ -699,6 +718,14 @@ if (WRAPPER) app.use((req, res, next) => {
 const jsonBodyOnly = (req, res, next) => (req.is('application/json') ? next() : res.status(415).json({ error: 'json only', reason: 'json_only' }));
 // 리뷰(2026-11-03 E-M7): 이 페이지들을 남의 프레임에 넣지 못하게(클릭재킹) — 팝업·새 창으로만 쓰이고 프레임 임베드는 없다.
 app.use((req, res, next) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); next(); });
+// 셀프 피드백 4차 O26(2026-12-21): 래퍼 경로(Google 토큰 → 세션 토큰·금고·연결·계정 폐기)의 거절은 그 순간의 결과 칸에만 있었다 — 서버 기록에 한 줄(경로와 사유 이름만, 값·토큰·이메일 없이)
+const WRAPPER_LOG_PATH = /^\/cia\/(?:wrapper\/[a-z_]+|issue|account\/self_revoke)$/;
+app.use((req, res, next) => {
+  if (!WRAPPER || req.method !== 'POST' || !WRAPPER_LOG_PATH.test(req.path)) return next();
+  const json = res.json.bind(res);
+  res.json = (b) => { try { if (res.statusCode >= 400 && typeof b?.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(b.reason)) console.log(`[cia] 거절 ${req.path} ${b.reason} (${res.statusCode})`); } catch { /* 기록하지 못해도 답은 그대로 */ } return json(b); };
+  next();
+});
 // 사용자 세션(Task 10, 스펙 §3.2): 메모리 저장소, 쿠키 cia.sid. 재기동하면 로그인이 풀린다(데모 수용) —
 // CIA_SESSION_SECRET 이 없으면 기동마다 난수를 쓴다.
 app.use(session({ name: 'cia.sid', secret: process.env.CIA_SESSION_SECRET || randomBytes(32).toString('hex'), resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'lax' } }));
@@ -2007,7 +2034,8 @@ app.get('/cia/admin/trace/requests', requireAdmin, async (req, res) => {
       out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], rejected: rejected[q.id] ?? [], opened: traceOpeningFor(state.traceOpenings, q.id, q.account) });   // 번호 + 계정 주소(검토 M-1)
     }
     // delivery(2026-12-17): 열린 결과를 요청한 서비스가 받아 가는 길(/cia/trace/result)이 있는 구성인가 — 화면이 "받아 갔습니다/아직" 을 보일지 정한다
-    res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, delivery: TRACE_ONLY, requests: out });
+    // total(셀프 피드백 4차 O23): 체인의 요청 수 — 목록은 최근 200건뿐이라 화면이 "총 n건 중 최근 m건" 을 보이고 번호로 여는 칸을 둔다
+    res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, delivery: TRACE_ONLY, total: Number(await registry.requestCount()), requests: out });
   } catch (err) { res.status(502).json({ error: err.message, reason: 'trace_unavailable' }); }
 });
 app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
@@ -2073,7 +2101,10 @@ function requireAuditorPage(req, res, next) {
   next();
 }
 // 감사자 프로세스(mode3_auditors.js POST /respond/:id/:i)가 내는 거절 사유 — 이 이름들만 화면까지 옮긴다
-const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable', 'trace_already_rejected', 'trace_already_approved'];   // 뒤의 둘: 2026-12-21 T7(결정은 요청마다 한 번)
+const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable', 'trace_already_rejected', 'trace_already_approved',   // 뒤의 둘: 2026-12-21 T7(결정은 요청마다 한 번)
+  'trace_respond_pending', 'trace_respond_reverted'];   // 셀프 피드백 4차 O22: 승인 표시 거래의 시간 초과·되돌림
+const txHashOr = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v) ? v : null);
+const nameOr = (v) => (typeof v === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(v) ? v : null);
 const auditorNums = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => [1, 2, 3].includes(i)))].sort() : []);
 if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
@@ -2084,7 +2115,9 @@ if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, re
     health = await h.json(); list = (await r.json()).requests;
     if (!Array.isArray(list)) throw new Error('auditors: no request list');
   } catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
-  res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active),
+  let total = null;   // O23: 체인의 요청 수(못 읽으면 null — 목록은 그대로)
+  try { total = Number(await traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN)).requestCount()); } catch { total = null; }
+  res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active), total, explorer: EXPLORERS.app,   // explorer(O20): 승인 표시 거래(응용 체인)의 링크
     requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready), rejected: auditorNums(q.rejected) })) });
 });
 // 감사자 한 명의 승인(respond)·거절(reject — 2026-12-21 T7)을 감사자 프로세스로 이어 준다 — 같은 검사·같은 답 모양
@@ -2096,8 +2129,9 @@ const auditorDecision = (act) => async (req, res) => {
   try { r = await auditorPost(`/${act}/${req.params.id}/${req.params.i}`); b = await r.json().catch(() => null); }
   catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
   // 감사자 프로세스의 답에서 정한 칸만 옮긴다 — 거절이면 그 사유(정한 사유 이름만), 사유가 없으면(토큰 불일치 등) 닿지 못한 것으로 본다
-  if (!r.ok) { const known = AUDITOR_REASONS.includes(b?.reason); return res.status(known ? r.status : 502).json({ error: 'auditor refused', reason: known ? b.reason : 'trace_auditors_unavailable' }); }
-  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), i: Number(req.params.i), responded: auditorNums(b?.ready), rejected: auditorNums(b?.rejected) });
+  // O20·O22: 승인 표시 거래의 해시(성공·시간 초과·되돌림)와 되돌림 이름도 옮긴다 — 모양을 확인한 값만
+  if (!r.ok) { const known = AUDITOR_REASONS.includes(b?.reason); return res.status(known ? r.status : 502).json({ error: 'auditor refused', reason: known ? b.reason : 'trace_auditors_unavailable', ...(known && txHashOr(b?.txHash) ? { txHash: b.txHash } : {}), ...(known && nameOr(b?.revertName) ? { revertName: b.revertName } : {}) }); }
+  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), i: Number(req.params.i), responded: auditorNums(b?.ready), rejected: auditorNums(b?.rejected), noteTx: txHashOr(b?.noteTx) });
 };
 if (WRAPPER) app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, auditorDecision('respond'));
 if (WRAPPER) app.post('/cia/auditor/reject/:id/:i', requireAuditorPage, auditorDecision('reject'));
@@ -2251,7 +2285,7 @@ async function revokeAccount(uid) {
   const receipt = await receiptFor(uid);
   if (receipt) persist();
   const pub = retired ? await publishSafely() : { published: false };
-  return { retired, disabled: true, slot: acct.slot, regRoot: registry.root().toString(), published: Boolean(pub.published), receipt };
+  return { retired, disabled: true, slot: acct.slot, regRoot: registry.root().toString(), ...publishInfo(pub, Boolean(retired)), receipt };   // O21: 게시 거래·게시할 것 없음·실패 사유
 }
 
 // §4.3(2026-09-21) 폐기 — 관리자 전용. account = 활성 사용자 자격증명의 슬롯을 0 으로 비움 + disabled. credential = 슬롯만 비움(계정은 살아 있어 새 C_u 로 /cia/issue 를 다시 받아야 한다).
@@ -2281,7 +2315,7 @@ app.post('/cia/revoke', userCors, async (req, res) => {
     // V10(2026-10-02 수정): 접수증을 내지 않는다(응답에 receipt 필드 없음). 자격증명 은퇴는 IdP 가 개시한 것이라(속성 변경 등)
     // 사용자가 강제할 요청이 없고, 접수증이 있으면 같은 슬롯을 다시 채운 뒤에도 누구든 그 슬롯을 강제 은퇴시킬 수 있다.
     const pub = retired ? await publishSafely() : { published: false };
-    res.json({ retired, slot: state.accounts[uid].slot, regRoot: registry.root().toString(), published: Boolean(pub.published) });
+    res.json({ retired, slot: state.accounts[uid].slot, regRoot: registry.root().toString(), ...publishInfo(pub, Boolean(retired)) });   // O21: 게시 거래·게시할 것 없음·실패 사유
   } catch (e) { res.status(e.status || 500).json({ error: e.message, reason: failReason(e) }); }
 });
 
@@ -2405,6 +2439,7 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     state.lastPublication = { regRoot, epoch: String(epoch), ...entryHashes({ slotIdx, slotLeaves }), sig, txHash: tx.hash };
     state.registry.pendingSlots = state.registry.pendingSlots.slice(slots.length);
     persist();
+    lastPublishError = null;   // O21: 마지막 실패는 성공한 게시로 지운다
     return { published: true, heartbeat: slots.length === 0, epoch, regRoot: registry.root().toString(), txHash: tx.hash, slots: slots.length };
   }, { wait });
   if (r.published) scheduleRelayAfterPublish();
@@ -2420,7 +2455,12 @@ function scheduleRelayAfterPublish() {
 // 관리자 게시는 기다리지 않는다(진행 중이면 409 publish_busy — 2026-12-19 판정 P12). 상한 안에 실리지 않은 거래는 publish_pending(나중에 실릴 수 있다), 체인에 닿지 못하면 chain_unavailable.
 app.post('/cia/publish', requireAdmin, async (req, res) => {
   try { res.json(await publishNow()); }
-  catch (e) { res.status(e.status || 500).json({ error: e.message, reason: e?.pendingTx ? 'publish_pending' : failReason(e), ...(e?.pendingTx ? { txHash: e.pendingTx } : {}) }); }
+  catch (e) {
+    // O22: 되돌려질 게시(가스 추정)는 internal 이 아니라 publish_reverted + 되돌림 이름. 게시 중(409 publish_busy)은 실패로 남기지 않는다
+    const f = publishFailOf(e);
+    if (e?.status !== 409) notePublishError(e);
+    res.status(e.status || (f.reason === 'publish_reverted' ? 502 : 500)).json({ error: e.message, ...f, ...(e?.pendingTx ? { txHash: e.pendingTx } : {}) });
+  }
 });
 /** 하트비트 틱(설계 §4.5): 마지막 게시에서 HEARTBEAT_BLOCKS 이상 지났으면 재게시. pendingSlots 가 있으면 그것도 같이 나간다.
  *  (2026-12-07 RCL 제거: 앞에서 돌던 만료 세션 기록 정리는 세션 기록과 함께 없어졌다.) */
@@ -2437,7 +2477,7 @@ async function heartbeatTick() {
     if (BigInt(head) - BigInt(last) < HEARTBEAT_BLOCKS) return;
     const r = await publishNow({ heartbeat: true, wait: true });
     console.log(`[cia] 하트비트 게시: epoch ${r.epoch}, 슬롯 ${r.slots ?? 0}개, head ${head}`);
-  } catch (e) { console.warn(`[cia] 하트비트 실패: ${e.message}`); }
+  } catch (e) { console.warn(`[cia] 하트비트 실패: ${e.message}`); notePublishError(e); }
 }
 
 // ---- V10 거울 릴레이(2026-10-02 설계 §5 결정 3) ----
@@ -2542,7 +2582,8 @@ async function relayAll({ force = false, behindOnly = false } = {}) {
       try { res.push(await relayMirror(m, { force, behindOnly })); }
       catch (e) {
         console.warn(`[cia] 거울 ${m.chainStr}(${m.address}) 릴레이 실패: ${e.message}`);
-        res.push({ chainId: m.chainStr, epoch: null, txHash: null, skipped: false, error: e.message });
+        // O22: 가스 추정(또는 블록)에서 되돌려졌으면 그 이름을 싣는다 — 닿지 못함과 가른다
+        res.push({ chainId: m.chainStr, epoch: null, txHash: e?.pendingTx ?? null, skipped: false, error: e.message, ...(e?.code === 'CALL_EXCEPTION' ? { revertName: revertNameOf(e) } : {}) });
       }
     }
     return res;
@@ -2562,7 +2603,8 @@ app.post('/cia/admin/relay', requireAdmin, async (req, res) => {
   try {
     const mirrors = await relayAll({ force: true });
     const bad = mirrors.some((m) => m.error);
-    res.status(bad ? 502 : 200).json({ mirrors, ...(bad ? { reason: 'mirror_relay_failed' } : {}) });   // 사유(2026-12-19 점검 C#6): 화면이 "HTTP 502" 를 사유로 보였다
+    const reverted = mirrors.find((m) => m.error && m.revertName);
+    res.status(bad ? 502 : 200).json({ mirrors, ...(bad ? { reason: reverted ? 'mirror_reverted' : 'mirror_relay_failed', ...(reverted ? { revertName: reverted.revertName } : {}) } : {}) });   // 사유(2026-12-19 점검 C#6): 화면이 "HTTP 502" 를 사유로 보였다
   } catch (e) { res.status(e.status || 500).json({ error: e.message, reason: failReason(e) }); }
 });
 /** 건강 정보용 거울 읽기. 실패한 거울은 빼지 않고 null 로 낸다 — "거울이 안 보인다" 자체가 알려야 할 상태다. */
@@ -2644,7 +2686,7 @@ app.post('/cia/admin/registry/tamper', requireAdmin, async (req, res) => {
     const fake = (await registryLeaf(BigInt(acct.auid), randomScalar())).toString();
     setSlot(uid, fake); acct.tampered = true; persist();
     const pub = await publishSafely();
-    res.json({ slot: acct.slot, leaf: fake, regRoot: registry.root().toString(), published: Boolean(pub.published) });
+    res.json({ slot: acct.slot, leaf: fake, regRoot: registry.root().toString(), ...publishInfo(pub) });   // O21
   } catch (e) { res.status(500).json({ error: e.message, reason: failReason(e) }); }
 });
 app.post('/cia/admin/registry/restore', requireAdmin, async (req, res) => {
@@ -2656,7 +2698,7 @@ app.post('/cia/admin/registry/restore', requireAdmin, async (req, res) => {
     const leaf = cur ? (await registryLeaf(BigInt(acct.auid), BigInt(cur.Cf_u))).toString() : '0';
     setSlot(uid, leaf); acct.tampered = false; persist();
     const pub = await publishSafely();
-    res.json({ slot: acct.slot, leaf, regRoot: registry.root().toString(), published: Boolean(pub.published) });
+    res.json({ slot: acct.slot, leaf, regRoot: registry.root().toString(), ...publishInfo(pub) });   // O21
   } catch (e) { res.status(500).json({ error: e.message, reason: failReason(e) }); }
 });
 
@@ -2813,7 +2855,9 @@ app.get('/cia/state', async (req, res) => {
   const credCount = Object.values(state.accounts).reduce((n, a) => n + (a.creds ?? []).filter((c) => !c.revoked).length, 0);
   // 2026-12-07(RCL 제거): 폐기 root(root)·리프 수(leafCount)·게시 대기 리프 수(pendingCount)는 없다 — 게시하는 root 는 등록부 root(regRoot) 하나다.
   res.json({ epoch: state.epoch, credCount, head,
-    regRoot: registry.root().toString(), registrySlots: registry.entries().length, pendingSlots: state.registry.pendingSlots.length });
+    regRoot: registry.root().toString(), registrySlots: registry.entries().length, pendingSlots: state.registry.pendingSlots.length,
+    // 셀프 피드백 4차 O20·O21: 마지막 게시 거래·마지막 게시 실패(시각·사유·풀에 남은 거래)와 두 체인의 탐색기 주소(없으면 null — 화면은 해시만)
+    lastPublishTx: state.lastPublication?.txHash ?? null, lastPublishError, explorers: EXPLORERS });
 });
 
 // ---- 기동 ----
