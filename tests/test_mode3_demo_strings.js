@@ -1322,9 +1322,12 @@ t('결정 4차: 잠금 카드의 패스키 연결(버튼 하나)·서비스 화�
       if (l === 'en') assert.equal(/['’]/.test(v), false, `${k}.en 에 아포스트로피`);
     }
     assert.match(ui('user_lock_nopk', 'ko'), /Google 로 계정을 확인합니다/); assert.match(ui('user_lock_disconnected', 'ko'), /Google 로 확인하고 패스키 연결/);
-    for (const k of ['user_lock_pk_btn', 'user_lock_pk_pick_btn', 'user_trip_pk_title', 'user_lock_pk_checked_title', 'user_lock_pk_new_note', 'user_lock_trace']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, `${k}.en`); }
+    for (const k of ['user_lock_pk_btn', 'user_lock_pk_pick_btn', 'user_trip_pk_title', 'user_lock_trace']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, `${k}.en`); }
     assert.equal(ui('user_lock_pk_btn', 'ko'), 'Google 로 확인하고 패스키 연결');
-    assert.match(ui('user_lock_pk_new_note', 'ko'), new RegExp(`"${ui('user_pk_new_btn', 'ko')}"`), '안내가 버튼 이름을 그대로 말한다');
+    // T1 보완(2026-12-21): 계정이 없어도 돌아오자마자 만든다 — "패스키 만들기" 를 한 번 더 누르라는 문장·키가 없다
+    for (const k of ['user_lock_pk_checked_title', 'user_lock_pk_new_note']) assert.equal(k in S.ui, false, `쓰이지 않는 키가 남았다: ${k}`);
+    for (const k of ['user_lock_nopk', 'user_lock_disconnected', 'user_lock_lost_noreg']) for (const l of ['ko', 'en']) assert.equal(/"패스키 만들기" 를 눌러|press "Create passkey"/.test(ui(k, l)), false, `${k}.${l}: 한 번 더 누르라고 한다 — ${ui(k, l)}`);
+    assert.match(ui('user_lock_nopk', 'ko'), /없으면 곧바로 새 패스키를 만드는 창이 뜹니다/);
     // T5: "감사자 셋 중 둘" 문장이 어느 변형에도 없고 나머지는 그대로, 잠금 카드의 한 줄은 수만
     for (const [w, v] of Object.entries(S.ui.user_trace_desc)) assert.equal(/셋 중 둘|two of the three/i.test(v), false, `user_trace_desc.${w}: ${v}`);
     assert.match(S.ui.user_trace_desc.ko, /여기에 보입니다\.$/); assert.match(S.ui.user_trace_desc.ko_wr, /그 기록을 남긴 서비스가 물으면 그 서비스에 전달됩니다/);

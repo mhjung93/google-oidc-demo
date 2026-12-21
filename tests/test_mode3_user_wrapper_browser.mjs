@@ -88,14 +88,12 @@ async function until(page, fn, ms = 30_000, what = '조건') {
   const t0 = Date.now();
   for (;;) { try { if (await page.evaluate(fn)) return; } catch { /* 이동 중 */ } if (Date.now() - t0 > ms) throw new Error(`${what} 을 기다리다 시간이 지났다(${ms}ms) — ${page.url()}`); await new Promise((r) => setTimeout(r, 200)); }
 }
-/** /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다): as()(다음 Google 로그인의 대역 설정) → 버튼 하나 → Google → zkIdP 에 계정이 있으면 고르기 창이
- *  곧바로, 없으면 같은 버튼이 "패스키 만들기" 가 되고 그것을 누른다. 열린 화면까지 기다린다. */
+/** /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다): as()(다음 Google 로그인의 대역 설정) → 버튼 하나 → Google → zkIdP 에 계정이 있으면 고르기 창,
+ *  없으면 만드는 창이 곧바로 뜬다(T1 보완 — 승인 창과 같은 걸음, 더 누를 것이 없다). 열린 화면까지 기다린다. */
 async function lockConnect(page, as) {
   await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
   as(); await page.click('#lockPkBtn');
-  await until(page, () => document.getElementById('sessionsCard')?.checkVisibility() === true || (location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn'), 60_000, '열림 또는 "패스키 만들기"');
-  if (!(await page.evaluate(() => document.getElementById('sessionsCard')?.checkVisibility() === true))) await page.click('#lockPkBtn');
-  await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
+  await until(page, () => document.getElementById('sessionsCard')?.checkVisibility() === true, 60_000, '열림(누를 것 없이)');
 }
 const asNew = (sub) => () => { google.setNextSub(sub); google.setNextClaims({ email: `${sub}@example.com`, email_verified: true }); };
 /** 서비스 페이지를 연다 — 이 브라우저가 그 서비스에 이미 로그인돼 있으면(쿠키 세션) 로그아웃해 로그인 버튼이 보이게 한다. */
@@ -1881,11 +1879,13 @@ try {
     await page.close();
   });
   // 2026-11-25(사용자 요청): /user 잠금 화면 — 이 브라우저에 패스키가 없으면 서비스에 로그인하라고 하지 않고 여기서 연결한다. 등록이 없어도 패스키로 열린다.
-  // 2026-12-21(사용자 결정 ①): 만들지 고를지 묻지 않는다 — 버튼 하나가 Google 로 계정을 확인하고 zkIdP 에 계정이 있는지 물어 정한다(계정이 없으면 같은 버튼이 "패스키 만들기").
+  // 2026-12-21(사용자 결정 ①): 만들지 고를지 묻지 않는다 — 버튼 하나가 Google 로 계정을 확인하고 zkIdP 에 계정이 있는지 물어 정한다(T1 보완: 계정이 없으면 곧바로 만든다 — 승인 창과 같다).
   // 계정 유무의 답은 이 탭에 남아 — 취소한 뒤(새로 고쳐도) 다시 누를 때 Google 을 또 다녀오지 않는다. Google 을 거치는 것은 연결이 없는 이 한 번뿐이다
-  await t('/user 잠금: 패스키 없음 → 안내·버튼 하나 → Google → "패스키 만들기"; 만들기를 취소하면 사유가 잠금 카드에 → 새로 고쳐 다시 누르면 Google 없이 만들어 열린다(등록 없음) → 그 패스키로 서비스 첫 로그인', async () => {
+  await t('/user 잠금: 패스키 없음 → 안내·버튼 하나 → Google → 곧바로 만드는 창; 그 창을 닫으면 사유가 잠금 카드에(버튼 "패스키 만들기") → 새로 고쳐 다시 누르면 Google 없이 만들어 열린다(등록 없음) → 그 패스키로 서비스 첫 로그인', async () => {
     const before = (await accounts()).length; let rpPage2 = null;
     const B = await newBrowserWith('d4'.repeat(32));
+    // 돌아온 페이지가 곧바로 만든다 — 첫 만들기만 취소로(이 탭의 sessionStorage 로 센다 — Google 을 다녀와도 이어진다)
+    await B.ctx.addInitScript(() => { const c = navigator.credentials; if (!c || c.__denyC) return; const oc = c.create.bind(c); c.__denyC = true; c.create = async (o) => { let n = 1; try { n = Number(sessionStorage.getItem('__denyCreates') ?? '1'); } catch { /* */ } if (n > 0) { try { sessionStorage.setItem('__denyCreates', String(n - 1)); } catch { /* */ } throw new DOMException('cancelled', 'NotAllowedError'); } return oc(o); }; });
     const asLock = () => { google.setNextSub('google-user-lock'); google.setNextClaims({ email: 'lock@example.com', email_verified: true }); };
     const trips = () => B.reqs.filter((r) => r.url.startsWith(google.authorizeUrl)).length;
     try {
@@ -1898,13 +1898,14 @@ try {
       const card = await page.$eval('#userLockCard', (e) => e.innerText);
       assert.ok(card.includes('Google 로 계정을 확인합니다') && card.includes('Google 로 확인하고 패스키 연결'), card); assert.ok(!/로그인한 서비스가 없습니다|서비스에서|이미 있는 패스키 쓰기/.test(card), `옛 문장이 남았다: ${card}`);
       asLock(); await page.click('#lockPkBtn');
-      await until(page, () => location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', 60_000, '"패스키 만들기"');
-      assert.equal(trips(), 1); assert.deepEqual(B.hits, { create: 0, get: 0 }, '만들기를 누르기 전에 패스키를 물었다');
-      // 취소: 사유가 잠금 카드에 보이고 다시 누를 수 있다(연결은 되지 않는다)
-      await page.evaluate(() => { const c = navigator.credentials, orig = c.create; Object.defineProperty(c, 'create', { configurable: true, value: () => { Object.defineProperty(c, 'create', { configurable: true, value: orig }); return Promise.reject(new DOMException('cancelled', 'NotAllowedError')); } }); });
-      await page.click('#lockPkBtn'); await page.waitForFunction(() => document.getElementById('userLockVerdict').classList.contains('bad'), null, { timeout: 10_000 });
+      // 돌아오자마자 만드는 창이 뜬다(누를 것 없음) — 이 시험은 그 창을 닫는다: 사유가 잠금 카드에 보이고 다시 누를 수 있다(연결은 되지 않는다)
+      await until(page, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad'), 60_000, '만들기 취소의 사유');
+      await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      assert.equal(trips(), 1); assert.deepEqual(B.hits, { create: 0, get: 0 }, '취소한 만들기 말고 패스키를 물었다');
       await shot(page, 'user_lock_cancelled');
       assert.equal(await vis('#userLockVerdict'), true); assert.equal((await idbDump(page)).passkey, undefined); assert.equal(await vis('#lockPkBtn'), true);
+      assert.equal((await text(page, '#lockPkBtn')).trim(), '패스키 만들기');
+      assert.equal((await text(page, '#lockPkWho')).trim(), 'Google 이 확인한 계정: lock@example.com ·'); assert.equal(await vis('#lockPkOtherGoogle'), true);
       // 만들기 → 연결 → 그 패스키로 바로 열린다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다: 패스키 창 한 번). 새로 고쳐도 계정 유무의 답이 이 탭에 남아 Google 에 다시 가지 않는다
       await page.reload(); await page.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
       await page.waitForFunction(() => document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', null, { timeout: 10_000 });

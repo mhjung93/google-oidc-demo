@@ -144,15 +144,13 @@ async function until(page, fn, ms = 30_000, what = '조건') {
   const t0 = Date.now();
   for (;;) { try { if (await page.evaluate(fn)) return; } catch { /* 이동 중 */ } if (Date.now() - t0 > ms) throw new Error(`${what} 을 기다리다 시간이 지났다(${ms}ms) — ${page.url()}`); await new Promise((r) => setTimeout(r, 200)); }
 }
-/** /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다): 버튼 하나 → Google(이 브라우저의 계정) → zkIdP 에 계정이 있으면 고르기 창이 곧바로, 없으면 같은 버튼이
- *  "패스키 만들기" 가 되고 그것을 누른다. 열린 화면까지 기다린다. */
+/** /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다): 버튼 하나 → Google(이 브라우저의 계정) → zkIdP 에 계정이 있으면 고르기 창, 없으면 만드는 창이
+ *  곧바로 뜬다(T1 보완 — 승인 창과 같은 걸음, 더 누를 것이 없다). 열린 화면까지 기다린다. */
 async function lockConnect(B, up) {
   asUser(B);
   await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
   await up.click('#lockPkBtn');
-  await until(up, () => document.getElementById('sessionsCard')?.checkVisibility() === true || (location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn'), 60_000, '열림 또는 "패스키 만들기"');
-  if (!(await up.evaluate(() => document.getElementById('sessionsCard')?.checkVisibility() === true))) await up.click('#lockPkBtn');
-  await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
+  await until(up, () => document.getElementById('sessionsCard')?.checkVisibility() === true, 60_000, '열림(누를 것 없이)');
 }
 const NOT_SENT_WORDS = /예상치 못한|요청을 끝내지 못했습니다|전송 실패|보내지 못했|HTTP 202|아무것도 보내지/;
 try {
@@ -331,10 +329,9 @@ try {
       await X.ctx.addInitScript(noPrfAtCreateFirstGetDenied);
       const up = await X.ctx.newPage();
       await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
-      // 2026-12-21(결정 ①): 잠금 카드는 Google 로 계정을 확인한 뒤(이 계정은 처음이다) 같은 버튼이 "패스키 만들기" 가 된다
+      // 2026-12-21(결정 ①·T1 보완): 잠금 카드는 Google 로 계정을 확인한 뒤(이 계정은 처음이다) 곧바로 만든다 — 둘째 확인이 취소된다
       asUser(X); await up.click('#lockPkBtn');
-      await until(up, () => location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', 60_000, '"패스키 만들기"');
-      await up.click('#lockPkBtn');
+      await until(up, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad'), 60_000, '둘째 확인의 취소');
       const v = await settled(up, '#userLockVerdict', 30_000); assert.ok(v.includes('새로 만들지 않고'), v);
       assert.ok((await up.$eval('#lockPkBtn', (b) => b.textContent)).includes('방금 만든 패스키'), await up.$eval('#lockPkBtn', (b) => b.textContent));
       await up.click('#lockPkBtn');
@@ -1183,26 +1180,43 @@ try {
   /** 이 탭(지갑 오리진의 sessionStorage)에서 패스키 고르기(get)의 처음 n 번을 취소로 만든다 — 페이지가 바뀌어도(Google 왕복) 센다. */
   const denyGets = (n) => `(() => { const c = navigator.credentials; if (!c || c.__deny) return; const og = c.get.bind(c); c.__deny = true; c.get = async (o) => { let left = ${n}; try { left = Number(sessionStorage.getItem('__denyGets') ?? '${n}'); } catch { /* */ } if (left > 0) { try { sessionStorage.setItem('__denyGets', String(left - 1)); } catch { /* */ } throw new DOMException('cancelled (test)', 'NotAllowedError'); } return og(o); }; })()`;
   const lockButtons = (up) => up.evaluate(() => [...document.querySelectorAll('#userLockCard button')].filter((b) => b.checkVisibility()).map((b) => b.id));
-  await t('T1 계정이 없는 Google 계정: 잠금 카드의 버튼은 하나 → Google → 같은 버튼이 "패스키 만들기" → 만들기 한 번에 열린다; 다시 잠그고 "패스키로 열기" 는 Google 에 가지 않는다', async () => {
+  const denyCreates = (n) => `(() => { const c = navigator.credentials; if (!c || c.__denyC) return; const oc = c.create.bind(c); c.__denyC = true; c.create = async (o) => { let left = ${n}; try { left = Number(sessionStorage.getItem('__denyCreates') ?? '${n}'); } catch { /* */ } if (left > 0) { try { sessionStorage.setItem('__denyCreates', String(left - 1)); } catch { /* */ } throw new DOMException('cancelled (test)', 'NotAllowedError'); } return oc(o); }; })()`;
+  const whoRow = (up) => up.evaluate(() => { const r = document.getElementById('lockPkWhoRow'); return r && r.checkVisibility() ? { who: document.getElementById('lockPkWho').textContent.trim(), other: document.getElementById('lockPkOtherGoogle')?.textContent.trim() ?? null, otherTag: document.getElementById('lockPkOtherGoogle')?.tagName ?? null } : null; });
+  // 2026-12-21(T1 보완 — 조정자 지시: 걸음 최소 + 승인 창과 같게): 계정이 없는 Google 계정도 돌아오자마자 곧바로 만든다(버튼을 한 번 더 누르지 않는다)
+  await t('T1 계정이 없는 Google 계정: 잠금 카드의 버튼은 하나 → Google → 곧바로 패스키를 만들어 열린다(더 누를 것 없음, 만들기 한 번); 다시 잠그고 "패스키로 열기" 는 Google 에 가지 않는다', async () => {
     const B = await newBrowserWith('e7'.repeat(32), 'google-user-t1a');
     try {
       const up = await B.ctx.newPage(); await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
       assert.deepEqual(await lockButtons(up), ['lockPkBtn'], '잠금 카드에 만들기·고르기 버튼 쌍이 있다');
       assert.equal((await text(up, '#lockPkBtn')).trim(), 'Google 로 확인하고 패스키 연결');
       assert.equal(await up.$('#lockPkNewBtn'), null); assert.equal(await up.$('#lockPkExistingBtn'), null);
-      const card = await flat(up, '#userLockCard'); assert.ok(!/이미 있는 패스키 쓰기|다른 패스키를 고르거나 새로 만드세요/.test(card), card);
+      assert.equal(await whoRow(up), null, '확인하기 전인데 Google 계정 줄이 있다');
+      const card = await flat(up, '#userLockCard'); assert.ok(!/이미 있는 패스키 쓰기|다른 패스키를 고르거나 새로 만드세요|"패스키 만들기" 를 눌러/.test(card), card);
       asUser(B); await up.click('#lockPkBtn');
-      await until(up, () => location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', 60_000, '"패스키 만들기"');
-      assert.equal(googleTrips(B), 1); assert.deepEqual(B.hits, { create: 0, get: 0 }, `만들기 전에 패스키를 물었다: ${j(B.hits)}`);
-      await waitText(up, '#userLockVerdict', 'zkIdP 계정이 없습니다', 10_000);
-      await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });   // 돌아온 화면은 이 브라우저의 상태를 읽은 뒤 잠금 카드의 줄을 정한다
-      assert.deepEqual(await lockButtons(up), ['lockPkBtn']);
-      await up.click('#lockPkBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
+      await until(up, () => document.getElementById('sessionsCard')?.checkVisibility() === true, 60_000, '열림(누를 것 없이)');
       assert.deepEqual(B.hits, { create: 1, get: 0 }, j(B.hits)); assert.equal(googleTrips(B), 1);
       assert.equal(await up.evaluate(() => sessionStorage.getItem('mode3_user_pk_account')), null, '연결한 뒤에도 계정 유무의 답이 남았다');
       await up.click('#userLockBtn'); await up.waitForSelector('#userUnlockBtn', { state: 'visible', timeout: 5_000 });
       await up.click('#userUnlockBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
       assert.equal(googleTrips(B), 1, '패스키 연결이 있는 브라우저가 Google 에 갔다');
+      await up.close();
+    } finally { await B.ctx.close(); }
+  });
+  await t('T1 보완: 곧바로 연 만드는 창을 닫으면 잠금 카드에 사유·"패스키 만들기"·확인된 Google 계정과 "다른 계정으로"(링크) — 다시 누르면 Google 없이 만든다', async () => {
+    const B = await newBrowserWith('eb'.repeat(32), 'google-user-t1c');
+    try {
+      await B.ctx.addInitScript({ content: denyCreates(1) });
+      const up = await B.ctx.newPage(); await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      asUser(B); await up.click('#lockPkBtn');
+      await until(up, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad'), 60_000, '만들기 취소의 사유');
+      await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      const v = await flat(up, '#userLockVerdict'); assert.ok(v.includes('패스키 확인을 취소했습니다'), v);
+      assert.equal((await text(up, '#lockPkBtn')).trim(), '패스키 만들기'); assert.deepEqual(await lockButtons(up), ['lockPkBtn']);
+      assert.deepEqual(await whoRow(up), { who: `Google 이 확인한 계정: ${B.sub}@example.com ·`, other: '다른 계정으로', otherTag: 'A' });
+      assert.equal(JSON.stringify(await up.evaluate(() => sessionStorage.getItem('mode3_user_pk_account'))).includes('eyJ'), false, '토큰을 남겼다');
+      assert.deepEqual(B.hits, { create: 0, get: 0 }); assert.equal(googleTrips(B), 1);
+      await up.click('#lockPkBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
+      assert.equal(googleTrips(B), 1, '다시 누른 만들기가 Google 을 또 다녀왔다'); assert.deepEqual(B.hits, { create: 1, get: 0 }, j(B.hits));
       await up.close();
     } finally { await B.ctx.close(); }
   });
@@ -1229,6 +1243,25 @@ try {
       assert.equal(googleTrips(C), 1);
       await up.click('#lockPkBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
       assert.equal(googleTrips(C), 1, '다시 누른 고르기가 Google 을 또 다녀왔다'); assert.equal(C.hits.create, 0, j(C.hits));
+      await up.close();
+    } finally { await C.ctx.close(); }
+  });
+  await t('T1 보완: 고르기 창을 닫은 뒤 "다른 계정으로" → 남은 답을 지우고 Google 의 계정 고르기 화면(select_account) → 그 계정(계정 없음)으로 곧바로 만들어 열린다', async () => {
+    await ensureAccount(A);
+    const C = await newBrowserWith('c5'.repeat(32), A.sub);
+    try {
+      await C.ctx.addInitScript({ content: denyGets(1) });
+      const auth = []; C.ctx.on('request', (r) => { try { if (r.url().startsWith(google.authorizeUrl)) auth.push(new URL(r.url()).searchParams.get('prompt')); } catch { /* */ } });
+      const up = await C.ctx.newPage(); await up.goto(`${wallet.base}/user`); await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      asUser(C); await up.click('#lockPkBtn');
+      await until(up, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad'), 60_000, '고르기 취소의 사유');
+      await up.waitForSelector('#lockPkWhoRow', { state: 'visible', timeout: 15_000 });
+      assert.deepEqual(await whoRow(up), { who: `Google 이 확인한 계정: ${A.sub}@example.com ·`, other: '다른 계정으로', otherTag: 'A' });
+      google.setNextPick({ sub: 'google-user-t1o', claims: { email: 'google-user-t1o@example.com', email_verified: true } });
+      await up.click('#lockPkOtherGoogle');
+      await until(up, () => document.getElementById('sessionsCard')?.checkVisibility() === true, 60_000, '다른 계정으로 열림');
+      assert.deepEqual(auth, [null, 'select_account'], `Google 인가 요청의 prompt: ${j(auth)}`);
+      assert.deepEqual(C.hits, { create: 1, get: 0 }, `다른 계정(계정 없음)이라 만들었어야 한다: ${j(C.hits)}`);
       await up.close();
     } finally { await C.ctx.close(); }
   });
@@ -1266,8 +1299,8 @@ try {
       assert.equal((await text(up, '#lockPkBtn')).trim(), 'Google 로 확인하고 패스키 연결');
       await B.ctx.unroute('**/cia/wrapper/has_account', fail);
       await up.click('#lockPkBtn');
-      await until(up, () => location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', 60_000, '"패스키 만들기"');
-      assert.deepEqual(B.hits, { create: 0, get: 0 });
+      await until(up, () => document.getElementById('sessionsCard')?.checkVisibility() === true, 60_000, '열림(곧바로 만든다)');
+      assert.deepEqual(B.hits, { create: 1, get: 0 });
       await up.close();
     } finally { await B.ctx.close(); }
   });
