@@ -599,16 +599,17 @@ mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (bo
   // A#4: 래퍼 방식의 zkIdP 쿠키 세션이면 그 세션 값(r_s)을 함께 준다 — 이 탭의 저장값이 지워져도 화면이 서비스가 아는 세션으로 되살린다(같은 오리진의 쿠키 요청에만 답한다)
   meExtra: (req) => (WALLET_KIND === 'zkwrapper' && req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? { r_s: req.session.rs } : {}) });
 // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): zkIdP 방식의 서비스만. 토큰은 zk 로그인과 같은 JWKS·discovery 의 발급자로, aud 는 이 서비스의 arid 로 확인한다.
-// 조건 서비스(REQUIRE_DISCLOSURE)는 증명 없이 나이·국가를 알 수 없으므로 세션을 만들지 않는다(D3). 챌린지는 zk 로그인과 같은 1회용 저장소(/api/mode3/challenge)다.
+// 조건 서비스(REQUIRE_DISCLOSURE)도 세션을 만든다(2026-12-21 사용자 결정 — 스펙 D3 뒤집힘: 이 로그인에는 증명이 없어 조건을 확인하지 않는다, 그 서비스의 Google 로그인과 같은 취급).
+// 챌린지는 zk 로그인과 같은 1회용 저장소(/api/mode3/challenge)다.
 const ZKL_ENABLED = WALLET_KIND === 'zkwrapper';
-mountRpZkl(app, { enabled: ZKL_ENABLED, inactive: () => (verifier ? null : inactiveReason()), conditionService: REQUIRE_DISCLOSURE, consumeChallenge,
+mountRpZkl(app, { enabled: ZKL_ENABLED, inactive: () => (verifier ? null : inactiveReason()), consumeChallenge,
   verify: createZklTokenVerifier({ jwks: idpJwks, issuer: idpIssuer, arid: () => (reg?.status === 'approved' && reg.arid ? String(reg.arid) : null) }), store: accountStore, onLogin: logCookieLogin });
 if (SOCIAL.google.enabled || SOCIAL.naver.enabled) console.log(`[rp] 소셜 로그인: Google ${SOCIAL.google.enabled ? '켜짐' : '꺼짐'} · 네이버 ${SOCIAL.naver.enabled ? `켜짐(콜백 ${SOCIAL.naver.redirectUri})` : '꺼짐'}`);
 app.get('/api/mode3/rp_info', (req, res) => {
   res.json({ name: RP_NAME, requireDisclosure: REQUIRE_DISCLOSURE,   // 2026-10-15: 페이지 브랜드(zkONE/zkTWO) 표기용
        status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null, predicates: currentPredicates(),
        social: { google: { enabled: SOCIAL.google.enabled, clientId: SOCIAL.google.clientId, authorizeUrl: SOCIAL.google.authorizeUrl, redirectUri: SOCIAL.google.redirectUri }, naver: { enabled: SOCIAL.naver.enabled }, zkoidc: { enabled: ZKOIDC.enabled && ZKOIDC.clientId() !== null } },   // zkoidc: zkIdP 일반 OIDC(비교용, 2026-11-19)   // 2026-11-10 RP 소셜 버튼
-       zkl: { enabled: ZKL_ENABLED, session: !REQUIRE_DISCLOSURE },   // 2026-12-13 zkLogin 방식(스펙 zkl-style-login §7) — session: 조건 서비스면 세션을 만들지 않는다
+       zkl: { enabled: ZKL_ENABLED },   // 2026-12-13 zkLogin 방식(스펙 zkl-style-login §7). 2026-12-21(T6): 조건 서비스도 세션을 만든다 — 세션 표시(session)를 없앴다
        zklogin: ZKLOGIN.public,   // 2026-12-10 zkLogin 비교 로그인(스펙 zklogin-comparison-login §6) — enabled·reason·클라이언트 ID·돌아올 주소·증명 자료 오리진·회로 크기
        oidc: pkCIA.oidc });   // 2026-10-16: IdP 의 public_keys.oidc 중계 — 페이지는 enabled·provider, 2026-11-09 부터 providers.{google,naver}.enabled(버튼 활성)를 본다
 });

@@ -592,12 +592,6 @@ window.DemoStrings = {
     // zkLogin 방식(스펙 2026-12-13 zkl-style-login §6) — 승인 창 요약의 한 줄과 진행 줄
     user_auth_zkl_label: { ko: '로그인 방식', en: 'Sign-in method' },
     user_auth_zkl_line: { ko: 'zkLogin 방식 — zkIdP 가 이 서비스를 알게 되고, 서비스는 모든 서비스에서 같은 식별자를 받습니다.', en: 'zkLogin-style — zkIdP learns this service, and the service receives an identifier that is the same at every service.' },
-    // 2026-12-13 셀프 피드백 S3: 세션을 만들지 않는 서비스(요청의 표시용 칸 session: false)에서는 승인 창이 이 요청을 "로그인" 이라 부르지 않는다 — 제목·요약·이동·취소 줄
-    user_auth_zkl_cmp_title: { ko: '{service} — zkLogin 방식 비교', en: '{service} — zkLogin-style comparison' },
-    user_auth_zkl_cmp_label: { ko: '방식', en: 'Method' },
-    user_auth_zkl_cmp_line: { ko: 'zkLogin 방식 비교 — 이 서비스는 조건 증명이 필요해 로그인하지 않고, 서비스 화면에 비교 카드만 보입니다. zkIdP 가 이 서비스를 알게 되고, 서비스는 모든 서비스에서 같은 식별자를 받습니다.', en: 'zkLogin-style comparison — this service requires condition proofs, so you are not signed in; the service page shows only the comparison card. zkIdP learns this service, and the service receives an identifier that is the same at every service.' },
-    user_zkl_cmp_to_google: { ko: 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키를 확인합니다.', en: 'Going to Google — once it confirms you, you come back and confirm your passkey.' },
-    user_zkl_cmp_passkey_cancelled: { ko: '패스키 확인이 취소됐습니다 — 다시 확인하면 이어 갑니다.', en: 'The passkey check was cancelled — confirm again to continue.' },
     user_zkl_working: { ko: '패스키를 확인하고 zkIdP 의 세션 토큰을 받는 중입니다…', en: 'Checking your passkey and getting the session token from zkIdP…' },
     user_wrap_to_google: { ko: 'Google 로 이동합니다 — 계정을 고르면 돌아와 패스키로 로그인합니다.', en: 'Going to Google — pick an account, then you come back and sign in with your passkey.', ko_wr: 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키로 로그인합니다.', en_wr: 'Going to Google — once it confirms you, you come back and sign in with your passkey.' },
     user_wrap_resume_lost: { ko: 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', en: 'Could not resume after Google (10 minutes passed, or this page was reloaded) — start again from the page where you pressed the button: the service page for a sign-in, or the user page:' },
@@ -931,16 +925,13 @@ window.DemoStrings = {
     // PPID = Poseidon(H(iss), aud, sub, salt) 로 둔 변형이다 — 카드의 첫 줄이 그렇게 말한다. 수치의 출처: 논문 §5.1(약 110만 제약), 이 데모의 재구현(스펙 2026-12-10 §11 의 측정 — 약 34초·약 5GB),
     // Sui 문서의 Privacy 절(체인에 드러나는 값은 iss·aud·kid, sub 는 비공개 입력 — 스펙 2026-12-10 §11.6 에 원문). 왼쪽 열의 "약 1.2초" 는 같은 §11.4 표(pi_cred, 스레드 4개, witness 포함)
     rp_zkl_btn: { ko: 'zkLogin 방식으로 로그인', en: 'Sign in zkLogin-style' },
-    rp_zkl_btn_nosession: { ko: 'zkLogin 방식 비교 보기', en: 'Show the zkLogin-style comparison' },   // 2026-12-13 셀프 피드백 검토 N-7(조정자 판정): 세션을 만들지 않는 서비스에서 "로그인" 이라 이름 붙인 버튼이 "로그인하지 않고" 설명 위에 서지 않게
     rp_zkl_desc: { ko: '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', en: 'For comparison — zkIdP learns this service, and the service receives an identifier (sub) that is the same at every service. No proof is made.' },
     rp_zkl_title: { ko: 'zkLogin 방식 비교', en: 'zkLogin-style comparison' },
     rp_zkl_first: { ko: '이것은 zkLogin 이 아닙니다 — "zkIdP 로 로그인" 에서 두 가지를 zkLogin 처럼 바꾼 변형입니다: 세션 토큰의 aud 를 가리지 않고, PPID 를 zkLogin 주소와 같은 네 재료(iss·aud·sub·salt)로 계산합니다(식은 줄였습니다 — 아래). 그래서 sub 는 로그인마다 바뀌지 않고 모든 서비스에서 같은 값입니다(PPID 가 sub 에 기댑니다). 토큰을 낸 곳은 Google 이 아니라 zkIdP 이고, 증명은 만들지 않았습니다.', en: 'This is not zkLogin — it is "Sign in with zkIdP" with two things changed to work like zkLogin: the session token’s aud is not hidden, and PPID is computed from the same four inputs as a zkLogin address (iss, aud, sub, salt), with a shortened formula (below). So sub does not change at each sign-in and is the same value at every service (PPID depends on sub). The token was issued by zkIdP, not Google, and no proof was made.' },   // 2026-12-13 셀프 피드백 M2·S1: 바꾼 것은 둘이고 sub 가 고정되는 것은 그 결과다; 긴 실제 식은 사실 문단(rp_zkl_fact_proof)에
-    rp_zkl_desc_nosession: { ko: '비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', en: 'For comparison — this service requires condition proofs, so you are not signed in and only the comparison card is shown. zkIdP learns this service, and the service receives an identifier (sub) that is the same at every service. No proof is made.' },   // 2026-12-13 셀프 피드백 S3: rp_info.zkl.session === false 인 서비스의 선택 창 설명 줄
-    rp_zkl_no_session: { ko: '이 서비스는 조건 증명이 필요해 zkLogin 방식으로는 세션을 만들지 않습니다.', en: 'This service requires condition proofs, so no session is created the zkLogin-style way.' },
     rp_zkl_login_ok: { ko: 'zkLogin 방식으로 로그인했습니다 — 계정은 서비스가 보관합니다.', en: 'Signed in zkLogin-style — the account is held by the service.' },
     rp_zkl_col_zkidp: { ko: 'zkIdP 로 로그인', en: 'Sign in with zkIdP' },
     rp_zkl_col_zkl: { ko: 'zkLogin 방식', en: 'zkLogin-style' },
-    rp_zkl_col_zkl_note: { ko: '이 탭에서 마지막으로 zkLogin 방식으로 받은 값', en: 'Values last received the zkLogin-style way in this tab' },   // 2026-12-13 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 세션의 값이 아닐 때(로그아웃 뒤·zkIdP 로그인 뒤·세션을 만들지 않는 서비스)
+    rp_zkl_col_zkl_note: { ko: '이 탭에서 마지막으로 zkLogin 방식으로 받은 값', en: 'Values last received the zkLogin-style way in this tab' },   // 2026-12-13 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 세션의 값이 아닐 때(로그아웃 뒤·zkIdP 로그인 뒤)
     rp_zkl_close_btn: { ko: '닫기', en: 'Close' },
     rp_zkl_r_aud: { ko: 'zkIdP 가 아는 서비스', en: 'Service zkIdP knows' },
     rp_zkl_r_sub: { ko: '서비스가 받는 sub', en: 'sub the service receives' },
@@ -956,7 +947,6 @@ window.DemoStrings = {
     rp_zkl_v_proof_zkl: { ko: '없음 — 서비스는 이 PPID 를 검증하지 못했습니다', en: 'None — the service could not verify this PPID' },
     rp_zkl_v_eth_zk: { ko: 'PPID 스마트 계정', en: 'PPID smart account' },
     rp_zkl_v_eth_zkl: { ko: '서비스가 보관하는 계정', en: 'Account held by the service' },
-    rp_zkl_v_eth_zkl_none: { ko: '없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다', en: 'None — this service creates no session the zkLogin-style way' },   // 2026-12-13 셀프 피드백 M3
     rp_zkl_fact_proof: { ko: '이 변형의 PPID 식 Poseidon(H(iss), aud, sub, salt) 는 실제 zkLogin 의 주소 식이 아니라, 같은 네 재료에 기대는 줄인 식입니다. Sui 의 문서에 따르면 실제 식은 addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)), zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed) 이고 kc 는 키 클레임(sub)입니다 — 전체 플로우의 zkLogin 그림은 이것을 "주소 = H(iss, H(sub, aud, H(salt)))" 로 줄여 그렸습니다. 실제 zkLogin 의 회로는 논문 §5.1 에 따르면 약 110만 제약이고, 이 데모의 zkLogin 재구현은 이 데모를 만든 PC 의 브라우저에서 증명에 약 34초·메모리 약 5GB 가 들었습니다.', en: 'This variant’s PPID formula Poseidon(H(iss), aud, sub, salt) is not the real zkLogin address formula but a shortened one that depends on the same four inputs. According to Sui’s documentation the real one is addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)) and zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed), where kc is the key claim (sub) — the zkLogin figure on the whole-flow page draws it in short as "address = H(iss, H(sub, aud, H(salt)))". According to the paper §5.1 the real zkLogin circuit has about 1.1M constraints, and this demo’s zkLogin re-implementation took about 34 s and about 5 GB of memory to prove in a browser on the PC this demo was built on.' },   // 2026-12-13 셀프 피드백 M2: "실제 zkLogin 은 이 계산을 회로로 증명합니다" 를 뺐다 — 이 변형의 식은 실제 식이 아니다. 실제 식은 Sui 문서(concepts/cryptography/zklogin, 2026-12-13 확인) 그대로, 그림은 flow.html
     rp_zkl_fact_sub: { ko: '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.', en: 'In this variant there is no proof, so the service’s server receives the session token as is and sees sub. According to Sui’s documentation, the values revealed on chain in real zkLogin are iss, aud and kid, and sub is a private input to the proof — the JWT itself is received by the app’s page and by the salt and proving services.' },   // 2026-12-13 최종 검토 I-2: "실제 zkLogin 보다 서비스에 드러나는 것이 많습니다" 를 뺐다 — 출처는 체인만 말하고, 실제 zkLogin 에서도 앱 화면은 JWT 를 받는다(전체 플로우의 zkLogin 그림 ③·④)
     rp_zkl_jwt: { ko: 'zkLogin 방식으로 받은 세션 토큰(JWT) 본문 보기', en: 'Show the session token (JWT) payload received the zkLogin-style way' },   // 2026-12-13 최종 검토 m2: 아래 "zkIdP 가 이 서비스에 알려 준 것" 의 같은 이름 칸(zk 세션 토큰)과 가른다
@@ -2200,7 +2190,6 @@ window.DemoStrings = {
     request_failed: { ko: '세션 요청 실패', en: 'Request failed', ko_wr: '요청이 실패했습니다', en_wr: 'The request failed' },
     revoked_ok: { ko: '폐기 요청 접수', en: 'Revocation accepted' },
     login_failed: { ko: '로그인 실패', en: 'Login failed' },
-    zkl_cmp_failed: { ko: 'zkLogin 방식 비교를 보이지 못했습니다', en: 'Could not show the zkLogin-style comparison' },   // 2026-12-15(미뤄 둔 Minor B1): 세션을 만들지 않는 서비스에서 "zkLogin 방식 비교 보기" 의 실패 — 그 동작은 로그인이 아니다
     reval_failed: { ko: '재검증 실패', en: 'Revalidation failed' },
     tx_failed: { ko: '전송 실패', en: 'Send failed' },
     rp_state_unread: { ko: '로그인 상태를 읽지 못했습니다', en: 'Could not read the sign-in state' },   // 2026-12-19(점검 A#7): 첫 로딩에 서비스 서버에 닿지 못했다

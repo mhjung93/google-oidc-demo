@@ -1107,10 +1107,7 @@
       const z = info?.zklogin, on = Boolean(z?.enabled), shown = zkloginShown();
       $('zkloginBtn').hidden = !shown; for (const id of ['zkloginBtn', 'idpLoginBtn', 'zklBtn']) setZkBusyMark($(id));
       { const zklOff = Boolean(info) && !info.zkl?.enabled; $('zklBtn').hidden = zklOff; $('zklDesc').hidden = zklOff; }
-      // 2026-12-13 셀프 피드백 S3: 세션을 만들지 않는 서비스(rp_info.zkl.session === false)는 누르기 전에 그렇게 말한다 — Google·패스키를 다 거친 뒤에야 알지 않게
-      { const d = $('zklDesc'), k = info?.zkl?.session === false ? 'rp_zkl_desc_nosession' : 'rp_zkl_desc'; if (d.dataset.i18n !== k) d.dataset.i18n = k; d.textContent = tt(k) || d.textContent; }
-      // 검토 N-7(조정자 판정): 그 서비스에서는 버튼도 "로그인" 이라 부르지 않는다
-      { const b = $('zklBtn').querySelector('span'), k = info?.zkl?.session === false ? 'rp_zkl_btn_nosession' : 'rp_zkl_btn'; if (b.dataset.i18n !== k) b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; }
+      // 2026-12-21(사용자 결정 T6): 조건 서비스(zkTWO)도 버튼 이름·설명이 같다 — 그전(셀프 피드백 S3·검토 N-7)에는 세션을 만들지 않는 서비스라 "비교 보기" 로 바꿔 불렀다
       const note = $('loginModalNote');
       if (zkBusy && !$('loginModal').hidden) { showModalNote('rp_zklogin_busy', ''); note.dataset.zkBusy = '1'; }
       else if (note.dataset.zkBusy) { if (!zkBusy) note.hidden = true; delete note.dataset.zkBusy; }
@@ -1420,7 +1417,6 @@
         return [c, ' ', b];
       };
       body.append(el('p', { id: 'zklFirst', className: 'zkl-first', textContent: tt('rp_zkl_first') }));
-      if (info?.zkl?.session === false) body.append(el('p', { id: 'zklNoSession', className: 'zkl-no-session', textContent: tt('rp_zkl_no_session') }));
       // 왼쪽 열: 지금 로그인된 zkIdP 세션 → 이 탭의 마지막 zkIdP 로그인 → 없으면 안내
       let lastZk = ssGet(ZKID_LAST_KEY);
       if (lastZk && (decOf(lastZk.arid) === null || decOf(lastZk.arid) !== decOf(info?.arid))) { lastZk = null; try { sessionStorage.removeItem(ZKID_LAST_KEY); } catch { /* 저장소 없음 */ } }   // 다른 서비스 등록(데모 초기화)·옛 모양의 값
@@ -1434,9 +1430,9 @@
         ['rp_zkl_r_sub', [tt('rp_zkl_v_sub_zk')], [tt('rp_zkl_v_sub_zkl'), el('br'), ...val('sub', s.sub, true)]],
         ['rp_zkl_r_ppid', zkPpidCell, ['Poseidon(H(iss), aud, sub, salt) =', el('br'), ...val('ppid', s.ppid, true)]],
         ['rp_zkl_r_proof', [proveMs !== null ? tt('rp_zkl_v_proof_zk', { s: (proveMs / 1000).toFixed(1) }) : tt('rp_zkl_v_proof_zk_typ')], [tt('rp_zkl_v_proof_zkl')]],
-        ['rp_zkl_r_eth', [tt('rp_zkl_v_eth_zk')], [tt(info?.zkl?.session === false ? 'rp_zkl_v_eth_zkl_none' : 'rp_zkl_v_eth_zkl')]],   // 셀프 피드백 M3: 세션을 만들지 않는 서비스에는 보관 계정도 없다
+        ['rp_zkl_r_eth', [tt('rp_zkl_v_eth_zk')], [tt('rp_zkl_v_eth_zkl')]],   // 2026-12-21(T6): 조건 서비스도 보관 계정이 생긴다(그전 셀프 피드백 M3 에는 "없음")
       ];
-      // 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤·세션을 만들지 않는 서비스) 그 출처를 열 머리에 밝히고 "닫기" 를 둔다
+      // 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤) 그 출처를 열 머리에 밝히고 "닫기" 를 둔다
       const past = !(rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl');
       // 검토 N-10: 좁은 화면에서는 CSS 가 표를 grid 로 바꾼다 — 화면 읽기 프로그램에 표로 남도록 role 을 적어 둔다
       const R = (e, role) => { e.setAttribute('role', role); return e; };
@@ -1467,11 +1463,9 @@
       const next = [$('loginBtn'), $('logoutBtn')].find((b) => b && b.checkVisibility());
       if (next) next.focus();
     }
-    /** "zkLogin 방식으로 로그인": 챌린지 → 승인 창(mode3-zkl) → POST /api/rp/zkl/login. 세션이면 로그인된 화면(보관 계정 보기)과 카드, 조건 서비스면 카드만(세션 없음 — D3).
+    /** "zkLogin 방식으로 로그인": 챌린지 → 승인 창(mode3-zkl) → POST /api/rp/zkl/login → 로그인된 화면(보관 계정 보기)과 카드 — 조건 서비스도 같다(2026-12-21 T6, 그전 D3 에는 카드만).
      *  실패는 로그인 카드의 결과 칸(#verdict)에 사유 문장으로(D11). 처리 중에는 "로그인" 이 열린 승인 창을 앞으로 가져온다(zkIdP 로그인과 같은 잠금). */
     async function startZklLogin() {
-      // 결과 칸의 실패 머리말: 세션을 만들지 않는 서비스(zkTWO)에서는 이 동작이 "zkLogin 방식 비교 보기" 다 — 로그인이 아니다(2026-12-15 미뤄 둔 Minor B1). 아래 사유 문장은 그대로
-      const zklFailHead = () => (info?.zkl?.session === false ? 'zkl_cmp_failed' : 'login_failed');
       if ($('loginBtn').dataset.tourBusy === '1') { focusPopup(); return; }
       if (lockedPress($('verdict'))) return;   // 다른 승인 창(출금·다시 확인)이 열려 있다 — 2026-12-15 후속 G2
       $('loginBtn').dataset.tourBusy = '1';
@@ -1480,38 +1474,31 @@
       pendingVerdict($('verdict'), 'working');
       try {
         // 서비스 정보를 못 읽으면(서비스에 닿지 못함 — 2026-12-19 점검 A#7): 로그인을 시작하지 못했다(rp_unreachable). 그전에는 영문 원문("Failed to fetch")이 보였다
-        if (!info) { try { await loadInfo(); } catch (e) { setVerdict($('verdict'), false, zklFailHead(), { reason: 'rp_unreachable', detail: e?.message ?? null }); return; } }
+        if (!info) { try { await loadInfo(); } catch (e) { setVerdict($('verdict'), false, 'login_failed', { reason: 'rp_unreachable', detail: e?.message ?? null }); return; } }
         const ch = await post('/api/mode3/challenge', {}, RP_READ_MS).then((r) => r.json()).catch(() => ({ ok: false, reason: 'rp_unreachable' }));
-        if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, zklFailHead(), { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
+        if (!ch.ok || !ch.r_s) { setVerdict($('verdict'), false, 'login_failed', { reason: ch.reason ?? 'challenge_failed', detail: ch }); return; }
         const r_s = String(ch.r_s);
         pendingVerdict($('verdict'), 'rp_login_in_popup');
         let res;
-        // session: false 는 표시용(셀프 피드백 S3) — 승인 창이 이 요청을 "로그인" 이라 부르지 않게. 지갑은 검사에 쓰지 않는다
-        try { res = await viaWindow(run, () => popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s, ...(info?.zkl?.session === false ? { session: false } : {}) })); }
+        try { res = await viaWindow(run, () => popupCall('mode3-zkl', { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, serviceName: SERVICE_NAME, r_s })); }
         catch (e) {
-          setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : zklFailHead(), () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
+          setVerdict($('verdict'), false, e.reason === 'popup_blocked' ? 'popup_blocked' : 'login_failed', () => ({ summary: tt(POPUP_HINT[e.reason] ?? '') || e.message, reason: e.reason, detail: e.message }));
           return;
         }
-        if (!res?.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: res?.reason ?? 'internal', detail: res }); return; }
+        if (!res?.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: res?.reason ?? 'internal', detail: res }); return; }
         const rb = await post('/api/rp/zkl/login', { id_token: res.id_token, ppid: res.ppid, r_s }).then((r) => r.json()).catch((e) => ({ ok: false, reason: 'rp_unreachable_request', unconfirmed: timedOut(e) }));   // 승인 창 뒤의 제출 — "시작하지 못했다" 가 아니다(2026-12-19 점검 A#18)
         // 상한을 넘긴 제출(L10 — 판정 P1): 서비스가 그사이 로그인시켰을 수 있다 — "실패" 가 아니라 확인하지 못했다고 말하고 로그인 상태를 다시 읽는다(만들어졌으면 화면이 로그인된다)
         if (rb.unconfirmed) { setVerdict($('verdict'), null, 'request_unconfirmed', { pending: true, reason: rb.reason }); refreshMe(); return; }
-        if (!rb.ok) { setVerdict($('verdict'), false, zklFailHead(), { reason: rb.reason ?? 'internal', detail: rb }); return; }
+        if (!rb.ok) { setVerdict($('verdict'), false, 'login_failed', { reason: rb.reason ?? 'internal', detail: rb }); return; }
         keepZklSeen(rb.seen);
-        if (rb.session) {
-          // 쿠키 세션이 이 zkLogin 방식 계정으로 바뀌었다 — 이 탭에 남은 zkIdP 세션(저장분·PPID)은 Google 로그인처럼 지운다(되살아나 두 계정이 섞이지 않게)
-          let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; }
-          await endZkidSession(saved?.r_s ? String(saved.r_s) : null);
-          lastPPID = null; lastAccount = null;
-          setVerdict($('verdict'), true, 'login_ok', () => ({ summary: tt('rp_zkl_login_ok') }));
-          await refreshMe();
-        } else {
-          clearVerdict($('verdict'));
-          renderZklCard();
-          $('zklCard').scrollIntoView({ block: 'start' });
-        }
+        // 쿠키 세션이 이 zkLogin 방식 계정으로 바뀌었다 — 이 탭에 남은 zkIdP 세션(저장분·PPID)은 Google 로그인처럼 지운다(되살아나 두 계정이 섞이지 않게)
+        let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; }
+        await endZkidSession(saved?.r_s ? String(saved.r_s) : null);
+        lastPPID = null; lastAccount = null;
+        setVerdict($('verdict'), true, 'login_ok', () => ({ summary: tt('rp_zkl_login_ok') }));
+        await refreshMe();
       } catch (e) {
-        setVerdict($('verdict'), false, zklFailHead(), () => ({ summary: e.message, detail: e.message }));
+        setVerdict($('verdict'), false, 'login_failed', () => ({ summary: e.message, detail: e.message }));
       } finally { delete $('loginBtn').dataset.tourBusy; endWindowRun(run); Demo.tour?.applyLocks(); }
     }
     $('zklBtn').addEventListener('click', () => { if (zkBusy) return; closeLoginModal(); startZklLogin(); });   // 무거운 zkLogin 증명 중 — 선택 창의 안내가 말한다(2026-12-18 — 그전에는 disabled)

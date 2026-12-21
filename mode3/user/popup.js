@@ -65,8 +65,6 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     if (req.allowAgent === '1' || req.allowAgent === true) out.push(tt('wallet_cond_agent'));
     return out.filter(Boolean);
   }
-  /** zkLogin 방식 요청인데 서비스가 세션을 만들지 않는다고 알렸다(표시용 — 없으면 로그인 문구). */
-  const zklCmp = (req) => req?.type === 'mode3-zkl' && req.session === false;
   /** 요약 표(#authSummary)에 한 줄을 더한다. 값은 서비스가 보낸 것일 수 있어 textContent 로만 들어간다. */
   function row(labelKey, value) {
     const dt = document.createElement('dt');
@@ -86,8 +84,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       row('wallet_auth_conditions', conds.length ? conds.join(' · ') : tt('wallet_cond_none'));
     }
     // zkLogin 방식(스펙 2026-12-13 §6): 조건 줄이 없다(이 방식은 조건을 증명하지 않는다) — 무엇이 드러나는지 한 줄
-    // 세션을 만들지 않는 서비스(요청의 표시용 칸 session: false — 셀프 피드백 S3)에서는 "로그인" 이라 부르지 않는다. 이 칸은 문구에만 쓴다(검사에 쓰지 않는다)
-    if (req.type === 'mode3-zkl') { if (zklCmp(req)) row('user_auth_zkl_cmp_label', tt('user_auth_zkl_cmp_line')); else row('user_auth_zkl_label', tt('user_auth_zkl_line')); }
+    // 2026-12-21(T6): 조건 서비스도 같은 문장 — 그전(셀프 피드백 S3)에는 요청의 표시용 칸 session: false 로 "비교" 라 불렀다(두 서비스가 같게 하려고 없앴다)
+    if (req.type === 'mode3-zkl') row('user_auth_zkl_label', tt('user_auth_zkl_line'));
     if (req.type === 'mode3-request') row('user_auth_request_title', req.body === 'balance' ? (tt('user_auth_sign_balance') || '현재 잔액 확인 요청에 세션키로 서명합니다') : (tt('user_auth_sign_body', { body: String(req.body) }) || String(req.body)));   // 2026-10-21: RP 의 잔액 확인
   }
   /** 신원 줄(스펙 2026-10-16 §3.2): 어느 계정으로 로그인하는지 — provider 만, 이메일·이름은 없다(범위 밖). */
@@ -115,7 +113,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // zkIdP 로그인(2026-11-19): 제목은 zkIdP 오리진 대조를 통과한 뒤에만 그린다(리뷰 M5 — 남의 사이트가 이 창을 zkIdP 로그인 화면처럼 보이게 하지 못한다)
     if (lastReq.type === 'mode3-idp-login') { if (idpLoginOk) $('authTitle').textContent = signupMode ? (tt('user_auth_signup_title') || 'zkIdP 계정 만들기') : (tt('user_auth_idp_login_title') || 'zkIdP 로그인'); else tte($('authTitle'), 'wallet_auth_waiting'); return; }
     const service = cleanServiceName(lastReq.serviceName) || lastReq.origin;
-    const key = lastReq.type === 'mode3-request' ? null : lastReq.type === 'mode3-tx' ? 'user_auth_tx_title' : lastReq.type === 'mode3-revalidate' ? 'user_auth_revalidate_title' : zklCmp(lastReq) ? 'user_auth_zkl_cmp_title' : 'wallet_auth_approving';
+    const key = lastReq.type === 'mode3-request' ? null : lastReq.type === 'mode3-tx' ? 'user_auth_tx_title' : lastReq.type === 'mode3-revalidate' ? 'user_auth_revalidate_title' : 'wallet_auth_approving';
     $('authTitle').textContent = key ? (tt(key, { service }) || service) : [service, tt('user_auth_request_title')].filter(Boolean).join(' — ');
   }
   // 언어·전문가 전환 — 제목·요약은 스크립트가 만든 텍스트라 여기서 다시 그린다.
@@ -376,8 +374,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const { url, state } = googleAuthUrl({ authorizeUrl: cfg.authorizeUrl, clientId: cfg.clientId, redirectUri: cfg.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
     // 남기는 것은 서비스 요청(공개값)·발신 오리진·state·시각뿐이다. Google 에서 돌아온 이 창만 읽는다(이 오리진·이 창의 sessionStorage).
     saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: evOrigin });
-    if (zklCmp(req)) say('user_zkl_cmp_to_google', 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키를 확인합니다.');
-    else say('user_wrap_to_google', 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키로 로그인합니다.');
+    say('user_wrap_to_google', 'Google 로 이동합니다 — 확인이 끝나면 돌아와 패스키로 로그인합니다.');
     location.assign(url);
   }
   // ---- /user 에서 Google 을 다녀온 동작의 귀로(래퍼 방식) — 종류마다 일을 끝내고 결과를 한 키에 { trip, … } 로 남긴 뒤 /user 로 돌아간다(2026-11-28 한 벌로 합침). ----
@@ -651,7 +648,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         return reply({ ok: true, id_token, ppid, sub, timings });
       }
       if (r.body?.reason === 'passkey_cancelled') {
-        const [k, fb] = zklCmp(req) ? ['user_zkl_cmp_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어 갑니다.'] : ['user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'];
+        const [k, fb] = ['user_wrap_passkey_cancelled', '패스키 확인이 취소됐습니다 — 다시 확인하면 이어서 로그인합니다.'];
         cancels++;
         if (!(await waitClick('authWrapRetryBtn', tt('user_wrap_retry_passkey') || '패스키 다시 확인', k, fb, { stop: cancels >= 2 }))) { step('패스키 확인을 그만뒀다.'); return reply({ ok: false, reason: 'user_denied' }); }
         continue;

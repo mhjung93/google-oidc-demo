@@ -53,7 +53,6 @@ body { background: var(--bg); }
 .card.market-panel, .card.assets-panel, .card.compliance-panel, .card.seen-panel, .card.zklogin-panel, .card.zkl-panel { min-width: 0; }
 /* zkLogin 방식 비교 카드(2026-12-13 스펙 zkl-style-login §8) — 첫 줄("zkLogin 이 아닙니다")은 눈에 띄는 띠, 표는 칸 안에서 줄을 바꾼다(좁은 화면에서 옆으로 넘치지 않게) */
 .zkl-panel .zkl-first { margin: 0 0 10px; padding: 10px 12px; border: 1px solid #ffd9a0; border-radius: 10px; background: #fff4e5; color: #6b4000; font-size: 14px; font-weight: 700; line-height: 1.6; }
-.zkl-panel .zkl-no-session { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 14px; font-weight: 700; line-height: 1.6; }
 .zkl-panel .zkl-table-wrap { margin-top: 4px; }
 .zkl-panel .zkl-cmp { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13.5px; line-height: 1.55; }
 .zkl-panel .zkl-cmp th, .zkl-panel .zkl-cmp td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

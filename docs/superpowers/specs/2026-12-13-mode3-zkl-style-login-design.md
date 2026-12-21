@@ -24,6 +24,7 @@
 - **D1. `sub` 는 실제 auid 가 아니다.** `sub = Poseidon(T_ZKL_SUB, auid)`(10진 글자열) — 계정마다 고정이고 모든 서비스에서 같다. 증명이 없어 서비스가 토큰을 직접 보므로, 실제 auid 를 넣으면 이 버튼이 본래 약속("zkIdP 의 auid 는 서비스에 오지 않는다")을 깬다. 비교의 요점("모든 서비스에서 같은 값")은 그대로다.
 - **D2. ETH 는 서비스가 보관하는 계정으로.** 증명이 없으면 PPID 스마트 계정을 움직일 수 없다(그 주소로 보낸 ETH 는 갇힌다). 이 세션은 쿠키 전용 로그인의 기존 보관 계정 길(`/api/rp/ledger` — 입금·구매·보관 출금)을 쓴다. 변형의 PPID 는 **어디에서도** `computeAddress` 에 들어가지 않는다.
 - **D3. 조건을 건 서비스(`REQUIRE_DISCLOSURE`)에서는 세션을 만들지 않는다.** 토큰은 확인하고 비교 카드는 보이되, 증명 없이는 나이·국가 조건을 확인할 수 없으므로 로그인시키지 않는다.
+  > **2026-12-21 뒤집힘**(사용자 결정 — "zkone과 zktwo가 서로 다르게 동작하는 것처럼 보이는데, selective disclosure proof 빼고는 전부 똑같이 동작하도록 해줘"): 조건 서비스도 zkLogin 방식으로 세션(쿠키 + 보관 계정)을 만든다. 이 로그인에는 증명이 없어 서비스는 조건을 확인하지 않는다 — 그 서비스의 Google 로그인과 같은 취급이다. 버튼·설명·승인 창·카드·응답이 두 서비스에서 같고, 세션 없는 갈래(`rp_info.zkl.session`·응답의 `session`·요청의 표시용 `session: false`·그 문구들)는 없앴다.
 - **D4. 서비스는 PPID 를 검증하지 못한다 — 지갑이 계산해 보낸 값이다.** 카드에 그대로 적는다. 서비스는 `sub` ↔ PPID 의 짝을 처음 본 값으로 고정한다(같은 `sub` 가 다른 PPID 를 대면 거절).
 - **D5. zkIdP 계정이 없는 브라우저는 안내만.** 계정 만들기(패스키·등록)는 "zkIdP 로 로그인" 길에만 있다 — 없으면 "먼저 zkIdP 로 한 번 로그인하세요".
 - **D6. 버튼 이름 "zkLogin 방식으로 로그인".** 카드 첫 줄: zkLogin 이 아니라 그 두 성질만 흉내 낸 변형이고 증명은 만들지 않았다.
@@ -63,18 +64,18 @@
 - `core.zklLogin({ arid, origin, cert_s, r_s })`(래퍼만): 등록이 없으면 `409 zkl_no_account` → 서비스 확인(`checkService`) → 패스키(salt·연결 열쇠) → `POST /cia/wrapper/zkl_token` → 받은 토큰의 `aud`·`nonce`·`sub` 를 대조 → `ppid = zklPpid(…)` → `{ id_token, ppid, sub, timings }`.
 - 지갑의 `sessions`·`registration`·사본·증명 캐시를 쓰지 않는다(D13).
 - 2026-12-13(구현·검토 반영): 요청과 `core.zklLogin`·`core.zklPrecheck`(Google 가기 전의 같은 검사) 의 본문에 `pk_trace` 도 싣는다 — 서비스 인증서 `cert_s` 가 (arid, origin, pk_trace) 위의 서명이라 없으면 `checkService` 를 할 수 없다. 검사 순서는 형식(400 `zkl_bad_request`) → 요청 오리진 = 인증서 오리진·`checkService`(403 `bad_rp_cert`) → 계정(409 `zkl_no_account`) → 이 브라우저가 아는 폐기(403 `account_disabled`) → 패스키 연결(409 `passkey_setup_required`) — 인증서가 먼저라 계정 유무는 인증서를 가진 서비스에만 알린다. 받은 토큰이 요청과 다르면 502 `zkl_token_mismatch`. 토큰의 서명·만료는 서비스가 본다(지갑은 iss·aud·sub·nonce·zkl_style 을 아는 값과 대조할 뿐이다).
-- 2026-12-13(셀프 피드백 S3): 요청에 표시용 칸 하나 `session`(선택). 서비스가 세션을 만들지 않으면(`rp_info.zkl.session === false`) 서비스 화면이 `session: false` 를 싣고, 승인 창은 그때 이 요청을 "로그인" 이라 부르지 않는다 — 제목 "{서비스} — zkLogin 방식 비교", 요약 "방식: zkLogin 방식 비교 — 이 서비스는 조건 증명이 필요해 로그인하지 않고, 서비스 화면에 비교 카드만 보입니다. …", Google 로 가는 줄·패스키 취소 줄도 같은 뜻으로. 지갑은 이 칸을 문구에만 쓰고 검사·코어 요청에는 쓰지 않는다(없으면 예전 문구).
+- 2026-12-13(셀프 피드백 S3): 요청에 표시용 칸 하나 `session`(선택). 서비스가 세션을 만들지 않으면(`rp_info.zkl.session === false`) 서비스 화면이 `session: false` 를 싣고, 승인 창은 그때 이 요청을 "로그인" 이라 부르지 않는다 — 제목 "{서비스} — zkLogin 방식 비교", 요약 "방식: zkLogin 방식 비교 — 이 서비스는 조건 증명이 필요해 로그인하지 않고, 서비스 화면에 비교 카드만 보입니다. …", Google 로 가는 줄·패스키 취소 줄도 같은 뜻으로. 지갑은 이 칸을 문구에만 쓰고 검사·코어 요청에는 쓰지 않는다(없으면 예전 문구). — 2026-12-21 없앰(D3 뒤집힘): 요청에 이 칸이 없다.
 
 ## 7. 서비스(`mode3_rp.js`, 새 `lib/mode3_rp_zkl.js`, `lib/mode3_rp_accounts.js`)
 
-- `rp_info.zkl = { enabled: <래퍼 방식>, session: !REQUIRE_DISCLOSURE }`.
+- `rp_info.zkl = { enabled: <래퍼 방식>, session: !REQUIRE_DISCLOSURE }`. — 2026-12-21: `{ enabled: <래퍼 방식> }`(세션 표시 없음 — D3 뒤집힘).
 - `POST /api/rp/zkl/login { id_token, ppid, r_s }`:
   1. 형식 → 챌린지 `r_s` 소비(1회).
   2. 토큰: ES256 서명(기존 JWKS)·`iss`(discovery)·`aud` = 자기 arid·`exp`·`zkl_style === true`·`zkid_plain` 없음·`nonce === r_s`·`sub`·`ppid` 가 필드 안의 10진.
-  3. 조건 서비스면 세션 없이 `{ ok: true, session: false, seen }`(D3).
+  3. 조건 서비스면 세션 없이 `{ ok: true, session: false, seen }`(D3). — 2026-12-21 뒤집힘: 이 단계는 없다. 응답은 늘 `{ ok: true, seen }` 이고 세션을 만든다.
   4. 계정: 수단 `zkl`(키 `sub`), 계정에 `zkl: { sub, ppid }`. 같은 `sub` 의 저장된 `ppid` 와 다르면 `409 zkl_ppid_mismatch`(세션 없음, D4).
   5. 쿠키 세션 `setRpSession(req, id, 'zkl')`, 로그인 기록 `{ at, via: 'zkl', rpAccount }`.
-  6. 답 `{ ok: true, session: true, seen }`.
+  6. 답 `{ ok: true, session: true, seen }`. — 2026-12-21: `{ ok: true, seen }`.
 - `seen`(로그인 답과 `/api/rp/me`): `{ protocol: 'zkl', issuer: 'zkidp', iss, sub, aud, ppid, jwt }`.
 - 보관 주소를 보이는 조건에 `zkl` 수단을 더한다. `verifyIdToken`(zk 로그인)은 `zkl_style` 토큰을 거절한다(D10).
 - 무거운 zkLogin: `rp_info.zklogin.enabled` 는 `MODE3_RP_ZKLOGIN_PROOF=1` 일 때만 참(D7). 꺼짐 이유 `not_shown`.
@@ -102,7 +103,7 @@
   - 첫 줄: 바꾼 것은 둘(aud 를 가리지 않음, PPID 를 zkLogin 주소와 같은 네 재료 iss·aud·sub·salt 로 계산 — 식은 줄였다)이고, "그래서 sub 는 로그인마다 바뀌지 않고 모든 서비스에서 같은 값"(PPID 가 sub 에 기댄다)이라고 밝힌다. 그전 "두 가지만 … PPID 를 Poseidon(H(iss), aud, sub, salt) 로" 는 sub 의 변화를 빠뜨렸다.
   - 첫 사실 문장: 위의 "실제 zkLogin 은 이 계산을 회로로 증명한다" 는 거짓이었다 — 이 변형의 식은 실제 식이 아니다. 이제 "이 변형의 PPID 식 Poseidon(H(iss), aud, sub, salt) 는 실제 zkLogin 의 주소 식이 아니라 같은 네 재료에 기대는 줄인 식" 이고, 실제 식은 Sui 문서 그대로 addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)), zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed)(kc 는 키 클레임 sub) — 전체 플로우 그림의 "주소 = H(iss, H(sub, aud, H(salt)))" 가 그 줄인 그림이다. 회로 크기(논문 §5.1 약 110만)·재구현 측정(약 34초·5GB)은 그대로.
   - 표의 aud 줄 왼쪽: "세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다"(이 줄은 토큰의 aud 를 말한다). 데모 전체의 "zkIdP 는 어느 서비스인지 모른다" 문장은 사용자 결정으로 남긴다.
-  - 세션을 만들지 않는 서비스: ETH 줄 오른쪽 "없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다"(검토 N-3 로 고침), 선택 창의 설명 줄 "비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. …", 승인 창은 §6 의 `session: false`.
+  - 세션을 만들지 않는 서비스: ETH 줄 오른쪽 "없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다"(검토 N-3 로 고침), 선택 창의 설명 줄 "비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. …", 승인 창은 §6 의 `session: false`. — 2026-12-21 없앰(D3 뒤집힘): 두 서비스가 같은 줄·같은 설명이다.
   - aud 의 arid 는 sub·PPID 와 같은 규칙(Demo.short)과 복사 버튼. 줄인 값은 한 줄(가운데에서 꺾이지 않는다) — 560px 이하에서는 줄 이름을 그 줄 위로 올리고 두 값 칸이 반씩 쓴다.
   - 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤·세션을 만들지 않는 서비스) 열 머리 아래 "이 탭에서 마지막으로 zkLogin 방식으로 받은 값" 과 카드 아래 "닫기"(카드를 숨기고 이 탭의 표시 값 rp.zklSeen·rp.zkidLast 만 지운다). 로그인된 동안에는 둘 다 없다(그 카드는 지금 세션의 설명이다).
   - 2026-12-13(셀프 피드백 검토 N-7, 조정자 판정): 세션을 만들지 않는 서비스에서는 선택 창의 둘째 버튼 이름을 "zkLogin 방식 비교 보기"(en "Show the zkLogin-style comparison")로 한다 — "로그인" 이라 이름 붙인 버튼 바로 아래 설명이 "로그인하지 않고" 라 말하는 모순을 없앤다. 조건 없는 서비스는 "zkLogin 방식으로 로그인" 그대로.
@@ -125,10 +126,10 @@
 - 서비스는 PPID 를 검증하지 못한다(D4).
 - 2026-12-13(셀프 피드백 S5): sub 가 누구에게서 오는가가 다르다. 이 변형의 sub 는 zkIdP 계정에 고정된 가명에서 나오고(sub = Poseidon(T_ZKL_SUB, auid)), 그 가명은 패스키의 비밀에서 나온다(auid = Poseidon(T_AUID2, s_u)) — salt(= Poseidon(T_ZKL_SALT, s_u))와 같은 비밀에 매여, 정직한 지갑에서는 sub 하나에 salt 가 하나뿐이다(D4 의 거절은 지갑을 거치지 않은 PPID 에만 닿는다). 실제 zkLogin 은 Sui 문서에 따르면 주소가 `sub`(user identifier)·`iss`(provider)·`aud`(application)·`user_salt` 에서 나온다 — sub 는 토큰을 낸 곳의 사용자 식별자이고 salt 와 다른 재료다. §1 의 "sub 는 발급자가 정한 고정 식별자" 는 이 뜻(zkIdP 가 계정마다 정한 값)이다.
 - 2026-12-13(셀프 피드백 M1, 검토 N-1·N-5 로 문장 고침): 이 방식의 세션은 서비스가 쿠키만으로 이어 가는 세션이라("zkIdP 로 로그인" 한 세션도 쿠키 세션이지만 서비스가 그때마다 체인을 다시 본다 — `zkidCookieAlive`) 계정 폐기·만료가 닿지 않는다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나(쿠키 세션이 새로 바뀐다), 서비스가 다시 시작할 때 끝난다. 그래서 "계정을 폐기하면 모든 서비스의 로그인이 끝난다" 류의 문장(사용자 페이지의 확인 창·결과 문장·잠금 카드, 시연 문서)을 "zkIdP 로 로그인" 한 세션으로 좁히고 이 절을 붙였다. 동작은 바꾸지 않았다.
-- 조건 서비스에서는 세션이 없다(D3).
+- 조건 서비스에서는 세션이 없다(D3). — 2026-12-21 뒤집힘: 조건 서비스도 세션이 있다(위 D3).
 - zkIdP 의 기록은 재시작하면 사라진다(D12).
 - 2026-12-15(Task 2 검토 M-4): 서비스가 sub 마다 고정한 PPID 는 풀 길이가 없다 — zkl 계정은 수단이 하나뿐이라 잇기(`zkl_no_link`)·떼기(`last_method`)가 없고 관리자 초기화도 없다. 지갑의 PPID 식이나 salt 유도가 바뀌면 그 sub 는 그 서비스에서 계속 `409 zkl_ppid_mismatch` 다(데모 초기화가 서비스의 계정 파일을 함께 치울 때만 풀린다). 정직한 지갑에서는 sub 와 salt 가 같은 비밀에서 나와 이 거절이 나지 않는다(위 S5).
-- 2026-12-15(셀프 피드백 검토 N-8): 승인 창 요청의 `session`(§6)은 서비스 화면이 보낸 표시용 값이라 거짓일 수 있다 — 지갑은 문구에만 쓰고 검사·코어 요청·토큰에는 쓰지 않는다. 세션을 만드는 서비스가 `session: false` 를 보내도 드러나는 것(zkIdP 가 서비스를 안다·모든 서비스에서 같은 식별자)의 문장은 그대로이고 동의 버튼이 없어 사용자의 선택이 바뀌지 않는다. 요청은 인증서 오리진의 페이지만 보낼 수 있다.
+- 2026-12-15(셀프 피드백 검토 N-8): 승인 창 요청의 `session`(§6)은 서비스 화면이 보낸 표시용 값이라 거짓일 수 있다 — 지갑은 문구에만 쓰고 검사·코어 요청·토큰에는 쓰지 않는다. 세션을 만드는 서비스가 `session: false` 를 보내도 드러나는 것(zkIdP 가 서비스를 안다·모든 서비스에서 같은 식별자)의 문장은 그대로이고 동의 버튼이 없어 사용자의 선택이 바뀌지 않는다. 요청은 인증서 오리진의 페이지만 보낼 수 있다. — 2026-12-21: 그 칸은 없앴다(D3 뒤집힘).
 - 2026-12-15(미뤄 둔 Minor B1): 세션을 만들지 않는 서비스에서 "zkLogin 방식 비교 보기" 가 실패하면 서비스 화면의 결과 칸 머리말은 "zkLogin 방식 비교를 보이지 못했습니다"(로그인 실패가 아니다) — 아래 사유 문장은 그대로.
 
 ## 12. 테스트
