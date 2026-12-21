@@ -28,6 +28,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';   // zkIdP ID 토큰(ES256
 import session from 'express-session';
 import { openAccountStore, AccountError } from './lib/mode3_rp_accounts.js';
 import { openCustody, custodySeedFileOf } from './lib/mode3_rp_custody.js';
+import { oidcAccountAddress, oidcAccountSigner } from './lib/mode3_oidc_account.js';
 import { socialConfigFromEnv, mountRpSocial, setRpSession, jwtPublicView } from './lib/mode3_rp_social.js';
 import { listenMaybeTls } from './lib/mode3_tls.js';
 import { loadZkLogin, mountZkLogin } from './lib/mode3_rp_zklogin.js';
@@ -137,6 +138,16 @@ catch (e) { console.error(`[rp] 기동 중단 — ${e.name === 'CustodyError' ? 
 if (!accountStore.custodyKey()) accountStore.setCustodyKey(custody.fingerprint);
 const EXPLORER_URL = /^https?:\/\/[^\s/]+/.test(process.env.MODE3_EXPLORER_URL || '') ? process.env.MODE3_EXPLORER_URL.replace(/\/+$/, '') : null;   // 보관 주소의 탐색기 링크(없으면 링크 없음)
 const SOCIAL = socialConfigFromEnv(process.env, { publicOrigin: PUBLIC_ORIGIN });
+// "Google 로 로그인"(일반 OIDC, 비교용)의 체인 계정(2026-12-21 사용자 결정 — 5차 G2, 래퍼 방식만): 토큰의 iss·aud·sub 만으로 만든 키의 일반 계정 — 보관 시드를 쓰지 않는다(비밀 없음).
+// 재료는 이 서비스가 확인한 발급자(설정의 iss — Google 은 https:// 가 붙은 꼴 하나로 적는다)와 클라이언트 ID(= 토큰의 aud). 계정 칸에 재료와 주소만 두고 키는 쓸 때마다 계산한다.
+// 다른 방식·다른 쿠키 로그인(zkLogin 방식 등)의 계정은 지금처럼 보관 시드의 주소다
+const googleOidcAccount = (sub) => (WALLET_KIND === 'zkwrapper' && SOCIAL.google.enabled ? (({ iss, aud }) => ({ iss, aud, address: oidcAccountAddress({ iss, aud, sub }) }))({ iss: SOCIAL.google.issuer, aud: SOCIAL.google.clientId }) : null);
+/** 그 계정의 서비스 쪽 체인 계정 — 래퍼 방식의 Google 칸에 재료가 있으면 iss·aud·sub 의 키, 아니면 보관 시드의 키. { address, signer(provider) } */
+function chainAccountOf(acctId) {
+  const gs = WALLET_KIND === 'zkwrapper' ? accountStore.get(acctId)?.google : null;
+  if (gs && typeof gs.iss === 'string' && typeof gs.aud === 'string') { const ref = { iss: gs.iss, aud: gs.aud, sub: gs.sub }; return { address: oidcAccountAddress(ref), signer: (p) => oidcAccountSigner(ref, p) }; }
+  return { address: custody.addressOf(acctId), signer: (p) => custody.signerOf(acctId, p) };
+}
 // zkLogin 비교 로그인(스펙 2026-12-10 zklogin-comparison-login §6): 이 서비스의 Google 클라이언트 ID 로 받은 토큰에 대한 zkLogin 식 증명을 확인만 한다(계정·세션 없음).
 // 켜짐 = Google 클라이언트 ID + 돌아올 주소 + 검증 키(MODE3_RP_ZKLOGIN_DIR, 기본 build/zklogin). 증명 자료는 지갑 서버(WALLET_ORIGIN)가 낸다.
 // MODE3_RP_ZKLOGIN_SHARED_ID=1: 두 서비스가 클라이언트 ID 하나를 함께 쓴다(결과 카드가 그렇게 덧붙인다).
@@ -577,7 +588,9 @@ function seenOf(req, account) {
   if (req.session?.via === 'zkl') { const z = req.session.zklSeen; return z && accountStore.get(account)?.zkl?.sub === z.sub ? z : null; }
   if (req.session?.via === 'zkoidc') { const sub = accountStore.get(account)?.zkoidc?.sub; return sub ? { protocol: 'oidc', issuer: 'zkidp', uid: sub, rid: ZKOIDC.clientId(), jwt: req.session.zkoidcJwt ?? null } : null; }
   // Google(실제 OIDC, 2026-11-19 시나리오 3·4): 서비스는 Google 의 sub(uid)를 그대로 받고, aud 는 이 서비스의 클라이언트 ID(rid — Google 이 아는 서비스 식별자)다.
-  if (req.session?.via === 'google') { const sub = accountStore.get(account)?.google?.sub; return sub ? { protocol: 'oidc', issuer: 'google', uid: sub, rid: SOCIAL.google.clientId, jwt: req.session.googleJwt ?? null } : null; }
+  // oidcAccount(2026-12-21 5차 G2·G3 — 래퍼 방식의 칸에 재료가 있을 때만): 체인 계정의 재료(iss·aud·sub)와 주소 — 비교 카드가 "누구나 계산할 수 있다" 를 그 값으로 보인다. 키는 싣지 않는다
+  if (req.session?.via === 'google') { const gs = accountStore.get(account)?.google; return gs?.sub ? { protocol: 'oidc', issuer: 'google', uid: gs.sub, rid: SOCIAL.google.clientId, jwt: req.session.googleJwt ?? null,
+    ...(WALLET_KIND === 'zkwrapper' && typeof gs.iss === 'string' ? { oidcAccount: { iss: gs.iss, aud: gs.aud, sub: gs.sub, address: chainAccountOf(account).address } } : {}) } : null; }
   if (req.session?.via === 'zkid') { const s = sessions.get(req.session.rs); return s ? { protocol: 'zk', issuer: 'zkidp', auid_s: s.auid_s, arid_s: s.arid_s, PPID: s.PPID, jwt: s.idToken ?? null,
     // received(2026-11-19 시나리오 7 — "서비스가 무엇을 받아 검증하는지" 그림): 이 로그인에서 받은 증명의 공개값 요약. 전부 공개값이다.
     received: { arid: String(reg.arid), pk_i: s.pk_i, max_height: s.max_height, regRoot: s.regRoot, r_s: rsShort(req.session.rs), hasIdToken: Boolean(s.idToken) } } : null; }
@@ -595,7 +608,7 @@ app.post('/api/rp/ledger', (req, res, next) => {
   if (WALLET_KIND === 'zkwrapper' && req.session?.via === 'zkid' && typeof req.body?.body === 'string' && LEDGER_CMD.test(req.body.body)) return res.status(409).json({ ok: false, reason: 'use_zk_session' });
   next();
 });
-mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: logCookieLogin,
+mountRpSocial(app, { store: accountStore, cfg: SOCIAL, ledgerOp, ledgerRead: (body) => isLedgerRead(body), sessionAlive: zkidCookieAlive, zkoidc: ZKOIDC, seenOf, onLogin: logCookieLogin, googleAccount: googleOidcAccount,
   // A#4: 래퍼 방식의 zkIdP 쿠키 세션이면 그 세션 값(r_s)을 함께 준다 — 이 탭의 저장값이 지워져도 화면이 서비스가 아는 세션으로 되살린다(같은 오리진의 쿠키 요청에만 답한다)
   meExtra: (req) => (WALLET_KIND === 'zkwrapper' && req.session?.via === 'zkid' && typeof req.session.rs === 'string' ? { r_s: req.session.rs } : {}) });
 // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): zkIdP 방식의 서비스만. 토큰은 zk 로그인과 같은 JWKS·discovery 의 발급자로, aud 는 이 서비스의 arid 로 확인한다.
@@ -789,7 +802,7 @@ async function ledgerView(acctId) {
   const account = PPID ? await accountOf(PPID).catch(() => null) : null;
   let wei = null;
   if (account) { try { wei = await provider.getBalance(account); } catch { wei = null; } }
-  const addr = custody.addressOf(acctId);
+  const addr = chainAccountOf(acctId).address;
   let held = null, max = null;
   try { held = await provider.getBalance(addr); } catch { held = null; }
   const shown = Boolean(a?.google || a?.naver || a?.zkoidc || a?.zkl) || (held ?? 0n) > 0n;   // zkl(2026-12-13): zkLogin 방식의 ETH 는 보관 계정에만 있다
@@ -856,7 +869,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     { const f = freshLedgerBody(account, body, Number(buy[2])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
     if (channel === 'signed' && !reg.factoryAddress) return { status: 503, body: { ok: false, reason: 'relay_inactive', detail: 'no_factory' } };
     // 2026-12-19(남긴 것 L11 — A#23 과 같은 꼴): 계정 주소 계산(체인의 eth_call)이 실패하면 사유 없는 500 이 아니라 chain_unavailable — 원화를 빼기 전이라 아무것도 바뀌지 않았다(다시 누르면 된다)
-    const target = channel === 'signed' ? await accountOf(PPID).catch(() => null) : custody.addressOf(account);
+    const target = channel === 'signed' ? await accountOf(PPID).catch(() => null) : chainAccountOf(account).address;
     if (!target) return { status: 503, body: { ok: false, reason: 'chain_unavailable' } };
     accountStore.addKrw(account, -cost);
     const r = await sendAndWait(async () => (await provider.getSigner(RELAYER_INDEX)).sendTransaction({ to: target, value: wei }));
@@ -873,7 +886,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     let to; try { if (!/^0x[0-9a-fA-F]{40}$/.test(wd[1])) throw new Error('shape'); to = ethers.getAddress(wd[1]); } catch { return bad('bad_address'); }
     const wei = BigInt(wd[2]);
     if (wei <= 0n || wei >= 2n ** 256n) return bad('bad_amount');
-    const from = custody.addressOf(account);
+    const chainAcct = chainAccountOf(account), from = chainAcct.address;
     let fees;
     try { fees = await custodyFees(); } catch { return { status: 503, body: { ok: false, reason: 'withdraw_failed' } }; }
     // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액 사전 검사 둘(insufficient_custody — 금액 > 잔액,
@@ -890,7 +903,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
       else if (!noFunds(e)) return { status: 502, body: { ok: false, reason: 'withdraw_failed', detail: e.shortMessage ?? null } };
     }
     { const f = freshLedgerBody(account, body, Number(wd[3])); if (f) return { status: 409, body: { ok: false, reason: f } }; }
-    const r = await sendAndWait(() => custody.signerOf(account, provider).sendTransaction({ to, value: wei, gasLimit, ...fees }));
+    const r = await sendAndWait(() => chainAcct.signer(provider).sendTransaction({ to, value: wei, gasLimit, ...fees }));
     // hardhat 노드는 되돌려진 거래를 채굴하고도 제출에 오류로 답한다(그 오류의 data.txHash — 중계와 같다): 해시가 있으면 낸 거래다 — 영수증으로 되돌려졌는지 본다
     if (!r.tx && sentTxHashOf(r.error)) {
       const h = sentTxHashOf(r.error), rc = await bounded(provider.getTransactionReceipt(h), 3000).catch(() => null);
