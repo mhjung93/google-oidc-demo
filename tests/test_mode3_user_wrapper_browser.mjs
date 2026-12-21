@@ -3622,6 +3622,8 @@ try {
       { const h = await flat(p1, '#custodyHint'); assert.ok(h.includes('비밀이 없어') && h.includes('누구나 같은 키를 계산할 수 있습니다') && h.includes('실제 자산을 넣지 마세요'), h); }
       { const d = await flat(p1, '#txDesc'); assert.ok(d.includes('iss·aud·sub 로 만든 키') && !d.includes('키를 보관'), d); }
       assert.equal((await flat(p1, '.balance-list li[data-asset="ETH_CUSTODY"] .bal-label')), 'ETH (내 계정 — 키는 iss·aud·sub)');
+      // "Google 이 이 서비스에 알려 준 것" 의 토큰 칸은 Google ID 토큰이라고 부른다(래퍼 변형의 "세션 토큰" 이 아니다)
+      assert.equal(await flat(p1, '#seenBody details summary'), '받은 Google ID 토큰(JWT) 본문 보기');
       // 비교 카드 — Google 열은 이 로그인의 값, zkLogin 방식·zkIdP 열은 식만(이 탭에서 그 방식으로 로그인하지 않았다)
       await p1.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
       assert.equal((await text(p1, '#zklCard h2')).trim(), '로그인 방식 비교');

@@ -1218,7 +1218,7 @@ t('5차 G1·G3: Google 로그인(비교용)의 버튼·설명·꺼짐·계정 �
     assert.equal(S.text(ui.rp_google_off_no_id, 'ko'), '이 서비스에 Google 클라이언트 ID 가 없어 Google 로그인을 쓸 수 없습니다.');
     assert.equal(S.text(ui.rp_google_off_no_redirect, 'ko'), 'Google 에서 돌아올 주소가 설정되지 않아 Google 로그인을 쓸 수 없습니다.');
     for (const k of ['rp_cmp_v_link_g', 'rp_cmp_v_link_g_shared', 'rp_oidc_hint', 'rp_cmp_fact_google']) {
-      assert.match(S.text(ui[k], 'ko'), /누구나 같은 키를 계산/, k); assert.match(S.text(ui[k], 'en'), /anyone .*same key/i, k);
+      assert.match(S.text(ui[k], 'ko'), /누구나.*같은 키를 계산/, k); assert.match(S.text(ui[k], 'en'), /anyone .*same key/i, k);
     }
     for (const k of ['rp_oidc_hint', 'rp_cmp_fact_google']) { assert.match(S.text(ui[k], 'ko'), /실제 자산을 넣지 마세요/, k); assert.match(S.text(ui[k], 'en'), /real assets/, k); }
     for (const l of ['ko', 'en']) {

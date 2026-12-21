@@ -70,13 +70,20 @@ body { background: var(--bg); }
 .zkl-panel .zkl-facts p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; }
 .zkl-panel details { margin-top: 12px; font-size: 13px; } .zkl-panel pre { max-height: 260px; overflow: auto; }
 @media (max-width: 560px) { .zkl-panel .zkl-cmp { font-size: 12.5px; } .zkl-panel .zkl-cmp th, .zkl-panel .zkl-cmp td { padding: 6px 4px; } .zkl-panel .zkl-cmp thead th:first-child { width: 20%; } }
-/* 좁은 화면(S8): 세 칸이면 값 칸이 줄인 값(약 140px)보다 좁다 — 줄 이름을 그 줄의 위로 올리고 두 값 칸이 너비를 반씩 쓴다 */
+/* 좁은 화면(S8): 값 칸이 줄인 값(약 140px)보다 좁다 — 줄 이름을 그 줄의 위로 올린다.
+   2026-12-21(5차 G3): 값 칸이 셋(Google · zkLogin 방식 · zkIdP)이라 반씩도 모자란다 — 칸을 한 줄에 하나씩 쌓고, 칸 위에 열 이름(data-col)을 적는다.
+   열 머리 줄은 눈에서만 감춘다(화면 읽기 프로그램에는 열 머리로 남는다 — 검토 N-10) */
 @media (max-width: 560px) {
   .zkl-panel .zkl-cmp, .zkl-panel .zkl-cmp thead, .zkl-panel .zkl-cmp tbody { display: block; }
-  .zkl-panel .zkl-cmp tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .zkl-panel .zkl-cmp tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .zkl-panel .zkl-cmp thead { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
   .zkl-panel .zkl-cmp thead th:first-child { display: none; }
-  .zkl-panel .zkl-cmp tbody th { grid-column: 1 / -1; border-bottom: 0; padding-bottom: 0; }
+  .zkl-panel .zkl-cmp tbody th { border-bottom: 0; padding-bottom: 0; }
+  .zkl-panel .zkl-cmp tbody td { border-bottom: 0; padding-top: 4px; padding-bottom: 4px; }
+  .zkl-panel .zkl-cmp tbody tr { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  .zkl-panel .zkl-cmp tbody td::before { content: attr(data-col); display: block; color: var(--muted); font-size: 11.5px; font-weight: 700; }
 }
+.zkl-panel .zkl-cmp .zkl-formula { overflow-wrap: anywhere; word-break: break-all; }
 /* zkLogin 비교 카드(2026-12-10 스펙 zklogin-comparison-login §5) — "알려 준 것" 카드와 같은 넓은 칸. zk_addr(66자)·조건 문장은 좁은 화면에서 카드 안에서 줄을 바꾼다. */
 .zklogin-panel h3 { margin: 16px 0 6px; font-size: 15px; color: var(--navy-ink); }
 .zklogin-panel p { margin: 6px 0 0; font-size: 14px; line-height: 1.6; }

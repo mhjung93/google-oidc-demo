@@ -16,10 +16,12 @@
     html[data-wallet-kind="passkey-web"] .race-demo { display:none }
     /* 같은 날(사용자 결정): 이 모드에서 동작하지 않는 로그인 수단(Google·네이버 — 서비스의 소셜 로그인은 localhost 오리진 전용, Google 은 승인 창이 passkey_mode 로 거절)은 로그인 창에서 뺀다. */
     /* 2026-11-19: Google 은 리디렉션식 로그인(지갑 정적 서버의 /google-relay 를 거친다)이 설정돼 있으면 이 모드에서도 보인다 — 시나리오의 "기존 OIDC" 쪽이다. 네이버·GIS 칸은 그대로 숨긴다. */
-    html[data-wallet-kind="passkey-web"]:not([data-google-relay="1"]) #googleLoginBtn, html[data-wallet-kind="passkey-web"] #naverLoginBtn, html[data-wallet-kind="passkey-web"] #loginGsiSlot { display:none }
+    /* 2026-12-21(5차 G1): zkIdP 방식(data-rp-wrapper — 지갑 종류는 passkey-web 으로 적힌다)의 Google 버튼은 꺼져 있어도 보인다 — 누르면 까닭(U3) */
+    html[data-wallet-kind="passkey-web"]:not([data-google-relay="1"]):not([data-rp-wrapper="1"]) #googleLoginBtn, html[data-wallet-kind="passkey-web"] #naverLoginBtn, html[data-wallet-kind="passkey-web"] #loginGsiSlot { display:none }
     /* 2026-11-26(피드백 "OIDC 없애라"): zkWrapper 방식의 서비스에는 zk 로그인만 있다 — Google·네이버·일반 OIDC 로그인 버튼과 로그인 수단 연결 카드("내 계정")를 보이지 않는다.
        표시는 rp_info 의 walletKind 로 이 페이지가 붙인다(loadInfo). 서버의 소셜 로그인 경로는 다른 방식이 쓰므로 그대로 둔다. */
-    html[data-rp-wrapper="1"] #googleLoginBtn, html[data-rp-wrapper="1"] #naverLoginBtn, html[data-rp-wrapper="1"] #zkoidcLoginBtn, html[data-rp-wrapper="1"] #loginGsiSlot, html[data-rp-wrapper="1"] #account { display:none !important }
+    /* 2026-12-21(사용자 결정 5차 G1): Google 은 비교용 "Google 로 로그인 (일반 OIDC)" 으로 다시 보인다(선택 창 맨 아래) — 네이버·일반 OIDC·GIS 칸·"내 계정" 은 그대로 숨긴다. */
+    html[data-rp-wrapper="1"] #naverLoginBtn, html[data-rp-wrapper="1"] #zkoidcLoginBtn, html[data-rp-wrapper="1"] #loginGsiSlot, html[data-rp-wrapper="1"] #account { display:none !important }
     /* 2026-11-30: 동작하지 않는 장식(구분선 "다른 방법"과 아이디·비밀번호 칸)도 뺀다 — 로그인 창에는 "zkIdP 로 로그인" 하나만 남는다 */
     html[data-rp-wrapper="1"] .modal-divider, html[data-rp-wrapper="1"] .direct-login { display:none !important }
     /* 2026-12-10(스펙 zklogin-comparison-login §5): 래퍼 방식의 로그인 창은 두 갈래 — "zkIdP 로 로그인"·"zkLogin 으로 로그인"(비교용)과 각 설명. 다른 방식의 창에는 없다. */
@@ -255,6 +257,8 @@
           <span class="social-badge badge-google" aria-hidden="true">G</span>
           <span data-i18n="rp_google_btn">Google 계정으로 로그인</span>
         </button>
+        <!-- 2026-12-21(사용자 결정 5차 G1): 래퍼 방식만(.zk-choice) — 비교용 일반 OIDC 의 한 줄 설명(다른 갈래와 같은 꼴) -->
+        <p class="social-desc zk-choice" id="googleDesc" data-i18n="rp_google_desc">비교용 — Google 이 이 서비스의 클라이언트 ID(aud)를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 계정 키는 iss·aud·sub 로만 만들어 비밀이 없습니다 — 누구나 계산할 수 있습니다.</p>
         <div id="loginGsiSlot" class="gsi-slot" hidden></div>
         <!-- 2026-11-10: 네이버는 RP 의 /api/rp/naver/start 로 다녀온다. -->
         <button type="button" id="naverLoginBtn" class="social-btn">
@@ -483,7 +487,13 @@
       exl.hidden = !(cAddr && ex); if (exl.hidden) exl.removeAttribute('href'); else exl.href = `${ex}/address/${cAddr}`;
       const maxEth = custodyView ? lastCustody?.maxEth ?? null : null;
       $('custodyMax').hidden = maxEth === null; $('custodyMax').textContent = maxEth === null ? '' : (tt('rp_custody_max', { eth: maxEth }) || `보낼 수 있는 최대 ${maxEth} ETH (가스 제외)`);
-      { const k = custodyView ? 'rp_custody_tx_desc' : 'rp_tx_desc'; if ($('txDesc').dataset.i18n !== k) { $('txDesc').dataset.i18n = k; tte($('txDesc'), k); } }
+      // 2026-12-21(5차 G2): Google 로그인 계정(래퍼)의 키는 서비스가 보관하지 않는다 — iss·aud·sub 로만 만든 키(비밀 없음)라는 문장으로
+      const oidcView = custodyView && rpMe?.via === 'google';
+      const setKey = (el, k) => { if (el && el.dataset.i18n !== k) { el.dataset.i18n = k; tte(el, k); } };
+      setKey($('txDesc'), oidcView ? 'rp_oidc_tx_desc' : custodyView ? 'rp_custody_tx_desc' : 'rp_tx_desc');
+      setKey($('custodyIdRow').querySelector('[data-i18n]'), oidcView ? 'rp_oidc_account_note' : 'rp_custody_account_note');
+      setKey($('custodyHint'), oidcView ? 'rp_oidc_hint' : 'rp_custody_hint');
+      setKey(document.querySelector('.balance-list li[data-asset="ETH_CUSTODY"] .bal-label'), oidcView ? 'rp_eth_oidc' : 'rp_eth_custody');
       // 2026-11-16(사용자 결정): "내 계정" 상자(로그인 수단 연결·해제)와 상단 메뉴는 화면에서 뺐다 — 늘 숨긴다. 연결 기능의 코드·API 는 그대로 있다.
       $('navAccount').hidden = true; $('account').hidden = true;
       const showProof = loggedIn && Boolean(currentSession) && lastDisclosure !== undefined;
@@ -565,7 +575,7 @@
       else { line('sub = auid_s', seen.auid_s, 'rp_seen_auid_s_note', '로그인마다 다른 값'); line('aud = arid_s', seen.arid_s ?? '-', 'rp_seen_arid_s_note', '로그인마다 다른 값 — zkIdP 는 어느 서비스인지 모른다', 'head'); line('PPID', seen.PPID, 'rp_seen_ppid_note', '이 서비스에서만 같은 값'); }
       if (seen.jwt?.payload) {
         const det = document.createElement('details'); const sum = document.createElement('summary'); const pre = document.createElement('pre');
-        sum.textContent = tt('rp_seen_jwt') || '받은 ID 토큰(JWT) 본문 보기'; pre.id = 'seenJwt'; pre.textContent = JSON.stringify(seen.jwt.payload, null, 2);
+        sum.textContent = (seen.issuer === 'google' ? tt('rp_seen_jwt_google') : '') || tt('rp_seen_jwt') || '받은 ID 토큰(JWT) 본문 보기';   // Google 이 낸 토큰(2026-12-21 — 래퍼 변형의 "세션 토큰" 은 그 토큰에 거짓) pre.id = 'seenJwt'; pre.textContent = JSON.stringify(seen.jwt.payload, null, 2);
         det.append(sum, pre); body.append(det);
       }
       renderSeenFigure(seen);
@@ -583,6 +593,7 @@
       if (changed) lastCustody = null;   // 다른 계정의 주소를 남기지 않는다
       rpMe = me;
       if (me?.methods?.zkid?.PPID && !lastPPID) lastPPID = me.methods.zkid.PPID;
+      keepGoogleSeen(me);   // 2026-12-21(5차 G3): 비교 카드의 Google 열 — 이 탭이 받은 공개값(iss·aud·sub·주소)만
       renderAccountView(); renderGuide();
       if (changed && me) refreshLedger();
       adoptCookieSession();
@@ -728,7 +739,8 @@
       renderZkActions();   // 2026-12-11(셀프 피드백 H4): 끝나지 않은 지난 증명의 "증명 서버로 다시 하기" 는 rp_info(zkLogin 켜짐)를 받은 뒤에야 보인다
       document.documentElement.dataset.googleRelay = info?.social?.google?.enabled && info.social.google.redirectUri ? '1' : '0';
       // 2026-11-20(사용자 결정): 리디렉션식 Google 이 켜져 있으면 그것이 이 데모의 "일반 OIDC" 다 — 버튼에 그렇게 적는다(서비스가 Google 의 클라이언트로 ID 토큰을 직접 받는다).
-      { const gl = $('googleLoginBtn').querySelector('[data-i18n]'), key = document.documentElement.dataset.googleRelay === '1' ? 'rp_google_btn_oidc' : 'rp_google_btn';
+      // 2026-12-21(5차 G1): 래퍼 방식은 Google 이 꺼져 있어도 같은 이름 — 비교용 일반 OIDC 갈래다(누르면 꺼진 까닭)
+      { const gl = $('googleLoginBtn').querySelector('[data-i18n]'), key = document.documentElement.dataset.googleRelay === '1' || info?.walletKind === 'zkwrapper' ? 'rp_google_btn_oidc' : 'rp_google_btn';
         if (gl && gl.dataset.i18n !== key) { gl.dataset.i18n = key; gl.textContent = tt(key) || (key === 'rp_google_btn_oidc' ? 'Google 로 로그인 (일반 OIDC)' : 'Google 계정으로 로그인'); } }
       renderBrand();
       renderZklCard();   // 2026-12-13: 비교 카드는 래퍼 방식·이 서비스(arid)의 값일 때만 — rp_info 를 받은 뒤 다시 본다
@@ -1003,6 +1015,17 @@
     }
     $('googleLoginBtn').addEventListener('click', async () => {
       if (!info) { try { await loadInfo(); } catch { /* 아래에서 꺼진 것으로 본다 */ } }
+      // 래퍼 방식(2026-12-21 사용자 결정 5차 G1 — 비교용 일반 OIDC): 다른 갈래와 같은 잠금(무거운 증명 중·zkIdP 로그인 중·다른 승인 창)을 보고, 꺼진 서비스면 선택 창에 까닭(미리 숨기거나 잠그지 않는다).
+      // 켜져 있으면 리디렉션식(이 서비스가 Google 의 클라이언트다). zkIdP 의 Google(oidc) 로 빠지지 않는다
+      if (info?.walletKind === 'zkwrapper') {
+        if (zkBusy) return;   // 무거운 zkLogin 증명 중 — 선택 창의 안내가 말한다(zkLogin 방식 버튼과 같다)
+        if ($('loginBtn').dataset.tourBusy === '1') { focusPopup(); return; }
+        if (lockedPress($('verdict'))) { closeLoginModal(); return; }
+        const g = info.social?.google;
+        if (!g?.enabled || !g.clientId) { showModalNote('rp_google_off_no_id', '이 서비스에 Google 클라이언트 ID 가 없어 Google 로그인을 쓸 수 없습니다.'); return; }
+        if (!g.redirectUri) { showModalNote('rp_google_off_no_redirect', 'Google 에서 돌아올 주소가 설정되지 않아 Google 로그인을 쓸 수 없습니다.'); return; }
+        return startGoogleRedirect();
+      }
       if (info?.social?.google?.enabled && info.social.google.redirectUri) return startGoogleRedirect();   // 2026-11-19: 리디렉션식(실제 OIDC — 서비스가 Google 의 클라이언트다). 래퍼(지갑 창)보다 먼저
       if (info?.oidc?.enabled) { closeLoginModal(); startIdpLogin({ provider: 'google' }); return; }
       showModalNote('rp_social_not_in_demo', '이 데모에서는 아직 준비되지 않았습니다');
@@ -1018,11 +1041,13 @@
     const GOOGLE_PENDING_KEY = 'rp.googlePending', GOOGLE_PENDING_MS = 10 * 60_000;
     const b64url = (str) => btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     async function startGoogleRedirect() {
-      const g = info.social.google;
-      const n = await (await post('/api/rp/oidc/nonce', { purpose: 'login' })).json().catch(() => ({ ok: false, reason: 'internal' }));
-      if (!n.ok) { closeLoginModal(); return setVerdict($('verdict'), false, 'social_failed', { reason: n.reason }); }
+      const g = info.social.google, failTitle = info.walletKind === 'zkwrapper' ? 'login_failed' : 'social_failed';
+      // 2026-12-21(5차 G1): 서비스에 닿지 못하면(던진 예외) 결과 칸에 사유 — 그전에는 처리기 밖으로 새어 아무 일도 없었다
+      const n = await post('/api/rp/oidc/nonce', { purpose: 'login' }, RP_READ_MS).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), () => ({ ok: false, reason: 'rp_unreachable' }));
+      if (!n.ok) { closeLoginModal(); return setVerdict($('verdict'), false, failTitle, { reason: n.reason }); }
       const state = `${b64url(location.origin)}.${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
-      sessionStorage.setItem(GOOGLE_PENDING_KEY, JSON.stringify({ state, at: Date.now() }));
+      // 저장소가 막힌 브라우저: 돌아와도 이 로그인을 이어받지 못한다 — 떠나기 전에 그 까닭을 말한다
+      try { sessionStorage.setItem(GOOGLE_PENDING_KEY, JSON.stringify({ state, at: Date.now() })); } catch { closeLoginModal(); return setVerdict($('verdict'), false, failTitle, { reason: 'google_state_invalid' }); }
       const u = new URL(g.authorizeUrl);
       for (const [k, v] of Object.entries({ client_id: g.clientId, response_type: 'id_token', scope: 'openid', redirect_uri: g.redirectUri, nonce: n.nonce, state, prompt: 'select_account' })) u.searchParams.set(k, v);
       location.assign(u.toString());
@@ -1040,16 +1065,19 @@
       // 2026-12-13(스펙 zkl-style-login §8): 그 한 줄은 무거운 zkLogin 이 켜진 서비스에서만 — 꺼져 있으면(기본) 화면에 아무것도 보이지 않고 저장해 둔 zkIdP 세션만 되살린다
       if (sessionStorage.getItem(GOOGLE_PENDING_KEY) === null) {
         if (!info) { try { await loadInfo(); } catch { /* 래퍼 방식인지 모르면 아래 Google 갈래 */ } }
-        if (info?.walletKind === 'zkwrapper') { if (zkloginShown()) resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
+        // 2026-12-21(5차 G1): 래퍼 방식에도 "Google 로 로그인 (일반 OIDC)" 이 있다 — 무거운 zkLogin 이 켜진 서비스는 지금처럼 그 카드의 한 줄, 아니면 아래 Google 갈래(google_state_invalid)
+        if (info?.walletKind === 'zkwrapper' && zkloginShown()) { resumeZklogin({ error: 'zklogin_state_invalid' }); return false; }
       }
       let pending = null;
       try { pending = JSON.parse(sessionStorage.getItem(GOOGLE_PENDING_KEY) ?? 'null'); } catch { pending = null; }
       sessionStorage.removeItem(GOOGLE_PENDING_KEY);
-      const fail = (reason) => { setVerdict($('verdict'), false, 'social_failed', { reason }); return true; };
+      const fail = (reason) => { setVerdict($('verdict'), false, info?.walletKind === 'zkwrapper' ? 'login_failed' : 'social_failed', { reason }); return true; };   // 래퍼: 다른 로그인 갈래와 같은 제목(2026-12-21)
       if (!pending || pending.state !== frag.get('state') || Date.now() - pending.at > GOOGLE_PENDING_MS) return fail('google_state_invalid');
       const id_token = frag.get('id_token');
       if (!id_token) return fail('google_denied');
-      const rb = await (await post('/api/rp/google', { id_token, purpose: 'login' })).json().catch(() => ({ ok: false, reason: 'internal' }));
+      // 서비스에 닿지 못하면(2026-12-21 5차 G1): 사유 rp_unreachable_request — 상한을 넘겼으면 로그인됐을 수 있어 확인하지 못했다고 말하고 로그인 상태를 다시 읽는다
+      const rb = await post('/api/rp/google', { id_token, purpose: 'login' }).then((r) => r.json().catch(() => ({ ok: false, reason: 'internal' })), (e) => ({ ok: false, reason: 'rp_unreachable_request', unconfirmed: timedOut(e) }));
+      if (rb.unconfirmed) { setVerdict($('verdict'), null, 'request_unconfirmed', { pending: true, reason: rb.reason }); await refreshMe(); return true; }
       if (!rb.ok) return fail(rb.reason);
       // 저장해 둔 zkIdP 세션은 서비스 서버에서도 끝낸다(네이버·zkoidc 갈래와 같다 — 이 길에서는 restoreSession 을 부르지 않아 currentSession 이 비어 있다)
       let saved = null; try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null'); } catch { saved = null; }
@@ -1403,14 +1431,30 @@
       if (s?.protocol !== 'zkl' || decOf(s.aud) === null || decOf(s.aud) !== decOf(info.arid)) return null;
       return s;
     }
-    /** 비교 카드(스펙 §8) — 첫 줄(zkLogin 이 아니다) · (조건 서비스면) 세션을 만들지 않는다는 문장 · 다섯 줄 두 칸 표 · 사실 문장 · 접힌 토큰 본문. 값은 textContent 로만. */
+    // ---- 비교 카드의 Google(일반 OIDC) 열(2026-12-21 사용자 결정 5차 G3) ----
+    // 이 탭이 Google 로 로그인해 받은 공개값만(iss·aud·sub 와 그 셋으로 만든 키의 주소 — 서비스의 /api/rp/me seen.oidcAccount). 토큰·키는 두지 않는다.
+    // zkLogin 방식의 값(rp.zklSeen)과 같은 규칙: 로그아웃해도 이 탭에 남고 "닫기" 가 지운다. 이 서비스의 클라이언트 ID(aud)의 값일 때만 그린다(설정이 바뀌었으면 버린다)
+    const GOOGLE_SEEN_KEY = 'rp.googleSeen';
+    function keepGoogleSeen(me) {
+      const a = me?.via === 'google' && me.seen?.issuer === 'google' ? me.seen.oidcAccount : null;
+      if (a && typeof a.address === 'string') ssSet(GOOGLE_SEEN_KEY, { iss: a.iss, aud: a.aud, sub: a.sub, address: a.address });
+    }
+    function googleShownSeen() {
+      if (info?.walletKind !== 'zkwrapper') return null;
+      const live = rpMe?.via === 'google' && rpMe.seen?.oidcAccount ? rpMe.seen.oidcAccount : null;
+      const s = live ?? ssGet(GOOGLE_SEEN_KEY), cid = info.social?.google?.clientId ?? null;
+      if (!s || typeof s.address !== 'string' || typeof s.sub !== 'string' || !cid || s.aud !== cid) return null;
+      return s;
+    }
+    /** 비교 카드(스펙 §8, 2026-12-21 5차 G3 — 세 방식) — 첫 줄(zkLogin 방식은 zkLogin 이 아니다) · 여섯 줄 표(열: Google 일반 OIDC · zkLogin 방식 · zkIdP) · 사실 문장 · 접힌 토큰 본문.
+     *  카드는 비교용 로그인(Google·zkLogin 방식)의 값이 이 탭에 있을 때 보인다. 열마다 값은 이 탭에서 그 방식으로 받은 것만 — 없으면 식만. 값은 textContent 로만. */
     function renderZklCard() {
-      const card = $('zklCard'), body = $('zklBody'), s = zklShownSeen();
-      card.hidden = !s; body.replaceChildren(); if (!s) return;
+      const card = $('zklCard'), body = $('zklBody'), s = zklShownSeen(), gs = googleShownSeen();
+      card.hidden = !s && !gs; body.replaceChildren(); if (card.hidden) return;
       const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-      // 긴 값은 공용 규칙(Demo.short)으로 줄이고 전체는 title·data-value 에 — 복사 버튼은 sub·PPID 에
-      const val = (name, v, copy = false) => {
-        const c = el('code', { textContent: Demo.short(String(v)), title: String(v) }); c.dataset.zkl = name; c.dataset.value = String(v);
+      // 긴 값은 공용 규칙(Demo.short)으로 줄이고 전체는 title·data-value 에 — 복사 버튼은 sub·PPID 에. head: 앞 17자(Google 클라이언트 ID — 끝이 모두 같아 앞을 보인다, #seenBox 와 같다)
+      const val = (name, v, copy = false, head = false) => {
+        const c = el('code', { textContent: head && String(v).length > 17 ? `${String(v).slice(0, 17)}…` : Demo.short(String(v)), title: String(v) }); c.dataset.zkl = name; c.dataset.value = String(v);
         if (!copy) return [c];
         const b = el('button', { type: 'button', className: 'copy-btn', textContent: '⧉', title: tt('rp_copy_btn_title') || '복사' }); b.setAttribute('aria-label', b.title);
         b.addEventListener('click', () => Demo.copyText(String(v), b));
@@ -1424,40 +1468,53 @@
       const proveMs = Number(lastZk?.proveMs) > 0 ? Number(lastZk.proveMs) : null;
       // 값은 식·설명 아랫줄에 — 좁은 칸에서 줄인 값이 가운데에서 꺾이지 않게
       const zkPpidCell = zkPPID != null ? ['Poseidon(s_u, arid, chainid) =', el('br'), ...val('ppid-zk', zkPPID)] : ['Poseidon(s_u, arid, chainid)', el('br'), el('span', { className: 'muted', textContent: tt('rp_zklogin_zkidp_none') })];
-      // 2026-12-13 셀프 피드백 S6: aud(arid)도 sub·PPID 와 같은 규칙(Demo.short)과 복사 버튼
+      const none = (k) => el('span', { className: 'muted', textContent: tt(k) });
+      // 두 서비스가 Google 클라이언트 ID 하나를 함께 쓰는 구성(MODE3_RP_ZKLOGIN_SHARED_ID=1 — 무거운 zkLogin 카드와 같은 표시): "aud 가 서비스마다 다르다" 고 말하지 않는다
+      const shared = info?.zklogin?.sharedClientId === true;
+      // 2026-12-13 셀프 피드백 S6: aud(arid)도 sub·PPID 와 같은 규칙(Demo.short)과 복사 버튼. 열 순서(2026-12-21 5차 G3): Google(일반 OIDC) · zkLogin 방식 · zkIdP
       const rows = [
-        ['rp_zkl_r_aud', [tt('rp_zkl_v_aud_zk')], [tt('rp_zkl_v_aud_zkl', { name: info?.name || SERVICE_NAME }), el('br'), 'arid ', ...val('aud', s.aud, true)]],   // zkIdP 가 아는 이름(등록한 이름 — 관리자 화면의 열과 같다)
-        ['rp_zkl_r_sub', [tt('rp_zkl_v_sub_zk')], [tt('rp_zkl_v_sub_zkl'), el('br'), ...val('sub', s.sub, true)]],
-        ['rp_zkl_r_ppid', zkPpidCell, ['Poseidon(H(iss), aud, sub, salt) =', el('br'), ...val('ppid', s.ppid, true)]],
-        ['rp_zkl_r_proof', [proveMs !== null ? tt('rp_zkl_v_proof_zk', { s: (proveMs / 1000).toFixed(1) }) : tt('rp_zkl_v_proof_zk_typ')], [tt('rp_zkl_v_proof_zkl')]],
-        ['rp_zkl_r_eth', [tt('rp_zkl_v_eth_zk')], [tt('rp_zkl_v_eth_zkl')]],   // 2026-12-21(T6): 조건 서비스도 보관 계정이 생긴다(그전 셀프 피드백 M3 에는 "없음")
+        ['rp_zkl_r_aud', [tt(shared ? 'rp_cmp_v_aud_g_shared' : 'rp_cmp_v_aud_g'), ...(gs ? [el('br'), ...val('g-aud', gs.aud, true, true)] : [])],
+          [tt('rp_zkl_v_aud_zkl', { name: info?.name || SERVICE_NAME }), ...(s ? [el('br'), 'arid ', ...val('aud', s.aud, true)] : [])], [tt('rp_zkl_v_aud_zk')]],   // zkIdP 가 아는 이름(등록한 이름 — 관리자 화면의 열과 같다)
+        ['rp_zkl_r_sub', [tt('rp_cmp_v_sub_g'), ...(gs ? [el('br'), ...val('g-sub', gs.sub, true)] : [])], [tt('rp_zkl_v_sub_zkl'), ...(s ? [el('br'), ...val('sub', s.sub, true)] : [])], [tt('rp_zkl_v_sub_zk')]],
+        ['rp_zkl_r_ppid', [tt('rp_cmp_v_ppid_g')], s ? ['Poseidon(H(iss), aud, sub, salt) =', el('br'), ...val('ppid', s.ppid, true)] : ['Poseidon(H(iss), aud, sub, salt)', el('br'), none('rp_cmp_zkl_none')], zkPpidCell],
+        ['rp_zkl_r_proof', [tt('rp_cmp_v_proof_g')], [tt(s ? 'rp_zkl_v_proof_zkl' : 'rp_cmp_v_proof_zkl_none')], [proveMs !== null ? tt('rp_zkl_v_proof_zk', { s: (proveMs / 1000).toFixed(1) }) : tt('rp_zkl_v_proof_zk_typ')]],
+        ['rp_zkl_r_eth', [el('span', { className: 'zkl-formula', textContent: tt('rp_cmp_v_eth_g') }), el('br'), ...(gs ? ['= ', ...val('g-addr', gs.address, true)] : [none('rp_cmp_g_none')])], [tt('rp_zkl_v_eth_zkl')], [tt('rp_zkl_v_eth_zk')]],   // 2026-12-21(T6): 조건 서비스도 보관 계정이 생긴다(그전 셀프 피드백 M3 에는 "없음")
+        ['rp_cmp_r_link', [tt(shared ? 'rp_cmp_v_link_g_shared' : 'rp_cmp_v_link_g')], [tt('rp_cmp_v_link_zkl')], [tt('rp_cmp_v_link_zk')]],
       ];
-      // 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 zkLogin 방식 세션의 값이 아니면(로그아웃 뒤·zkIdP 로그인 뒤) 그 출처를 열 머리에 밝히고 "닫기" 를 둔다
-      const past = !(rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl');
-      // 검토 N-10: 좁은 화면에서는 CSS 가 표를 grid 로 바꾼다 — 화면 읽기 프로그램에 표로 남도록 role 을 적어 둔다
+      // 셀프 피드백 S9(2026-12-21 5차 G3 — 세 열에 같은 규칙): 열의 값이 지금 로그인된 세션의 것이 아니면 그 열 머리에 출처를 밝힌다. "닫기" 는 지금 비교용 로그인(Google·zkLogin 방식)이 아닐 때
+      // (카드가 이 탭에 남은 값만으로 서 있을 때) 둔다
+      const liveVia = rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl' ? 'zkl' : rpMe?.via === 'google' && rpMe.seen?.oidcAccount ? 'google' : null;
+      const past = liveVia === null;
+      const colNote = (show, id, k) => (show ? [el('br'), el('span', { id, className: 'muted zkl-col-note', textContent: tt(k) })] : []);
+      const cols = [
+        { name: tt('rp_cmp_col_google'), note: colNote(Boolean(gs) && liveVia !== 'google', 'googleColNote', 'rp_cmp_col_google_note') },
+        { name: tt('rp_zkl_col_zkl'), cls: 'zkl-col', note: colNote(Boolean(s) && liveVia !== 'zkl', 'zklColNote', 'rp_zkl_col_zkl_note') },
+        { name: tt('rp_zkl_col_zkidp'), note: colNote(zkPPID != null && rpMe?.seen?.protocol !== 'zk', 'zkidColNote', 'rp_cmp_col_zkidp_note') },
+      ];
+      // 검토 N-10: 좁은 화면에서는 CSS 가 표를 grid 로 바꾼다 — 화면 읽기 프로그램에 표로 남도록 role 을 적어 둔다. 칸의 data-col 은 좁은 화면에서 칸 위에 보이는 열 이름(CSS ::before)
       const R = (e, role) => { e.setAttribute('role', role); return e; };
       const table = R(el('table', { id: 'zklTable', className: 'zkl-cmp' }), 'table');
-      table.append(R(el('thead', {}, R(el('tr', {}, R(el('th', { scope: 'col' }), 'columnheader'), R(el('th', { scope: 'col', textContent: tt('rp_zkl_col_zkidp') }), 'columnheader'), R(el('th', { scope: 'col', className: 'zkl-col' }, tt('rp_zkl_col_zkl'), ...(past ? [el('br'), el('span', { id: 'zklColNote', className: 'muted zkl-col-note', textContent: tt('rp_zkl_col_zkl_note') })] : [])), 'columnheader')), 'row')), 'rowgroup'));
+      table.append(R(el('thead', {}, R(el('tr', {}, R(el('th', { scope: 'col' }), 'columnheader'), ...cols.map((c) => R(el('th', { scope: 'col', ...(c.cls ? { className: c.cls } : {}) }, c.name, ...c.note), 'columnheader'))), 'row')), 'rowgroup'));
       const tb = R(el('tbody'), 'rowgroup');
-      for (const [k, left, right] of rows) tb.append(R(el('tr', {}, R(el('th', { scope: 'row', textContent: tt(k) }), 'rowheader'), R(el('td', {}, ...left), 'cell'), R(el('td', { className: 'zkl-col' }, ...right), 'cell')), 'row'));
+      for (const [k, ...cells] of rows) tb.append(R(el('tr', {}, R(el('th', { scope: 'row', textContent: tt(k) }), 'rowheader'), ...cells.map((kids, i) => { const td = R(el('td', cols[i].cls ? { className: cols[i].cls } : {}, ...kids), 'cell'); td.dataset.col = cols[i].name; return td; })), 'row'));
       table.append(tb);
       body.append(el('div', { className: 'zkl-table-wrap' }, table));
       const facts = el('div', { id: 'zklFacts', className: 'zkl-facts' });
-      for (const k of ['rp_zkl_fact_proof', 'rp_zkl_fact_sub', 'rp_zkl_fact_admin']) facts.append(el('p', { textContent: tt(k) }));
+      for (const k of ['rp_cmp_fact_google', 'rp_zkl_fact_proof', 'rp_zkl_fact_sub', 'rp_zkl_fact_admin']) facts.append(el('p', { textContent: tt(k) }));
       body.append(facts);
-      // 받은 세션 토큰의 본문(서명 없음) — 이 탭의 메모리나 로그인된 세션에 있을 때만("#seenBox" 와 같은 접힌 칸)
+      // 받은 세션 토큰의 본문(서명 없음) — 이 탭의 메모리나 로그인된 세션에 있을 때만("#seenBox" 와 같은 접힌 칸). Google 의 ID 토큰 본문은 "#seenBox" 가 보인다
       const payload = (rpMe?.via === 'zkl' && rpMe.seen?.protocol === 'zkl' ? rpMe.seen : zklLive)?.jwt?.payload ?? null;
-      if (payload && decOf(payload.aud) === decOf(s.aud)) body.append(el('details', { id: 'zklJwt' }, el('summary', { textContent: tt('rp_zkl_jwt') }), el('pre', { textContent: JSON.stringify(payload, null, 2) })));
+      if (s && payload && decOf(payload.aud) === decOf(s.aud)) body.append(el('details', { id: 'zklJwt' }, el('summary', { textContent: tt('rp_zkl_jwt') }), el('pre', { textContent: JSON.stringify(payload, null, 2) })));
       if (past) {
         const close = el('button', { type: 'button', id: 'zklCloseBtn', className: 'btn-ghost', textContent: tt('rp_zkl_close_btn') });
         close.addEventListener('click', closeZklCard);
         body.append(el('p', { className: 'zk-actions' }, close));
       }
     }
-    /** "닫기"(셀프 피드백 S9): 카드를 숨기고 이 탭에 남긴 표시 값(rp.zklSeen·rp.zkidLast·메모리의 답)만 지운다 — 로그인·쿠키·다른 저장값은 그대로. */
+    /** "닫기"(셀프 피드백 S9): 카드를 숨기고 이 탭에 남긴 표시 값(rp.zklSeen·rp.zkidLast·rp.googleSeen·메모리의 답)만 지운다 — 로그인·쿠키·다른 저장값은 그대로. */
     function closeZklCard() {
       zklLive = null;
-      try { sessionStorage.removeItem(ZKL_SEEN_KEY); sessionStorage.removeItem(ZKID_LAST_KEY); } catch { /* 저장소 없음 */ }
+      try { sessionStorage.removeItem(ZKL_SEEN_KEY); sessionStorage.removeItem(ZKID_LAST_KEY); sessionStorage.removeItem(GOOGLE_SEEN_KEY); } catch { /* 저장소 없음 */ }
       renderZklCard();
       // 검토 N-11: 버튼이 사라져 포커스가 body 로 떨어지지 않게 — 머리의 "로그인"(로그인된 화면이면 "로그아웃")으로
       const next = [$('loginBtn'), $('logoutBtn')].find((b) => b && b.checkVisibility());
