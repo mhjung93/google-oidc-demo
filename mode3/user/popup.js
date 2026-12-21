@@ -1070,6 +1070,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
           step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); if (WRAP) say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
           const base = { ok: false, rejected, txHash: relay.txHash, wallet: rec.body?.wallet ?? null, blockNumber: rec.body?.blockNumber ?? null };
+          // 경합으로 거절된 StaleRegistryRoot(2026-12-22 D3 — 지갑이 다시 보낸 둘째 시도, 이 세션의 자격증명은 등록부에 그대로): staleRaced 를 넘긴다 — 서비스 화면이 "증명을 만든 뒤 등록부가
+          // 바뀌었다" 로 그린다. reason 은 stale_credential(내려간 자격증명)이 아니라 tx_reverted(그 표시를 모르는 화면도 "되돌려졌습니다" 로 읽는다)
+          if (rejected === 'StaleRegistryRoot' && rec.status === 200 && rec.body?.staleRaced === true) return reply({ ...base, reason: 'tx_reverted', staleRaced: true });
           if (rejected === 'StaleRegistryRoot') return reply({ ...base, reason: 'stale_credential' });
           const known = rec.status === 200 && rec.body?.rejected === rejected;
           return reply({ ...base, reason: rejected === 'Expired' ? 'expired' : 'revoked_session', atNonce: known ? rec.body.atNonce ?? null : null, maxHeight: known ? rec.body.maxHeight ?? null : null });

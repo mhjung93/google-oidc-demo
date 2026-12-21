@@ -584,7 +584,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (bad) return { err: bad };
     const reg = await getReg();
     if (!reg || reg.wrapper !== true || reg.pendingIdp) return { err: R(409, { reason: 'zkl_no_account' }) };
-    if (reg.accountRevokedAt) return { err: R(403, { reason: 'account_disabled' }) };
+    if (reg.accountRevokedAt) return { err: R(403, { reason: 'account_disabled_local' }) };   // 이 브라우저의 폐기 표시로 멈춘다(2026-12-22 D4 — 문장이 "이 브라우저가 아는 바로는" 이다)
     if (!(await kv.get('passkey'))?.credentialId) return { err: R(409, { reason: 'passkey_setup_required' }) };
     return { reg };
   }
@@ -650,7 +650,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     try {
       const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
       const { reg, claims, wk, pub } = p;
-      if (p.uid !== String(reg.uid)) return R(409, { reason: mineUid(reg, p.uid) ? 'envelope_primary_only' : 'wrapper_account_mismatch' });   // 백업은 첫 계정으로만 다룬다(연결한 계정으로는 안 된다 — 봉투의 암호문이 첫 계정의 uid 에 묶여 있다)
+      if (p.uid !== String(reg.uid)) return R(409, { reason: mineUid(reg, p.uid) ? 'envelope_primary_only' : 'wrapper_account_mismatch_local' });   // 백업은 첫 계정으로만 다룬다(연결한 계정으로는 안 된다 — 봉투의 암호문이 첫 계정의 uid 에 묶여 있다)
       // build 는 { req(서버로 가는 본문), link(방금 패스키로 얻은 연결 열쇠 — 이 요청에 서명한다) } 를 돌려준다
       let req, link;
       try { ({ req, link } = await build({ uid: String(reg.uid) })); }
@@ -937,15 +937,20 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  ① 같은 호출을 영수증 블록의 상태에 다시 걸어(eth_call) 되돌림 이름이 StaleRegistryRoot 이고 ② 캐노니컬 등록부의 내 슬롯이 이 세션의 리프가 아니면(sessionLeafGone) 참.
    *  ②가 아니면(내 리프가 그대로 — 정직한 경합의 실패가 새어 든 것) 거짓 — 세션을 지우지 않는다. 체인을 못 읽거나 그 블록의 상태를 내주지 못하면 거짓(가리지 않는다 — 다시 부르면 그때 가린다).
    *  블록 바로 앞(N−1)이 아니라 그 블록(N)의 상태에 건다: eth_call 은 그 블록 번호로 돌아서(hardhat 확인) rootWindow 0 에서 N−1 에 대체된 root 를 N−1 에서는 받는다 — 막 내려간 직후의
-   *  거래를 가리지 못하게 된다. 되돌려진 거래는 계정·거울 상태를 바꾸지 않으므로 N 의 상태는 그 거래 직전의 상태와 같다(같은 블록에서 그 뒤에 온 거래만 다르다 — 그때 이름이 달라지면 가리지 않는다). */
+   *  거래를 가리지 못하게 된다. 되돌려진 거래는 계정·거울 상태를 바꾸지 않으므로 N 의 상태는 그 거래 직전의 상태와 같다(같은 블록에서 그 뒤에 온 거래만 다르다 — 그때 이름이 달라지면 가리지 않는다).
+   *  2026-12-22(사용자 결정 D3): 셋으로 답한다 — 'retired'(위의 참), 'raced'(이름은 StaleRegistryRoot 인데 내 리프가 그대로 — 증명을 만든 뒤 블록에 실리기 전에 남의 변경으로 root 만 바뀐 경합.
+   *  지갑이 다시 보낸 둘째 시도도 경합이면 중계가 표시를 보고 그 거래를 체인에 낸다), null(그 밖·못 읽음). 그전에는 참·거짓이라 경합은 "까닭을 확인하지 못함" 으로 보였다. */
   async function staleRejection(tx, receipt, s) {
     let name;
-    try { name = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { return false; }
-    if (name !== 'StaleRegistryRoot') return false;
+    try { name = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { return null; }
+    if (name !== 'StaleRegistryRoot') return null;
     let tree;
-    try { tree = await chain.canonicalRegistry(); } catch { return false; }
-    return (await sessionLeafGone(tree, await getReg(), s)) === true;
+    try { tree = await chain.canonicalRegistry(); } catch { return null; }
+    const gone = await sessionLeafGone(tree, await getReg(), s);
+    return gone === true ? 'retired' : gone === false ? 'raced' : null;
   }
+  /** staleRejection 의 답 → recordTx 의 사유(경합이면 staleRaced 표시를 함께). */
+  const staleVerdict = (kind) => (kind === 'retired' ? { rejected: 'StaleRegistryRoot' } : kind === 'raced' ? { rejected: 'StaleRegistryRoot', staleRaced: true } : null);
   /** 에이전트 proveSession 의 등가. 세션의 성명으로 거울의 지금 regRoot 에 대한 π 를 만든다(캐시 — 술어(disclosure)별 칸, proofCachesOf).
    *  V9: 사용자 자격증명의 활성 여부는 등록부로 본다 — 내 슬롯이 내 자격증명이 아니면 throw('revoked'). 2026-12-07(스펙 no-rcl §8): 세션이 끝났는지는
    *  계정의 sessionBound(pk_i)로 본다 — 0 이 아니면 throw('revoked_session'), 읽지 못하면 throw('chain_unavailable'). 세션이 없으면 throw('no_session').
@@ -1577,7 +1582,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const uid = uidOf(pub.oidc.provider, claims.sub);
       const prev = await getReg();
       // 이 브라우저(이 패스키)는 한 Google 계정에 묶인다 — 다른 계정으로 오면 서버가 auid_taken 으로 거절할 일이라, 가기 전에 까닭을 말한다.
-      if (prev?.wrapper === true && !mineUid(prev, uid)) return R(409, { reason: 'wrapper_account_mismatch' });   // 2026-11-26: 연결한 계정(logins)도 이 신원의 것이다
+      // 2026-12-22(D4): 이 브라우저의 로그인 계정 목록(reg.logins — 발급·연결의 답이 고친다)으로 판정한 갈래는 _local 사유다 — 목록이 낡았을 수 있다고 말한다
+      if (prev?.wrapper === true && !mineUid(prev, uid)) return R(409, { reason: 'wrapper_account_mismatch_local' });   // 2026-11-26: 연결한 계정(logins)도 이 신원의 것이다
       // 복구한 기기의 로컬 봉투도 한 계정의 salt 다(등록이 지워진 뒤에도) — 다른 계정으로는 쓰지 않는다
       const pkNow = (await kv.get('passkey')) ?? null;
       if (pkNow?.via === 'envelope' && String(pkNow.envelope?.uid) !== uid) return R(409, { reason: 'wrapper_account_mismatch' });
@@ -1684,7 +1690,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (typeof idToken !== 'string' || !idToken) return R(400, { reason: 'wrapper_bad_request', detail: 'idToken(문자열) 필요' });
       const p = await wrapperPre(idToken, { dropStale: true }); if (p.err) return p.err;
       const { wk, pub } = p, reg = f.reg;
-      if (!mineUid(reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
+      if (!mineUid(reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch_local' });
       const aud = pub.wrapperAud, arid = BigInt(body.arid).toString(), nonce = body.r_s, auid = BigInt(reg.auid).toString();
       let keepKey = false;
       try {
@@ -2015,7 +2021,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  (health 의 txs·disclosedTxs 가 다시 읽기를 넘긴다).
      *  2026-12-10(스펙 §15.2): 되돌려진 거래(status 0)면 체인을 직접 읽어 사유를 가린다 — 그 세션 키의 sessionBound 가 0 이 아니면 'SessionBounded'(+ atNonce),
      *  아니면 영수증의 블록이 세션의 max_height 를 넘었으면 'Expired'(+ maxHeight), 아니면 그 거래가 StaleRegistryRoot 로 되돌려졌고 이 세션의 자격증명이 캐노니컬 등록부에 없으면
-     *  'StaleRegistryRoot'(2026-12-11 — staleRejection; 정직한 경합의 실패는 내 리프가 그대로라 null), 모두 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null.
+     *  'StaleRegistryRoot'(2026-12-11 — staleRejection; 2026-12-22 D3 부터 정직한 경합의 실패(내 리프가 그대로)도 'StaleRegistryRoot' + staleRaced: true — 그전에는 null), 모두 아니면 null. 호출 데이터의 세션 키가 이 세션의 것이 아니면(같은 계정의 다른 세션) 늘 null.
      *  sessionBound 를 못 읽으면 사유를 가리지 않는다(null) — 다시 부르면 그때 가린다.
      *  2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 래퍼 방식은 거절된 거래를 보고 세션·세션 키·π 캐시를 지우던 것(sessionRemoved)을 없앴다 —
      *  세션은 남고, 같은 세션으로 다시 보내면 중계가 새 거래로 보내 이 함수가 그 영수증으로 같은 사유를 다시 답한다. 다른 방식은 지금처럼 지우고 sessionRemoved 를 싣는다.
@@ -2050,7 +2056,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 2026-12-20(9부 M7, 래퍼만): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — 그 블록 상태에 같은 호출을 다시 걸어 되돌림 이름을 먼저 읽는다(InvalidProof·BadSignature·NonceMismatch …).
         // 세 이름(SessionBounded·Expired·StaleRegistryRoot)은 아래의 지금 판정이 사유를 가린다 — 읽은 이름이 그 밖이면 그 이름, 읽지 못했거나(체인) 이름이 없으면 아래 판정 뒤 'unknown'.
         // InvalidProof 를 끝난 세션으로 가리지 않는다(계정은 nonce·counter·서명·성명·증명 차례로 본다 — 지금 상태의 counter 만 보면 틀린 증명의 거래도 SessionBounded 로 보인다)
-        let named = null;
+        let named = null, stale = null;
         if (WRAP && tx && receipt.blockNumber != null) { try { named = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { named = null; } }
         if (WRAP && named && !CHAIN_SESSION_REJECTS.has(named)) rejection = { rejected: named };
         // 읽은 이름이 세 이름 가운데 하나면 그 이름의 판정만 본다(9부 검토 판정 N8) — 지금 상태의 다른 사유로 바꿔 보이지 않는다(예: Expired 로 되돌려진 뒤 세션을 끝내도 SessionBounded 가 아니다).
@@ -2058,15 +2064,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 셀프 피드백 4차 O4: 받쳐 주지 못해도 읽은 이름은 버리지 않는다 — rejectedUnconfirmed(화면은 "이름은 … 이지만 체인 상태로 확인하지 못했다")
         else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && bound !== 0n ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null, rejectedUnconfirmed: named }; }
         else if (WRAP && named === 'Expired') rejection = receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height) ? { rejected: 'Expired', maxHeight: String(s.credential.max_height) } : { rejected: null, rejectedUnconfirmed: named };
-        else if (WRAP && named === 'StaleRegistryRoot') rejection = receipt.blockNumber != null && (await staleRejection(tx, receipt, s)) ? { rejected: 'StaleRegistryRoot' } : { rejected: null, rejectedUnconfirmed: named };
+        else if (WRAP && named === 'StaleRegistryRoot') rejection = (receipt.blockNumber != null ? staleVerdict(await staleRejection(tx, receipt, s)) : null) ?? { rejected: null, rejectedUnconfirmed: named };
         else {
           const bound = await chain.sessionBound(walletAddr, s.pk_i);
           if (bound === null) rejection = { rejected: null };
           else if (bound !== 0n) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };
           else if (receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height)) rejection = { rejected: 'Expired', maxHeight: String(s.credential.max_height) };
-          else if (WRAP && tx && receipt.blockNumber != null && (await staleRejection(tx, receipt, s))) rejection = { rejected: 'StaleRegistryRoot' };   // 래퍼 방식만(검토 M-1)
+          else if (WRAP && tx && receipt.blockNumber != null && (stale = staleVerdict(await staleRejection(tx, receipt, s)))) rejection = stale;   // 래퍼 방식만(검토 M-1)
           // 래퍼: 체인은 읽었고(status 0) 이름을 못 읽었으며(이름 없는 되돌림·다시 걸기 실패) 세 사유로도 가리지 못했다 — 'unknown'. 세 이름 가운데 하나를 읽었는데 세션의 상태가 그 사유를
-          // 받쳐 주지 않으면(예: 내 리프가 그대로인 정직한 경합의 StaleRegistryRoot — 중계는 표시 없이 보내지 않는다) 지금처럼 null(그 이름의 문장이 거짓이 되지 않게). counter 를 못 읽었으면(bound null) 가리지 않는다
+          // 받쳐 주지 않으면(예: 만료되지 않은 세션의 Expired, 등록부를 못 읽은 StaleRegistryRoot) 지금처럼 null(그 이름의 문장이 거짓이 되지 않게). counter 를 못 읽었으면(bound null) 가리지 않는다
           else if (WRAP && named === null) rejection = { rejected: 'unknown' };
         }
       }
@@ -2076,14 +2082,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
       // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
       const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected,
-        ...(WRAP ? { status: receipt.status } : {}), ...(rejection.rejectedUnconfirmed ? { rejectedUnconfirmed: rejection.rejectedUnconfirmed } : {}), ...innerFields };
+        ...(WRAP ? { status: receipt.status } : {}), ...(rejection.rejectedUnconfirmed ? { rejectedUnconfirmed: rejection.rejectedUnconfirmed } : {}), ...(rejection.staleRaced ? { staleRaced: true } : {}), ...innerFields };
       // 체인을 읽은 뒤의 쓰기는 지금 값에 이 거래 하나만 적용한다(2026-12-19 L1)
       await updateTxs((txs) => {
         const known = txs.find((x) => x.txHash === txHash);
         // 확인 전 항목(noteSentTx — 2026-12-19 L7)이면 그 자리를 결과로 바꾼다(보낸 시각은 그대로)
         if (!known) txs.push(entry);
         else if (known.pending === true) { delete known.pending; Object.assign(known, { ...entry, at: known.at ?? entry.at }); }
-        else if (rejection.rejected && (!known.rejected || known.rejected === 'unknown')) { known.rejected = rejection.rejected; delete known.rejectedUnconfirmed; }   // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
+        else if (rejection.rejected && (!known.rejected || known.rejected === 'unknown')) { known.rejected = rejection.rejected; delete known.rejectedUnconfirmed; if (rejection.staleRaced) known.staleRaced = true; }   // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
         else if (rejection.rejectedUnconfirmed && !known.rejected) known.rejectedUnconfirmed = rejection.rejectedUnconfirmed;
         if (known && known.pending !== true && WRAP) { if (known.status === undefined) known.status = receipt.status; if (inner && !known.inner) Object.assign(known, innerFields); }
       });
@@ -2219,7 +2225,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (!reg || reg.wrapper !== true) return R(409, { reason: 'not_registered' });
         const p = await wrapperPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
         const { claims, wk, pub } = p;
-        if (!mineUid(reg, uidOf(pub.oidc.provider, claims.sub))) return R(409, { reason: 'wrapper_account_mismatch' });   // 연결한 계정의 토큰이어도 신원 전체가 폐기된다(M7)
+        if (!mineUid(reg, uidOf(pub.oidc.provider, claims.sub))) return R(409, { reason: 'wrapper_account_mismatch_local' });   // 연결한 계정의 토큰이어도 신원 전체가 폐기된다(M7)
         const sig = await signDigest(wk.privateKey, revokeDigest({ scope: 'account' }, pub.wrapperAud));
         // owner: 이 브라우저가 폐기하려는 신원 — 서버가 토큰의 신원과 대조한다(이 브라우저의 로그인 계정 목록이 낡았을 때 다른 신원을 폐기하지 않게)
         const q = await wrapperPost('/cia/account/self_revoke', { id_token: idToken, pk_e: wk.pkE, sig, owner: String(reg.uid) }, { limitMs: WRAPPER_REVOKE_MS, moving: true }); if (q.err) return q.err;
@@ -2270,7 +2276,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       let keepKey = false, slot = null;
       try {
         const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
-        if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
+        if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch_local' });
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length);
         // 미리 한 서명(wrapperPresign — Google 로 가기 전, 누른 자리에서 만든 것): 이 요청 키의 것이면 그대로 쓴다(패스키를 다시 묻지 않는다). 없으면 예전처럼 여기서 묻는다.
         const pre = await takePre('begin', key);
@@ -2295,7 +2301,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       let slot = null;
       try {
         const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
-        if (mineUid(p.reg, p.uid)) return R(409, { reason: 'link_exists' });   // 같은 계정을 다시 골랐다 — 서버에 보내지 않는다
+        if (mineUid(p.reg, p.uid)) return R(409, { reason: 'link_exists_local' });   // 같은 계정을 다시 골랐다(이 브라우저의 목록으로 — D4) — 서버에 보내지 않는다
         const sig = await signDigest(p.wk.privateKey, linkDigest({ op: 'finish' }, p.pub.wrapperAud));
         const q = await wrapperPost('/cia/wrapper/link', { op: 'finish', id_token: idToken, pk_e: p.wk.pkE, sig }, { moving: true }); if (q.err) return q.err;
         const r = q.r;
@@ -2312,7 +2318,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       let keepKey = false, slot = null;
       try {
         const p = await linkPre(idToken); slot = p.slot ?? null; if (p.err) return p.err;
-        if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch' });
+        if (!mineUid(p.reg, p.uid)) return R(409, { reason: 'wrapper_account_mismatch_local' });
         const key = p.claims.nonce.slice(WRAPPER_PREFIX.length), pre = await takePre('remove', key);
         if (preOnly && !(pre && pre.uid === uid)) { keepKey = true; return R(409, { reason: 'presign_missing' }); }
         let auid, link_sig;

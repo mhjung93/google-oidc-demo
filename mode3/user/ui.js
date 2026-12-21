@@ -276,7 +276,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   $('attrSaveBtn').addEventListener('click', async () => {
     const btn = $('attrSaveBtn'), outEl = $('attrCardVerdict'); if (!WRAP || attrSaving) return;   // 저장 중 재클릭은 무시한다(버튼은 활성 — data-busy 표시)
     // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 폐기된 계정이면 버튼을 잠그지 않고 누를 때 까닭을 말한다(서버가 답하는 사유와 같은 account_disabled)
-    if (lastStatus?.accountRevoked) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'account_disabled' }); return; }
+    // 2026-12-22(D4): 이 브라우저의 폐기 표시로 멈춘다 — 사유는 account_disabled_local("이 브라우저가 아는 바로는 …", 표시를 지우는 길을 말한다)
+    if (lastStatus?.accountRevoked) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: 'account_disabled_local' }); return; }
     attrSaving = true; btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true');
     // 진행 줄(2026-12-11 §7): 저장은 게시 거래와 응용 체인의 거울을 기다린다(보통 수 초, 길게는 2분) — 그동안 이 줄이 남고 다시 눌러도 저장하지 않는다. 이 브라우저에 등록이 없으면 등록부를 말하지 않는다
     // (등록 없는 브라우저도 계정에 자격증명이 살아 있으면 내리지만, 그때도 "저장하는 중…" 은 참이다)
@@ -476,7 +477,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
       let why = null;   // 셀프 피드백 4차 O2·O3: 배지 아래 한 줄 — 결과 칸과 같은 까닭 문장
       // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를 상태 칸에 보인다
-      if (x.rejected) { const nm = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why: nm }) || `거절됨(${nm})`; why = WRAP ? rejectedWhy(x.rejected) : null; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라 "이름 모름"(9부 검토 판정 N11)
+      if (x.rejected) { const nm = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why: nm }) || `거절됨(${nm})`; why = WRAP ? rejectedWhy(x.rejected, x) : null; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라 "이름 모름"(9부 검토 판정 N11)
       // 이름을 체인 상태로 확인하지 못한 되돌림(O4) — 읽은 이름을 버리지 않는다
       else if (WRAP && x.rejectedUnconfirmed) { b.textContent = tt('tx_status_rejected_unconfirmed', { name: x.rejectedUnconfirmed }); why = tt('tx_rejected_name_unconfirmed', { name: x.rejectedUnconfirmed }); }
       // 블록에 실렸지만 계정 안 호출만 실패(O2·O3 — 되돌려지지 않았다): "실패(되돌려짐)" 이 아니라 그 일을 말하는 배지와 결과 칸과 같은 까닭
@@ -1305,10 +1306,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** 거래의 탐색기 링크 한 줄(판정 인자의 link) — 해시가 32바이트 hex 일 때만. 탐색기 주소가 없으면 글자만. */
   const txLinkOf = (txHashIn) => { const h = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null; return h ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(h), title: h, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${h}` : null } } : {}; };
   /** 거절된 거래의 까닭 한 문장(셀프 피드백 4차 O3 — "보낸 트랜잭션" 표): 결과 칸과 같은 이름별 문장. */
-  function rejectedWhy(name) {
+  // rec: 그 줄(있으면) — 경합으로 거절된 StaleRegistryRoot(staleRaced, 2026-12-22 D3)는 "자격증명이 내려갔다" 가 아니라 "증명을 만든 뒤 등록부가 바뀌었다"
+  function rejectedWhy(name, rec = null) {
     if (name === 'SessionBounded') return tt('tx_rejected_bounded_plain');
     if (name === 'Expired') return tt('tx_rejected_expired_plain');
-    if (name === 'StaleRegistryRoot') return tt('tx_rejected_stale');
+    if (name === 'StaleRegistryRoot') return tt(rec?.staleRaced === true ? 'tx_rejected_stale_raced' : 'tx_rejected_stale');
     return tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
   }
   /** 계정 안 호출 실패의 까닭 한 줄(O2 — 표·결과 칸이 같은 말): 사유의 제목, 모르는 되돌림 글자면 그 글자를 덧붙인다. */
@@ -1348,6 +1350,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     setVerdict($('txVerdict'), false, 'tx_rejected', () => {
       const link = txHash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(txHash), title: txHash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${txHash}` : null } } : {};
       // 셋째 사유(2026-12-11 스펙 attr-save-retires-credential §7): 내려간 자격증명 — 서비스 화면과 같은 제목·문장
+      // 경합(2026-12-22 D3 — 이 세션의 자격증명은 등록부에 그대로): 다시 보내면 된다(로그아웃할 필요 없음)
+      if (rejected === 'StaleRegistryRoot' && known && rec?.staleRaced === true) return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale_raced'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_raced_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
       if (rejected === 'StaleRegistryRoot') return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: safeDetail(rec ?? {}) };
       // 세 사유 밖의 되돌림(2026-12-20 9부 M7 — 서비스 화면과 같은 문장): "체인(계정 컨트랙트)이 거절했습니다 — <까닭>", 세션이 끝났다고 말하지 않는다
       if (rejected !== 'SessionBounded' && rejected !== 'Expired') {
@@ -1807,8 +1811,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const tripRefused = (kind, reason) => { setVerdict(tripEl(kind), false, TRIPS[kind].fail, { reason }); };
     for (const [id, kind] of [['backupPasskeyBtn', 'passkey'], ['backupCodeBtn', 'code']]) { const b = $(id); b.addEventListener('click', () => { if (backupList().length >= BACKUP_LIMIT) { tripRefused('backup', 'envelope_limit'); return; } googleTrip(b, 'backup', { type: 'mode3-envelope-add', kind }); }); }
     { const b = $('loginsAddBtn'); if (b) b.addEventListener('click', () => {   // 더하는 동작 — 묻지 않는다(순서는 버튼 옆 안내에 있다)
-      if (lastStatus?.accountRevoked) { tripRefused('link', 'account_disabled'); return; }
-      if (Array.isArray(lastLogins) && lastLogins.length >= LOGIN_MAX) { tripRefused('link', 'link_limit'); return; }
+      // 2026-12-22(D4): 이 브라우저의 기록(폐기 표시·로그인 계정 목록)으로 멈춘 갈래는 _local 사유 — 서버가 같은 까닭으로 답한 갈래(account_disabled·link_limit)와 문장이 다르다
+      if (lastStatus?.accountRevoked) { tripRefused('link', 'account_disabled_local'); return; }
+      if (Array.isArray(lastLogins) && lastLogins.length >= LOGIN_MAX) { tripRefused('link', 'link_limit_local'); return; }
       googleTrip(b, 'link', { type: 'mode3-link-begin' });
     }); }
     $('userLockCard').hidden = false; $('userBar').hidden = false;
