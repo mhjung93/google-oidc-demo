@@ -87,7 +87,7 @@ else {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsz-'));
   // 방어용 env — 라이브 VM 에 닿지 않게 문서용 주소(192.0.2.0/24)와 없는 ssh 사용자. .env 를 읽지 않게 cwd 는 빈 폴더가 아니라 저장소지만 스크립트가 cd 한다 — 클라이언트 ID 는 env 로만 준다.
   const baseEnv = { PATH: process.env.PATH, HOME: process.env.HOME, DEMO_LOG_DIR: path.join(tmp, 'logs'), SPLIT_SSH_USER: 'nobody', WALLET_MODE: 'zkwrapper',
-    SPLIT_HOST_IP: '192.0.2.1', SPLIT_IDP_IP: '192.0.2.10', SPLIT_RP1_IP: '192.0.2.11', SPLIT_RP2_IP: '192.0.2.12', ZKD_CA_DIR: path.join(tmp, 'noca') };
+    SPLIT_HOST_IP: '192.0.2.1', SPLIT_IDP_IP: '192.0.2.10', SPLIT_RP1_IP: '192.0.2.11', SPLIT_RP2_IP: '192.0.2.12', ZKD_CA_DIR: path.join(tmp, 'noca'), SPLIT_DOTENV: path.join(tmp, 'none.env') };   // 2026-12-21: 래퍼의 ID 셋은 .env 에서도 읽는다 — 시험은 이 저장소의 .env 가 아니라 없는 파일을 가리킨다
   const run = (env) => spawnSync('bash', [SCRIPT], { encoding: 'utf8', env: { ...baseEnv, ...env }, timeout: 20000, cwd: tmp });
   t('실행 — ZKWRAPPER_GOOGLE_CLIENT_ID 가 없으면 BLOCKED, 종료 1, SPLIT_START 없음', () => {
     const r = run({}); assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /BLOCKED[^\n]*ZKWRAPPER_GOOGLE_CLIENT_ID/); assert.doesNotMatch(r.stdout, /SPLIT_START|stop /);
@@ -103,6 +103,20 @@ else {
   t('실행 — 전용 ID 가 있으면 래퍼 검사를 지나 다음 사전 검사(데모 CA)에서 멈춘다', () => {
     const r = run({ ZKWRAPPER_GOOGLE_CLIENT_ID: 'wrap-client-1', RP1_GOOGLE_CLIENT_ID: 'svc-1', RP2_GOOGLE_CLIENT_ID: 'svc-2' });
     assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /BLOCKED: 먼저 bash scripts\/zkd_tls_setup\.sh/); assert.doesNotMatch(r.stdout + r.stderr, /wrap-client-1|svc-1|svc-2/);
+  });
+  // 2026-12-21(사용자 요청 — 매번 입력하지 않게): 셸에 없는 ID 는 .env(여기서는 SPLIT_DOTENV 가 가리키는 임시 파일)의 같은 이름 줄에서 읽는다. 셸의 값이 먼저다
+  const dot = (body) => { const f = path.join(tmp, `d${Math.random().toString(36).slice(2)}.env`); fs.writeFileSync(f, body); return f; };
+  t('실행 — 셸에 ID 가 없어도 .env 에 셋이 있으면 래퍼 검사를 지나 다음 사전 검사(데모 CA)에서 멈춘다, 값은 출력하지 않는다', () => {
+    const r = run({ SPLIT_DOTENV: dot('OTHER=1\nZKWRAPPER_GOOGLE_CLIENT_ID=env-wrap-1\nRP1_GOOGLE_CLIENT_ID="env-svc-1"\r\nRP2_GOOGLE_CLIENT_ID=env-svc-2\n') });
+    assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /BLOCKED: 먼저 bash scripts\/zkd_tls_setup\.sh/); assert.doesNotMatch(r.stdout, /BLOCKED[^\n]*ZKWRAPPER_GOOGLE_CLIENT_ID/); assert.doesNotMatch(r.stdout + r.stderr, /env-wrap-1|env-svc-1|env-svc-2/);
+  });
+  t('실행 — .env 의 서비스 ID 도 래퍼 ID 와 대조한다: 같으면 BLOCKED', () => {
+    const r = run({ SPLIT_DOTENV: dot('ZKWRAPPER_GOOGLE_CLIENT_ID=env-same-9\nRP1_GOOGLE_CLIENT_ID=env-svc-1\nRP2_GOOGLE_CLIENT_ID=env-same-9\n') });
+    assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /BLOCKED[^\n]*ZKWRAPPER_GOOGLE_CLIENT_ID 가 서비스/); assert.doesNotMatch(r.stdout + r.stderr, /env-same-9|env-svc-1/);
+  });
+  t('실행 — 셸의 값이 .env 보다 먼저다', () => {
+    const r = run({ ZKWRAPPER_GOOGLE_CLIENT_ID: 'shell-wrap-2', SPLIT_DOTENV: dot('ZKWRAPPER_GOOGLE_CLIENT_ID=env-same-9\nRP1_GOOGLE_CLIENT_ID=env-same-9\nRP2_GOOGLE_CLIENT_ID=env-svc-2\n') });
+    assert.equal(r.status, 1, r.stdout + r.stderr); assert.match(r.stdout, /BLOCKED: 먼저 bash scripts\/zkd_tls_setup\.sh/); assert.doesNotMatch(r.stdout + r.stderr, /shell-wrap-2|env-same-9|env-svc-2/);
   });
   fs.rmSync(tmp, { recursive: true, force: true });
 }
