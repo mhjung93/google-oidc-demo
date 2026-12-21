@@ -150,6 +150,33 @@ try {
     assert.deepEqual((await post('/respond/0')).body.ready?.sort(), [1, 2], '옛 길(셋 한꺼번에)');
     assert.ok(!man.out().includes(TOKEN), '로그에 토큰');
   });
+  // 2026-12-21(사용자 결정 T7 — "승인 거절 둘 다 할 수 있게"): 감사자 한 명의 결정은 요청마다 한 번 — 승인(POST /respond/:id/:i — 부분 복호 + 체인 표시) 또는 거절(POST /reject/:id/:i).
+  // 거절은 이 프로세스의 메모리에만 남는다(체인에는 표시가 없다 — 컨트랙트를 바꾸지 않는다). /requests 의 줄마다 거절한 감사자 목록(rejected)
+  await t('감사자의 거절(수동): 거절 → /requests 의 rejected 에 실리고 체인 표시는 없다(다시 눌러도 같다); 거절한 감사자의 승인·승인한 감사자의 거절은 409(trace_already_rejected·trace_already_approved); 잘못된 번호 400·꺼진 감사자 409·없는 요청 404·토큰 없음 401', async () => {
+    const again = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
+    const REG4 = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(again)[1], reg4 = traceRegistryAt(REG4, provider);
+    await (await reg4.connect(relayer).register(...alice.args)).wait();
+    await startAuditors({ MODE3_TRACE_REGISTRY: REG4, MODE3_AUDITOR_PORT: '5396', MODE3_AUDITOR_AUTO: '0' });
+    const post = async (p, headers = { 'X-Auditor-Token': TOKEN }) => { const r = await fetch(`http://127.0.0.1:5396${p}`, { method: 'POST', headers }); return { status: r.status, body: await r.json().catch(() => null) }; };
+    const list = async () => (await getJson('http://127.0.0.1:5396/requests')).body.requests;
+    await (await reg4.connect(service).requestOpen(alice.account, ethers.id('거절'))).wait();
+    await waitFor(async () => (await list()).length === 1);
+    assert.deepEqual((await list())[0].rejected, [], '거절 전인 줄에 rejected 가 없다');
+    assert.equal((await post('/reject/0/1', {})).status, 401, '토큰 없이 거절했다');
+    for (const [p, st, reason] of [['/reject/0/0', 400, 'trace_bad_auditor'], ['/reject/0/4', 400, 'trace_bad_auditor'], ['/reject/x/1', 400, 'trace_bad_request'], ['/reject/0/3', 409, 'trace_auditor_inactive'], ['/reject/9/1', 404, 'trace_unknown_request']]) {
+      const r = await post(p); assert.deepEqual([r.status, r.body?.reason], [st, reason], `${p}: ${JSON.stringify(r.body)}`);
+    }
+    const h0 = await provider.getBlockNumber();
+    const rej = await post('/reject/0/1'); assert.equal(rej.status, 200, JSON.stringify(rej.body)); assert.deepEqual([rej.body.rejected, rej.body.ready], [[1], []]);
+    assert.deepEqual((await post('/reject/0/1')).body.rejected, [1], '같은 거절을 다시 누르면 같은 답');
+    assert.equal(await provider.getBlockNumber(), h0, '거절이 체인에 거래를 냈다'); assert.equal(Number((await reg4.requestOf(0)).shareBits), 0);
+    assert.deepEqual((await list())[0].rejected, [1]);
+    const late = await post('/respond/0/1'); assert.deepEqual([late.status, late.body?.reason], [409, 'trace_already_rejected'], JSON.stringify(late.body));
+    assert.equal(Number((await reg4.requestOf(0)).shareBits), 0, '거절한 감사자가 승인했다');
+    const ok2 = await post('/respond/0/2'); assert.equal(ok2.status, 200, JSON.stringify(ok2.body)); assert.deepEqual(ok2.body.ready, [2]);
+    const back = await post('/reject/0/2'); assert.deepEqual([back.status, back.body?.reason], [409, 'trace_already_approved'], JSON.stringify(back.body));
+    const row = (await list())[0]; assert.deepEqual([row.rejected, row.ready, row.shares], [[1], [2], [2]]);
+  });
   // 2026-12-21(사용자 결정 — 개봉 알림 "내 계정 이벤트만 읽기"): 지갑의 개봉 알림은 OpenRequested 를 색인된 account 로 걸러 내 계정의 요청 번호만 읽는다 —
   // 남이 다른 계정에 요청을 200건 넘게 내도 내 요청이 밀려나지 않는다(그전에는 최근 200건만 읽었다). 위의 자동·수동 감사자와 섞이지 않게 같은 키로 등록부를 새로 올린다
   await t('개봉 알림(내 계정만): 남의 계정에 요청 201건 뒤에도 지갑의 traceAlerts 가 내 계정의 요청(#0)을 보인다 — listOpenRequestsFor 는 내 계정의 번호만·가장 최근 max 건, 계정이 없으면 빈 목록', async () => {

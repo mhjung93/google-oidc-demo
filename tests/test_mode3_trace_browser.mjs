@@ -354,7 +354,7 @@ try {
   // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면의 "zkLogin 방식에서 본 서비스" 열 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px)
   await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "zkLogin 방식에서 본 서비스" 열에 서비스 이름·시각이 잘리지 않고 보인다(1280px)', async () => {
     const info = (await rp.get('/api/mode3/rp_info')).body;
-    assert.deepEqual(info.zkl, { enabled: true, session: true }, j(info.zkl));
+    assert.deepEqual(info.zkl, { enabled: true }, j(info.zkl));   // 2026-12-21(T6): 세션 표시 없음
     google.setNextSub('google-user-T'); google.setNextClaims({ email: 'tee@example.com', email_verified: true });
     const page = await A.ctx.newPage(); await page.goto(`${rp.base}/`);
     await page.waitForFunction(() => { const a = document.getElementById('loginBtn'), b = document.getElementById('logoutBtn'); return (a && !a.hidden) || (b && b.offsetParent !== null); }, null, { timeout: 20_000 });
@@ -392,19 +392,20 @@ try {
   const resJson = async (r) => ({ status: r.status, body: await r.json().catch(() => null) });
   const audGet = (h = audHdr) => fetch(`${cia.base}/cia/auditor/requests`, { headers: h }).then(resJson);
   const audPost = (id, i, h = audHdr) => fetch(`${cia.base}/cia/auditor/respond/${id}/${i}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: '{}' }).then(resJson);
+  const audReject = (id, i, h = audHdr) => fetch(`${cia.base}/cia/auditor/reject/${id}/${i}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...h }, body: '{}' }).then(resJson);   // 2026-12-21(T7)
   const newRequest = async (reason) => { const r = await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason }, rp.adminHeaders); assert.equal(r.status, 200, j(r.body)); return r.body.id; };
   await t('감사자 API: 감사자 비밀번호로만 열리고(없음·틀림·관리자 비밀번호 401, 감사자 비밀번호로 관리자 API 401), 목록에는 번호·계정·요청자·블록·응답 여부만 — 신원·결과가 없다', async () => {
     const id = await newRequest('감사자 API 시험');
     for (const h of [{}, { 'X-CIA-Auditor-Secret': 'wrong' }, { 'X-CIA-Auditor-Secret': cia.adminSecret }, { 'X-CIA-Admin-Secret': AUD_PAGE }]) {
-      for (const r of [await audGet(h), await audPost(id, 1, h)]) assert.deepEqual([r.status, r.body?.reason], [401, 'auditor_unauthorized'], `${j(h)}: ${j(r.body)}`);
+      for (const r of [await audGet(h), await audPost(id, 1, h), await audReject(id, 1, h)]) assert.deepEqual([r.status, r.body?.reason], [401, 'auditor_unauthorized'], `${j(h)}: ${j(r.body)}`);
     }
     assert.equal((await fetch(`${cia.base}/cia/admin/trace/requests`, { headers: { 'X-CIA-Admin-Secret': AUD_PAGE } })).status, 401, '감사자 비밀번호로 관리자 목록이 열렸다');
     assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '인증 없는 응답이 체인에 표시를 남겼다');
     const l = await audGet(); assert.equal(l.status, 200, j(l.body));
     assert.deepEqual(Object.keys(l.body).sort(), ['active', 'auto', 'enabled', 'requests']); assert.deepEqual([l.body.enabled, l.body.auto, l.body.active], [true, false, [1, 2]]);
     const q = l.body.requests.find((x) => x.id === id); assert.ok(q, j(l.body));
-    assert.deepEqual(Object.keys(q).sort(), ['account', 'block', 'id', 'requester', 'responded', 'shares'], j(q));
-    assert.deepEqual([q.account, q.responded, q.shares], [acctA, [], []]); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
+    assert.deepEqual(Object.keys(q).sort(), ['account', 'block', 'id', 'rejected', 'requester', 'responded', 'shares'], j(q));   // rejected: 2026-12-21(T7)
+    assert.deepEqual([q.account, q.responded, q.shares, q.rejected], [acctA, [], [], []]); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
     const all = j(l.body), uid = uidOf(google.provider, 'google-user-T');
     for (const secret of ['tee@example.com', uid, ppidA, AUD_TOKEN, 'zkONE']) assert.equal(all.includes(secret), false, `목록에 ${secret.slice(0, 12)}…`);
   });
@@ -427,6 +428,27 @@ try {
     for (const r of seen) assert.equal(j(r.body).includes(AUD_TOKEN), false, '응답에 감사자 토큰');
     assert.equal(j((await audGet()).body).includes('tee@example.com'), false, '연 뒤 감사자 목록에 결과가 실렸다');
   });
+  // 2026-12-21(사용자 결정 T7): 거절 — zkIdP 가 감사자 프로세스로 이어 준다(POST /cia/auditor/reject/:id/:i). 결정은 감사자마다 요청 하나에 한 번, 거절은 체인에 표시가 없다.
+  // 거절이 둘이면 남은 감사자가 하나라 승인 둘을 채울 수 없다 — zkIdP 관리자의 열기는 "아직 응답하지 않았다" 가 아니라 trace_auditors_rejected, 관리자 목록에 그 거절이 실린다
+  await t('감사자 API(거절): 거절 → 목록의 rejected·체인 표시 없음; 거절한 감사자의 승인 409 trace_already_rejected·승인한 감사자의 거절 409 trace_already_approved; 잘못된 번호 400·꺼진 감사자 409·없는 요청 404; 거절 둘이면 열기는 409 trace_auditors_rejected·관리자 목록에 rejected', async () => {
+    const id = await newRequest('감사자 거절');
+    for (const [i, st, reason] of [[0, 400, 'trace_bad_auditor'], [3, 409, 'trace_auditor_inactive']]) { const r = await audReject(id, i); assert.deepEqual([r.status, r.body?.reason], [st, reason], `감사자 ${i}: ${j(r.body)}`); }
+    { const r = await audReject(999, 1); assert.deepEqual([r.status, r.body?.reason], [404, 'trace_unknown_request'], j(r.body)); }
+    const h0 = await registry.runner.getBlockNumber();
+    const r1 = await audReject(id, 1); assert.equal(r1.status, 200, j(r1.body)); assert.deepEqual([r1.body.rejected, r1.body.responded], [[1], []], j(r1.body));
+    assert.equal(await registry.runner.getBlockNumber(), h0, '거절이 체인에 거래를 냈다'); assert.equal(Number((await registry.requestOf(id)).shareBits), 0);
+    assert.deepEqual((await audGet()).body.requests.find((x) => x.id === id).rejected, [1]);
+    { const r = await audPost(id, 1); assert.deepEqual([r.status, r.body?.reason], [409, 'trace_already_rejected'], j(r.body)); }
+    const early = await cia.adminPost(`/cia/admin/trace/${id}/open`); assert.deepEqual([early.status, early.body?.reason], [409, 'trace_shares_short'], `거절 하나 — 아직 열 수 있다: ${j(early.body)}`);
+    const r2 = await audReject(id, 2); assert.equal(r2.status, 200, j(r2.body)); assert.deepEqual(r2.body.rejected, [1, 2]);
+    const no = await cia.adminPost(`/cia/admin/trace/${id}/open`); assert.deepEqual([no.status, no.body?.reason], [409, 'trace_auditors_rejected'], j(no.body));
+    const adm = (await cia.adminGet('/cia/admin/trace/requests')).body.requests.find((x) => x.id === id); assert.deepEqual(adm?.rejected, [1, 2], j(adm));
+    // 승인한 뒤의 거절
+    const id2 = await newRequest('승인 뒤 거절');
+    assert.equal((await audPost(id2, 1)).status, 200);
+    { const r = await audReject(id2, 1); assert.deepEqual([r.status, r.body?.reason], [409, 'trace_already_approved'], j(r.body)); }
+    assert.equal(j(r1.body).includes(AUD_TOKEN), false, '응답에 감사자 토큰');
+  });
   await t('감사자 화면(/auditor): 관리자 비밀번호로는 열리지 않고 감사자 비밀번호로 열린다 — 감사자 1·2 를 누르면(확인 창, 취소하면 아무 일 없음) "응답함" 과 "zkIdP 관리자가 열 수 있습니다" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 간다', async () => {
     const id = await newRequest('감사자 화면 시험');
     const rpPage = await A.ctx.newPage(); await rpPage.goto(`${rp.base}/admin`);
@@ -442,28 +464,31 @@ try {
     assert.equal(await p.evaluate(() => document.body.classList.contains('admin-locked')), true, '관리자 비밀번호로 감사자 화면이 열렸다');
     await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
     const row = `#reqs tr[data-id="${id}"]`;
-    await p.waitForSelector(`${row} button[data-auditor="1"]`, { timeout: 20_000 });
+    await p.waitForSelector(`${row} button[data-auditor="1"][data-act="approve"]`, { timeout: 20_000 });
     assert.ok((await text(p, '#auditorMode')).includes('버튼을 눌러야'), await text(p, '#auditorMode'));
     assert.ok((await text(p, '#auditorDemoNote')).includes('서로 다른 기관'), await text(p, '#auditorDemoNote'));
-    assert.ok((await text(p, row)).includes('꺼져 있음'), `감사자 3 이 꺼져 있다고 하지 않는다: ${await text(p, row)}`);
-    // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 꺼진 감사자도 버튼이다 — 누르면 확인 창 없이 서버의 409 trace_auditor_inactive 문장, 체인에 표시 없음
-    { const b3 = await p.$(`${row} button[data-auditor="3"]`); assert.ok(b3, '꺼진 감사자에 버튼이 없다'); assert.ok((await b3.textContent()).includes('꺼져 있음'));
+    // 2026-12-21(사용자 결정 T7 — "감사자 3 꺼져있음 말고 그냥 감사자 3으로 두고, 승인 거절 둘 다 할 수 있게"): 칸마다 이름 "감사자 i" 와 "승인"·"거절" 두 버튼 — 3번도 같다("꺼져 있음" 글자 없음)
+    { const cells = await p.$$eval(`${row} td[data-auditor]`, (cs) => cs.map((c) => ({ i: c.dataset.auditor, name: c.querySelector('.auditor-name')?.textContent.trim() ?? null, btns: [...c.querySelectorAll('button')].map((b) => [b.dataset.act, b.textContent.trim()]) })));
+      assert.deepEqual(cells, [1, 2, 3].map((i) => ({ i: String(i), name: `감사자 ${i}`, btns: [['approve', '승인'], ['reject', '거절']] })), j(cells));
+      assert.equal((await text(p, row)).includes('꺼져 있음'), false, `"꺼져 있음" 이 남았다: ${await text(p, row)}`); }
+    // 2026-12-18(사용자 지시 "다른 버튼들도 항상 활성화하되 동작할 수 없을 땐 오류 메시지 출력"): 켜지지 않은 감사자(이 시험 구성의 3번)도 버튼이다 — 누르면 확인 창 없이 서버의 409 trace_auditor_inactive 문장, 체인에 표시 없음
+    { const b3 = await p.$(`${row} button[data-auditor="3"][data-act="approve"]`); assert.ok(b3, '감사자 3 에 승인 버튼이 없다');
       lastConfirm = ''; await b3.click(); await waitText(p, '#auditorVerdict', '켜져 있지 않은 감사자입니다');
       assert.equal(lastConfirm, '', '응답이 일어나지 않는 버튼인데 확인 창을 띄웠다'); assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '꺼진 감사자가 응답했다'); }
     assert.equal((await text(p, row)).includes('tee@example.com'), false);
-    confirmAnswer = false; lastConfirm = ''; await p.click(`${row} button[data-auditor="1"]`); await p.waitForTimeout(800); confirmAnswer = true;
-    assert.ok(lastConfirm.includes('감사자 1') && lastConfirm.includes('체인') && lastConfirm.includes('되돌릴 수 없습니다'), `확인 창: ${lastConfirm}`);
+    confirmAnswer = false; lastConfirm = ''; await p.click(`${row} button[data-auditor="1"][data-act="approve"]`); await p.waitForTimeout(800); confirmAnswer = true;
+    assert.ok(lastConfirm.includes('감사자 1') && lastConfirm.includes('승인') && lastConfirm.includes('체인') && lastConfirm.includes('되돌릴 수 없습니다'), `확인 창: ${lastConfirm}`);
     console.log(`     (참고) 감사자 확인 창: ${lastConfirm.replace(/\n/g, ' / ')}`);
     assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '확인 창을 취소했는데 응답했다');
     // 처리 중 다시 눌러도 요청은 한 번(2026-12-18 — 버튼은 잠기지 않고 data-busy 표시)
     { const posts = []; const onReq = (r) => { if (r.method() === 'POST' && /\/cia\/auditor\/respond\/\d+\/1$/.test(r.url())) posts.push(r.url()); }; p.on('request', onReq);
-      await p.evaluate((s) => { const b = document.querySelector(`${s} button[data-auditor="1"]`); b.click(); b.click(); b.click(); }, row);
-      await p.waitForFunction((s) => (document.querySelector(`${s} td[data-auditor="1"]`)?.textContent ?? '').includes('응답함'), row, { timeout: 30_000 });
+      await p.evaluate((s) => { const b = document.querySelector(`${s} button[data-auditor="1"][data-act="approve"]`); b.click(); b.click(); b.click(); }, row);
+      await p.waitForFunction((s) => (document.querySelector(`${s} td[data-auditor="1"]`)?.textContent ?? '').includes('감사자 1 · 승인함'), row, { timeout: 30_000 });
       p.off('request', onReq); assert.equal(posts.length, 1, `감사자 1 의 응답 요청이 ${posts.length}번 갔다`); }
-    assert.equal(await p.$(`${row} button[data-auditor="1"]`), null, '응답한 감사자를 다시 누를 수 있다');
-    assert.equal((await text(p, `${row} td.state`)).includes('열 수 있습니다'), false, '하나만 응답했는데 열 수 있다고 한다');
-    await p.click(`${row} button[data-auditor="2"]`);
-    await waitText(p, `${row} td.state`, 'zkIdP 관리자가 열 수 있습니다');
+    assert.equal(await p.$(`${row} button[data-auditor="1"]`), null, '승인한 감사자를 다시 누를 수 있다');
+    assert.equal(await text(p, `${row} td.state`), '승인 1 · 거절 0 — 감사자 둘이 승인해야 열립니다', '하나만 승인했는데 열 수 있다고 한다');
+    await p.click(`${row} button[data-auditor="2"][data-act="approve"]`);
+    await waitText(p, `${row} td.state`, 'zkIdP 관리자가 열 수 있습니다'); assert.equal(await text(p, `${row} td.state`), '승인 2 · 거절 0 — zkIdP 관리자가 열 수 있습니다');
     assert.equal(Number((await registry.requestOf(id)).shareBits), 3);
     await shot(p, 'trace-6-auditor-page');
     await rpPage.waitForFunction((n) => (document.querySelector(`#traceReqs tr[data-id="${n}"]`)?.textContent ?? '').includes('2/3'), id, { timeout: 30_000 })
@@ -487,17 +512,46 @@ try {
     assert.deepEqual(cspErrors, [], `CSP 위반: ${cspErrors.join(' | ')}`);
     await p.close();
   });
+  // 2026-12-21(사용자 결정 T7): 거절 버튼 — 확인 창(되돌릴 수 없다), 취소하면 아무 일 없음, 누르면 "거절함" 배지·상태 칸의 세 갈래, zkIdP 관리자 화면의 그 요청 줄이 거절을 말한다
+  await t('감사자 화면의 거절: 확인 창을 취소하면 아무 일 없고, 거절하면 "감사자 1 · 거절함"·"승인 0 · 거절 1 — 감사자 둘이 승인해야 열립니다" → 2 승인 → "승인 1 · 거절 1 — …"; 거절 둘인 요청은 "열 수 없습니다" — zkIdP 관리자 목록도 그렇게 말한다', async () => {
+    const id = await newRequest('화면 거절 1'), id2 = await newRequest('화면 거절 2');
+    const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/auditor`);
+    await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
+    const row = `#reqs tr[data-id="${id}"]`, row2 = `#reqs tr[data-id="${id2}"]`;
+    await p.waitForSelector(`${row} button[data-auditor="1"][data-act="reject"]`, { timeout: 20_000 });
+    assert.ok((await text(p, '#auditorDesc')).includes('체인에는 표시가 남지 않'), await text(p, '#auditorDesc'));
+    confirmAnswer = false; lastConfirm = ''; await p.click(`${row} button[data-auditor="1"][data-act="reject"]`); await p.waitForTimeout(800); confirmAnswer = true;
+    assert.ok(lastConfirm.includes('감사자 1') && lastConfirm.includes('거절') && lastConfirm.includes('되돌릴 수 없습니다'), `확인 창: ${lastConfirm}`);
+    assert.deepEqual((await audGet()).body.requests.find((x) => x.id === id).rejected, [], '확인 창을 취소했는데 거절했다');
+    await p.click(`${row} button[data-auditor="1"][data-act="reject"]`);
+    await waitText(p, `${row} td[data-auditor="1"]`, '감사자 1 · 거절함');
+    assert.equal(await text(p, `${row} td.state`), '승인 0 · 거절 1 — 감사자 둘이 승인해야 열립니다');
+    assert.ok((await text(p, '#auditorVerdict')).includes('거절했습니다'), await text(p, '#auditorVerdict'));
+    await p.click(`${row} button[data-auditor="2"][data-act="approve"]`);
+    await waitText(p, `${row} td[data-auditor="2"]`, '감사자 2 · 승인함');
+    assert.equal(await text(p, `${row} td.state`), '승인 1 · 거절 1 — 감사자 둘이 승인해야 열립니다');
+    for (const i of [1, 2]) { await p.click(`${row2} button[data-auditor="${i}"][data-act="reject"]`); await waitText(p, `${row2} td[data-auditor="${i}"]`, `감사자 ${i} · 거절함`); }
+    assert.equal(await text(p, `${row2} td.state`), '승인 0 · 거절 2 — 열 수 없습니다(남은 감사자가 하나라 승인 둘을 채울 수 없습니다)');
+    await shot(p, 'trace-8-auditor-reject'); await p.close();
+    const ad = await A.ctx.newPage(); await ad.goto(`${wallet.base}/admin`);
+    await ad.fill('#adminGate .gate-pwd', cia.adminSecret); await ad.click('#adminGate .gate-form button[type=submit]');
+    await ad.click('#openingsBtn');
+    await ad.waitForSelector(`#traceReqs li[data-id="${id2}"]`, { timeout: 30_000 });
+    const li = await text(ad, `#traceReqs li[data-id="${id2}"]`);
+    assert.ok(li.includes('거절해 열 수 없습니다'), li); assert.equal(li.includes('기다리는 중'), false, `거절로 못 여는 요청에 "기다리는 중": ${li}`);
+    await ad.close();
+  });
   // 2026-12-18(버튼은 늘 활성): 자동 방식에서도 응답 전인 칸은 버튼이다("아직" — 누르면 그 감사자가 바로 응답한다). 응답한 칸은 "응답함" 표시 그대로
-  await t('감사자 화면: 감사자 프로세스가 자동 방식이면 "자동으로 응답하도록 띄워져 있습니다" 를 보이고, 응답 전인 칸도 버튼이다(서버 답을 바꿔 본다)', async () => {
+  await t('감사자 화면: 감사자 프로세스가 자동 방식이면 "자동으로 승인하도록 띄워져 있습니다" 를 보이고, 정하지 않은 칸도 두 버튼이다(서버 답을 바꿔 본다)', async () => {
     const p = await A.ctx.newPage();
     await p.route('**/cia/auditor/requests', async (route) => { const r = await route.fetch(); const b = await r.json(); return route.fulfill({ response: r, body: JSON.stringify({ ...b, auto: true }) }); });
     await p.goto(`${wallet.base}/auditor`);
     await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
-    await waitText(p, '#auditorMode', '자동으로 응답하도록 띄워져 있습니다');
+    await waitText(p, '#auditorMode', '자동으로 승인하도록 띄워져 있습니다');
     await p.waitForSelector('#reqs tr[data-id]', { timeout: 20_000 });
     assert.equal((await text(p, '#auditorMode')).includes('누를 것은 없습니다'), false, await text(p, '#auditorMode'));
-    { const cells = await p.$$eval('#reqs td[data-auditor]', (cs) => cs.map((c) => ({ responded: c.textContent.includes('응답함'), button: Boolean(c.querySelector('button')) })));
-      assert.ok(cells.length > 0, '칸이 없다'); for (const c of cells) assert.equal(c.button, !c.responded, `응답 전인 칸만 버튼이어야 한다: ${JSON.stringify(cells)}`); }
+    { const cells = await p.$$eval('#reqs td[data-auditor]', (cs) => cs.map((c) => ({ decided: /승인함|거절함/.test(c.textContent), acts: [...c.querySelectorAll('button')].map((b) => b.dataset.act) })));
+      assert.ok(cells.length > 0, '칸이 없다'); for (const c of cells) assert.deepEqual(c.acts, c.decided ? [] : ['approve', 'reject'], `결정 전인 칸만 두 버튼이어야 한다: ${JSON.stringify(cells)}`); }
     await shot(p, 'trace-7-auditor-page-auto'); await p.close();
   });
   await t('감사자 API 의 구성: 비밀번호가 없으면 503, 관리자 비밀번호와 같으면 503(역할 분리 — 관리자 API 는 그대로), 감사자 프로세스에 닿지 못하면 502 trace_auditors_unavailable', async () => {

@@ -243,6 +243,16 @@ t('감사자 페이지: 감사자 프로세스는 MODE3_AUDITOR_AUTO="${AUDITOR_
   const head = lines.slice(0, idx(/^set -u$/)).join('\n');
   assert.match(head, /^#\s+AUDITOR_AUTO=1 [^\n]*bash scripts\/demo_split_start\.sh/m, '머리말에 AUDITOR_AUTO'); assert.match(head, /^#\s+MODE3_AUDITOR_PAGE_SECRET=[^\n]*bash scripts\/demo_split_start\.sh/m, '머리말에 MODE3_AUDITOR_PAGE_SECRET');
 });
+// 2026-12-21(사용자 결정 T7 — "감사자 3 꺼져있음 말고 그냥 감사자 3으로 두고"): 시작 스크립트가 감사자 셋을 모두 켠다(MODE3_AUDITOR_ACTIVE — 셸의 AUDITOR_ACTIVE 로 바꿀 수 있다, 기본 1,2,3).
+// 감사자 프로세스 자신의 기본값(1,2)은 그대로다(시험들이 기댄다)
+t('감사자 셋: 감사자 프로세스에 MODE3_AUDITOR_ACTIVE="${AUDITOR_ACTIVE:-1,2,3}" 를 넘긴다 — 머리말 사용법에 AUDITOR_ACTIVE', () => {
+  const aud = idx(/setsid nohup node mode3_auditors\.js/);
+  assert.match(lines[aud - 1], /MODE3_AUDITOR_ACTIVE="\$\{AUDITOR_ACTIVE:-1,2,3\}"/, '감사자 프로세스에 켜진 감사자 셋');
+  assert.equal(sh('echo "${AUDITOR_ACTIVE:-1,2,3}"'), '1,2,3'); assert.equal(sh('AUDITOR_ACTIVE=1,2; echo "${AUDITOR_ACTIVE:-1,2,3}"'), '1,2');
+  const head = lines.slice(0, idx(/^set -u$/)).join('\n');
+  assert.match(head, /^#\s+AUDITOR_ACTIVE=[^\n]*bash scripts\/demo_split_start\.sh/m, '머리말에 AUDITOR_ACTIVE');
+  assert.match(fs.readFileSync(new URL('../mode3_auditors.js', import.meta.url), 'utf8'), /MODE3_AUDITOR_ACTIVE \|\| '1,2'/, '감사자 프로세스의 기본값(1,2)이 바뀌었다');
+});
 
 t('zkwrapper 의 이름은 zkwrapper.zkd.test — 주소·hosts 확인·인증서. passkey-web 은 wallet.zkd.test 그대로(2026-11-25)', () => {
   const w = idx(/^\[ "\$ZW" = 1 \] && WALLET_ORIGIN=/), u = idx(/^\[ "\$ZW" = 1 \] && IDP_UI="\$WALLET_ORIGIN"/), b = idx(/^  WALLET_ORIGIN="https:\/\/wallet\.zkd\.test:/);

@@ -1122,23 +1122,31 @@ t('개봉 결과 전달: 새 문구·사유가 있고, 확인 창·/user 설명�
 t('감사자 페이지 문구: 키·사유가 ko·en 에 있고 아포스트로피가 없다; 수동·자동 문장이 각자 참이고 확인 창이 부분 복호·체인 표시·되돌릴 수 없음을 말한다', () => {
   const ui = S.ui, R = S.reasons, V = S.verdicts;
   const keys = ['auditor_page_title', 'auditor_gate_title', 'auditor_gate_desc', 'auditor_logout', 'auditor_title', 'auditor_desc', 'auditor_demo_note', 'auditor_mode_manual', 'auditor_mode_auto',
-    'auditor_col_id', 'auditor_col_account', 'auditor_col_requester', 'auditor_col_block', 'auditor_col_auditors', 'auditor_col_state', 'auditor_btn', 'auditor_btn_title', 'auditor_responded', 'auditor_not_yet', 'auditor_inactive',
+    'auditor_col_id', 'auditor_col_account', 'auditor_col_requester', 'auditor_col_block', 'auditor_col_auditors', 'auditor_col_state', 'auditor_btn', 'auditor_approve_btn', 'auditor_reject_btn', 'auditor_approve_title', 'auditor_reject_title', 'auditor_approved', 'auditor_rejected', 'auditor_state_rejected', 'confirm_auditor_reject', 'auditor_reject_done', 'auditor_reject_failed', 'admin_trace_rejected',
     'auditor_state_ready', 'auditor_state_waiting', 'confirm_auditor_respond', 'auditor_respond_done', 'auditor_respond_failed', 'auditor_load_failed', 'auditor_trace_off', 'admin_trace_auditor_link', 'auditor_copy_account', 'auditor_unreachable'];
   const en = (o) => Object.entries(o ?? {}).filter(([l]) => /^en(_|$)/.test(l)).flatMap(([l, v]) => (typeof v === 'string' ? [[l, v]] : Object.entries(v).map(([f, x]) => [`${l}.${f}`, x])));
   for (const k of keys) { assert.ok(ui[k]?.ko && ui[k]?.en, k); for (const [w, v] of en(ui[k])) assert.equal(/['’]/.test(v), false, `ui.${k}.${w} 에 아포스트로피: ${v}`); }
   assert.ok(V.auditor_gate_disabled?.ko && V.auditor_gate_disabled?.en, 'verdicts.auditor_gate_disabled');
-  for (const k of ['auditor_page_disabled', 'auditor_unauthorized', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_not_final', 'trace_respond_failed']) {
+  for (const k of ['auditor_page_disabled', 'auditor_unauthorized', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_not_final', 'trace_respond_failed', 'trace_already_rejected', 'trace_already_approved', 'trace_auditors_rejected']) {
     assert.ok(R[k], `reasons.${k}`);
     for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[k][l]?.[f], `${k}.${l}.${f}`);
     for (const [w, v] of en(R[k])) assert.equal(/['’]/.test(v), false, `reasons.${k}.${w} 에 아포스트로피: ${v}`);
   }
   assert.match(ui.auditor_mode_manual.ko, /버튼을 눌러야/); assert.equal(/자동/.test(ui.auditor_mode_manual.ko), false, '수동 문장이 자동을 말한다');
-  assert.match(ui.auditor_mode_auto.ko, /자동으로 응답하도록 띄워져 있습니다/); assert.equal(/눌러야/.test(ui.auditor_mode_auto.ko), false, '자동 문장이 누르라고 한다');
+  assert.match(ui.auditor_mode_auto.ko, /자동으로 승인하도록 띄워져 있습니다/); assert.equal(/눌러야/.test(ui.auditor_mode_auto.ko), false, '자동 문장이 누르라고 한다');
   assert.match(ui.auditor_mode_auto.en, /automatically/); assert.match(ui.auditor_mode_manual.en, /press/);
   for (const l of ['ko', 'en']) for (const k of ['auditor_title', 'auditor_desc', 'auditor_demo_note']) assert.equal(/zkWrapper|래퍼/.test(ui[k][l]), false, `${k}.${l}: 화면 이름은 zkIdP`);
   const c = ui.confirm_auditor_respond.ko; assert.match(c, /부분 복호/); assert.match(c, /체인/); assert.match(c, /되돌릴 수 없습니다/); assert.match(c, /\{i\}/); assert.match(c, /\{id\}/);
   assert.match(ui.confirm_auditor_respond.en, /partial decryption/); assert.match(ui.confirm_auditor_respond.en, /cannot be undone/);
   assert.match(ui.auditor_demo_note.ko, /한 프로세스/); assert.match(ui.auditor_demo_note.ko, /서로 다른 기관/);
+  // 2026-12-21(T7): 승인·거절 — 옛 이름표("꺼져 있음"·"응답함"·"아직")의 키가 없고, 상태 칸의 세 갈래는 승인·거절 수를 말하며 거절은 체인에 표시가 없다고 말한다
+  for (const k of ['auditor_inactive', 'auditor_responded', 'auditor_not_yet', 'auditor_btn_title']) assert.equal(k in ui, false, `옛 키가 남았다: ${k}`);
+  for (const k of ['auditor_state_ready', 'auditor_state_waiting', 'auditor_state_rejected']) { assert.match(ui[k].ko, /^승인 \{a\} · 거절 \{r\} — /, k); assert.match(ui[k].en, /^Approved \{a\} · rejected \{r\} — /, k); }
+  assert.match(ui.auditor_state_rejected.ko, /열 수 없습니다/); assert.match(ui.auditor_state_waiting.ko, /감사자 둘이 승인해야 열립니다/);
+  for (const k of ['auditor_desc', 'confirm_auditor_reject']) { assert.match(ui[k].ko, /체인에는 표시가 남지 않/, k); assert.match(ui[k].ko, /다시 띄우면 사라집니다/, k); }
+  assert.match(ui.confirm_auditor_reject.ko, /되돌릴 수 없습니다/); assert.match(ui.confirm_auditor_respond.ko, /승인/);
+  for (const k of ['auditor_desc', 'auditor_mode_manual', 'auditor_state_waiting', 'auditor_respond_done', 'auditor_respond_failed']) assert.equal(/응답해야|응답을 냈|응답하지 못/.test(ui[k].ko), false, `${k}: 승인을 "응답" 이라 부른다 — ${ui[k].ko}`);
+  assert.match(S.ui.admin_trace_rejected.ko, /열 수 없습니다/); assert.equal(/응답을 기다리/.test(S.ui.admin_trace_waiting.ko), false);
   assert.match(ui.auditor_desc.ko, /신원/); assert.match(ui.auditor_state_ready.ko, /zkIdP 관리자가 열 수 있습니다/); assert.equal(/열 수 있습니다/.test(ui.auditor_state_waiting.ko), false);
 });
 // 2026-12-18: 감사자가 "바로·자동으로" 응답한다는 문서 문장은 두 방식(수동이 분리 데모의 기본)에서 모두 참이어야 한다
