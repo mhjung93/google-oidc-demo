@@ -10,6 +10,14 @@ import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { startOidcIssuerStub } from './helpers/oidc_issuer_stub.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
+import { TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
+import { linkKeyOf, zklTokenCall } from './helpers/mode3_zkl_flow.mjs';
+import { createRegistration, createSessionKey, buildWrapperIssueBody } from '../lib/mode3_wallet.js';
+import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue } from '../lib/mode3_wrapper_auth.js';
+import { signLinkProof } from '../lib/mode3_link_key.js';
+import { uidOf } from '../lib/mode3_oidc_nonce.js';
+import { randomScalar } from '../lib/mode3_credential.js';
+import { zklSalt, zklPpid } from '../lib/mode3_zkl.js';
 
 const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v));
 let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
@@ -42,6 +50,20 @@ const expectAddr = (aud, sub) => new ethers.Wallet(ethers.id(`zkd-oidc-account-v
 const keyOf = (aud, sub) => ethers.id(`zkd-oidc-account-v1|${g.issuer}|${aud}|${sub}`);
 const accountsFile = (tag) => fs.readFileSync(path.join(stack.dir, `mode3_${tag}_accounts.json`), 'utf8');
 const SUB = 'g-gail-1001';
+// zkLogin 방식 로그인(⑤ — 이 식이 Google 로그인 계정에만 쓰이는지): test_mode3_rp_zkl.mjs 의 도우미와 같다(zkIdP 래퍼 발급으로 계정을 만들고 zkLogin 방식 세션 토큰을 받는다)
+const { cia } = stack, zstub = stack.oidc;
+const AUD = (await cia.get('/.well-known/openid-configuration')).body.issuer;
+async function zkPerson(sub) { const uid = BigInt(uidOf(zstub.provider, sub)); const reg = await createRegistration(uid); return { sub, uid, s_u: reg.s_u, auid: reg.auid, attrs: [...TESTUSER_ATTRS], blind_u: randomScalar() }; }
+async function wrapIssue(who, arid) {
+  const k = await generateRequestKey(), session = createSessionKey();
+  const id_token = await zstub.mint({ sub: who.sub, nonce: await wrapperNonce(k.pkE), extra: { email: `${who.sub}@example.com`, email_verified: true } });
+  const max_height = BigInt(await provider.getBlockNumber()) + 300n;
+  const built = await buildWrapperIssueBody({ uid: who.uid, s_u: who.s_u, linkKey: (await linkKeyOf(who.s_u)).address, blind_u: who.blind_u, attrs: who.attrs, arid: BigInt(arid), r_rp: randomScalar(), r_s: randomScalar(), session, chainid: 31337n, allowAgent: 0n, max_height });
+  const sig = await signIssue(k.privateKey, built.body, AUD);
+  const link_sig = await signLinkProof(linkKeyOf(who.s_u), { op: 'issue', auid: built.body.auid, key: (await wrapperNonce(k.pkE)).slice(WRAPPER_PREFIX.length) }, AUD);
+  const r = await cia.post('/cia/issue', { id_token, pk_e: k.pkE, sig, link_sig, ...built.body });
+  assert.equal(r.status, 200, j(r.body));
+}
 try {
   let acct1 = null;
   await t('G2 ① zkONE 의 Google 첫 로그인: 쿠키 세션(via google)·계정 칸 google = { sub, iss, aud, address } — 키는 파일에 없다; 잔액의 계정 주소 = keccak256("zkd-oidc-account-v1|iss|aud|sub") 의 주소', async () => {
@@ -102,6 +124,35 @@ try {
     const file = JSON.parse(accountsFile('rp3'));
     assert.deepEqual(Object.keys(file.accounts[r.body.account].google).sort(), ['linkedAt', 'sub']);
     assert.equal((await B.get(NW, '/api/rp/me')).body.seen.oidcAccount, undefined);
+  });
+  // 사용자 결정(2026-12-21)은 Google 로그인만 바꾼다 — zkLogin 방식(다른 쿠키 로그인)의 계정은 지금처럼 보관 시드의 주소: Google 이 켜진 서비스에서도 그 계정의 주소는
+  // 이 식의 어느 꼴(세션 토큰의 iss·aud·sub, 이 서비스의 Google 재료 + 그 sub)과도 같지 않고, 칸에 google 이 없다
+  await t('G2 ⑤ 이 식은 Google 로그인 계정에만 — 같은 서비스(Google 켜짐)의 zkLogin 방식 계정은 보관 시드의 주소(이 식의 어느 꼴과도 다르다)', async () => {
+    const info = (await rp.get('/api/mode3/rp_info')).body;
+    const zoe = await zkPerson('g-zoe-g2'); await wrapIssue(zoe, info.arid);
+    const ch = (await rp.post('/api/mode3/challenge')).body;
+    const x = await zklTokenCall({ post: (pp, b) => cia.post(pp, b), mint: (n) => zstub.mint({ sub: zoe.sub, nonce: n, extra: {} }), aud: AUD, auid: zoe.auid.toString(), arid: String(info.arid), nonce: String(ch.r_s), link: linkKeyOf(zoe.s_u) });
+    assert.equal(x.r.status, 200, j(x.r.body));
+    const payload = JSON.parse(Buffer.from(x.r.body.id_token.split('.')[1], 'base64url').toString('utf8'));
+    const ppid = (await zklPpid({ iss: payload.iss, aud: payload.aud, sub: payload.sub, salt: await zklSalt(zoe.s_u) })).toString();
+    const B = jar();
+    const lg = await B.post(rp, '/api/rp/zkl/login', { id_token: x.r.body.id_token, ppid, r_s: ch.r_s }); assert.equal(lg.status, 200, j(lg.body));
+    const me = (await B.get(rp, '/api/rp/me')).body; assert.equal(me.via, 'zkl');
+    const a = (await B.post(rp, '/api/rp/ledger', { body: 'balance' })).body.balance.custodyAddress;
+    assert.match(a ?? '', /^0x[0-9a-fA-F]{40}$/);
+    const forms = [[payload.iss, String(payload.aud), payload.sub], [g.issuer, ID1, payload.sub], [g.issuer, String(payload.aud), payload.sub]];
+    for (const [iss, aud, sub] of forms) assert.notEqual(a, new ethers.Wallet(ethers.id(`zkd-oidc-account-v1|${iss}|${aud}|${sub}`)).address, 'zkLogin 방식 계정이 iss·aud·sub 키를 쓴다');
+    assert.equal(JSON.parse(accountsFile('rp')).accounts[me.account].google, null);
+    assert.equal(me.seen.oidcAccount, undefined);
+  });
+  // 자동 보안 점검의 지적(공개값으로 만든 개인 키)을 숨기지 않는다 — 래퍼 서비스가 Google 로그인을 켜면 기동 기록에 경고 한 줄(값은 찍지 않는다). 래퍼가 아닌 서비스에는 없다
+  await t('G2 ⑥ 기동 기록의 경고: 래퍼 서비스(Google 켜짐)는 "공개값으로만 … 시연용 … 실제 자산을 넣지 마세요" 한 줄 — 클라이언트 ID·키는 기록에 없다; 래퍼 아닌 서비스에는 없다', async () => {
+    for (const [c, id] of [[rp, ID1], [rp2, ID2]]) {
+      const log = c.log();
+      assert.ok(/공개값\(iss·aud·sub\)으로만 .*시연용.*실제 자산을 넣지 마세요/.test(log), `경고가 없다(${c.base})`);
+      assert.equal(log.includes(id), false, '기록에 클라이언트 ID 가 있다');
+    }
+    assert.equal(/공개값\(iss·aud·sub\)으로만/.test(NW.log()), false, '래퍼가 아닌 서비스에 경고가 있다');
   });
 } finally {
   await stack.stop();
