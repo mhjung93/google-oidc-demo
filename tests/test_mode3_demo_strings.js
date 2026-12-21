@@ -225,7 +225,9 @@ t('9부 2차 문구: 다시 누르기 셋은 결과 칸이 끝났다고 알린�
     assert.ok(ui('wallet_session_end_rejected_unseen_unnamed', 'ko') === '서비스는 끝내기 거래를 계정이 거절했다고 답했지만(되돌림 이름은 모름), 이 브라우저는 체인에서 그 거래를 확인하지 못했습니다.', 'unseen_unnamed.ko');
     assert.ok(ui('wallet_session_end_rejected_unseen_unnamed', 'en') === 'The service answered that the account rejected the session end transaction (revert name unknown), but this browser could not confirm that transaction on the chain.', 'unseen_unnamed.en');
     // Q15: relay_bad_target 의 래퍼 변형
-    assert.deepEqual(Object.values(rs('relay_bad_target', 'ko')), ['서비스가 받는 주소를 받지 않았습니다', '보낼 주소가 거래에 실린 PPID 로 이 서비스가 계산한 계정 주소와 다릅니다 — 다른 서비스의 세션이거나 거래 내용이 바뀌었습니다. 보내지 않았습니다.', '같은 버튼으로 다시 보내세요.']);
+    // 2026-12-21(사용자 결정 ③): 이 서비스의 배포된 남의 계정은 이 사유가 아니다(보내서 그 계정이 거절한다) — 문장은 "그 밖" 과 "거절되지 않을 거래" 만 말한다
+    assert.deepEqual(Object.values(rs('relay_bad_target', 'ko')), ['서비스가 받는 주소를 받지 않았습니다', '보낼 주소가 이 세션의 계정 주소가 아니고, 보내면 거절될 이 서비스의 다른 계정도 아닙니다(일반 주소·다른 컨트랙트·아직 만들어지지 않은 계정 주소) — 보내지 않았습니다.', '이 서비스에 로그인한 세션으로 다시 보내세요 — 되풀이되면 서비스 화면 맨 위의 "로그아웃" 을 누른 뒤 다시 로그인하세요.']);
+    for (const l of ['ko', 'en']) assert.equal(/calldata 의 PPID 로 이 서비스가 계산한 계정 주소와 다릅니다|differs from the account address this service computes/.test(Object.values(rs('relay_bad_target', l)).join(' ')), false, `relay_bad_target(${l}) 이 옛 뜻(PPID 의 주소와 다르면 모두)을 말한다`);
   } finally { S.wrapper = save.w; S.page = save.p; }
 });
 // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 확인 창 → 패스키 → 체인 기록이다 — Google 을 말하지 않고, 서비스의 사유와 결과 문구가 ko·en 에 있다(영어에 아포스트로피 없음).
