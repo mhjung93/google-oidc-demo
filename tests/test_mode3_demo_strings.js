@@ -874,7 +874,6 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.equal(S.text(ui.rp_zkl_desc, 'ko'), '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
     assert.equal(S.text(ui.rp_zkl_title, 'ko'), 'zkLogin 방식 비교');
     assert.match(ui.rp_zkl_first.ko, /^이것은 zkLogin 이 아닙니다 — /); assert.match(ui.rp_zkl_first.ko, /증명은 만들지 않았습니다\.$/); assert.match(ui.rp_zkl_first.en, /^This is not zkLogin — /);
-    assert.equal(ui.rp_zkl_no_session.ko, '이 서비스는 조건 증명이 필요해 zkLogin 방식으로는 세션을 만들지 않습니다.');
     assert.equal(ui.rp_zkl_v_proof_zkl.ko, '없음 — 서비스는 이 PPID 를 검증하지 못했습니다');
     assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정');
     assert.match(ui.rp_zkl_fact_proof.ko, /회로는 논문 §5\.1 에 따르면 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
@@ -902,17 +901,10 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.ok(flowHtml.includes('주소 = H(iss, H(sub, aud, H(salt)))'), '전체 플로우 그림의 식이 카드와 다르다');
     // S2: 왼쪽 aud 칸은 토큰에 대한 말로 좁힌다
     assert.equal(ui.rp_zkl_v_aud_zk.ko, '세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다');
-    // M3·S3: 세션을 만들지 않는 서비스 — 카드의 ETH 칸, 선택 창의 설명 줄, 승인 창의 제목·요약(로그인이라 부르지 않는다)
-    assert.equal(ui.rp_zkl_v_eth_zkl_none.ko, '없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다');
-    // 검토 N-7: 세션을 만들지 않는 서비스의 버튼은 "로그인" 이라 부르지 않는다
-    assert.equal(S.text(ui.rp_zkl_btn_nosession, 'ko'), 'zkLogin 방식 비교 보기'); assert.equal(S.text(ui.rp_zkl_btn_nosession, 'en'), 'Show the zkLogin-style comparison');
-    assert.equal(S.text(ui.rp_zkl_desc_nosession, 'ko'), '비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
-    S.page = 'wallet';
-    for (const l of ['ko', 'en']) for (const k of ['user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) {
-      const s = S.text(ui[k], l); assert.ok(typeof s === 'string' && s, `${k}.${l}`);
-      assert.equal(/로그인|\bsign[- ]?in\b|\blog[- ]?in\b/i.test(s.replace(/로그인하지 않|not signed in/g, '')), false, `${k}.${l}: 세션을 만들지 않는 요청을 로그인이라 부른다 — ${s}`);
-    }
-    assert.equal(S.text(ui.user_auth_zkl_cmp_title, 'ko').replace('{service}', 'zkTWO'), 'zkTWO — zkLogin 방식 비교');
+    // 2026-12-21(사용자 결정 T6 — 스펙 D3 뒤집힘): 조건 서비스도 zkLogin 방식으로 세션을 만든다 — 세션 없는 갈래의 문구(버튼·설명·카드의 문장·ETH 칸·실패 머리말·승인 창의 비교 제목)가 사전에 없다
+    for (const k of ['rp_zkl_btn_nosession', 'rp_zkl_desc_nosession', 'rp_zkl_no_session', 'rp_zkl_v_eth_zkl_none', 'user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) assert.equal(k in ui, false, `세션 없는 갈래의 문구가 남았다: ${k}`);
+    assert.equal('zkl_cmp_failed' in S.verdicts, false, '세션 없는 갈래의 실패 머리말이 남았다: zkl_cmp_failed');
+    for (const k of keys.filter((x) => x in ui)) for (const l of ['ko', 'en']) assert.equal(/세션을 만들지 않|creates? no session|비교 보기|Show the zkLogin-style comparison/.test(ui[k][l]), false, `${k}.${l}: ${ui[k][l]}`);
     S.page = 'rp';
     // S9: 오른쪽 열의 출처, 카드 닫기
     assert.equal(ui.rp_zkl_col_zkl_note.ko, '이 탭에서 마지막으로 zkLogin 방식으로 받은 값'); assert.equal(ui.rp_zkl_close_btn.ko, '닫기');
@@ -1056,9 +1048,8 @@ t('셀프 피드백 3 문구(F6·F7): 래퍼 화면의 no_session 원인·끝낸
 // 2026-12-15(미뤄 둔 Minor 정리): B1 세션을 만들지 않는 서비스의 "zkLogin 방식 비교 보기" 가 실패한 결과 칸의 머리말(그 동작의 실패 — "로그인 실패" 가 아니다),
 // B3 zkl_bad_request 가 zkIdP 의 토큰 요청 형식 오류에도 참(Google 을 다녀온 뒤라 "Google 로 가지 않았습니다" 가 없다), A2 사본이 없는 계정(vault_empty)의 저장 덧붙임(다시 저장해도 같다).
 // 래퍼 화면(서비스·/user)에서도 같은 글자, 영어에 아포스트로피 없음
-t('미뤄 둔 Minor(B1·B3·A2): 비교 보기 실패 머리말·zkl_bad_request 의 넓힌 문장·사본 없는 계정의 저장 덧붙임이 글자 그대로(래퍼 화면에서도)', () => {
+t('미뤄 둔 Minor(B3·A2): zkl_bad_request 의 넓힌 문장·사본 없는 계정의 저장 덧붙임이 글자 그대로(래퍼 화면에서도) — B1 의 비교 보기 머리말은 2026-12-21(T6)에 없앴다', () => {
   const save = { w: S.wrapper, p: S.page, n: S.noSnap };
-  const cmp = { ko: 'zkLogin 방식 비교를 보이지 못했습니다', en: 'Could not show the zkLogin-style comparison' };
   const bad = {
     ko: { title: 'zkLogin 방식 요청의 형식이 잘못됐습니다', cause: '서비스 페이지가 승인 창에 보낸 요청, 또는 승인 창이 zkIdP 에 보낸 세션 토큰 요청에 형식이 맞지 않는 값(서비스 주소·서비스 식별자(arid)·1회용 값(r_s)·인증서·Google 토큰·요청 키·계정 식별자)이 있습니다. 세션 토큰을 받지 않았고 서비스에 넘기지 않았습니다.', action: '서비스 페이지를 새로고침하고 다시 누르세요. 되풀이되면 관리자에게 알리세요.' },
     en: { title: 'The zkLogin-style request is malformed', cause: 'The request the service page sent to the approval window, or the session-token request the approval window sent to zkIdP, has a malformed value (service address, service identifier (arid), one-time value (r_s), certificate, Google token, request key or account identifier). No session token was received, so none was passed to the service.', action: 'Reload the service page and try again. If it repeats, tell the administrator.' },
@@ -1068,14 +1059,13 @@ t('미뤄 둔 Minor(B1·B3·A2): 비교 보기 실패 머리말·zkl_bad_request
     for (const [w, page] of [[false, null], [true, 'rp'], [true, 'user']]) {
       S.wrapper = w; S.page = page; S.noSnap = w;
       for (const l of ['ko', 'en']) {
-        assert.equal(S.text(S.verdicts.zkl_cmp_failed, l), cmp[l], `verdicts.zkl_cmp_failed.${l}(${page})`);
         assert.deepEqual(S.reasonText(S.reasons.zkl_bad_request, l), bad[l], `reasons.zkl_bad_request.${l}(${page})`);
         assert.equal(S.text(S.ui.user_attr_saved_not_applied_no_copy, l), noCopy[l], `ui.user_attr_saved_not_applied_no_copy.${l}(${page})`);
       }
     }
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   assert.equal(/Google 로 가지 않았/.test(S.reasons.zkl_bad_request.ko.cause), false, 'zkIdP 의 거절에도 쓰는 문장인데 Google 로 가지 않았다고 한다');
-  for (const v of [cmp.en, ...Object.values(bad.en), noCopy.en]) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
+  for (const v of [...Object.values(bad.en), noCopy.en]) assert.equal(/['’]/.test(v), false, `아포스트로피: ${v}`);
 });
 
 // 2026-12-15(간헐 실패 조사): 래퍼 지갑의 발급 상한(60초)을 넘긴 사유 cia_timeout — 닿지 못함(cia_unavailable)과 다른 문장, 서비스 결과 칸(래퍼 화면)에 글자 그대로, 영어에 아포스트로피 없음

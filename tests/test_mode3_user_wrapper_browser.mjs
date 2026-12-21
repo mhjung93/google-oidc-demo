@@ -3174,10 +3174,9 @@ try {
     const zklCodesOneLine = (page) => page.$$eval('#zklTable code[data-zkl]', (cs) => cs.filter((c) => c.getClientRects().length !== 1).map((c) => `${c.dataset.zkl}:${c.textContent}`));
     const zklPast = (page) => page.evaluate(() => ({ note: document.getElementById('zklColNote')?.checkVisibility() ?? false, noteText: document.getElementById('zklColNote')?.textContent.trim() ?? null, close: document.getElementById('zklCloseBtn')?.checkVisibility() ?? false }));
     const NOTE_PAST = '이 탭에서 마지막으로 zkLogin 방식으로 받은 값';
-    const DESC_NOSESSION = '비교용 — 이 서비스는 조건 증명이 필요해 로그인하지 않고 비교 카드만 보입니다. zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.';
     try {
       await t('zkLogin 방식 ① 선택 창: 보이는 버튼은 정확히 "zkIdP 로 로그인"·"zkLogin 방식으로 로그인"(설명 한 줄씩) — 무거운 증명 버튼·이유 줄·증명 서버 고르기는 없다(rp_info.zklogin = not_shown)', async () => {
-        assert.equal(info1.zklogin?.reason, 'not_shown', j(info1.zklogin)); assert.deepEqual(info1.zkl, { enabled: true, session: true }); assert.deepEqual(info2.zkl, { enabled: true, session: false });
+        assert.equal(info1.zklogin?.reason, 'not_shown', j(info1.zklogin)); assert.deepEqual(info1.zkl, { enabled: true }); assert.deepEqual(info2.zkl, { enabled: true });   // 2026-12-21(T6): 조건 서비스도 같다 — 세션 표시가 없다
         const page = await openRp(A.ctx, rp); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
         await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
         const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.trim(), disabled: b.disabled })));
@@ -3204,21 +3203,19 @@ try {
           assert.equal(await page.$eval('#loginBtn', (b) => b.checkVisibility()), true); assert.equal(await page.$eval('#zklCard', (c) => c.checkVisibility()), false);
           assert.equal(await page.evaluate(() => fetch('/api/rp/me').then((r) => r.status)), 401);
           await trip.popup.close().catch(() => {}); await page.close();
-          // 세션을 만들지 않는 서비스(zkTWO, 셀프 피드백 S3): 선택 창의 설명 줄이 미리 말하고, 승인 창의 제목·요약이 "로그인" 이라 하지 않는다(요청의 표시용 칸 session: false)
-          const p2 = await openRp(Y.ctx, rp2);
-          await p2.click('#loginBtn'); await p2.waitForSelector('#loginModal:not([hidden])');
-          assert.equal((await text(p2, '#zklDesc')).trim(), DESC_NOSESSION);
-          assert.equal((await text(p2, '#zklBtn')).trim(), 'zkLogin 방식 비교 보기', '세션을 만들지 않는 서비스의 버튼이 "로그인" 이라 한다(검토 N-7)');
-          await p2.keyboard.press('Escape'); await p2.waitForSelector('#loginModal', { state: 'hidden' });
+          // 2026-12-21(사용자 결정 T6 — "selective disclosure proof 빼고는 전부 똑같이"): 조건 서비스(zkTWO)도 버튼·설명·결과 칸의 머리말·승인 창의 제목과 요약이 zkONE 과 글자 그대로 같다
+          // (그전에는 "zkLogin 방식 비교 보기"·"비교용 — 이 서비스는 조건 증명이 필요해…"·"zkLogin 방식 비교를 보이지 못했습니다"·"zkTWO — zkLogin 방식 비교" 였다)
+          const choice = async (pg) => { await pg.click('#loginBtn'); await pg.waitForSelector('#loginModal:not([hidden])'); const o = { btn: (await text(pg, '#zklBtn')).trim(), desc: (await text(pg, '#zklDesc')).trim() }; await pg.keyboard.press('Escape'); await pg.waitForSelector('#loginModal', { state: 'hidden' }); return o; };
+          const p1 = await openRp(Y.ctx, rp), c1 = await choice(p1); await p1.close();
+          const p2 = await openRp(Y.ctx, rp2), c2 = await choice(p2);
+          assert.deepEqual(c2, c1, `zkTWO 의 zkLogin 방식 버튼·설명이 zkONE 과 다르다: ${j([c1, c2])}`); assert.equal(c2.btn, 'zkLogin 방식으로 로그인');
           const trip2 = await zklTrip(Y.ctx, p2);
           try { await waitText(p2, '#verdict', 'zkIdP 계정이 없습니다', 60_000); } finally { trip2.stop(); }
-          // 2026-12-15(미뤄 둔 Minor B1): 세션을 만들지 않는 서비스에서는 이 동작이 로그인이 아니다 — 결과 칸의 머리말은 "비교 보기" 의 실패, 아래 사유 문장은 그대로
-          { const v2 = await flatText(p2, '#verdict'); assert.ok(v2.includes('zkLogin 방식 비교를 보이지 못했습니다'), v2); assert.equal(v2.includes('로그인 실패'), false, v2); assert.ok(v2.includes('"zkIdP 로 로그인"'), v2); }
-          await trip2.popup.waitForFunction(() => document.body.innerText.includes('zkLogin 방식 비교 —'), null, { timeout: 10_000 });
+          { const v2 = await flatText(p2, '#verdict'); assert.ok(v2.includes('로그인 실패') && v2.includes('"zkIdP 로 로그인"'), v2); assert.equal(v2.includes('비교'), false, v2); }
+          await trip2.popup.waitForFunction(() => document.body.innerText.includes('zkLogin 방식 — zkIdP 가 이 서비스를 알게 되고'), null, { timeout: 10_000 });
           const pop = await trip2.popup.evaluate(() => ({ title: document.getElementById('authTitle').textContent.trim(), summary: [...document.querySelectorAll('#authSummary dt, #authSummary dd')].map((e) => e.textContent.trim()) }));
-          assert.equal(pop.title, 'zkTWO — zkLogin 방식 비교', j(pop));
-          assert.equal(pop.summary.some((s) => s.replace('로그인하지 않', '').includes('로그인')), false, `승인 창 요약이 로그인이라 부른다: ${j(pop)}`);
-          await shot(trip2.popup, 'zkl_popup_nosession');
+          assert.equal(pop.title.includes('비교'), false, j(pop)); assert.ok(pop.summary.includes('로그인 방식'), `승인 창 요약이 zkONE 과 다르다: ${j(pop)}`);
+          await shot(trip2.popup, 'zkl_popup_zktwo');
           await trip2.popup.close().catch(() => {}); await p2.close();
         } finally { await Y.ctx.close(); }
       });
@@ -3322,26 +3319,29 @@ try {
         await p.setViewportSize({ width: 1700, height: 900 }); await p.evaluate(() => document.getElementById('secAuidMap').scrollIntoView()); await shot(p, 'zkl_admin_column');
         await p.close();
       });
-      await t('zkLogin 방식 ⑤ 조건 서비스(zkTWO): 승인 창 → 카드와 "세션을 만들지 않습니다" 문장, 로그아웃 화면 그대로 — sub 는 zkONE 과 같고 PPID 는 다르다, 왼쪽 열은 이 탭에서 zkIdP 로 로그인하지 않아 안내', async () => {
+      // 2026-12-21(사용자 결정 T6): 조건 서비스(zkTWO)의 zkLogin 방식도 zkONE 과 같다 — 로그인된 화면(배지·보관 계정)·같은 카드(같은 줄·같은 문장)·지난 값 표시와 "닫기" 없음.
+      // 그전(스펙 D3)에는 세션 없이 카드와 "세션을 만들지 않습니다" 문장만 보였고 로그아웃 화면 그대로였다(오른쪽 열에 지난 값 표시와 "닫기")
+      await t('zkLogin 방식 ⑤ 조건 서비스(zkTWO)도 zkONE 과 같다: 승인 창 → 로그인된 화면(배지 "zkLogin 방식"·보관 계정) — 카드의 줄·문장이 같고 "세션을 만들지 않습니다" 가 없다; sub 는 zkONE 과 같고 PPID 는 다르다', async () => {
         assert.ok(zklSeen1, '② 가 먼저다');
         const p2 = await openRp(Z.ctx, rp2), g0 = Z.hits.get;
-        await p2.click('#loginBtn'); await p2.waitForSelector('#loginModal:not([hidden])');
-        assert.equal((await text(p2, '#zklDesc')).trim(), DESC_NOSESSION, '선택 창이 세션을 만들지 않는다는 것을 미리 말하지 않는다');
-        assert.equal((await text(p2, '#zklBtn')).trim(), 'zkLogin 방식 비교 보기');
-        await p2.keyboard.press('Escape'); await p2.waitForSelector('#loginModal', { state: 'hidden' });
         zGoogle();
         const trip = await zklTrip(Z.ctx, p2);
-        try { await p2.waitForSelector('#zklCard:not([hidden])', { timeout: 120_000 }).catch(async () => { throw new Error(`카드가 없다: ${await flatText(p2, '#verdict')}`); }); } finally { trip.stop(); }
+        try {
+          await p2.waitForFunction(() => document.getElementById('viaBadge')?.checkVisibility() && document.getElementById('viaBadge').textContent.trim() === 'zkLogin 방식', null, { timeout: 120_000 })
+            .catch(async () => { throw new Error(`zkTWO 에 로그인되지 않았다: ${await flatText(p2, '#verdict')}`); });
+        } finally { trip.stop(); }
         assert.equal(Z.hits.get - g0, 1, j(Z.hits));
-        assert.equal((await text(p2, '#zklNoSession')).trim(), '이 서비스는 조건 증명이 필요해 zkLogin 방식으로는 세션을 만들지 않습니다.');
-        assert.equal(await p2.$eval('#loginBtn', (b) => b.checkVisibility()), true, '로그아웃 화면이 아니다');
-        assert.equal(await p2.evaluate(() => fetch('/api/rp/me').then((r) => r.status)), 401);
-        assert.ok(!(await flatText(p2, '#verdict')).includes('로그인 실패'), await flatText(p2, '#verdict'));
+        assert.equal(await p2.$eval('#loginBtn', (b) => b.checkVisibility()), false, '로그아웃 화면이다');
+        assert.equal(await p2.evaluate(() => fetch('/api/rp/me').then((r) => r.json()).then((m) => m.via)), 'zkl');
+        assert.equal(await p2.$eval('#custodyIdRow', (e) => e.checkVisibility()), true, '보관 계정 줄이 없다');
+        assert.equal(await p2.$('#zklNoSession'), null, '"세션을 만들지 않습니다" 문장이 남았다');
+        await p2.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
         assert.equal(await cardVal(p2, 'sub'), zklSeen1.sub, 'sub 가 서비스마다 다르다'); assert.notEqual(await cardVal(p2, 'ppid'), zklSeen1.ppid, 'PPID 가 서비스마다 같다');
         assert.equal(await cardVal(p2, 'aud'), String(BigInt(info2.arid)));
-        const rows = await zklRows(p2); assert.ok(rows[0][2].includes('zkTWO'), j(rows[0])); assert.ok(rows[2][1].includes('여기서 zkIdP 로 로그인하면 나옵니다'), j(rows[2])); assert.ok(rows[3][1].includes('약 1.2초'), j(rows[3]));
-        assert.equal(rows[4][2], '없음 — 이 서비스는 zkLogin 방식으로는 세션을 만들지 않습니다', j(rows[4]));
-        assert.deepEqual(await zklPast(p2), { note: true, noteText: NOTE_PAST, close: true });
+        const rows = await zklRows(p2); assert.equal(rows.length, 5, j(rows)); assert.ok(rows[0][2].includes('zkTWO'), j(rows[0])); assert.ok(rows[3][1].includes('약 1.2초'), j(rows[3]));
+        assert.ok(rows[4][2].includes('서비스가 보관하는 계정') && rows[4][1].includes('PPID 스마트 계정'), `ETH 줄이 zkONE 과 다르다: ${j(rows[4])}`);
+        assert.deepEqual(await zklPast(p2), { note: false, noteText: null, close: false }, '지금 로그인된 값인데 지난 값 표시·닫기가 보인다(zkONE 과 다르다)');
+        { const t2 = (await flatText(p2, '#zklCard')); assert.equal(/세션을 만들지 않|비교 보기|조건 증명이 필요해/.test(t2), false, t2); }
         await shot(p2, 'zkl_condition_card');
         await p2.setViewportSize({ width: 390, height: 844 }); await p2.waitForTimeout(300);
         assert.ok(await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '좁은 화면에서 옆으로 넘친다');
@@ -3350,6 +3350,8 @@ try {
         { const a = { rowheader: await p2.locator('#zklTable').getByRole('rowheader').count(), columnheader: await p2.locator('#zklTable').getByRole('columnheader').count(), cell: await p2.locator('#zklTable').getByRole('cell').count(), eth: await p2.locator('#zklTable').getByRole('rowheader', { name: 'ETH 계정' }).count() };
           assert.ok(a.rowheader === 5 && a.columnheader === 2 && a.cell === 10 && a.eth === 1 && (await p2.locator('#zklTable').getAttribute('role')) === 'table', j(a)); }
         await shot(p2, 'zkl_condition_card_narrow');
+        await p2.setViewportSize({ width: 1280, height: 900 });
+        await p2.click('#logoutBtn'); await p2.waitForSelector('#loginBtn:not([hidden])');   // 다음 사례가 zkTWO 의 로그인 상태에 기대지 않게
         await p2.close();
       });
       await t('zkLogin 방식 ⑦ 로그아웃 → "zkIdP 로 로그인": 카드가 남고 왼쪽 열의 PPID 가 그 로그인의 것(오른쪽과 다르다), 잔액은 zkIdP 계정의 것; /user 의 세션은 하나뿐', async () => {

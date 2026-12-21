@@ -1,6 +1,6 @@
 // tests/test_mode3_rp_zkl.mjs — 서비스의 "zkLogin 방식" 로그인(스펙 2026-12-13 zkl-style-login §3 D2~D4·D7·D9·D10, §7, §12): POST /api/rp/zkl/login 이 zkIdP 의
 // 세션 토큰(zkl_style, aud = 이 서비스의 arid, nonce = 서비스의 1회용 챌린지)을 검증하고 쿠키 세션을 연다 — ETH 는 서비스가 보관하는 계정에(PPID 는 지갑이 계산해 보낸 값이고
-// 어디에서도 computeAddress 에 가지 않는다). 조건 서비스는 세션을 만들지 않는다. 무거운 zkLogin 증명은 MODE3_RP_ZKLOGIN_PROOF=1 일 때만 켜진다.
+// 어디에서도 computeAddress 에 가지 않는다). 조건 서비스도 같다(2026-12-21 T6 — 그전에는 세션을 만들지 않았다). 무거운 zkLogin 증명은 MODE3_RP_ZKLOGIN_PROOF=1 일 때만 켜진다.
 // 앞부분은 스택 없이(로컬 ES256 키로 만든 토큰), 뒷부분은 격리 스택(zkIdP 래퍼 방식 + 서비스 셋: 보통·조건·래퍼 아닌 것). :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -187,10 +187,11 @@ try {
   const B1 = jar();
   let firstRs, firstPpid, firstAccount;
 
-  await t('⑪ rp_info.zkl — 래퍼 서비스는 { enabled:true, session:true }, 조건 서비스는 session:false, 래퍼가 아닌 서비스는 enabled:false 이고 경로가 404 not_found', async () => {
-    assert.deepEqual(A.zkl, { enabled: true, session: true });
-    assert.deepEqual((await infoOf(C2)).zkl, { enabled: true, session: false });
-    assert.deepEqual((await infoOf(NW)).zkl, { enabled: false, session: true });
+  // 2026-12-21(사용자 결정 T6 — "selective disclosure proof 빼고는 전부 똑같이"): 조건 서비스도 zkLogin 방식으로 세션을 만든다(스펙 D3 뒤집힘) — rp_info 에 세션 표시가 없다
+  await t('⑪ rp_info.zkl — 래퍼 서비스는 조건 서비스든 아니든 { enabled:true }(세션 표시 없음), 래퍼가 아닌 서비스는 { enabled:false } 이고 경로가 404 not_found', async () => {
+    assert.deepEqual(A.zkl, { enabled: true });
+    assert.deepEqual((await infoOf(C2)).zkl, { enabled: true });
+    assert.deepEqual((await infoOf(NW)).zkl, { enabled: false });
     const ch = await challenge(NW);
     const r = await zklLogin(jar(), NW, { id_token: 'x.y.z', ppid: '1', r_s: ch.r_s });
     assert.deepEqual([r.status, r.body?.reason], [404, 'not_found'], j(r.body));
@@ -205,8 +206,8 @@ try {
     const ppid = await ppidOf(zoe, payload);
     const r = await zklLogin(B1, rp, { id_token: token, ppid, r_s: ch.r_s });
     assert.equal(r.status, 200, j(r.body));
-    assert.deepEqual(Object.keys(r.body).sort(), ['ok', 'seen', 'session']);
-    assert.equal(r.body.ok, true); assert.equal(r.body.session, true);
+    assert.deepEqual(Object.keys(r.body).sort(), ['ok', 'seen']);   // 2026-12-21(T6): 세션 표시 없음 — 늘 세션이다
+    assert.equal(r.body.ok, true);
     const s = r.body.seen;
     assert.deepEqual(Object.keys(s).sort(), ['aud', 'iss', 'issuer', 'jwt', 'ppid', 'protocol', 'sub']);
     assert.deepEqual([s.protocol, s.issuer, s.iss, s.sub, s.aud, s.ppid], ['zkl', 'zkidp', AUD, zoeSub, BigInt(A.arid).toString(), ppid]);
@@ -356,30 +357,35 @@ try {
     assert.equal(wd.ok, true, j(wd));
     assert.equal(await provider.getBalance(to), wei);
   });
-  await t('⑧ 조건 서비스(C2): 토큰은 확인하고 { ok:true, session:false, seen } — 쿠키·계정·로그인 기록 없음, 같은 sub 가 다른 ppid 여도 고정이 없다; 틀린 토큰은 거절', async () => {
+  // 2026-12-21(사용자 결정 T6): 조건 서비스(C2 — 데모의 zkTWO)의 zkLogin 방식도 조건 없는 서비스와 같다 — 이 로그인에는 증명이 없어 조건을 확인하지 않는다(그 서비스의 Google 로그인과 같은 취급).
+  // 그전(스펙 D3)에는 토큰만 확인하고 세션·계정을 만들지 않았다(session:false)
+  await t('⑧ 조건 서비스(C2)도 같다: { ok:true, seen } + 쿠키 세션(via zkl)·계정(칸 zkl)·로그인 기록, 같은 sub 가 다른 ppid 면 409 zkl_ppid_mismatch, 쿠키 장부(입금) — 틀린 토큰은 거절', async () => {
     const C2i = await infoOf(C2);
     const loginsBefore = (await C2.get('/api/mode3/logins', C2.adminHeaders)).body.logins.length;
     const B = jar();
-    for (const bump of [0n, 1n]) {
-      const ch = await challenge(C2);
-      const x = await zklToken(zoe, C2i.arid, ch.r_s);
-      const ppid = (BigInt(await ppidOf(zoe, x.payload)) + bump).toString();
-      const r = await zklLogin(B, C2, { id_token: x.token, ppid, r_s: ch.r_s });
-      assert.equal(r.status, 200, j(r.body));
-      assert.deepEqual([r.body.ok, r.body.session], [true, false]);
-      assert.deepEqual([r.body.seen.protocol, r.body.seen.aud, r.body.seen.sub, r.body.seen.ppid], ['zkl', BigInt(C2i.arid).toString(), zoeSub, ppid]);
-      assert.equal(r.setCookie.length, 0, '쿠키를 준다');
-      assert.equal((await B.get(C2, '/api/rp/me')).status, 401);
-    }
-    assert.equal((await C2.get('/api/mode3/logins', C2.adminHeaders)).body.logins.length, loginsBefore);
+    const ch = await challenge(C2);
+    const x = await zklToken(zoe, C2i.arid, ch.r_s);
+    const ppid = await ppidOf(zoe, x.payload);
+    const r = await zklLogin(B, C2, { id_token: x.token, ppid, r_s: ch.r_s });
+    assert.equal(r.status, 200, j(r.body));
+    assert.deepEqual(Object.keys(r.body).sort(), ['ok', 'seen']); assert.equal(r.body.ok, true);
+    assert.deepEqual([r.body.seen.protocol, r.body.seen.aud, r.body.seen.sub, r.body.seen.ppid], ['zkl', BigInt(C2i.arid).toString(), zoeSub, ppid]);
+    assert.ok(r.setCookie.length > 0, '쿠키가 없다');
+    const me = await B.get(C2, '/api/rp/me'); assert.equal(me.status, 200, j(me.body)); assert.equal(me.body.via, 'zkl'); assert.deepEqual(me.body.seen, r.body.seen);
+    assert.equal((await C2.get('/api/mode3/logins', C2.adminHeaders)).body.logins.length, loginsBefore + 1, '로그인 기록이 없다');
     // 2026-12-15(미뤄 둔 Minor — Task 2 검토 M-6): 파일이 없을 때의 빈 대체값으로 헛돌지 않게 — C2 의 계정 파일은 기동 때(보관 키) 생긴다
     assert.ok(fs.existsSync(path.join(stack.dir, 'mode3_rp2_accounts.json')), '시험 전제: C2 의 계정 파일(mode3_rp2_accounts.json)이 없다 — 다른 파일을 보고 있다');
-    const st = accountsFile('rp2');
-    assert.equal(Object.keys(st.byZkl ?? {}).length, 0); assert.equal(Object.values(st.accounts).some((a) => a.zkl), false);
-    const ch = await challenge(C2);
-    const wrong = await zklToken(zoe, A.arid, ch.r_s);
-    const r = await zklLogin(B, C2, { id_token: wrong.token, ppid: firstPpid, r_s: ch.r_s });
-    assert.deepEqual([r.status, r.body.reason], [401, 'zkl_bad_token']);
+    const st = accountsFile('rp2'); assert.equal(st.byZkl?.[zoeSub], me.body.account); assert.equal(st.accounts[me.body.account].zkl.ppid, ppid);
+    // 같은 사람의 다른 ppid 는 조건 없는 서비스처럼 409 — 고정된다
+    const ch2 = await challenge(C2); const x2 = await zklToken(zoe, C2i.arid, ch2.r_s);
+    const r2 = await zklLogin(jar(), C2, { id_token: x2.token, ppid: (BigInt(ppid) + 1n).toString(), r_s: ch2.r_s });
+    assert.deepEqual([r2.status, r2.body.reason], [409, 'zkl_ppid_mismatch'], j(r2.body));
+    // 쿠키 장부: 조건을 확인하지 않는다(증명이 없는 로그인 — Google 로그인과 같다)
+    const dep = (await B.post(C2, '/api/rp/ledger', { body: `deposit:${Date.now()}` })).body; assert.equal(dep.ok, true, j(dep));
+    const ch3 = await challenge(C2);
+    const wrong = await zklToken(zoe, A.arid, ch3.r_s);
+    const r3 = await zklLogin(jar(), C2, { id_token: wrong.token, ppid, r_s: ch3.r_s });
+    assert.deepEqual([r3.status, r3.body.reason], [401, 'zkl_bad_token']);
   });
   await t('⑩ MODE3_RP_ZKLOGIN_PROOF=1 로 다시 띄우면 종전대로 — 이 서비스는 Google 클라이언트 ID 가 없어 no_google_id', async () => {
     await stack.restartRp({ MODE3_RP_ZKLOGIN_PROOF: '1' });
