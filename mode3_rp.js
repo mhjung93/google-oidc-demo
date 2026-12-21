@@ -1129,13 +1129,14 @@ app.get('/api/mode3/trace/requests', requireRpAdmin, async (req, res) => {
 // ---- 릴레이(설계 2026-10-15 §5.1, 계획 R6): 브라우저 사용자 페이지의 execute 를 RP 의 릴레이어 계정이 대신 보낸다 ----
 // 릴레이어는 서명만 한다 — 사용자 비밀을 보지 않는다. 검열(거부·지연) 가능성은 런북의 한계에 적는다.
 // 검사 순서: 활성 → 본문 형식(value 0 고정) → execute 셀렉터·pub 27(2026-12-07 스펙 no-rcl) → (같은 본문이 보내는 중이면 그 답을 같이 받는다)
-//   → to = computeAddress(pub[0]) → 추적 기록 → 속도 제한 → (코드 없으면 deploy) → estimateGas → (되돌려지면 아래 규칙) → 전송.
+//   → to = computeAddress(pub[0]) 또는 이 팩토리의 배포된 남의 계정(결정 ③) → 추적 기록 → 속도 제한(보낸 쪽 계정) → (코드 없으면 deploy — 남의 계정 갈래는 배포 없음) → estimateGas → (되돌려지면 아래 규칙) → 전송.
 // 2026-12-20(스펙 §15.3 9부 — 사용자 지시 "모든 동작들을 제한없이 보일 수 있게 됐어? 자체적으로 커트하지 않고 말이야"): 중계는 컨트랙트의 판정을 미리 하지 않는다.
 //   이 서비스에 로그인한 적 있는 (PPID, pk_i) 의 거래는 가스 추정이 무슨 이름으로 되돌려지든(InvalidProof·BadSignature·NonceMismatch·WrongWallet·Expired·SessionBounded·이름 없는 되돌림 …)
 //   실제 거래로 보내고 계정이 거절한다 — 응답 { ok: true, txHash, rejected: <이름> }. 그전에 하던 증명 검증(relay_bad_proof)·세션 키 서명 검증(relay_bad_sig)·pub[1]=arid 대조·
 //   "(계정, 세션 키)마다 한 번만"(repeat) 은 없앴다 — 누를 때마다 새 거래가 나간다. 양의 상한은 계정별 분당 횟수(RELAY_RATE) 하나다(거절될 거래도 한 칸을 쓴다).
 //   같은 본문의 요청이 보내는 중에 겹쳐 오면(연타·두 탭) 하나만 보내고 같은 답을 돌려준다(relayInflight — 보낸 뒤에는 자리를 비운다).
-//   남는 거름(거래로 만들 수 없거나 이 서비스의 것이 아닌 것): 본문 형식·선택자(relay_bad_calldata), 남의 계정(relay_bad_target), 추적 기록 없음(trace_required),
+//   남는 거름(거래로 만들 수 없거나 이 서비스의 것이 아닌 것): 본문 형식·선택자(relay_bad_calldata), 이 서비스의 계정이 아닌 받는 주소(relay_bad_target — 2026-12-21 결정 ③ 부터 이 팩토리가 배포한
+//   남의 계정은 거름이 아니다: 추정이 되돌려지면 보내 그 계정이 거절한다), 추적 기록 없음(trace_required),
 //   이 서비스에 로그인한 적 없는 (PPID, pk_i) 의 거절될 거래(relay_unknown_session — 그 거래·한도 소모 없음, 증명이 맞는 미배포 계정이면 배포 하나는 나간다(아래). 성공할 거래는 지금처럼 묻지 않는다),
 //   한도(relay_rate_limited·relay_gas cap — 거절될 거래의 한도 = max(실행 가스 RELAY_REJECT_GAS + 표준 기본 가스, EIP-7623 바닥값)이고, 그 한도가 상한을 넘어도 relay_gas(cap) 이다 — 판정 N1.
 //   세션 끝내기의 거절 거래도 같은 식이다 — 2차 판정 Q1).
@@ -1204,11 +1205,19 @@ const rejectNameOf = (e) => {
 const chainFailed = (e) => rejectNameOf(e) === null && (typeof e?.code === 'string' || e?.message === 'timeout');
 /** 체인 실패의 답 — 503 chain_unavailable, 이미 낸 거래가 있으면 그 해시. */
 const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : {}) } });
+/** to 가 이 서비스 팩토리가 배포한 계정인가(2026-12-21 결정 ③) — 코드가 있고, 그 계정의 ppid() 로 팩토리가 계산한 주소가 to 다. ppid() 를 읽지 못하는 컨트랙트(되돌림·모르는 답)는
+ *  아니다. 되돌림이 아닌 체인 실패는 던진다(relayOnce 가 503 chain_unavailable). */
+async function isOurAccount(factory, to) {
+  if ((await provider.getCode(to)) === '0x') return false;
+  let p;
+  try { p = await walletAt(to, provider).ppid(); } catch (e) { if (rejectNameOf(e) !== null || e?.code === 'BAD_DATA') return false; throw e; }
+  return (await factory.computeAddress(p)).toLowerCase() === to.toLowerCase();
+}
 /** 이 서비스에 로그인한 적 있는 (PPID, pk_i) 인가 — 메모리의 세션 또는 로그인 로그의 색인(loggedInKeys). 중계·세션 끝내기의 같은 문턱. */
 const knownSessionKey = (PPID, pk_i) => loggedInKeys.has(loginKey(PPID, pk_i)) || [...sessions.values()].some((x) => x.PPID === PPID && x.pk_i === pk_i);
 const relayCors = cors({ origin: (origin, cb) => cb(null, origin === WALLET_ORIGIN), methods: ['POST', 'GET'], allowedHeaders: ['Content-Type'] });
 app.options('/api/mode3/relay', relayCors);
-const relayHits = new Map();   // to(소문자) → [ms, …] 지난 60초
+const relayHits = new Map();   // 계정 주소(소문자 — 중계는 보낸 쪽 계정, 2026-12-21 결정 ③) → [ms, …] 지난 60초
 /** 계정별 분당 횟수 창 — 중계와 세션 끝내기(/api/mode3/session/end)가 같은 창을 쓴다. 자리가 있으면 하나 쓰고 true. */
 function takeRelaySlot(account) {
   const key = account.toLowerCase(), now = Date.now();
@@ -1254,17 +1263,21 @@ async function relayOnceRun({ to, data, expectReject, dec }, sent) {
   const out = (status, body) => ({ status, body });
   const factory = new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider);
   const ppid = BigInt(dec.pub[PUB_INDEX.PPID]);
-  const expected = await factory.computeAddress(ppid);
-  if (expected.toLowerCase() !== to.toLowerCase()) return out(400, { ok: false, reason: 'relay_bad_target' });
+  const expected = await factory.computeAddress(ppid);   // 보낸 쪽 계정 — 증명의 PPID 로 정해진다
+  // 남의 계정(2026-12-21 사용자 결정 ③ — "남의 계정 주소로 보낸 거래만 체인에 내서 거절당하게"): to 가 이 팩토리가 배포한 다른 계정이면(코드가 있고, 그 계정의 ppid() 로 계산한
+  // 주소가 to) 미리 자르지 않는다 — 가스 추정이 되돌려질 때만 실제로 보내 그 계정이 거절한다(아래). 그 밖(미배포·일반 주소·다른 컨트랙트)은 지금처럼 거래 없이 relay_bad_target.
+  // 받는 계정도 보낸 쪽 계정도 이 갈래에서 배포하지 않는다. 분당 자리·추적 기록 검사·기록의 PPID 는 보낸 쪽 계정의 것이다
+  const foreign = expected.toLowerCase() !== to.toLowerCase();
+  if (foreign && !(await isOurAccount(factory, to))) return out(400, { ok: false, reason: 'relay_bad_target' });
   // 추적 기록(2026-11-26 검토 M-1): 로그인을 건너뛰고 릴레이만 불러 기록 없는 계정으로 거래하지 못하게 — 로그인과 같은 검사
   if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return out(409, { ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
-  if (!takeRelaySlot(to)) return out(429, { ok: false, reason: 'relay_rate_limited' });
+  if (!takeRelaySlot(expected)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   const known = knownSessionKey(ppid.toString(), dec.pub[PUB_INDEX.PK_I]);
   const relayer = await provider.getSigner(RELAYER_INDEX);
   let deployTxHash = null;
-  if ((await provider.getCode(to)) === '0x') {
+  if (!foreign && (await provider.getCode(to)) === '0x') {
     // 로그인한 적 없는 키가 미배포 계정에(위 머리말): 증명이 틀리면 거절될 거래가 분명하다 — 배포하지 않고 끝낸다(남의 한도를 깎지 않게 자리를 돌려준다)
-    if (!known && !(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(to); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
+    if (!known && !(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
     // 배포 대기에 상한(판정 S11): 블록이 실리지 않으면 TX_WAIT_MS 뒤 ethers 의 TIMEOUT — relayOnce 가 그 해시를 실은 503 으로 끝내고, 겹친 요청의 자리(relayInflight)가 풀린다
     const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await dtx.wait(1, TX_WAIT_MS); deployTxHash = dtx.hash;
   }
@@ -1275,21 +1288,24 @@ async function relayOnceRun({ to, data, expectReject, dec }, sent) {
     // 되돌림이 아닌 실패(RPC 오류 등)는 바꾸기 전처럼 relay_gas(그 글자) — 거래로 만들 수 있는지 모른다
     if (name === null) return out(400, { ok: false, reason: 'relay_gas', detail: revertName(e) });
     // 표시 없는 StaleRegistryRoot(정직한 경합 — M4)는 자리를 돌려준다(2026-12-12 최종 검토 M-5) — 지갑이 한 번 자동으로 다시 보내므로(D10) 한 번의 출금이 두 칸을 쓰지 않게
-    if (name === MARKED_REJECT && expectReject !== MARKED_REJECT) { giveBackRelaySlot(to); return out(400, { ok: false, reason: 'relay_gas', detail: name }); }
+    if (name === MARKED_REJECT && expectReject !== MARKED_REJECT) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_gas', detail: name }); }
     // 이 서비스에 로그인한 적 없는 (PPID, pk_i) 의 거절될 거래 — 거래도 한도 소모도 없다(M2)
-    if (!known) { giveBackRelaySlot(to); return out(400, { ok: false, reason: 'relay_unknown_session', detail: name }); }
+    if (!known) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: name }); }
     rejected = name;
   }
+  // 안전 조건(결정 ③): 남의 계정에서 실행될 거래는 중계가 내지 않는다 — 가스 추정이 되돌려지지 않았으면 보내지 않고 relay_bad_target(자리를 돌려준다)
+  if (foreign && !rejected) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_bad_target' }); }
   if (!rejected && gas > RELAY_GAS_CAP) return out(400, { ok: false, reason: 'relay_gas', detail: `gas ${gas} > cap ${RELAY_GAS_CAP}` });
   const gasLimit = rejected ? rejectGasLimit(data) : (gas * 12n) / 10n > RELAY_GAS_CAP ? RELAY_GAS_CAP : (gas * 12n) / 10n;
   // 거절될 거래의 한도가 상한을 넘으면(본문이 크다 — 판정 N1) 거래 없이 같은 relay_gas(cap) 이고, 보내지 않았으므로 자리를 돌려준다
-  if (rejected && gasLimit > RELAY_GAS_CAP) { giveBackRelaySlot(to); return out(400, { ok: false, reason: 'relay_gas', detail: `gas ${gasLimit} > cap ${RELAY_GAS_CAP}` }); }
+  if (rejected && gasLimit > RELAY_GAS_CAP) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_gas', detail: `gas ${gasLimit} > cap ${RELAY_GAS_CAP}` }); }
   let txHash;
   try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
   const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
-  const rec = { at: new Date().toISOString(), txHash, account: to, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
-    target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected };
+  // 남의 계정으로 보낸 거래(결정 ③): 기록의 계정·PPID 는 보낸 쪽이고, 실제로 거래를 보낸 계정은 sentTo 에 둔다
+  const rec = { at: new Date().toISOString(), txHash, account: expected, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
+    target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected, ...(foreign ? { sentTo: to } : {}) };
   recordRelayedTx(rec);
   // 영수증이 오면 상태를 채운다. 계정 안 호출이 실패했으면(Executed.success=false) 트랜잭션이 들어갔어도 실패로 본다. 거절된 거래(rejected)는 되돌려져 status 0 이다.
   // 이름은 영수증을 따른다(2026-12-20 9부 검토 판정 N3): 추정 때 되돌려졌는데 블록에서는 실행됐으면(그 사이 상태가 바뀜) rejected 를 지우고, 추정은 통과했는데 블록에서 되돌려졌으면

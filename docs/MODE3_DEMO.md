@@ -1324,12 +1324,13 @@ AES-GCM-256 키이고, 이 키로 비밀(`s_u`·`blind_u`·세션 개인키)만 
 1. 활성 — IdP 승인·팩토리 배포 전이면 503 `relay_inactive`
 2. 본문 형식 — `value≠0`·주소/hex 형식 아님 → 400 `relay_bad_calldata`(`detail: 'value'|'format'`)
 3. `execute` 선택자·공개 입력 개수 → 400 `relay_bad_calldata`(`detail: 'selector'`). 2026-12-20(9부): `pub[1]`(`arid`)은 대조하지 않는다 — 다르면 계정이 `WrongWallet` 으로 거절한다
-4. `to === factory.computeAddress(pub[0])`(`pub[0]` 이 PPID) 가 아니면 400 `relay_bad_target`
-5. 같은 `to` 로 분당 `MODE3_RELAY_RATE`(기본 10) 초과면 429 `relay_rate_limited` — 거절될 거래도 한 칸을 쓴다
-6. 그 주소에 코드가 없으면 릴레이어가 `factory.deploy(ppid)` 를 먼저 보낸다(이 서비스에 로그인한 적 없는 세션 키면 증명이 맞을 때만 — 틀리면 배포 없이 400 `relay_unknown_session`)
+4. `to === factory.computeAddress(pub[0])`(`pub[0]` 이 PPID — 보낸 쪽 계정) 가 아니면: `to` 가 이 팩토리가 배포한 다른 계정(코드가 있고 `computeAddress(to.ppid()) === to`)일 때만 남의 계정 갈래로 이어 가고(2026-12-21 사용자 결정 ③ — 아래 7), 그 밖(일반 주소·다른 컨트랙트·미배포 주소)은 거래 없이 400 `relay_bad_target`
+5. 보낸 쪽 계정(`computeAddress(pub[0])`)으로 분당 `MODE3_RELAY_RATE`(기본 10) 초과면 429 `relay_rate_limited` — 거절될 거래도 한 칸을 쓴다. 남의 계정으로 보낸 거래도 보낸 쪽의 자리를 쓴다(받는 계정의 자리를 깎지 않는다)
+6. (남의 계정 갈래가 아니고) 그 주소에 코드가 없으면 릴레이어가 `factory.deploy(ppid)` 를 먼저 보낸다(이 서비스에 로그인한 적 없는 세션 키면 증명이 맞을 때만 — 틀리면 배포 없이 400 `relay_unknown_session`)
 7. `estimateGas` 가 되돌려지면(2026-12-20 9부): 로그인한 적 있는 (PPID, pk_i) 면 그 거래를 한도 max(실행 가스 `MODE3_RELAY_REJECT_GAS`(기본 600,000) + 표준 기본 가스, EIP-7623 바닥값)로 그대로 보내 계정이 거절한다(그 한도가 중계 상한을 넘으면 거래 없이 400 `relay_gas` — 판정 N1) —
    `{ ok: true, txHash, rejected: <되돌림 이름> }`. 로그인한 적 없으면 400 `relay_unknown_session`(`detail` 은 이름), 표시 없는 `StaleRegistryRoot` 는 400 `relay_gas`(정직한 경합), 되돌림이 아닌 추정 실패도 400 `relay_gas`.
-   되돌려지지 않았는데 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000)을 넘으면 400 `relay_gas`
+   되돌려지지 않았는데 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000)을 넘으면 400 `relay_gas`.
+   남의 계정 갈래(2026-12-21 결정 ③): 받는 계정도 보낸 쪽 계정도 배포하지 않고, 추정이 되돌려질 때만 위와 같은 거절 거래로 보낸다(받는 계정이 거절한다 — 잰 이름: 보낸 쪽의 nonce 를 실은 본문은 `NonceMismatch`, nonce 가 맞고 서명이 보낸 쪽 계정에 묶였으면 `BadSignature`, 받는 계정에 묶인 서명이면 `WrongWallet`). 되돌려지지 않으면 남의 계정에서 실행될 거래라 보내지 않고 400 `relay_bad_target`(자리를 돌려준다). 관리자 거래 목록의 계정·PPID 는 보낸 쪽이고, 실제로 보낸 계정은 `sentTo` 에 있다
 8. 전송 → `{ txHash, deployed, deployTxHash }`. 진행 상태는 `GET /api/mode3/relay/:txHash` 로 본다. 같은 본문이 보내는 중에 겹쳐 오면 하나만 보내고 같은 답을 돌려준다.
 
 CORS 는 사용자 오리진만 연다.
@@ -1514,7 +1515,7 @@ web 모드(브라우저 전용 사용자 페이지, 2026-10-15)로 새로 생긴
 |---|---|---|---|---|
 | `relay_inactive` | RP 의 릴레이가 아직 동작하지 않습니다 | `POST /api/mode3/relay` | 503 | RP 가 IdP 의 승인·활성화 전이라 검증기나 계정 팩토리가 없다 |
 | `relay_bad_calldata` | 릴레이가 트랜잭션 데이터를 거절했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | `value≠0`(`detail:'value'`), `execute` 형식·공개 입력 개수가 아님(`'selector'`), 주소/hex 형식이 아님(`'format'`), 모르는 표시(`'expectReject'`). (2026-12-20 9부부터 `arid` 는 대조하지 않는다 — 계정의 `WrongWallet`) |
-| `relay_bad_target` | 릴레이가 받는 주소를 거절했습니다 | `POST /api/mode3/relay` | 400 | `to` 가 calldata 의 PPID(`pub[0]`)로 이 RP 팩토리가 계산한 주소와 다르다 — 다른 RP 세션이거나 calldata 조작 |
+| `relay_bad_target` | 릴레이가 받는 주소를 거절했습니다 | `POST /api/mode3/relay` | 400 | `to` 가 calldata 의 PPID(`pub[0]`)로 이 RP 팩토리가 계산한 주소가 아니고, 이 팩토리가 배포한 다른 계정도 아니다(일반 주소·다른 컨트랙트·미배포 주소) — 또는 다른 계정인데 가스 추정이 되돌려지지 않았다(남의 계정에서 실행될 거래는 보내지 않는다). 이 팩토리의 배포된 다른 계정이면 2026-12-21(결정 ③)부터 거래로 보내 그 계정이 거절한다 |
 | `relay_rate_limited` | 릴레이 요청이 너무 잦습니다 | `POST /api/mode3/relay`, `POST /api/mode3/session/end` | 429 | 같은 계정 주소(`to`)로 분당 `MODE3_RELAY_RATE`(기본 10) 초과 — 중계와 세션 끝내기가 같은 계정별 창을 쓴다(거절될 거래도 한 칸) |
 | `relay_gas` | 릴레이의 가스 추정이 실패했습니다 | `POST /api/mode3/relay` | 400 `{detail}` | 2026-12-20(9부)부터 넷만: 표시 없는 `StaleRegistryRoot`(정직한 경합 — 지갑이 한 번 자동으로 다시 보낸다, 자리 돌려줌), 되돌림이 아닌 추정 실패, 추정 가스가 `MODE3_RELAY_GAS_CAP`(기본 1,200,000) 초과, 거절될 거래의 한도(max(실행 가스 + 표준 기본 가스, EIP-7623 바닥값))가 상한 초과(거래 없이 — `detail` `gas <한도> > cap <상한>`, 자리 돌려줌, 판정 N1). 그 밖의 되돌림은 실제 거래로 나가 계정이 거절한다(`rejected`) |
 | `relay_unknown_session` | 서비스가 모르는 세션 키라 보내지 않았습니다 | `POST /api/mode3/relay` | 400 `{detail}` | 2026-12-20(9부 M2): 체인에서 거절될 거래인데(`detail` 이 되돌림 이름 — 배포 전이면 `InvalidProof`) 그 (PPID, pk_i) 가 이 서비스에 로그인한 적이 없다 — 그 거래·한도 소모 없음(증명이 맞는 미배포 계정이면 배포 하나는 먼저 나간다) |
