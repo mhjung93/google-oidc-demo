@@ -99,5 +99,16 @@ t('walletDeployOf: 팩토리의 deploy 와 등록부의 register 에서 (팩토�
   assert.equal(walletDeployOf({ to: null, data: '0x6080' }, known), null, '직접 배포');
 });
 
+// 셀프 피드백 4차 O25: 포기한 주소(색인되지 않음·제출 5번 실패)를 영영 버리지 않는다 — 간격(기본 5분)을 두고 처음 상태로 되돌려 다시 본다
+const lib = await import('../lib/blockscout_verify.mjs');
+t('O25 포기한 주소는 retryAt 뒤 처음 상태(제출 0번·새로 센 색인 기다림)로 다시 대기열에 — 몇 번째 다시 보기인지(rounds) 센다', () => {
+  assert.equal(typeof lib.parkedItem, 'function', 'parkedItem 이 없다'); assert.equal(typeof lib.revivedItem, 'function', 'revivedItem 이 없다');
+  assert.equal(lib.RETRY_PARK_MS_DEFAULT, 5 * 60_000);
+  const item = { name: 'Mode3Wallet', address: '0xabc', ctorArgs: '0x', state: 'submitted', tries: 5, seenAt: 1, submittedAt: 2 };
+  const p = lib.parkedItem(item, 1000, 300_000); assert.equal(p.retryAt, 301_000); assert.equal(p.item, item);
+  const r = lib.revivedItem(item, 5000); assert.deepEqual(r, { ...item, state: 'new', tries: 0, seenAt: 5000, submittedAt: 0, rounds: 1 });
+  assert.equal(lib.revivedItem(r, 6000).rounds, 2);
+});
+
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
 process.exit(fails ? 1 : 0);

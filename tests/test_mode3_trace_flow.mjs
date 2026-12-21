@@ -123,6 +123,15 @@ try {
     await assert.rejects(() => h.traceRequest(NOBODY, '사유'), /추적 기록이 없다/); await assert.rejects(() => h.traceRequest(alice.account, '  '), /사유/);
     assert.equal((await h.traceRequests()).length, n0 + 1);
     assert.equal(createConsoleHelpers({ provider, signer: con }).traceRecord, undefined, '등록부 주소가 없으면 trace 도우미가 없다');
+    // 셀프 피드백 4차 O24: 지난 거래의 되돌림 이름 — 기록 없는 계정의 개봉 요청을 가스 추정 없이 체인에 내면 되돌려진다. why() 가 그 블록 상태에 다시 걸어 NotRegistered 를 읽고,
+    // tx() 는 execute 가 아닌 그 거래도 오류 대신 상태를 말한다. 성공한 거래는 reason 없이 success
+    { const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString() : v)), data = registry.interface.encodeFunctionData('requestOpen', [NOBODY, ethers.ZeroHash]);
+      let bad; try { bad = (await con.sendTransaction({ to: REG, data, gasLimit: 200_000 })).hash; } catch (e) { bad = JSON.stringify(e, (k, v) => (typeof v === 'bigint' ? v.toString() : v)).match(/"(?:txHash|transactionHash)":"(0x[0-9a-fA-F]{64})"/)?.[1]; }
+      assert.match(bad ?? '', /^0x[0-9a-f]{64}$/, '시험 전제: 되돌려진 거래의 해시');
+      await waitFor(async () => provider.getTransactionReceipt(bad));
+      const w = await h.why(bad); assert.equal(w.status, 'reverted', j(w)); assert.match(String(w.reason), /^NotRegistered\(/, j(w)); assert.equal(w.link, `http://explorer.test/tx/${bad}`);
+      const tb = await h.tx(bad); assert.equal(tb.status, 'reverted', j(tb)); assert.ok(String(tb.note).includes('why('), j(tb));
+      const ok = await h.why(sent.hash); assert.equal(ok.status, 'success', j(ok)); assert.equal(ok.reason, null); }
   });
   // 2026-12-18(감사자 페이지): 수동 방식(MODE3_AUDITOR_AUTO=0)에서 감사자 한 명씩 응답한다 — POST /respond/:id/:i. 위의 자동 감사자와 섞이지 않게 같은 키로 등록부를 새로 올린다.
   await t('한 명씩 응답(수동): 감사자 1 만 → 그 조각과 체인 표시 하나; 다시 눌러도 거래가 없다; 잘못된 번호 400·꺼진 감사자 409·없는 요청 404(모두 reason); 기다려도 스스로 응답하지 않는다; 둘째까지 → [1, 2]', async () => {

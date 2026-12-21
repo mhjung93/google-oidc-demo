@@ -53,11 +53,15 @@ async function makeRelay() {
     for (const q of qs) if (q?.method === 'eth_getTransactionByHash' || q?.method === 'eth_getTransactionReceipt') st.asked.push([Date.now(), String(q.params?.[0] ?? '').toLowerCase()]);
     if (st.failSel && qs.some((q) => q?.method === 'eth_call' && String(q.params?.[0]?.data ?? q.params?.[0]?.input ?? '').startsWith(st.failSel))) { res.writeHead(503, { 'Content-Type': 'text/plain' }).end('call refused (test)'); return; }
     if (st.hold && qs.some((q) => q?.method === st.hold.method)) { const g = st.hold; st.hold = null; g.seen.resolve(); await g.released.promise; }
+    // revertEstimate(셀프 피드백 4차 O22): { to, data } — 그 주소로 가는 다음 가스 추정 하나를 그 되돌림 데이터로 답한다(컨트랙트가 되돌린 것과 같은 모양)
+    const rv = st.revertEstimate ? qs.find((q) => q?.method === 'eth_estimateGas' && String(q.params?.[0]?.to ?? '').toLowerCase() === st.revertEstimate.to) : null;
+    const rvData = rv ? st.revertEstimate.data : null; if (rv) st.revertEstimate = null;
     const lost = st.neverMineTo ? qs.find((q) => sendTo(q) === st.neverMineTo) : null;
     if (lost) { st.neverMineTo = null; await upRpc('evm_setAutomine', [false]); }
     try {
       const up = await fetch(RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-      const out = await up.text();
+      let out = await up.text();
+      if (rv) { const fix = (a) => (a?.id === rv.id ? { jsonrpc: '2.0', id: a.id, error: { code: 3, message: 'execution reverted', data: rvData } } : a); const p = JSON.parse(out); out = JSON.stringify(Array.isArray(p) ? p.map(fix) : fix(p)); }
       if (lost) {
         const ans = [JSON.parse(out)].flat().find((a) => a.id === lost.id);
         if (ans?.result) { await upRpc('hardhat_dropTransaction', [ans.result]); st.neverMined.push(ans.result); }
@@ -230,8 +234,30 @@ try {
     ciaRpc.neverMineTo = cia.logAddress.toLowerCase();
     const r = await cia.adminPost('/cia/publish');
     assert.ok(r.status >= 500, j(r.body)); hasReason(r, 'publish_pending'); assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-f]{64}$/, j(r.body));
+    // 셀프 피드백 4차 O21: 바꿔치기의 답은 게시 실패의 사유와 풀에 남은 거래를 버리지 않는다, 상태(/cia/state)에 마지막 게시 실패가 남는다
+    assert.equal(tm.body.publishReason, 'publish_pending', j(tm.body)); assert.match(String(tm.body.pendingTx ?? ''), /^0x[0-9a-f]{64}$/, j(tm.body)); assert.equal(tm.body.publishSkipped, undefined, j(tm.body));
+    { const s = (await cia.get('/cia/state')).body; assert.equal(s.lastPublishError?.reason, 'publish_pending', j(s)); assert.match(String(s.lastPublishError.pendingTx ?? ''), /^0x[0-9a-f]{64}$/); assert.ok('explorers' in s && 'lastPublishTx' in s, j(s)); }
     const ok = await cia.adminPost('/cia/publish'); assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.published, true, j(ok.body));
-    assert.equal((await cia.adminPost('/cia/admin/registry/restore', { uid: cy.uid.toString() })).status, 200);
+    { const s = (await cia.get('/cia/state')).body; assert.equal(s.lastPublishError, null, `성공한 게시 뒤에도 실패가 남았다: ${j(s)}`); assert.equal(s.lastPublishTx, ok.body.txHash); }
+    const rs = await cia.adminPost('/cia/admin/registry/restore', { uid: cy.uid.toString() }); assert.equal(rs.status, 200);
+    assert.equal(rs.body.published, true, j(rs.body)); assert.match(String(rs.body.publishTx ?? ''), /^0x[0-9a-f]{64}$/, `게시 거래가 답에 없다: ${j(rs.body)}`);
+  });
+  // 셀프 피드백 4차 O22: 되돌려질 게시(가스 추정이 되돌림)는 internal 이 아니라 publish_reverted + 되돌림 이름 — 마지막 게시 실패에도 남는다
+  await t('O22 관리자 "게시" 의 가스 추정이 EpochNotIncreasing 으로 되돌려지면 502 publish_reverted·revertName — internal 아님, 상태의 마지막 게시 실패도 같다; 다음 게시는 된다', async () => {
+    const cz = await person('g-robust-cz');
+    assert.equal((await wrapIssue(cz, S1.arid)).status, 200);
+    const sel = ethers.id('EpochNotIncreasing(uint64,uint64)').slice(0, 10);
+    ciaRpc.revertEstimate = { to: cia.logAddress.toLowerCase(), data: sel + ethers.AbiCoder.defaultAbiCoder().encode(['uint64', 'uint64'], [1, 2]).slice(2) };
+    const tm = await cia.adminPost('/cia/admin/registry/tamper', { uid: cz.uid.toString() });
+    ciaRpc.revertEstimate = null;
+    assert.equal(tm.status, 200, j(tm.body)); assert.equal(tm.body.published, false, j(tm.body)); assert.equal(tm.body.publishReason, 'publish_reverted', j(tm.body)); assert.equal(tm.body.revertName, 'EpochNotIncreasing', j(tm.body));
+    ciaRpc.revertEstimate = { to: cia.logAddress.toLowerCase(), data: sel + ethers.AbiCoder.defaultAbiCoder().encode(['uint64', 'uint64'], [1, 2]).slice(2) };
+    const r = await cia.adminPost('/cia/publish');
+    ciaRpc.revertEstimate = null;
+    assert.equal(r.status, 502, j(r.body)); hasReason(r, 'publish_reverted'); assert.equal(r.body.revertName, 'EpochNotIncreasing', j(r.body));
+    { const s = (await cia.get('/cia/state')).body; assert.equal(s.lastPublishError?.reason, 'publish_reverted', j(s)); assert.equal(s.lastPublishError.revertName, 'EpochNotIncreasing'); }
+    const ok = await cia.adminPost('/cia/publish'); assert.equal(ok.status, 200, j(ok.body)); assert.equal(ok.body.published, true, j(ok.body));
+    assert.equal((await cia.adminPost('/cia/admin/registry/restore', { uid: cz.uid.toString() })).status, 200);
   });
 
   // ---- C#3·C#5·C#12 추적 기록 "열기" ----
@@ -280,24 +306,25 @@ try {
   });
 
   // ---- C#11 감사자의 실리지 않는 거래 ----
-  await t('C#11: 응답 표시 거래가 블록에 실리지 않으면 그 응답은 상한 뒤 502 trace_respond_failed — 줄이 풀려 다른 감사자의 응답은 끝난다', async () => {
+  await t('C#11: 응답 표시 거래가 블록에 실리지 않으면 그 응답은 상한 뒤 502 trace_respond_pending(거래 해시) — 줄이 풀려 다른 감사자의 응답은 끝난다', async () => {
     const id1 = await requestOpen();
     audRpc.neverMineTo = REG.toLowerCase();
     const t0 = Date.now();
     const a = await audRespond(id1, 1, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
-    assert.equal(a.status, 502, `실리지 않는 거래를 끝없이 기다렸다(${Date.now() - t0}ms): ${j(a.body)}`); hasReason(a, 'trace_respond_failed');
+    // 셀프 피드백 4차 O22: 시간 초과는 trace_respond_pending(나중에 실릴 수 있다 — 그 거래의 해시와 함께), 되돌림·체인 불통과 가른다(그전에는 셋 다 trace_respond_failed)
+    assert.equal(a.status, 502, `실리지 않는 거래를 끝없이 기다렸다(${Date.now() - t0}ms): ${j(a.body)}`); hasReason(a, 'trace_respond_pending'); assert.match(String(a.body.txHash ?? ''), /^0x[0-9a-f]{64}$/, j(a.body));
     assert.equal(audRpc.neverMined.length, 1, '거래를 버리는 대리가 돌지 않았다');
     const b = await audRespond(id1, 2, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
     assert.equal(b.status, 200, j(b.body)); assert.deepEqual(b.body.ready, [2]);
     const again = await audRespond(id1, 1, 25_000); assert.equal(again.status, 200, `다시 누른 응답: ${j(again.body)}`); assert.deepEqual(again.body.ready?.sort(), [1, 2]);
   });
   // L22(2026-12-19 — C#11 이 남긴 것): 상한을 넘긴 응답 표시 거래를 감사자 프로세스가 그 뒤에도 계속 묻는가(남는 폴러) — 상한 뒤 2초부터 10초 동안 그 해시를 묻는 호출이 없어야 한다
-  await t('L22: 상한을 넘긴 응답 표시 거래(블록에 실리지 않음)를 감사자 프로세스가 상한 뒤에 계속 묻지 않는다 — 502 trace_respond_failed 뒤 그 해시를 묻는 호출 0', async () => {
+  await t('L22: 상한을 넘긴 응답 표시 거래(블록에 실리지 않음)를 감사자 프로세스가 상한 뒤에 계속 묻지 않는다 — 502 trace_respond_pending 뒤 그 해시를 묻는 호출 0', async () => {
     const id2 = await requestOpen();
     const n0 = audRpc.neverMined.length;
     audRpc.neverMineTo = REG.toLowerCase();
     const a = await audRespond(id2, 1, 25_000).catch((e) => ({ status: 0, body: { error: String(e.message) } }));
-    assert.equal(a.status, 502, j(a.body)); hasReason(a, 'trace_respond_failed');
+    assert.equal(a.status, 502, j(a.body)); hasReason(a, 'trace_respond_pending');   // O22: 시간 초과(그전에는 trace_respond_failed)
     assert.equal(audRpc.neverMined.length, n0 + 1, '거래를 버리는 대리가 돌지 않았다');
     const lost = audRpc.neverMined[n0].toLowerCase();
     await new Promise((r) => setTimeout(r, 2_000));

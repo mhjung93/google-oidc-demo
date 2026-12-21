@@ -32,6 +32,7 @@ const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
 const auditors = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_DIR: dir, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: AUD_PORT, MODE3_AUDITOR_POLL_MS: '500', MODE3_AUDITOR_TOKEN: AUD_TOKEN, MODE3_AUDITOR_AUTO: '0' }, out: 'ignore' });
 const respond = async (id) => { const r = await fetch(`http://127.0.0.1:${AUD_PORT}/respond/${id}`, { method: 'POST', headers: { 'X-Auditor-Token': AUD_TOKEN } }); const b = await r.json(); assert.deepEqual(b.ready?.sort(), [1, 2], `감사자 응답 #${id}: ${JSON.stringify(b)}`); };
 const TRACE_ENV = { MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_URL: `http://127.0.0.1:${AUD_PORT}`, MODE3_AUDITOR_TOKEN: AUD_TOKEN };
+const EXP = 'http://explorer.test', EXP_REG = 'http://registry-explorer.test';   // 셀프 피드백 4차 O15·O20: 응용 체인·등록부 체인 탐색기(시험용 — 열지 않는다)
 const AUD_PAGE = 'test-auditor-page-secret';   // 감사자 페이지 비밀번호(2026-12-18) — 시험 고정값, zkIdP 서버에만 준다
 let browser = null, stack = null;
 try {
@@ -39,7 +40,7 @@ try {
   if (!browser) throw new Error('BLOCKED: 브라우저를 띄우지 못했다');
   stack = await startIsolatedMode3Stack({ userMode: 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
     walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client', ...TRACE_ENV }, rpEnv: { MODE3_WALLET_KIND: 'zkwrapper', ...TRACE_ENV },
-    ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, ...TRACE_ENV },
+    ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_AUDITOR_PAGE_SECRET: AUD_PAGE, MODE3_EXPLORER_URL: EXP, MODE3_REGISTRY_EXPLORER_URL: EXP_REG, ...TRACE_ENV },   // 탐색기 주소(O15·O20)
     extraRps: [{ name: 'zkTWO', env: { MODE3_WALLET_KIND: 'zkwrapper', ...TRACE_ENV } }] });
   const { cia, wallet, rp } = stack, google = stack.oidc;
   const registry = traceRegistryAt(REG, new ethers.JsonRpcProvider(RPC));
@@ -197,6 +198,8 @@ try {
   await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호(감사자 응답 수는 보이지 않는다, 2026-12-18)', async () => {
     await userPage.waitForFunction(() => document.querySelectorAll('#traceList li').length === 1, null, { timeout: 30_000 });
     const li = await text(userPage, '#traceList li'); assert.ok(li.includes('zkONE') && li.includes('#0'), li); assert.equal(li.includes('/3'), false, li);
+    // 셀프 피드백 4차 O15: 체인에서 확인할 링크 — 그 요청 거래
+    { const href = await userPage.$eval('#traceList li a', (a) => a.getAttribute('href')).catch(() => null); assert.ok(href && href.startsWith(`${EXP}/tx/0x`), `개봉 알림 줄에 요청 거래 링크가 없다: ${href}`); }
     // 2026-12-21(사용자 결정 "잠긴 화면에 n건 한 줄"): 잠긴 /user 의 잠금 카드에 수만(서비스·요청자·번호는 없다). 체인을 읽지 못하면 줄을 보이지 않는다(거짓 "0건" 없음)
     { const lk = await A.ctx.newPage(); await lk.goto(`${wallet.base}/user`); await lk.waitForSelector('#userLockTrace:not([hidden])', { timeout: 30_000 });
       const line = await text(lk, '#userLockTrace'), card = await text(lk, '#userLockCard');
@@ -448,6 +451,38 @@ try {
     assert.equal((await audPost(id2, 1)).status, 200);
     { const r = await audReject(id2, 1); assert.deepEqual([r.status, r.body?.reason], [409, 'trace_already_approved'], j(r.body)); }
     assert.equal(j(r1.body).includes(AUD_TOKEN), false, '응답에 감사자 토큰');
+  });
+  // 셀프 피드백 4차(2026-12-21) O20·O21·O23: zkIdP 쪽 체인 거래를 화면 밖(탐색기)에서 확인할 링크, 마지막 게시, 개봉 요청 "총 n건" 과 번호 칸
+  await t('O20·O21·O23 zkIdP 관리자·감사자 화면: 상태 보기의 마지막 게시 거래가 등록부 체인 탐색기 링크, 개봉 요청 "총 n건 가운데 최근 n건" 줄, 번호 칸 — 틀린 형식·없는 번호는 사유 문장; 감사자의 승인 결과에 표시 거래(응용 체인) 링크, 번호 칸', async () => {
+    const st = (await cia.get('/cia/state')).body;
+    assert.deepEqual(st.explorers, { app: EXP, registry: EXP_REG }, j(st.explorers)); assert.match(String(st.lastPublishTx ?? ''), /^0x[0-9a-f]{64}$/, j(st));
+    const ad = await A.ctx.newPage(); await ad.goto(`${wallet.base}/admin`);
+    await ad.fill('#adminGate .gate-pwd', cia.adminSecret); await ad.click('#adminGate .gate-form button[type=submit]');
+    await ad.click('#stateBtn');
+    await ad.waitForFunction(() => [...document.querySelectorAll('#stateKv dt')].some((d) => d.textContent.includes('마지막 게시 거래')), null, { timeout: 20_000 });
+    { const href = await ad.evaluate(() => { const dt = [...document.querySelectorAll('#stateKv dt')].find((d) => d.textContent.includes('마지막 게시 거래')); return dt?.nextElementSibling?.querySelector('a')?.getAttribute('href') ?? null; });
+      assert.ok(href && href.startsWith(`${EXP_REG}/tx/0x`), `마지막 게시 거래가 등록부 체인 탐색기 링크가 아니다: ${href}`); }
+    await ad.click('#openingsBtn');
+    await ad.waitForSelector('#traceTotal:not([hidden])', { timeout: 20_000 });
+    { const tl = await text(ad, '#traceTotal'), n = Number(await registry.requestCount()); assert.ok(tl.includes(`총 ${n}건`) && tl.includes('최근'), tl); }
+    await ad.fill('#traceOpenId', 'abc'); lastConfirm = ''; await ad.click('#traceOpenIdBtn');
+    await ad.waitForFunction(() => document.getElementById('adminVerdict').classList.contains('bad'), null, { timeout: 10_000 }); assert.equal(lastConfirm, '', '형식이 틀린 번호인데 확인 창을 띄웠다');
+    await ad.fill('#traceOpenId', '99999'); await ad.click('#traceOpenIdBtn');
+    await waitText(ad, '#adminVerdict', String((await (async () => { const S = await ad.evaluate(() => Demo.reason('trace_unknown_request')?.title); return S; })())));
+    await ad.close();
+    const id = await newRequest('O20 감사자 표시 링크');
+    const p = await A.ctx.newPage(); await p.goto(`${wallet.base}/auditor`);
+    await p.waitForSelector('#adminGate:not([hidden])'); await p.fill('#adminGate .gate-pwd', AUD_PAGE); await p.press('#adminGate .gate-pwd', 'Enter');
+    const row = `#reqs tr[data-id="${id}"]`;
+    await p.waitForSelector(`${row} button[data-auditor="1"][data-act="approve"]`, { timeout: 20_000 });
+    { const tl = await text(p, '#reqTotal'); assert.ok(tl.includes('총') && tl.includes('최근'), tl); }
+    await p.fill('#byId', '99999'); await p.click('#byIdApprove');
+    await waitText(p, '#auditorVerdict', String(await p.evaluate(() => Demo.reason('trace_unknown_request')?.title)));
+    await p.click(`${row} button[data-auditor="1"][data-act="approve"]`);
+    await p.waitForSelector('#auditorVerdict.ok a', { timeout: 30_000 });
+    { const href = await p.$eval('#auditorVerdict a', (a) => a.getAttribute('href')); assert.ok(href.startsWith(`${EXP}/tx/0x`), `승인 표시 거래가 응용 체인 탐색기 링크가 아니다: ${href}`);
+      const rc = await registry.runner.provider.getTransactionReceipt(href.slice(`${EXP}/tx/`.length)); assert.equal(rc?.status, 1, '링크의 거래가 체인에 없다'); }
+    await p.close();
   });
   await t('감사자 화면(/auditor): 관리자 비밀번호로는 열리지 않고 감사자 비밀번호로 열린다 — 감사자 1·2 를 누르면(확인 창, 취소하면 아무 일 없음) "응답함" 과 "zkIdP 관리자가 열 수 있습니다" → 서비스 관리자 목록 2/3 → zkIdP 관리자가 열어 결과가 서비스에 간다', async () => {
     const id = await newRequest('감사자 화면 시험');

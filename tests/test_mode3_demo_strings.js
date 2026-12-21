@@ -1396,7 +1396,30 @@ t('사용자 지적 2026-12-21: 사용자 화면의 구매 실패·막힌 체인
     assert.match(S.reasonText(S.reasons.rpc_method_blocked, 'ko').action, /거래는 서비스가 대신 보냅니다/);
     S.page = 'rp_admin';
     // 관리자 화면은 한국어의 "릴레이" 만 "중계 계정" 으로 — 영어의 relayer 는 그대로 둔다(지적은 한국어 표현이다)
-    for (const w of ['ko', 'ko_wr']) { const v = S.ui.rp_txs_desc[w]; assert.equal(/릴레이/.test(v), false, `rp_txs_desc.${w}: ${v}`); assert.match(v, /^이 RP 의 중계 계정이 사용자 대신 보낸 트랜잭션입니다/); }
+    // 셀프 피드백 4차 O9: 목록에는 중계 계정이 보낸 것 말고도 보관·Google 계정의 출금·추적 기록 거래가 있다 — 설명이 그것을 말하고, 다시 띄우면 비워진다고 말한다(래퍼 변형은 없앴다)
+    { const v = S.ui.rp_txs_desc.ko; assert.equal(/릴레이/.test(v), false, `rp_txs_desc.ko: ${v}`); assert.match(v, /^이 RP 가 낸 트랜잭션입니다 — 중계 계정이 사용자 대신 보낸 거래/); assert.match(v, /다시 띄우면 비워집니다 — 지난 거래는 탐색기에서/); }
+  } finally { Object.assign(S, keep); }
+});
+
+// 셀프 피드백 4차(2026-12-21): 거절 사유를 보이고 관찰할 수 있게 — 새 사유·문구가 모든 갈래에 있고 사용자 화면에 "RP"·"릴레이" 가 없다
+t('셀프 피드백 4차: 계정 안 호출 실패(inner_*)·게시·거울·감사자 표시·로그인 값의 새 사유가 ko·en 세 줄을 갖고, 사용자 화면(래퍼)의 문장에 RP·릴레이·아포스트로피가 없다; 탐색기 안내·확인하지 못한 이름·relay_gas 의 세 까닭·관리자 목록 문구가 있다', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    const NEW = ['inner_already_claimed', 'inner_age', 'inner_country', 'inner_need_slot0', 'inner_not_wallet', 'inner_reverted', 'inner_refused', 'inner_unread', 'bad_ppid', 'bad_sub', 'publish_reverted', 'mirror_reverted', 'trace_respond_pending', 'trace_respond_reverted'];
+    for (const k of NEW) { const r = S.reasons[k]; assert.ok(r, `사유 ${k} 가 없다`); for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${k}.${l}.${f}`); assert.equal(/['’]/.test(Object.values(r.en).join(' ')), false, `${k}.en 에 아포스트로피`); }
+    Object.assign(S, { wrapper: true, noSnap: true, page: 'wallet' });
+    for (const k of NEW.filter((x) => x.startsWith('inner_')).concat(['transfer_failed'])) { const all = Object.values(S.reasonText(S.reasons[k], 'ko')).join(' '); assert.equal(/릴레이|\bRP\b/.test(all), false, `${k}(사용자 화면): ${all}`); }
+    assert.ok(S.reasonText(S.reasons.inner_already_claimed, 'ko').cause.includes('"already claimed"'));
+    for (const k of ['tx_inner_explorer_note', 'tx_inner_text', 'wallet_tx_result_inner', 'wallet_tx_result_unknown', 'tx_rejected_name_unconfirmed', 'tx_status_rejected_unconfirmed', 'tx_service_rejected_unseen', 'relay_gas_why_stale', 'relay_gas_why_cap', 'relay_gas_why_chain',
+      'wallet_busy_note', 'wallet_session_last_end_try', 'user_trace_tx_link', 'user_trace_registry_link', 'wallet_wrap_account_revoked_unpublished', 'rp_oidc_withdraw_ok', 'rp_refusals_title', 'rp_refusals_desc', 'rp_tx_content_custody_withdraw', 'rp_tx_content_trace_register', 'rp_tx_content_trace_request', 'rp_tx_content_sent_to',
+      'admin_kv_last_publish', 'admin_kv_last_publish_error', 'admin_revoke_summary_none', 'admin_trace_total', 'console_help_why']) {
+      assert.ok(S.ui[k]?.ko && S.ui[k]?.en, `문구 ${k} 가 없다`); assert.equal(/['’]/.test(S.ui[k].en), false, `${k}.en 에 아포스트로피`);
+    }
+    assert.match(S.text(S.ui.tx_inner_explorer_note, 'ko'), /탐색기에서는 이 거래가 성공으로 보입니다 — .*Executed 이벤트의 success 가 false/);
+    for (const k of ['tx_service_rejected_unseen', 'rp_oidc_withdraw_ok', 'relay_gas_why_cap']) { S.page = 'rp'; const v = S.text(S.ui[k], 'ko'); assert.equal(/\bRP\b|릴레이/.test(v), false, `${k}(서비스 화면): ${v}`); }
+    S.page = 'rp_admin'; assert.match(S.text(S.ui.rp_refusals_desc, 'ko'), /^RP 가 거래를 내지 않고 거절한 요청입니다/);
+    // O18: bad_amount 의 까닭이 실제 규칙(소수 18자리·2^256 wei 미만, 서비스는 0 초과·/user 는 0 도)과 맞다
+    { S.page = 'wallet'; const c = S.reasonText(S.reasons.bad_amount, 'ko').cause; assert.ok(c.includes('2^256 wei') && c.includes('소수 18자리') && c.includes('0 도 받습니다') && !/0 보다 큰 10진수/.test(c), c); }
   } finally { Object.assign(S, keep); }
 });
 

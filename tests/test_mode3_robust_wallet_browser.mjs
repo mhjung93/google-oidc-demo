@@ -684,6 +684,39 @@ try {
       await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 }); }
     await up.close();
   });
+  // 셀프 피드백 4차 O16: 보내는 중에 누른 "조건 증명 보내기"·엔터는 칸을 바꾸지 않고 "진행 중" 한 줄
+  await t('O16 /user 보내는 중에 "조건 증명 보내기"·받는 주소 칸의 엔터 — 칸(받는 주소·데이터)을 바꾸지 않고 결과 칸 아래에 "진행 중입니다 — 이번 누름은 보내지 않았습니다"', async () => {
+    await (await freshLogin(A)).close();
+    const up = await openUser(A.ctx);
+    const hold = await holdRoute(A, (u) => u.pathname.endsWith('/api/mode3/relay'));
+    try {
+      await up.fill('#txData', ''); await userSend(up, '0', TO);
+      await hold.came;
+      const before = await up.evaluate(() => [document.getElementById('txTo').value, document.getElementById('txData').value]);
+      await up.click('#claimBtn');
+      await waitText(up, '.busy-note', '이번 누름은 보내지 않았습니다', 10_000);
+      assert.deepEqual(await up.evaluate(() => [document.getElementById('txTo').value, document.getElementById('txData').value]), before, '진행 중에 칸을 바꿨다');
+      await up.evaluate(() => document.querySelector('.busy-note')?.remove());
+      await up.focus('#txTo'); await up.keyboard.press('Enter');
+      await waitText(up, '.busy-note', '이번 누름은 보내지 않았습니다', 10_000);
+    } finally { await hold.release(); }
+    await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 60_000 });
+    await up.close();
+  });
+  // 셀프 피드백 4차 O19: 저장소가 막혀 Google 왕복의 대기분을 쓰지 못하면 internal 이 아니라 저장소 사유
+  await t('O19 /user 잠금 카드 "Google 로 확인하고 패스키 연결": sessionStorage 쓰기가 막히면 "예상치 못한"·internal 이 아니라 storage_unavailable 문장 — Google 로 떠나지 않는다', async () => {
+    const X = await newBrowserWith('d9'.repeat(32));
+    try {
+      const up = await X.ctx.newPage(); await up.goto(`${wallet.base}/user`);
+      await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
+      const want = await up.evaluate(() => Demo.reason('storage_unavailable')?.title);
+      await up.evaluate(() => { Storage.prototype.setItem = function () { throw new DOMException('blocked', 'QuotaExceededError'); }; });
+      asUser(X); await up.click('#lockPkBtn');
+      await waitText(up, '#userLockVerdict', want, 20_000);
+      assert.ok(up.url().startsWith(wallet.base), `Google 로 떠났다: ${up.url()}`);
+      await up.close();
+    } finally { await X.ctx.close(); }
+  });
   await t('L7 기록 못 한 거래: 출금 승인 창이 해시를 받자마자 닫혀도(영수증 전) /user "보낸 트랜잭션" 에 링크와 "확인 전" 으로 남고, 그 세션이 사라져도 남으며, 영수증이 나오면 결과로 바뀐다 — /user 보내기도 같다', async () => {
     const page = await freshLogin(A);
     // 결과가 "성공" 이 되게 화면의 계정 주소에 ETH 를 넣는다(같은 서비스·같은 Google 계정이라 /user 보내기도 같은 계정이다)

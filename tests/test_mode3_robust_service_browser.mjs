@@ -446,6 +446,12 @@ try {
     assert.ok(v.includes('체인에서 거절됐습니다') && v.includes('거래의 세션 키 서명이 거래 내용이나 이 세션 키와 맞지 않습니다.') && v.includes('세션은 끝나지 않았습니다 — 같은 버튼으로 다시 할 수 있습니다.'), v);
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature');
     assert.equal(await up.evaluate(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '')), false, '살아 있는 세션을 끝냄으로 그렸다');
+    // 셀프 피드백 4차 O14: 새로 고친 뒤에도 세션 상자에 그 거절(이름·거래 링크)이 남는다 — 그전에는 결과 칸에만 있었다
+    await up.reload(); await up.waitForFunction(() => ['userLockCard', 'sessionsCard'].some((id) => document.getElementById(id)?.checkVisibility() === true), null, { timeout: 15_000 });
+    if (await up.evaluate(() => document.getElementById('userLockCard')?.checkVisibility() === true)) await up.click('#userUnlockBtn');
+    await up.waitForSelector('.session-end-try', { timeout: 20_000 }).catch(async () => { throw new Error(`새로 고친 뒤 세션 상자에 끝내기 시도가 없다: ${await flat(up, 'body')}`.slice(0, 600)); });
+    { const tl = await flat(up, '.session-end-try'), href = await up.$eval('.session-end-try a', (a) => a.getAttribute('href')).catch(() => null);
+      assert.ok(tl.includes('거절됨(BadSignature)') && tl.includes('거래의 세션 키 서명이'), tl); assert.equal(href, `${EXPLORER}/tx/${h}`, `링크: ${href}`); }
     await up.close(); await page.close();
   });
   await t('N6 서비스가 끝내기가 거절됐다고 답하지만 그 해시가 이 세션 키의 끝내기가 아니면(체인에 없다) — 결과 칸은 "체인에서 확인하지 못했습니다"(체인이 거절했다고 단정하지 않는다)·링크 없음·"세션은 끝나지 않았습니다"', async () => {
