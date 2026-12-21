@@ -2887,23 +2887,29 @@ try {
   // 서비스가 그 거래를 실제로 내서 계정이 StaleRegistryRoot 로 거절한다. 문장은 "자격증명이 내려갔다" 가 아니라 "증명을 만든 뒤 등록부가 바뀌었다 — 다시 보내면 된다"(이 세션의
   // 자격증명은 등록부에 그대로다). 서비스 결과 칸·/user "보낸 트랜잭션" 이 같은 말, 로그인 그대로. 그전에는 둘째 시도도 거래 없이 relay_gas 로 끝났다
   await t('D3 두 번 연달아 바뀐 경합: 다시 보낸 둘째 시도에 표시 → 계정이 체인에서 StaleRegistryRoot 로 거절(거래 링크) — 서비스 결과 칸·/user 표가 "등록부가 바뀌었다·자격증명은 그대로" 로 말하고 로그인 그대로; 같은 버튼으로 다시 보내면 보낸다', async () => {
-    const J = await newBrowserWith('f3'.repeat(32)), K = await newBrowserWith('f4'.repeat(32)), uidJ = uidOf(google.provider, 'google-user-race2J'), uidK = uidOf(google.provider, 'google-user-race2K');
-    const asJ = () => { google.setNextSub('google-user-race2J'); google.setNextClaims({ email: 'jay2@example.com', email_verified: true }); }, asK = () => { google.setNextSub('google-user-race2K'); google.setNextClaims({ email: 'kim2@example.com', email_verified: true }); };
+    const J = await newBrowserWith('f3'.repeat(32)), K = await newBrowserWith('f4'.repeat(32)), L = await newBrowserWith('f5'.repeat(32));
+    const uidJ = uidOf(google.provider, 'google-user-race2J'), uidK = uidOf(google.provider, 'google-user-race2K'), uidL = uidOf(google.provider, 'google-user-race2L');
+    const as = (sub, email) => () => { google.setNextSub(sub); google.setNextClaims({ email, email_verified: true }); };
+    const asJ = as('google-user-race2J', 'jay2@example.com'), asK = as('google-user-race2K', 'kim2@example.com'), asL = as('google-user-race2L', 'lee2@example.com');
     const RACED = '블록에 실리기 전에 등록부가 바뀌어';
     try {
-      asK(); { const { rpPage } = await startLogin(K.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
-      const kp = await openUser(await K.ctx.newPage()); await kp.waitForSelector('#wa_country');
-      /** 다른 사용자(K)의 속성 저장 — 등록부 root 가 바뀐다(J 의 자격증명은 그대로). 앞 저장의 결과 칸을 비우고 기다린다 */
-      const kSave = async (year) => {
-        await kp.bringToFront(); await kp.evaluate(() => { const e = document.getElementById('attrCardVerdict'); e.textContent = ''; e.className = ''; });
-        await kp.fill('#wa_birthYear', year); await kp.selectOption('#wa_country', 'DE'); await kp.click('#attrSaveBtn'); await waitText(kp, '#attrCardVerdict', '저장했습니다', 150_000);
+      // 등록부를 바꿀 다른 사용자 둘(K·L) — 속성 저장은 그 사용자의 자격증명을 내리므로 한 사람의 둘째 저장은 등록부를 바꾸지 않는다. 그래서 두 번의 변경은 서로 다른 사용자의 저장이다
+      const pages = {};
+      for (const [B, asX, k] of [[K, asK, 'K'], [L, asL, 'L']]) {
+        asX(); { const { rpPage } = await startLogin(B.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+        pages[k] = await openUser(await B.ctx.newPage()); await pages[k].waitForSelector('#wa_country');
+      }
+      /** 다른 사용자의 속성 저장 — 등록부 root 가 바뀐다(J 의 자격증명은 그대로) */
+      const kSave = async (who) => {
+        const kp = pages[who]; await kp.bringToFront();
+        await kp.fill('#wa_birthYear', '1978'); await kp.selectOption('#wa_country', 'DE'); await kp.click('#attrSaveBtn'); await waitText(kp, '#attrCardVerdict', '저장했습니다', 150_000);
       };
       asJ(); const { rpPage } = await startLogin(J.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
       const relays = []; let raceErr = null;   // 가로채는 처리기 안의 오류는 프로세스를 죽인다 — 모아 두었다가 아래에서 던진다
       await J.ctx.route('**/api/mode3/relay', async (route) => {
         try {
           const body = JSON.parse(route.request().postData() ?? '{}');
-          if (relays.length < 2) await kSave(relays.length ? '1979' : '1978');   // 준비는 끝났고 아직 보내지 않았다 — 두 번 다 다른 사용자의 저장이 root 를 바꾼다
+          if (relays.length < 2) await kSave(relays.length ? 'L' : 'K');   // 준비는 끝났고 아직 보내지 않았다 — 두 번 다 다른 사용자의 저장이 root 를 바꾼다
           const res = await route.fetch(); const out = await res.json(); relays.push({ body, out }); await route.fulfill({ response: res, json: out });
         } catch (e) { raceErr ??= e; await route.continue().catch(() => {}); }
       });
@@ -2935,8 +2941,8 @@ try {
       await rpPage.bringToFront(); await rpPage.click('#txBtn');
       await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 240_000 });
       { const v = await flat(rpPage, '#txVerdict'); assert.ok(v.startsWith('✓') && v.includes('보냈습니다'), `다시 보낸 출금: ${v}`); }
-      await rpPage.close(); await kp.close();
-    } finally { await J.ctx.close(); await K.ctx.close(); for (const u of [uidJ, uidK]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
+      await rpPage.close();
+    } finally { for (const B of [J, K, L]) await B.ctx.close(); for (const u of [uidJ, uidK, uidL]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
   /** 새 사용자의 첫 로그인(zkONE) — 등록부에 리프가 하나 더해져 root 가 바뀐다(다른 로그인 사용자의 움직이는 요청이 revalidate_required 가 된다). 만든 uid 를 uids 에 넣는다. */
   const newcomer = async (secretHex, sub, uids) => {
