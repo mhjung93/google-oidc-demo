@@ -455,7 +455,10 @@
       // 2026-10-21: 로그인 상태에서는 상단의 지갑 연결·로그인 버튼을 숨긴다(로그아웃 상태에서만 보인다). 다시 로그인하려면 먼저 로그아웃.
       $('loginBtn').hidden = loggedIn;   // 2026-11-05: "지갑 연결"(MetaMask 배지) 버튼은 로그인에 필요 없어 뺐다(사용자 결정)
       $('assetsLoggedOut').hidden = loggedIn;
-      $('assetsLoggedIn').hidden = !loggedIn;
+      // 2026-12-21(사용자 결정 ② — zkIdP 방식만): 입금·구매·잔액 새로고침·출금 칸은 로그아웃 상태에서도 보이고 누를 수 있다(누르면 rp_logged_out 사유). 보유·잔액은 지어내지 않는다("-")
+      const WR = info?.walletKind === 'zkwrapper';
+      $('assetsLoggedIn').hidden = !loggedIn && !WR;
+      if (WR && !loggedIn) for (const v of document.querySelectorAll('.balance-list .bal-amt')) v.textContent = '-';
       // 0x 계정 주소(잔액 조회 뒤)를 우선 보이고, 아직 없으면 PPID 앞자리(2026-11-05).
       const shown = lastAccount ? Demo.short(lastAccount) : lastPPID ? Demo.short(lastPPID) : '-';
       $('accountAddr').textContent = shown;
@@ -607,7 +610,7 @@
     }
     // 2026-11-05: 로그인 전에는 "자산"·"잔액·출금" 탭의 대상 절이 숨겨져 있어 눌러도 아무 반응이 없었다 — 로그인 카드로 안내한다.
     for (const a of document.querySelectorAll('.nav-link[href="#assets"], .nav-link[href="#balance"]')) a.addEventListener('click', (e) => {
-      if (isLoggedIn()) return;
+      if (isLoggedIn() || info?.walletKind === 'zkwrapper') return;   // 래퍼(결정 ②): 그 칸은 로그아웃 상태에서도 보인다 — 그대로 그 칸으로 간다
       e.preventDefault();
       setVerdict($('verdict'), false, 'rp_nav_login_required', { reason: 'login_required' });
       $('assetsLoggedOut').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -729,6 +732,7 @@
         if (gl && gl.dataset.i18n !== key) { gl.dataset.i18n = key; gl.textContent = tt(key) || (key === 'rp_google_btn_oidc' ? 'Google 로 로그인 (일반 OIDC)' : 'Google 계정으로 로그인'); } }
       renderBrand();
       renderZklCard();   // 2026-12-13: 비교 카드는 래퍼 방식·이 서비스(arid)의 값일 때만 — rp_info 를 받은 뒤 다시 본다
+      renderAccountView();   // 2026-12-21(결정 ②): 자산 칸을 로그아웃 상태에서도 보일지는 방식(walletKind)에 달렸다 — rp_info 를 받은 뒤 다시 그린다
       const pending = info.status !== 'approved';
       renderStatus();
       // 2026-10-15: 로그인 버튼은 항상 활성(사용자 요청) — 승인 전이면 눌렀을 때 RP 가 사유(inactiveReason)로 거절하는 것을 보여 준다.
@@ -1864,9 +1868,12 @@
         return rb;
       } finally { if (opts.busyBtn) delete opts.busyBtn.dataset.tourBusy; }
     }
-    $('balanceBtn').addEventListener('click', () => ledgerRequest('balance', { busyBtn: $('balanceBtn'), verdictEl: LV(), okTitle: 'request_ok', okSummary: ledgerLine }));
-    $('depositBtn').addEventListener('click', () => ledgerRequest(`deposit:${Date.now()}`, { busyBtn: $('depositBtn'), verdictEl: LV(), okTitle: 'deposit_ok', okSummary: (rb) => tt('rp_deposit_ok', { amount: won(rb.depositedKrw), krw: won(rb.balance?.ledger?.KRW) }) || ledgerLine(rb) }));
+    /** 로그아웃 상태에서 누른 자산 칸의 버튼(결정 ② — 래퍼만): 그 결과 칸에 rp_logged_out, 아무것도 보내지 않는다. 참이면 멈춘다. */
+    const loggedOutPress = (el, title) => { if (info?.walletKind !== 'zkwrapper' || isLoggedIn()) return false; setVerdict(el, false, title, { reason: 'rp_logged_out' }); return true; };
+    $('balanceBtn').addEventListener('click', () => loggedOutPress(LV(), 'request_failed') || ledgerRequest('balance', { busyBtn: $('balanceBtn'), verdictEl: LV(), okTitle: 'request_ok', okSummary: ledgerLine }));
+    $('depositBtn').addEventListener('click', () => loggedOutPress(LV(), 'request_failed') || ledgerRequest(`deposit:${Date.now()}`, { busyBtn: $('depositBtn'), verdictEl: LV(), okTitle: 'deposit_ok', okSummary: (rb) => tt('rp_deposit_ok', { amount: won(rb.depositedKrw), krw: won(rb.balance?.ledger?.KRW) }) || ledgerLine(rb) }));
     $('buyBtn').addEventListener('click', () => {
+      if (loggedOutPress(LV(), 'request_failed')) return;
       const amt = $('buyAmount').value.trim();
       if (!/^[0-9]+(\.[0-9]{1,18})?$/.test(amt) || Number(amt) <= 0) { setVerdict(LV(), false, 'request_failed', { reason: 'bad_amount' }); return; }
       ledgerRequest(`buy:${amt}:${Date.now()}`, { busyBtn: $('buyBtn'), verdictEl: LV(), okTitle: 'buy_ok', okSummary: (rb) => tt('rp_buy_ok', { eth: amt, cost: won(rb.costKrw), krw: won(rb.balance?.ledger?.KRW), ethBal: ethOf(rb) }) || ledgerLine(rb) });
@@ -1897,6 +1904,7 @@
     const raceHoldOn = () => !raceHidden && $('raceHold').checked && document.documentElement.dataset.walletKind !== 'passkey-web';
     $('txBtn').addEventListener('click', async () => {
       if (txBusy()) { focusPopup(); return; }   // 처리 중 재클릭: 다시 보내지 않고 열려 있는 승인 창을 앞으로(버튼은 늘 활성)
+      if (loggedOutPress($('txVerdict'), 'tx_failed')) return;
       if (lockedPress($('txVerdict'))) return;   // 다른 승인 창(다시 확인·로그인)이 열려 있다 — 2026-12-12 다시 확인 중, 2026-12-15 후속 G2 모든 승인 창
       // 보관 계정 출금(2026-11-10, R5 — 2026-11-25 부터 체인 주소): 서비스가 보관한 이 계정의 키로 서명해 보낸다(from = 내 주소) — 쿠키 세션으로(zkIdP 로그인도 쿠키 세션을 만든다).
       if (!currentSession) {   // 2026-11-23: 출처는 세션 종류로 — zk 로그인 세션이 없으면(소셜 로그인) 거래소 보관

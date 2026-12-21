@@ -401,6 +401,23 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
     finishTrip('account', out);
   }
+  /** /user 잠금 카드의 "Google 로 확인하고 패스키 연결" 귀로(2026-12-21 사용자 결정 ①): zkIdP 에 이 Google 계정의 계정이 있는지만 묻고(토큰·요청 키를 쓰지 않는다 — 승인 창의
+   *  connectPasskey 앞의 물음과 같다) 답(공개값 exists·backup·disabled)을 남긴 뒤 /user 로 돌아간다. 패스키는 /user 가 묻는다(그 화면을 그 패스키로 열어야 해서). 토큰은 남기지 않는다. */
+  async function finishWrapperPkConnect({ idToken, error }) {
+    let out;
+    fixedTitle = ['user_trip_pk_title', '패스키 연결']; renderAuthTitle(); say('user_trip_working', 'Google 확인을 마쳤습니다 — 처리하는 중입니다…');
+    step('계정 확인 중…');
+    try {
+      if (!idToken) out = { ok: false, ...googleFail(error) };
+      else {
+        const r = await core.wrapperHasAccount({ idToken });
+        // 묻기만 하는 읽기다 — 상한을 넘겨도(cia_unconfirmed) "처리됐을 수 있다" 가 아니라 닿지 못한 것으로 말한다
+        out = r.status === 200 ? { ok: true, exists: r.body.exists === true, backup: r.body.backup === true, disabled: r.body.disabled === true }
+          : r.body?.reason === 'cia_unconfirmed' ? { ok: false, reason: 'cia_unavailable', detail: r.body?.detail ?? null } : failOut(r);
+      }
+    } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
+    finishTrip('pk', out);
+  }
   // ---- salt 봉투(계획 2026-11-24 salt-envelope Task 5): /user 의 백업 더하기·지우기 귀로, 승인 창의 패스키 분실 복구 화면 ----
   // 패스키는 클릭 한 번에 한 번만 묻는다 — 사용자 동작이 있어야 WebAuthn 을 여는 브라우저 대비 [m11]. salt·PRF·복구 코드는 화면 메모리에만 있고 끝나면 지운다.
   /** 진행 줄(#authStatus)을 nodes 로 다시 그린다 — 문자열은 글자, null 은 건너뛴다. */
@@ -836,7 +853,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     history.replaceState(null, '', `${location.pathname}?authorize=1`);
     // 요청의 종류(req.type — /user 가 떠나기 전에 남긴 것)마다 귀로 하나. 서비스의 로그인(mode3-authorize)과 이어받을 저장분이 없는 귀환은 finishWrapper 가 잇는다.
     const WRAP_RETURN = { 'mode3-revoke-account': finishWrapperAccount, 'mode3-envelope-add': finishWrapperBackupAdd, 'mode3-envelope-remove': finishWrapperBackupRemove,
-      'mode3-link-begin': finishWrapperLinkBegin, 'mode3-link-finish': finishWrapperLinkFinish, 'mode3-link-remove': finishWrapperLinkRemove };
+      'mode3-link-begin': finishWrapperLinkBegin, 'mode3-link-finish': finishWrapperLinkFinish, 'mode3-link-remove': finishWrapperLinkRemove, 'mode3-pk-connect': finishWrapperPkConnect };
     const wtype = wback.pend?.req?.type;
     // 모르는 종류(2026-12-08): 이 빌드에 귀로가 없는 /user 의 동작 — 예: 옛 빌드가 남긴 'mode3-end-session'(세션 끝내기가 Google 을 다녀오던 때, 10분 창).
     // 서비스 로그인의 귀로로 떨어뜨리지 않는다 — 아무것도 하지 않고(저장분은 takeWrapperReturn 이 이미 지웠다) /user 로 돌아간다.

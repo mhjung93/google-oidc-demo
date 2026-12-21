@@ -28,7 +28,7 @@ import { zklSub, zklSalt, zklPpid } from '../../../lib/mode3_zkl.js';
 import { signLinkProof, linkWalletFromMat } from '../../../lib/mode3_link_key.js';
 import { sealVault, openVault, sealDraft, openDraft, draftHash, copyKeyFromMat, isCopyMat } from '../../../lib/mode3_profile_vault.js';
 import { traceWitness, samePublicSignals } from '../../../lib/mode3_trace_record.js';
-import { traceRegistryAt, listOpenRequests } from '../../../lib/mode3_trace_chain.js';
+import { traceRegistryAt, listOpenRequestsFor } from '../../../lib/mode3_trace_chain.js';
 import { envKeyFromCode, newEnvelopeId, sealSalt, openSalt, splitSalt, isEnvelope, auidCheckOf } from '../../../lib/mode3_salt_envelope.js';
 
 export const USER_STATE_VERSION = 1;
@@ -2368,8 +2368,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const mine = new Map();
       for (const [p, v] of Object.entries((await kv.get('tracePpids')) ?? {})) if (typeof v?.account === 'string') mine.set(v.account.toLowerCase(), { ppid: p, serviceName: v.serviceName ?? null, origin: v.origin ?? null });
       for (const x of Object.values(await getSessions())) if (typeof x?.account === 'string' && !mine.has(x.account.toLowerCase())) mine.set(x.account.toLowerCase(), { ppid: x.PPID ? String(x.PPID) : null, serviceName: x.serviceName ?? null, origin: x.origin ?? null });
+      // 2026-12-21(사용자 결정 — "내 계정 이벤트만 읽기"): 지켜볼 계정이 없으면 체인을 읽지 않는다. 있으면 그 계정들에 온 요청만 읽는다(최근 200건만 읽던 것은 남의 요청에 밀렸다)
+      if (!mine.size) return R(200, { enabled: true, registry: addr, watching: 0, alerts: [] });
       try {
-        const all = await bounded(listOpenRequests(traceRegistryAt(addr, provider)), TRACE_READ_MS);   // 상한(2026-12-20 판정 S3) — 넘기면 아래 catch 가 chain_unavailable
+        const all = await bounded(listOpenRequestsFor(traceRegistryAt(addr, provider), [...mine.keys()]), TRACE_READ_MS);   // 상한(2026-12-20 판정 S3) — 넘기면 아래 catch 가 chain_unavailable
         const hit = (q) => mine.get(String(q.account).toLowerCase());
         return R(200, { enabled: true, registry: addr, watching: mine.size, alerts: all.filter(hit).map((q) => ({ ...q, ppid: hit(q).ppid, service: hit(q).serviceName, origin: hit(q).origin })) });
       } catch (e) { return R(503, { reason: 'chain_unavailable', detail: e.message }); }

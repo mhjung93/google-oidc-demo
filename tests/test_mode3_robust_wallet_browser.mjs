@@ -1195,6 +1195,7 @@ try {
       await until(up, () => location.pathname === '/user' && document.getElementById('lockPkBtn')?.dataset.i18n === 'user_pk_new_btn', 60_000, '"패스키 만들기"');
       assert.equal(googleTrips(B), 1); assert.deepEqual(B.hits, { create: 0, get: 0 }, `만들기 전에 패스키를 물었다: ${j(B.hits)}`);
       await waitText(up, '#userLockVerdict', 'zkIdP 계정이 없습니다', 10_000);
+      await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });   // 돌아온 화면은 이 브라우저의 상태를 읽은 뒤 잠금 카드의 줄을 정한다
       assert.deepEqual(await lockButtons(up), ['lockPkBtn']);
       await up.click('#lockPkBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
       assert.deepEqual(B.hits, { create: 1, get: 0 }, j(B.hits)); assert.equal(googleTrips(B), 1);
@@ -1223,6 +1224,7 @@ try {
       asUser(C); await up.click('#lockPkBtn');
       await until(up, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad'), 60_000, '취소 사유');
       const v = await flat(up, '#userLockVerdict'); assert.ok(v.includes('패스키 확인을 취소했습니다'), v);
+      await up.waitForSelector('#userNoPk', { state: 'visible', timeout: 15_000 });
       assert.equal((await text(up, '#lockPkBtn')).trim(), '이 계정의 패스키 고르기'); assert.deepEqual(await lockButtons(up), ['lockPkBtn']);
       assert.equal(googleTrips(C), 1);
       await up.click('#lockPkBtn'); await up.waitForSelector('#sessionsCard', { state: 'visible', timeout: 30_000 });
@@ -1260,7 +1262,7 @@ try {
       await B.ctx.route('**/cia/wrapper/has_account', fail);
       await up.click('#lockPkBtn');
       await until(up, () => location.pathname === '/user' && document.getElementById('userLockVerdict')?.classList.contains('bad') && (document.getElementById('userLockVerdict')?.textContent ?? '').includes('zkIdP'), 60_000, '계정 묻기 사유');
-      assert.ok((await flat(up, '#userLockVerdict')).includes('zkIdP 에 연결하지 못했습니다'), await flat(up, '#userLockVerdict'));
+      assert.ok((await flat(up, '#userLockVerdict')).includes('zkIdP 서버에 닿지 못했습니다'), await flat(up, '#userLockVerdict'));
       assert.equal((await text(up, '#lockPkBtn')).trim(), 'Google 로 확인하고 패스키 연결');
       await B.ctx.unroute('**/cia/wrapper/has_account', fail);
       await up.click('#lockPkBtn');
@@ -1284,7 +1286,7 @@ try {
       const desc = await flat(up, '#discloseBox'); assert.ok(!/국가는 선택|예비는 공개 여부|자동으로 빠집니다/.test(desc), desc);
       // 숨은 국가 줄의 체크가 남아 있어도(스크립트로) 조건에 싣지 않는다 — 그전에는 predicate_type 으로 끝났다
       await up.evaluate(() => { document.getElementById('dk0').checked = false; document.getElementById('dk1').checked = true; document.getElementById('setSlot').value = ''; });
-      await userSend(up);
+      await userSend(up, '0');   // 0 ETH — 계정에 잔액이 없어도 안쪽 호출이 실패하지 않는다
       const v = await settled(up, '#txVerdict', 120_000); assert.ok(v.includes('전송 성공'), v);
       await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
       await up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; document.getElementById('dk1').checked = false; document.getElementById('setMembers').value = ''; });

@@ -6,6 +6,7 @@ import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
+import { allowedPredicates } from '../../lib/mode3_attr_schema.js';
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
 // 승인 창의 출금 중계(popup.js sendRelay)도 같은 값을 쓴다(L15)
@@ -209,6 +210,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     try { const r = await core.attrSchema(); attrSchema = r.status === 200 ? r.body.schema : null; } catch { attrSchema = null; }
     if (!attrSchema) return;
     attrSchema.slots.forEach((slot, k) => {
+      // 래퍼(2026-12-21 사용자 결정 ④): 범위 조건을 받지 않는 슬롯(국가 enum·예비 string)의 범위 줄은 늘 predicate_type 으로 끝났다 — 그 줄만 없앤다(국가는 "집합 소속 조건" 으로 건다)
+      if (WRAP && slot.type !== 'unused' && !allowedPredicates(attrSchema, k).range) { const r = $('dk' + k)?.closest('div'); if (r) { r.hidden = true; $('dk' + k).checked = false; } }
       if (slot.type !== 'unused' && !isSpareSlot(slot)) return;
       const row = $('dk' + k).closest('div');
       row.hidden = true; $('attr' + k).closest('dd').previousElementSibling.hidden = true; $('attr' + k).closest('dd').hidden = true; $('setSlot').querySelector(`option[value="${k}"]`).hidden = true;
@@ -804,7 +807,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function renderPasskey() {
     if (!PK) return;
     const cid = pkState?.credentialId ?? null;
-    $('pkSetupCard').hidden = Boolean(cid);
+    $('pkSetupCard').hidden = WRAP || Boolean(cid);   // 래퍼(2026-12-21 결정 ①): 만들기·고르기 두 버튼 카드는 없다 — 연결은 잠금 카드의 버튼 하나(패스키 연결이 없으면 화면이 늘 잠긴다)
     $('pkPanel').hidden = !cid;
     if (cid) {
       // 어디에 있는 패스키인가(스펙 2026-11-19 P3) — 연결할 때 인증기가 알려 준 공개 정보. 정보가 없으면(옛 연결) 줄에 넣지 않는다.
@@ -998,6 +1001,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     account: { el: () => storageVerdict(), fail: 'wallet_wrap_account_revoke_failed' },
     backup: { el: () => $('backupVerdict'), fail: 'user_backup_failed' },
     link: { el: () => $('loginsVerdict'), fail: 'user_logins_failed' },
+    pk: { el: () => $('userLockVerdict'), fail: 'wallet_setup_passkey_failed' },   // 잠금 카드의 패스키 연결(2026-12-21 결정 ①)
   };
   const PRESIGN = { 'mode3-link-begin': 'begin', 'mode3-link-remove': 'remove' };
   /** 그 종류의 결과를 보일 자리 — 화면이 잠겨 있으면(그 카드가 안 보인다) 잠금 카드의 결과 칸. */
@@ -1031,6 +1035,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const TRIP_OK = {
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '"zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝났습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
+    // 패스키 연결(결정 ①): 계정 유무의 답을 이 탭에 기억하고 — 계정이 있으면 고르기 창을 곧바로, 없으면 "패스키 만들기" 를 누르게 한다(같은 버튼의 이름이 바뀐다)
+    pk: (el, r) => { savePkAnswer(r); if (r.exists) lockPkPress(); else setVerdict(el, true, 'user_lock_pk_checked_title', () => ({ summary: tt('user_lock_pk_new_note') || '이 Google 계정의 zkIdP 계정이 없습니다 — "패스키 만들기" 를 누르면 새 패스키를 만들고 이 화면을 엽니다.' })); },
     link: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_logins_removed' : 'user_logins_added', () => ({ summary: r.op === 'remove' ? (tt('user_logins_removed_summary') || '그 Google 계정을 뗐습니다.') : (tt('user_logins_added_summary', { who: r.email ?? (tt('user_logins_no_email') || 'Google 계정') }) || 'Google 계정을 더했습니다.') })),
   };
   /** 귀로가 남긴 결과(공개값·사유뿐)를 한 번 보이고 지운다. */
@@ -1109,7 +1115,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   }
   // ---- 개봉 알림(2026-11-26 스펙 ppid-account-trace §5): 이 브라우저의 PPID 에 온 개봉 요청 — 코어가 체인에서 읽어 거른 것 ----
   let lastTrace = null, traceAt = 0, traceDrawn = null, traceReading = false;
+  /** 잠금 카드의 한 줄(2026-12-21 사용자 결정): 내 계정 주소에 온 개봉 요청의 수만 — 1건 이상이고 체인을 읽었을 때만(못 읽었으면 거짓 "0건" 을 말하지 않고 줄을 숨긴다). 추적 기록이 꺼진 설정·지켜볼 계정이 없는 브라우저에는 없다. */
+  function renderLockTrace() {
+    const el = $('userLockTrace'); if (!el) return;
+    const n = WRAP && Boolean(config.trace?.registry) && lastTrace?.enabled === true && !lastTrace.error && Array.isArray(lastTrace.alerts) ? lastTrace.alerts.length : 0;
+    el.hidden = n < 1;
+    el.textContent = n < 1 ? '' : (tt('user_lock_trace', { n: String(n) }) || `내 계정 주소에 온 개봉 요청이 ${n}건 있습니다 — 패스키로 열면 내용이 보입니다.`);
+  }
   function renderTrace() {
+    renderLockTrace();
     const card = $('traceCard'); if (!card) return;
     const on = WRAP && Boolean(config.trace?.registry) && Boolean(lastStatus?.registered) && lastTrace?.enabled === true;
     card.hidden = !on; if (!on) return;
@@ -1237,8 +1251,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
   }
   // 체크된 슬롯만 {lo, hi}, 나머지는 null — normalizeDisclosure(lib/mode3_wallet.js) 가 회로 입력으로 바꾼다.
+  // 래퍼(결정 ④): 범위 조건을 받지 않는 슬롯은 숨은 체크가 남아 있어도 싣지 않는다(스키마를 아직 못 읽었으면 국가·예비 줄 — 기본 스키마와 같다)
+  const rangeOk = (k) => (!WRAP ? true : attrSchema ? allowedPredicates(attrSchema, k).range : k === 0);
   const readDisclose = () => [0, 1, 2, 3, 4, 5].map((k) => {
-    if (!$('dk' + k).checked) return null;
+    if (!$('dk' + k).checked || !rangeOk(k)) return null;
     if (k === 0) return { lo: $('discLo0').value.trim(), hi: $('discHi0').value.trim() };
     if (k === 1) { const v = $('discCountry').value; return v === '' ? null : { lo: v, hi: v }; }
     if (k === 2 || k === 3) { const v = lastAttrs ? String(lastAttrs[k]) : '0'; return v === '0' ? null : { lo: v, hi: v }; }
@@ -1562,15 +1578,35 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let applyWrapView = () => {};   // 래퍼의 /user 잠금 화면을 다시 그린다(setupWrapView 가 채운다)
   // 만들었지만 둘째 확인에서 멈춘 패스키(2026-12-19 L2 — 점검 B#8, 래퍼만): { credentialId, info }. 있으면 "패스키 만들기" 두 버튼이 새로 만들지 않고 그 패스키로 확인만 한다(버튼 이름도 그렇게)
   let madeLeft = null;
-  const labelMade = () => { for (const id of ['pkNewBtn', 'lockPkNewBtn']) { const b = $(id); if (!b) continue; const k = madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn'; if (b.dataset.i18n !== k) { b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; } } };
+  const setLabel = (b, k) => { if (b && b.dataset.i18n !== k) { b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; } };
+  const labelMade = () => { setLabel($('pkNewBtn'), madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn'); labelLockPk(); };
+  // ---- /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다, 래퍼만): 버튼 하나(#lockPkBtn). 승인 창(popup.js connectPasskey)과 같은 규칙 —
+  // Google 확인(googleTrip 'pk' — 귀로 popup.js finishWrapperPkConnect 가 zkIdP 에 계정 유무를 묻고 결과만 남긴다) → 계정이 있으면 고르기 창을 곧바로, 없으면 "패스키 만들기"(사람이 누른 뒤).
+  // 계정 유무의 답은 이 탭에 10분 기억한다(토큰은 남기지 않는다 — 공개값 셋뿐) — 패스키 창을 닫았거나 실패해 다시 누를 때 Google 을 또 다녀오지 않는다. 연결되거나 연결을 끊으면 지운다.
+  const PK_ANSWER_KEY = 'mode3_user_pk_account', PK_ANSWER_MS = 10 * 60_000;
+  let pkAnswerMem = null;   // 저장소가 막혀 있으면 이 화면 동안만
+  const readPkAnswer = () => {
+    let a = pkAnswerMem; try { a = JSON.parse(sessionStorage.getItem(PK_ANSWER_KEY) ?? 'null') ?? pkAnswerMem; } catch { /* 메모리 */ }
+    return a && typeof a.exists === 'boolean' && Date.now() - Number(a.at) < PK_ANSWER_MS ? a : null;
+  };
+  const savePkAnswer = (a) => {
+    pkAnswerMem = a ? { exists: a.exists === true, backup: a.backup === true, disabled: a.disabled === true, at: Date.now() } : null;
+    try { if (pkAnswerMem) sessionStorage.setItem(PK_ANSWER_KEY, JSON.stringify(pkAnswerMem)); else sessionStorage.removeItem(PK_ANSWER_KEY); } catch { /* 메모리로만 */ }
+    labelLockPk();
+  };
+  /** 잠금 카드 버튼의 이름 — 답이 없으면 Google 로 확인, 계정이 있으면 그 계정의 패스키 고르기, 없으면 만들기(만든 뒤 확인에서 멈춘 패스키가 있으면 그것으로 확인). */
+  function labelLockPk() {
+    const a = readPkAnswer();
+    setLabel($('lockPkBtn'), !a ? 'user_lock_pk_btn' : a.exists ? 'user_lock_pk_pick_btn' : madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn');
+  }
   /** "패스키 만들기" 의 get — 만든 패스키가 확인 전에 남아 있으면 그것으로 확인만(derive), 아니면 만든다. */
   const makeOrVerify = (extra = {}) => (o) => (WRAP && madeLeft
     ? passkey.derive({ ...o, credentialId: madeLeft.credentialId, transports: madeLeft.info?.transports ?? null }).then((d) => ({ ...d, info: madeLeft?.info ?? d.info ?? null }))
     : passkey.create({ ...o, ...extra }));
-  async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict')) {   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
+  async function linkPasskey(get, out = WRAP ? storageVerdict() : $('pkSetupVerdict'), { failAs = null } = {}) {   // failAs: 패스키 창이 닫히거나 실패했을 때의 사유(폐기된 계정 — account_disabled)   // out: 결과 카드 — 잠금 화면에서는 #userLockVerdict(패스키 설정 카드·신원 카드가 안 보인다)
     // 패스키를 쓸 수 없는 주소(2026-12-18 — 그전에는 버튼을 잠갔다): 누르면 그 까닭(passkey_wrong_origin)을 이 결과 칸에 말한다
     if (!pkOriginOk) { setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: 'passkey_wrong_origin' }); return; }
-    const btns = [$('pkNewBtn'), $('pkExistingBtn'), $('lockPkNewBtn'), $('lockPkExistingBtn')];
+    const btns = [$('pkNewBtn'), $('pkExistingBtn'), $('lockPkBtn')];
     if (btns.some((b) => b.dataset.busy === '1')) return;   // 패스키 창이 떠 있는 동안의 재클릭만 무시
     btns.forEach((b) => { b.dataset.busy = '1'; });
     pendingVerdict(out, 'working');
@@ -1578,7 +1614,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-20(사용자 결정): "휴대폰 (QR)" 선택지를 화면에서 뺐다 — 힌트 없이 Chrome 의 기본 창으로 만든다(hint 는 늘 null). 인증기가 알려 준 공개 정보(붙는 방식·transports·동기화)는 그대로 연결에 둔다.
       const { credentialId, s_u, info = null, vaultKey = null, copyKey = null, copyMat = null } = await get({});
       const r = await core.passkeyConnect({ credentialId, s_u, info: { ...(info ?? {}), hint: null } });
-      if (r.status === 200) { madeLeft = null; labelMade(); }
+      if (r.status === 200) { madeLeft = null; if (WRAP) savePkAnswer(null); labelMade(); }
       // 잠금 화면에서 만들거나 고른 패스키면 그 값으로 바로 연다(2026-11-30 — "패스키로 열기" 를 다시 누르고 패스키를 또 확인하게 하지 않는다)
       if (r.status === 200 && openWrapView && document.body.dataset.wrapView === 'locked') { await refresh(); await openWrapView(s_u, { vaultKey, copyKey, copyMat }); }
       else if (r.status === 200) setVerdict(out, true, 'user_pk_connected');
@@ -1587,15 +1623,24 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 브라우저(WebAuthn) 오류는 passkey_store 가 이미 사유를 붙인다 — 사유 없는 오류는 예상하지 못한 것이다(passkey_unsupported 로 뭉뚱그리지 않는다).
       // 만든 뒤의 확인에서 멈췄다(L2): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 새로 만들지 않고 그것으로 확인한다(결과 칸이 그렇게 말한다)
       if (WRAP && typeof e?.credentialId === 'string') { madeLeft = { credentialId: e.credentialId, info: e.info ?? null }; labelMade(); }
-      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: e?.reason ?? 'internal', detail: e?.message, ...(WRAP && madeLeft ? { summary: tt('user_pk_made_unverified') || '방금 만든 패스키는 인증기에 남아 있습니다 — "방금 만든 패스키로 확인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.' } : {}) });
+      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: failAs ?? e?.reason ?? 'internal', detail: e?.message, ...(WRAP && madeLeft ? { summary: tt('user_pk_made_unverified') || '방금 만든 패스키는 인증기에 남아 있습니다 — "방금 만든 패스키로 확인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.' } : {}) });
     } finally { btns.forEach((b) => { delete b.dataset.busy; }); refresh().finally(() => applyWrapView()); }
+  }
+  /** 잠금 카드의 버튼(결정 ①): 답이 없으면 Google 로 확인하러 떠난다. 계정이 있으면 고르기 창(폐기된 계정이면 창이 닫히거나 실패할 때 account_disabled — 승인 창의 S23 과 같다),
+   *  없으면 만든다(만들 때 값을 주지 않는 인증기는 한 번 더 묻는다 — 그 까닭을 잠금 카드에 말한다). 연결되면 그 패스키로 바로 연다(linkPasskey). */
+  function lockPkPress() {
+    const out = $('userLockVerdict'), btn = $('lockPkBtn');
+    if (!pkOriginOk) { setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: 'passkey_wrong_origin' }); return; }
+    if (btn.dataset.busy === '1') return;   // 패스키 창이 떠 있거나 Google 로 떠나는 중
+    const a = readPkAnswer();
+    if (!a) return googleTrip(btn, 'pk', { type: 'mode3-pk-connect' });
+    if (a.exists) return linkPasskey((o) => passkey.derive(o), out, a.disabled ? { failAs: 'account_disabled' } : {});
+    return linkPasskey(makeOrVerify({ beforeVerify: () => pendingVerdict(out, 'user_wrap_passkey_verify') }), out);
   }
   if (PK) {
     $('pkNewBtn').addEventListener('click', () => linkPasskey(makeOrVerify()));
     $('pkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o)));
-    // 만들 때 값을 주지 않는 인증기는 한 번 더 묻는다 — 그 까닭을 잠금 카드에 말한다(승인 창과 같은 문장)
-    $('lockPkNewBtn').addEventListener('click', () => linkPasskey(makeOrVerify(WRAP ? { beforeVerify: () => pendingVerdict($('userLockVerdict'), 'user_wrap_passkey_verify') } : {}), $('userLockVerdict')));
-    $('lockPkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o), $('userLockVerdict')));
+    if (WRAP) $('lockPkBtn').addEventListener('click', () => lockPkPress());
     // salt 보기(스펙 §2 4단계): 누를 때마다 패스키에서 얻는다. 창에만 보이고 닫으면 지운다 — 저장·전송하지 않는다.
     $('pkShowSaltBtn').addEventListener('click', async () => {
       clearVerdict(storageVerdict());
@@ -1715,7 +1760,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       document.body.dataset.wrapView = !open ? 'locked' : wrapLoaded ? 'open' : 'loading';
       // 2026-11-25(사용자 요청): 패스키가 없으면 여기서 만든다. 등록이 없어도 패스키가 있으면 연다(빈 신원·세션이 보인다). 상태를 못 읽었으면(pkState null) 버튼을 둔다.
       const noPk = Boolean(pkState) && !pkState.credentialId;
-      $('userUnlockBtn').hidden = noPk; $('userNoPk').hidden = !noPk;
+      $('userUnlockBtn').hidden = noPk; $('userNoPk').hidden = !noPk; if (noPk) labelLockPk();
       // 패스키로 열 수 없을 때(R1 — 끊는 일은 Google 만): 등록이 있으면 계정 폐기, 없으면 패스키 연결 끊기. 상태를 아직 못 읽었으면 보이지 않는다
       const reg = Boolean(lastStatus?.registered), revoked = Boolean(lastStatus?.accountRevoked);
       $('userLockLost').hidden = noPk || !pkState || !lastStatus || (reg && revoked);
@@ -1755,6 +1800,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       clearVerdict($('userLockVerdict')); btn.dataset.busy = '1';
       try {
         const r = await core.passkeyDisconnect();
+        if (r.status === 200) savePkAnswer(null);   // 끊은 뒤에는 Google 로 다시 확인한다(다른 계정의 패스키였을 수 있다)
         if (r.status !== 200) setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: r.body?.reason ?? `HTTP ${r.status}` });
         else setVerdict($('userLockVerdict'), true, 'user_pk_disconnected_title', () => ({ summary: tt('user_lock_disconnected') || '패스키 연결을 끊었습니다 — 아래에서 다른 패스키를 고르거나 새로 만드세요.' }));
       } catch (e) { setVerdict($('userLockVerdict'), false, 'wallet_passkey_disconnect_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
