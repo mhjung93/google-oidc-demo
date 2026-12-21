@@ -503,7 +503,8 @@ t('서버·화면 소스의 reason 리터럴이 전부 사전(reasons)에 있다
   for (const f of files) for (const m of fs.readFileSync(new URL(f, root), 'utf8').matchAll(/reason: ([^,}\n]{1,200})/g)) for (const q of m[1].matchAll(/'([a-z0-9_]+)'/g)) if (!S.reasons[q[1]]) missing.add(`${q[1]}@${f}`);
   assert.deepEqual([...missing], [], '사전에 없는 사유');
   // 계정 저장소(lib/mode3_rp_accounts.js)는 사유를 fail(상태, '코드') 로 던져 위 검사에 걸리지 않는다 — zkLogin 방식 계정 칸의 둘(2026-12-13)은 여기서 본다
-  for (const k of ['zkl_ppid_mismatch', 'zkl_no_link']) { assert.ok(S.reasons[k], k); assert.ok(fs.readFileSync(new URL('lib/mode3_rp_accounts.js', root), 'utf8').includes(`'${k}'`), k); }
+  // bad_oidc_account(2026-12-21 5차 G2): 래퍼 방식의 Google 계정 칸에 둘 재료·주소의 모양이 틀렸다
+  for (const k of ['zkl_ppid_mismatch', 'zkl_no_link', 'bad_oidc_account']) { assert.ok(S.reasons[k], k); assert.ok(fs.readFileSync(new URL('lib/mode3_rp_accounts.js', root), 'utf8').includes(`'${k}'`), k); }
   for (const k of ['revalidate_required', 'needs_consent']) { assert.equal(/재검증"을|재검증해/.test(S.reasons[k].ko.action), false, S.reasons[k].ko.action); assert.match(S.reasons[k].ko.action, /다시 로그인/); assert.match(S.reasons[k].en.action, /log in again/i); }
 });
 

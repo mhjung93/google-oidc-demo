@@ -160,6 +160,25 @@ await t('version 1(byPPID → 속성 커밋먼트)은 PPID 계정만 옮기고(�
   assert.equal('attrCommit' in store.get('acct_v1'), false, '옛 커밋먼트는 옮기지 않는다(2026-11-11)');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, 2);
 });
+// 2026-12-21(5차 G2): 래퍼 방식의 Google 로그인은 칸에 iss·aud·sub 와 그 셋으로 만든 키의 주소를 둔다(키는 두지 않는다 — 쓸 때마다 다시 계산한다).
+// 재료 없이 만든 옛 칸은 다음 로그인이 채운다. 이미 있는 재료는 바꾸지 않는다(같은 계정은 같은 주소). view 에는 sub·재료가 없다.
+await t('google 칸의 iss·aud·address: 로그인이 칸에 두고, 재료 없는 옛 칸은 다음 로그인이 채우며, 있는 재료는 바꾸지 않는다 — 모양이 틀리면 400, view 에는 없다', () => {
+  const { file, store } = fresh();
+  const ref = { sub: 'g50', iss: 'https://accounts.google.com', aud: 'cid-1', address: '0x' + '11'.repeat(20) };
+  const a = store.loginOrCreate('google', ref);
+  assert.equal(a.created, true);
+  assert.deepEqual(store.get(a.id).google, { sub: 'g50', iss: ref.iss, aud: 'cid-1', address: ref.address, linkedAt: '2026-11-10T00:00:00.000Z' });
+  assert.deepEqual(store.loginOrCreate('google', { ...ref, aud: 'cid-2', address: '0x' + '22'.repeat(20) }), { id: a.id, created: false });
+  assert.equal(store.get(a.id).google.aud, 'cid-1', '있는 재료가 바뀌었다'); assert.equal(store.get(a.id).google.address, ref.address);
+  const old = store.loginOrCreate('google', { sub: 'g51' });
+  assert.deepEqual(Object.keys(store.get(old.id).google).sort(), ['linkedAt', 'sub'], '재료 없이 부르면 칸에 재료가 없다(다른 방식)');
+  store.loginOrCreate('google', { sub: 'g51', iss: ref.iss, aud: 'cid-1', address: '0x' + '33'.repeat(20) });
+  assert.deepEqual([store.get(old.id).google.iss, store.get(old.id).google.aud, store.get(old.id).google.address], [ref.iss, 'cid-1', '0x' + '33'.repeat(20)], '옛 칸을 채우지 않았다');
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).accounts[old.id].google.address, '0x' + '33'.repeat(20), '채운 칸을 파일에 쓰지 않았다');
+  for (const bad of [{ ...ref, sub: 'g52', iss: '' }, { ...ref, sub: 'g52', aud: 5 }, { ...ref, sub: 'g52', address: '0x12' }, { ...ref, sub: 'g52', aud: 'x'.repeat(513) }]) rejectsWith(() => store.loginOrCreate('google', bad), 400, 'bad_oidc_account');
+  assert.equal(store.findBy('google', { sub: 'g52' }), null, '틀린 요청이 계정을 만들었다');
+  const v = JSON.stringify(store.view(a.id)); assert.equal(v.includes('g50') || v.includes('cid-1') || v.includes('11'.repeat(20)), false, v);
+});
 await t('모르는 모양의 파일이면 연다고 덮어쓰지 않고 오류', () => {
   assert.throws(() => migrateAccounts({ version: 7 }, { now: 'x', newId: () => 'y' }), /모양을 모른다/);
 });
