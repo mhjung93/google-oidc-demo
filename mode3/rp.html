@@ -1764,7 +1764,7 @@
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
-        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, detail: rb }));
+        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, ...txLinkArgs(rb.txHash), detail: rb }));   // 구매의 거래 링크(O6)
         progress.used = true;
         renderGuide();
         return rb;
@@ -1867,11 +1867,11 @@
         if (!rb.ok && rechecked && rb.reason === 'revalidate_required') rb = { ...rb, reason: 'registry_changed_again' };
         if (!rb.ok) {
           if (quiet) { blankLedger(); return null; }   // 조용한 읽기가 실패하면 처음 값(0)을 실제 잔액처럼 남기지 않는다(2026-12-19 점검 A#21)
-          setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb });
+          setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash) });   // 구매 거래가 나갔으면 그 링크(O6)
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
-        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, detail: rb }));
+        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, ...txLinkArgs(rb.txHash), detail: rb }));   // 구매의 거래 링크(O6)
         progress.used = true;
         renderGuide();
         return rb;
@@ -1905,11 +1905,11 @@
         if (rb.unconfirmed && !opts.quiet && body !== 'balance') { setVerdict(vEl, null, 'request_unconfirmed', { pending: true, reason: rb.reason }); refreshLedger(); return null; }
         if (!rb.ok) {
           if (opts.quiet) { if (info?.walletKind === 'zkwrapper') blankLedger(); return null; }
-          setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb });   // 2026-12-18: 로그인 그대로(그전에는 끝난 세션이면 로그아웃된 화면으로 갔다)
+          setVerdict(vEl, false, 'request_failed', { reason: rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash) });   // 2026-12-18: 로그인 그대로(그전에는 끝난 세션이면 로그아웃된 화면으로 갔다). 구매 거래가 나갔으면 그 링크(O6)
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
-        if (!opts.quiet) setVerdict(vEl, true, opts.okTitle ?? 'request_ok', () => ({ summary: opts.okSummary ? opts.okSummary(rb) : undefined, detail: rb }));
+        if (!opts.quiet) setVerdict(vEl, true, opts.okTitle ?? 'request_ok', () => ({ summary: opts.okSummary ? opts.okSummary(rb) : undefined, ...txLinkArgs(rb.txHash), detail: rb }));   // 구매의 거래 링크(O6)
         progress.used = true; renderGuide();
         return rb;
       } finally { if (opts.busyBtn) delete opts.busyBtn.dataset.tourBusy; }
@@ -1967,11 +1967,15 @@
           if (rb.unconfirmed) { setVerdict($('txVerdict'), null, 'tx_unconfirmed', { pending: true, reason: rb.reason }); refreshLedger(); return; }
           if (!rb.ok) {
             // 낸 거래가 체인에서 되돌려졌으면(withdraw_reverted — 판정 S12) 그 거래의 링크와 해시 줄을 함께
-            setVerdict($('txVerdict'), false, 'tx_failed', { reason: rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash) }); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
+            // 셀프 피드백 4차 O5: 되돌려졌으면 그 이름(서비스가 가스 추정 때 읽은 이름 — 읽지 못했으면 이름 모름)을 결과 칸에 한 줄
+            const named = rb.reason === 'withdraw_reverted' && typeof rb.rejected === 'string' ? { summary: [Demo.reason('withdraw_reverted')?.title, rb.rejected === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name: rb.rejected })].filter(Boolean).join(' — ') } : {};
+            setVerdict($('txVerdict'), false, 'tx_failed', () => ({ reason: rb.reason ?? 'internal', ...named, detail: rb, ...txLinkArgs(rb.txHash) })); if (rb.balance) applyLedger(rb.balance);   // 2026-12-18: 로그인 그대로
             if (/^0x[0-9a-fA-F]{64}$/.test(rb.txHash ?? '')) { lastTxHash = rb.txHash; $('txHashCode').textContent = Demo.short(rb.txHash); $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false; }
             return;
           }
-          setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt('rp_custody_withdraw_ok', { eth: ethText }) || `거래소 보관에서 ${ethText} ETH 를 보냈습니다.`, detail: rb }));   // 누른 때의 금액(점검 A#13)
+          // O8: Google(일반 OIDC) 계정은 서비스가 키를 보관하지 않는다 — iss·aud·sub 로 만든 키로 서명했다는 문장. O6: 성공에도 거래 링크
+          const okKey = rpMe?.via === 'google' && info?.walletKind === 'zkwrapper' ? 'rp_oidc_withdraw_ok' : 'rp_custody_withdraw_ok';
+          setVerdict($('txVerdict'), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: ethText }) || `거래소 보관에서 ${ethText} ETH 를 보냈습니다.`, ...txLinkArgs(rb.txHash), detail: rb }));   // 누른 때의 금액(점검 A#13)
           lastTxHash = rb.txHash; $('txHashCode').textContent = Demo.short(rb.txHash); $('txHashCode').title = rb.txHash; $('txHashRow').hidden = false;
           if (rb.balance) applyLedger(rb.balance);
           progress.used = true; renderGuide();
@@ -2034,6 +2038,12 @@
           // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기)
           // 2026-12-20(9부 M7, 래퍼): 그 밖의 이름(InvalidProof·BadSignature·NonceMismatch …)도 체인이 거절한 거래다 — 승인 창이 rejected 이름과 tx_reverted 로 돌려준다
           if (REJECTED_REASONS.has(result.rejected) || (WR && result.reason === 'tx_reverted' && typeof result.rejected === 'string')) { showTxRejected(result, out()); return; }
+          // 셀프 피드백 4차 O4(래퍼): 체인이 되돌렸는데 승인 창이 이름을 체인 상태로 확인하지 못했다 — 읽은 이름을 버리지 않고 그렇게 말한다
+          if (WR && result.reason === 'tx_reverted' && typeof result.rejectedUnconfirmed === 'string') {
+            const name = result.rejectedUnconfirmed;
+            setVerdict(out(), false, 'tx_rejected', () => ({ summary: [tt('tx_rejected_name_unconfirmed', { name }), tt('tx_rejected_unchanged'), tt('tx_rejected_chain_action')].filter(Boolean).join(' '), ...txLinkArgs(result.txHash), detail: result }));
+            refreshLedger(); return;
+          }
           // 승인 창의 중계 요청이 상한을 넘겼다(2026-12-19 남긴 것 L15 — 판정 P1): 서비스가 그사이 거래를 냈을 수 있다 — "전송 실패" 가 아니라 보냈을 수 있다고 말하고 잔액을 다시 읽는다(/user 보내기의 L10 과 같은 끝)
           if (result.unconfirmed === true && result.reason === 'relay_unavailable') {
             showHash(result.txHash);
@@ -2043,14 +2053,22 @@
           // 보냈지만 영수증을 아직 못 받았다(2026-12-19 점검 A#14 — 판정 P1): "전송 실패" 가 아니다 — 보냈다고 말하고 거래 링크를 보이고 잔액을 다시 읽는다
           if ((result.reason === 'tx_pending' || result.reason === 'tx_record_failed') && result.txHash) {
             showHash(result.txHash);
-            setVerdict(out(), null, 'tx_sent_unconfirmed', () => ({ pending: true, reason: result.reason, ...txLinkArgs(result.txHash), detail: result }));
+            // O4(B M5): 서비스는 거절될 거래라고 답했지만 승인 창이 그 세션이 없어 체인에서 확인하지 못했다 — 그렇게 말한다(거절로 단정하지 않는다)
+            const unseen = typeof result.serviceRejected === 'string' ? { summary: tt('tx_service_rejected_unseen', { name: result.serviceRejected }) } : {};
+            setVerdict(out(), null, 'tx_sent_unconfirmed', () => ({ pending: true, reason: result.reason, ...unseen, ...txLinkArgs(result.txHash), detail: result }));
             refreshLedger(); return;
           }
           // 시연 Race (2)에서 세션 검사는 통과했는데 계정 안 송금만 실패한 경우(잔액 부족 등) — 통과한 사실을 함께 말한다(2026-11-15)
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
+          // 셀프 피드백 4차 O2: 계정 안 호출의 실패(영수증 status 1) — 승인 창이 그 블록 상태에서 읽은 까닭과 탐색기 안내 한 줄(탐색기에서는 성공으로 보인다)
+          const inner = INNER_REASONS.has(result.reason);
+          // O11: relay_gas 의 세 까닭을 서비스의 detail 로 가른 한 줄(승인 창이 detail 을 그대로 넘긴다)
+          const gasSummary = WR && result.reason === 'relay_gas' ? { summary: Demo.relayGasSummary(result.detail) } : {};
+          const innerSummary = inner && result.reason === 'inner_reverted' && typeof result.innerText === 'string' ? { summary: [Demo.reason('inner_reverted')?.title, tt('tx_inner_text', { text: result.innerText })].filter(Boolean).join(' — ') } : {};
           // 블록에 실렸다가 되돌려진 거래는 해시를 함께 보인다. 2026-12-18: 결과 칸에도 그 거래의 탐색기 링크(계정 안 송금이 실패한 거래 — 잔액보다 큰 금액 등)
+          // O12: 중계가 거래 없이 끝났지만 이미 계정 배포를 냈으면(chain_unavailable) 그 배포 거래의 링크
           showHash(result.txHash);
-          setVerdict(out(), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : {}), reason: result.reason ?? 'internal', ...txLinkArgs(result.txHash), detail: result }));
+          setVerdict(out(), false, 'tx_failed', () => ({ ...(raceXfer ? { summary: tt('rp_tx_race_transfer_failed') || '폐기된 세션의 거래가 거울 반영 전이라 통과했습니다(Race (2)) — 다만 계정 안 송금이 실패했습니다.' } : { ...innerSummary, ...gasSummary }), reason: result.reason ?? 'internal', ...txLinkArgs(result.txHash ?? result.deployTxHash), ...(inner ? { note: tt('tx_inner_explorer_note') } : {}), detail: result }));
           renderRaceRoots(result.race ?? null);
           // 체인에 가기 전에 지갑이 그 세션을 더 쓸 수 없다고 답해도(revoked 등) 로그인 그대로 — 결과 칸의 사유만(2026-12-18, 그전에는 로그아웃된 화면으로 갔다)
           refreshLedger(); return;
@@ -2059,7 +2077,8 @@
         // 시연 Race (2): 팝업이 보내기 전에 이 세션을 폐기했는데 통과했으면(거울 반영 전) 그 사실을 함께 보인다.
         const okKey = result.raceRevoked ? 'rp_tx_ok_race' : 'rp_tx_ok';
         // 해시는 아래 #txHashRow 한 곳에만(2026-11-05) — 출금 중에 로그아웃했으면 그 줄이 숨었으므로 결과 칸에 링크를 함께(A#8)
-        setVerdict(out(), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: ethText }) || `${ethText} ETH 를 보냈습니다.`, ...(away() ? txLinkArgs(result.txHash) : {}), detail: result }));
+        // 성공에도 거래 링크(셀프 피드백 4차 O6 — 그전에는 자리를 떴을 때만)
+        setVerdict(out(), true, 'tx_ok', () => ({ summary: tt(okKey, { eth: ethText }) || `${ethText} ETH 를 보냈습니다.`, ...txLinkArgs(result.txHash), detail: result }));
         showHash(result.txHash);
         renderRaceRoots(result.race ?? null);
         progress.used = true; renderGuide();
@@ -2069,6 +2088,8 @@
     function txBusy() { return $('txBtn').dataset.tourBusy === '1'; }
     /** 승인 창이 돌려주는 거절 사유(계정 컨트랙트의 되돌림 이름) — 끝낸 세션·지난 유효 블록(2026-12-10 스펙 §15.5), 내려간 자격증명(2026-12-11 attr-save-retires-credential §7). */
     const REJECTED_REASONS = new Set(['SessionBounded', 'Expired', 'StaleRegistryRoot']);
+    /** 계정 안 호출의 실패(블록에 실렸고 영수증 status 1 — 셀프 피드백 4차 O2, lib/mode3_inner_call.js 의 INNER_REASONS 와 같다). */
+    const INNER_REASONS = new Set(['transfer_failed', 'inner_reverted', 'inner_refused', 'inner_unread', 'inner_already_claimed', 'inner_age', 'inner_country', 'inner_need_slot0', 'inner_not_wallet']);
     /** 거래의 탐색기 링크 한 줄(판정 인자의 link) — 해시가 32바이트 hex 일 때만, 탐색기 주소가 http(s) 면 링크·아니면 글자만. 해시가 없으면 빈 객체. */
     function txLinkArgs(txHash) {
       const ex = /^https?:\/\/[^\s/]+/.test(info?.explorerUrl ?? '') ? info.explorerUrl : null, hash = /^0x[0-9a-fA-F]{64}$/.test(txHash ?? '') ? txHash : null;
