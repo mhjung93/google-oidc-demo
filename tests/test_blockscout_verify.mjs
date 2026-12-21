@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { ethers } from 'ethers';
-import { TARGETS, loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, DEPLOY_SELECTOR } from '../lib/blockscout_verify.mjs';
+import { TARGETS, loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, DEPLOY_SELECTOR, REGISTER_SELECTOR, walletDeployOf } from '../lib/blockscout_verify.mjs';
 
 if (!fs.existsSync(new URL('../artifacts/build-info', import.meta.url))) { console.log('BLOCKED: artifacts/ 가 없다 — npx hardhat compile'); process.exit(1); }
 
@@ -76,6 +76,27 @@ t('walletCtorArgs: Mode3Wallet 생성자 ABI 로 풀면 순서가 맞다(ppid �
 
 t('DEPLOY_SELECTOR 는 팩토리의 deploy(uint256)', () => {
   assert.equal(DEPLOY_SELECTOR, new ethers.Interface(by.Mode3WalletFactory.abi).getFunction('deploy').selector);
+});
+
+// 2026-12-21: 2026-12-04 부터 계정은 첫 로그인의 추적 기록 등록(TraceRegistry.register) 안에서 팩토리가 배포한다 — 거래의 받는 곳이 팩토리가 아니라 등록부라
+// 감시자가 계정 컨트랙트를 놓쳤다(탐색기가 그 계정의 거래 입력·되돌림 이름을 풀지 못했다). 등록 거래에서도 (팩토리, ppid) 를 꺼낸다.
+t('REGISTER_SELECTOR 는 등록부의 register', () => {
+  assert.equal(REGISTER_SELECTOR, new ethers.Interface(by.TraceRegistry.abi).getFunction('register').selector);
+});
+t('walletDeployOf: 팩토리의 deploy 와 등록부의 register 에서 (팩토리, ppid) 를 꺼낸다 — 모르는 팩토리·다른 호출·팩토리 없는 등록은 null', () => {
+  const F = '0x' + 'aa'.repeat(20), G = '0x' + 'bb'.repeat(20), R = '0x' + 'cc'.repeat(20), ACCT = '0x' + 'dd'.repeat(20);
+  const known = new Set([F]);
+  const fi = new ethers.Interface(by.Mode3WalletFactory.abi), ri = new ethers.Interface(by.TraceRegistry.abi);
+  const reg = (factory, ppid) => ri.encodeFunctionData('register', [ACCT, factory, ppid, 7n, 1n, 2n, 3n, [0n, 0n], [[0n, 0n], [0n, 0n]], [0n, 0n]]);
+  assert.deepEqual(walletDeployOf({ to: F, data: fi.encodeFunctionData('deploy', [42n]) }, known), { factory: F, ppid: 42n });
+  assert.deepEqual(walletDeployOf({ to: F.toUpperCase().replace('0X', '0x'), data: fi.encodeFunctionData('deploy', [42n]) }, known), { factory: F, ppid: 42n }, '주소의 대소문자');
+  assert.deepEqual(walletDeployOf({ to: R, data: reg(F, 43n) }, known), { factory: F, ppid: 43n });
+  assert.equal(walletDeployOf({ to: G, data: fi.encodeFunctionData('deploy', [42n]) }, known), null, '모르는 팩토리의 deploy');
+  assert.equal(walletDeployOf({ to: R, data: reg(G, 43n) }, known), null, '모르는 팩토리를 가리키는 등록');
+  assert.equal(walletDeployOf({ to: R, data: reg(ethers.ZeroAddress, 43n) }, known), null, '팩토리 없는 등록');
+  assert.equal(walletDeployOf({ to: R, data: ri.encodeFunctionData('requestOpen', [ACCT, ethers.ZeroHash]) }, known), null, '다른 호출');
+  assert.equal(walletDeployOf({ to: R, data: REGISTER_SELECTOR + '00' }, known), null, '잘린 본문');
+  assert.equal(walletDeployOf({ to: null, data: '0x6080' }, known), null, '직접 배포');
 });
 
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
