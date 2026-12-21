@@ -575,7 +575,9 @@
       else { line('sub = auid_s', seen.auid_s, 'rp_seen_auid_s_note', '로그인마다 다른 값'); line('aud = arid_s', seen.arid_s ?? '-', 'rp_seen_arid_s_note', '로그인마다 다른 값 — zkIdP 는 어느 서비스인지 모른다', 'head'); line('PPID', seen.PPID, 'rp_seen_ppid_note', '이 서비스에서만 같은 값'); }
       if (seen.jwt?.payload) {
         const det = document.createElement('details'); const sum = document.createElement('summary'); const pre = document.createElement('pre');
-        sum.textContent = (seen.issuer === 'google' ? tt('rp_seen_jwt_google') : '') || tt('rp_seen_jwt') || '받은 ID 토큰(JWT) 본문 보기';   // Google 이 낸 토큰(2026-12-21 — 래퍼 변형의 "세션 토큰" 은 그 토큰에 거짓) pre.id = 'seenJwt'; pre.textContent = JSON.stringify(seen.jwt.payload, null, 2);
+        // Google 이 낸 토큰(2026-12-21 — 래퍼 변형의 "세션 토큰" 은 그 토큰에 거짓)
+        sum.textContent = (seen.issuer === 'google' ? tt('rp_seen_jwt_google') : '') || tt('rp_seen_jwt') || '받은 ID 토큰(JWT) 본문 보기';
+        pre.id = 'seenJwt'; pre.textContent = JSON.stringify(seen.jwt.payload, null, 2);
         det.append(sum, pre); body.append(det);
       }
       renderSeenFigure(seen);

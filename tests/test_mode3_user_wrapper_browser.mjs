@@ -206,6 +206,7 @@ try {
     assert.equal(acc[0].id, 'jihoo@example.com'); assert.equal(String(acc[0].uid), UID_A); assert.ok(acc[0].auid, '첫 발급이 곧 등록이다');
     assert.equal(A.hits.create, 1); assert.equal(A.hits.get, 0, `만든 패스키로 바로 로그인된다 — 다시 묻지 않는다(2026-11-30): ${j(A.hits)}`);
     // O1(셀프 피드백 4차): "받은 … 토큰(JWT) 본문 보기" 칸에 본문이 있다 — iss 는 zkIdP, aud 는 가려진 arid_s
+    await rpPage.waitForSelector('#seenJwt', { state: 'attached', timeout: 15_000 }).catch(async () => { throw new Error(`#seenJwt 가 없다: ${(await text(rpPage, '#seenBox')).replace(/\s+/g, ' ')}`); });
     { const body = JSON.parse(await rpPage.$eval('#seenJwt', (e) => e.textContent)); assert.ok(typeof body.iss === 'string' && body.iss.length > 0, j(body)); assert.ok(typeof body.aud === 'string' && body.aud.length > 0, j(body)); }
     await rpPage.close();
   });
