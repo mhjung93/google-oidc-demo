@@ -127,9 +127,11 @@
       <p><button id="userUnlockBtn" type="button" data-i18n="user_open_btn">패스키로 열기</button></p>
       <!-- 2026-11-25(사용자 요청): 이 브라우저에 패스키가 없으면 서비스에 로그인하라고 하지 않고 여기서 연결한다. 결과는 #userLockVerdict — 패스키 설정 카드는 래퍼 화면에 없다(2026-12-21). -->
       <div id="userNoPk" hidden>
-        <!-- 2026-12-21(사용자 결정 ①): 만들지 고를지 묻지 않는다 — 버튼 하나(ui.js lockPkPress): Google 확인 → zkIdP 에 계정 유무 → 있으면 고르기 창, 없으면 "패스키 만들기"(같은 버튼의 이름이 바뀐다) -->
-        <p class="muted" data-i18n="user_lock_nopk">이 브라우저에는 아직 패스키가 연결돼 있지 않습니다. 아래 버튼을 누르면 Google 로 계정을 확인합니다 — 그 Google 계정의 zkIdP 계정이 있으면 곧바로 그 계정의 패스키를 고르는 창이 뜨고, 없으면 "패스키 만들기" 를 눌러 새로 만듭니다. 고르거나 만든 패스키로 이 화면이 열립니다.</p>
+        <!-- 2026-12-21(사용자 결정 ①): 만들지 고를지 묻지 않는다 — 버튼 하나(ui.js lockPkPress): Google 확인 → zkIdP 에 계정 유무 → 있으면 고르기 창, 없으면 만드는 창이 곧바로(T1 보완 — 승인 창과 같다). 창을 닫았으면 같은 버튼으로 다시(Google 없이) -->
+        <p class="muted" data-i18n="user_lock_nopk">이 브라우저에는 아직 패스키가 연결돼 있지 않습니다. 아래 버튼을 누르면 Google 로 계정을 확인합니다 — 그 Google 계정의 zkIdP 계정이 있으면 곧바로 그 계정의 패스키를 고르는 창이 뜨고, 없으면 곧바로 새 패스키를 만드는 창이 뜹니다. 고르거나 만든 패스키로 이 화면이 열립니다.</p>
         <p><button id="lockPkBtn" type="button" data-i18n="user_lock_pk_btn">Google 로 확인하고 패스키 연결</button></p>
+        <!-- 2026-12-21(T1 보완): 계정 유무의 답이 이 탭에 남아 있는 동안 — 어느 Google 계정으로 확인됐는지와 "다른 계정으로"(승인 창의 authWrapGoogleWho·authWrapOtherGoogleBtn 과 같은 꼴·같은 무게) -->
+        <p id="lockPkWhoRow" class="muted" hidden style="overflow-wrap:anywhere"><span id="lockPkWho"></span> <a href="#" id="lockPkOtherGoogle" data-i18n="user_wrap_other_google">다른 계정으로</a></p>
         <p id="lockPkOriginRow" hidden><a id="lockPkOriginLink" href="#">-</a></p>
       </div>
       <!-- 2026-11-29(R1 — 계정 폐기는 Google 만: 패스키를 잃어도 끊을 수 있어야 한다. 2026-12-07 부터 세션 끝내기는 패스키라 여기에 없다): 패스키로 열 수 없을 때의 길. 등록이 있으면 "내 계정 폐기"(Google 확인만),

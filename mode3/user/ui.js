@@ -1007,7 +1007,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** 그 종류의 결과를 보일 자리 — 화면이 잠겨 있으면(그 카드가 안 보인다) 잠금 카드의 결과 칸. */
   const tripEl = (kind) => (WRAP && document.body.dataset.wrapView === 'locked' ? $('userLockVerdict') : TRIPS[kind].el());
   /** req 는 공개값뿐이다({ type, … }). confirmText 를 주면 떠나기 전에 묻는다. 떠나지 못했으면 그 종류의 자리에 사유를 보인다. */
-  async function googleTrip(btn, kind, req, confirmText = null) {
+  async function googleTrip(btn, kind, req, confirmText = null, { select = false } = {}) {   // select: Google 의 계정 고르기 화면(다른 계정으로 — T1 보완)
     if (btn.dataset.busy === '1') return;
     if (confirmText !== null && !window.confirm(confirmText)) return;
     btn.dataset.busy = '1';
@@ -1025,7 +1025,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         if (q.status !== 200) { setVerdict(el, false, fail, { reason: q.body?.reason ?? `HTTP ${q.status}`, detail: safeDetail(q.body) }); return; }
         req = { ...req, pre: true };
       }
-      const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, loginHint: await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
+      const { url, state } = googleAuthUrl({ authorizeUrl: o.authorizeUrl, clientId: o.clientId, redirectUri: o.redirectUri, nonce: b.body.googleNonce, walletOrigin: location.origin, select, loginHint: select ? null : await wrapperLoginHint(core) });   // 아는 계정이면 Google 이 고르기 화면 없이 돌아온다
       saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: location.origin });
       location.assign(url);
     } catch (e) {
@@ -1035,8 +1035,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const TRIP_OK = {
     account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '"zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝났습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
-    // 패스키 연결(결정 ①): 계정 유무의 답을 이 탭에 기억하고 — 계정이 있으면 고르기 창을 곧바로, 없으면 "패스키 만들기" 를 누르게 한다(같은 버튼의 이름이 바뀐다)
-    pk: (el, r) => { savePkAnswer(r); if (r.exists) lockPkPress(); else setVerdict(el, true, 'user_lock_pk_checked_title', () => ({ summary: tt('user_lock_pk_new_note') || '이 Google 계정의 zkIdP 계정이 없습니다 — "패스키 만들기" 를 누르면 새 패스키를 만들고 이 화면을 엽니다.' })); },
+    // 패스키 연결(결정 ①·T1 보완): 계정 유무의 답을 이 탭에 기억하고 곧바로 — 계정이 있으면 고르기 창, 없으면 만드는 창(승인 창과 같은 걸음 — 더 누를 것이 없다)
+    pk: (el, r) => { savePkAnswer(r); lockPkPress(); },
     link: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_logins_removed' : 'user_logins_added', () => ({ summary: r.op === 'remove' ? (tt('user_logins_removed_summary') || '그 Google 계정을 뗐습니다.') : (tt('user_logins_added_summary', { who: r.email ?? (tt('user_logins_no_email') || 'Google 계정') }) || 'Google 계정을 더했습니다.') })),
   };
   /** 귀로가 남긴 결과(공개값·사유뿐)를 한 번 보이고 지운다. */
@@ -1581,8 +1581,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const setLabel = (b, k) => { if (b && b.dataset.i18n !== k) { b.dataset.i18n = k; b.textContent = tt(k) || b.textContent; } };
   const labelMade = () => { setLabel($('pkNewBtn'), madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn'); labelLockPk(); };
   // ---- /user 잠금 카드의 패스키 연결(2026-12-21 사용자 결정 ① — 만들지 고를지 묻지 않는다, 래퍼만): 버튼 하나(#lockPkBtn). 승인 창(popup.js connectPasskey)과 같은 규칙 —
-  // Google 확인(googleTrip 'pk' — 귀로 popup.js finishWrapperPkConnect 가 zkIdP 에 계정 유무를 묻고 결과만 남긴다) → 계정이 있으면 고르기 창을 곧바로, 없으면 "패스키 만들기"(사람이 누른 뒤).
-  // 계정 유무의 답은 이 탭에 10분 기억한다(토큰은 남기지 않는다 — 공개값 셋뿐) — 패스키 창을 닫았거나 실패해 다시 누를 때 Google 을 또 다녀오지 않는다. 연결되거나 연결을 끊으면 지운다.
+  // Google 확인(googleTrip 'pk' — 귀로 popup.js finishWrapperPkConnect 가 zkIdP 에 계정 유무를 묻고 결과만 남긴다) → 계정이 있으면 고르기 창, 없으면 만드는 창을 곧바로(T1 보완 — 승인 창과 같다).
+  // 계정 유무의 답은 이 탭에 10분 기억한다(토큰은 남기지 않는다 — 공개값과 확인된 이메일뿐) — 패스키 창을 닫았거나 실패해 다시 누를 때 Google 을 또 다녀오지 않는다. 연결되거나 연결을 끊으면 지운다.
+  // 그동안 잠금 카드에 어느 Google 계정으로 확인됐는지와 "다른 계정으로"(답을 지우고 Google 의 계정 고르기 화면으로 — 승인 창의 그 링크와 같다)를 보인다.
   const PK_ANSWER_KEY = 'mode3_user_pk_account', PK_ANSWER_MS = 10 * 60_000;
   let pkAnswerMem = null;   // 저장소가 막혀 있으면 이 화면 동안만
   const readPkAnswer = () => {
@@ -1590,14 +1591,17 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     return a && typeof a.exists === 'boolean' && Date.now() - Number(a.at) < PK_ANSWER_MS ? a : null;
   };
   const savePkAnswer = (a) => {
-    pkAnswerMem = a ? { exists: a.exists === true, backup: a.backup === true, disabled: a.disabled === true, at: Date.now() } : null;
+    pkAnswerMem = a ? { exists: a.exists === true, backup: a.backup === true, disabled: a.disabled === true, email: typeof a.email === 'string' && a.email ? a.email : null, at: Date.now() } : null;
     try { if (pkAnswerMem) sessionStorage.setItem(PK_ANSWER_KEY, JSON.stringify(pkAnswerMem)); else sessionStorage.removeItem(PK_ANSWER_KEY); } catch { /* 메모리로만 */ }
     labelLockPk();
   };
-  /** 잠금 카드 버튼의 이름 — 답이 없으면 Google 로 확인, 계정이 있으면 그 계정의 패스키 고르기, 없으면 만들기(만든 뒤 확인에서 멈춘 패스키가 있으면 그것으로 확인). */
+  /** 잠금 카드 버튼의 이름 — 답이 없으면 Google 로 확인, 계정이 있으면 그 계정의 패스키 고르기, 없으면 만들기(만든 뒤 확인에서 멈춘 패스키가 있으면 그것으로 확인). 답이 있으면 확인된 계정 줄도. */
   function labelLockPk() {
     const a = readPkAnswer();
     setLabel($('lockPkBtn'), !a ? 'user_lock_pk_btn' : a.exists ? 'user_lock_pk_pick_btn' : madeLeft ? 'user_pk_verify_made_btn' : 'user_pk_new_btn');
+    const row = $('lockPkWhoRow'); if (!row) return;
+    row.hidden = !a;
+    $('lockPkWho').textContent = a ? (tt('user_wrap_google_who', { who: a.email ?? (tt('user_logins_no_email') || 'Google 계정') }) || `Google 이 확인한 계정: ${a.email ?? ''}`) : '';
   }
   /** "패스키 만들기" 의 get — 만든 패스키가 확인 전에 남아 있으면 그것으로 확인만(derive), 아니면 만든다. */
   const makeOrVerify = (extra = {}) => (o) => (WRAP && madeLeft
@@ -1641,6 +1645,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('pkNewBtn').addEventListener('click', () => linkPasskey(makeOrVerify()));
     $('pkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o)));
     if (WRAP) $('lockPkBtn').addEventListener('click', () => lockPkPress());
+    // "다른 계정으로"(T1 보완): 남은 답을 지우고 Google 의 계정 고르기 화면으로 다시(승인 창의 authWrapOtherGoogleBtn 과 같다 — select_account)
+    if (WRAP) $('lockPkOtherGoogle').addEventListener('click', (ev) => { ev.preventDefault(); savePkAnswer(null); googleTrip($('lockPkBtn'), 'pk', { type: 'mode3-pk-connect' }, null, { select: true }); });
     // salt 보기(스펙 §2 4단계): 누를 때마다 패스키에서 얻는다. 창에만 보이고 닫으면 지운다 — 저장·전송하지 않는다.
     $('pkShowSaltBtn').addEventListener('click', async () => {
       clearVerdict(storageVerdict());

@@ -409,7 +409,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       else {
         const r = await core.wrapperHasAccount({ idToken });
         // 묻기만 하는 읽기다 — 상한을 넘겨도(cia_unconfirmed) "처리됐을 수 있다" 가 아니라 닿지 못한 것으로 말한다
-        out = r.status === 200 ? { ok: true, exists: r.body.exists === true, backup: r.body.backup === true, disabled: r.body.disabled === true }
+        out = r.status === 200 ? { ok: true, exists: r.body.exists === true, backup: r.body.backup === true, disabled: r.body.disabled === true, email: tokenEmail(idToken) }   // email: 잠금 카드가 "어느 계정으로 확인됐는지" 를 보인다(T1 보완 — 토큰은 남기지 않는다)
           : r.body?.reason === 'cia_unconfirmed' ? { ok: false, reason: 'cia_unavailable', detail: r.body?.detail ?? null } : failOut(r);
       }
     } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }

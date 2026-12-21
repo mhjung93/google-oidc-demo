@@ -576,12 +576,10 @@ window.DemoStrings = {
     attr_moved: { ko: 'zkIdP 대신 zkIdP 를 쓰는 화면에서는 사용자 페이지(/user)의 "내 속성" 에서 속성을 넣습니다:', en: 'With zkIdP, enter attributes under "My attributes" on the user page (/user):', ko_wr: 'zkIdP 에서는 사용자 페이지(/user)의 "내 속성" 에서 속성을 넣습니다:', en_wr: 'With zkIdP, enter attributes under "My attributes" on the user page (/user):' },
     attr_moved_link: { ko: '사용자 페이지', en: 'User page' },
     // 2026-12-21(사용자 결정 ① — "패스키가 있다 없다 구분도 없으면 좋겠는데"): 만들지 고를지 묻지 않는다 — 버튼 하나가 Google 로 확인하고 zkIdP 에 계정이 있는지 물어 정한다(승인 창과 같은 규칙)
-    user_lock_nopk: { ko: '이 브라우저에는 아직 패스키가 연결돼 있지 않습니다. 아래 버튼을 누르면 Google 로 계정을 확인합니다 — 그 Google 계정의 zkIdP 계정이 있으면 곧바로 그 계정의 패스키를 고르는 창이 뜨고, 없으면 "패스키 만들기" 를 눌러 새로 만듭니다. 고르거나 만든 패스키로 이 화면이 열립니다.', en: 'No passkey is linked to this browser yet. Press the button below to confirm your account with Google — if that Google account already has a zkIdP account, a window to pick its passkey opens right away; if not, press "Create passkey" to make one. This page opens with the passkey you pick or create.' },
+    user_lock_nopk: { ko: '이 브라우저에는 아직 패스키가 연결돼 있지 않습니다. 아래 버튼을 누르면 Google 로 계정을 확인합니다 — 그 Google 계정의 zkIdP 계정이 있으면 곧바로 그 계정의 패스키를 고르는 창이 뜨고, 없으면 곧바로 새 패스키를 만드는 창이 뜹니다. 고르거나 만든 패스키로 이 화면이 열립니다.', en: 'No passkey is linked to this browser yet. Press the button below to confirm your account with Google — if that Google account already has a zkIdP account, a window to pick its passkey opens right away; if not, a window to create a new passkey opens right away. This page opens with the passkey you pick or create.' },
     user_lock_pk_btn: { ko: 'Google 로 확인하고 패스키 연결', en: 'Confirm with Google and link a passkey' },
     user_lock_pk_pick_btn: { ko: '이 계정의 패스키 고르기', en: 'Pick the passkey of this account' },
     user_trip_pk_title: { ko: '패스키 연결', en: 'Link a passkey' },
-    user_lock_pk_checked_title: { ko: 'Google 확인을 마쳤습니다', en: 'Google confirmation done' },
-    user_lock_pk_new_note: { ko: '이 Google 계정의 zkIdP 계정이 없습니다 — "패스키 만들기" 를 누르면 새 패스키를 만들고 이 화면을 엽니다.', en: 'This Google account has no zkIdP account — press "Create passkey" to make a new passkey and open this page.' },
     user_open_failed: { ko: '열지 못했습니다', en: 'Could not open' },
     user_status_unread: { ko: '이 브라우저의 상태를 읽지 못해 세션 목록을 보일 수 없습니다 — 이 화면을 새로 고쳐 보세요. 되풀이되면 "모두 지우기" 로 이 브라우저의 저장값을 지울 수 있습니다.', en: 'The state of this browser could not be read, so the session list cannot be shown — reload this page. If it repeats, "Erase everything" removes the stored values of this browser.' },
     user_opening: { ko: '패스키를 확인하고 여는 중…', en: 'Checking the passkey and opening…' },
