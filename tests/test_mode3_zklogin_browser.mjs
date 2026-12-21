@@ -304,7 +304,8 @@ try {
     assert.ok(!resps.some((x) => x.url.includes('/api/rp/zklogin/') && x.setCookie), 'zkLogin 확인이 쿠키를 심었다');
     assert.equal((await logins()).length, 0, '로그인 기록이 생겼다');
     assert.equal((await me()).status, 401);
-    assert.equal(await page.$eval('#assetsLoggedIn', (e) => e.hidden), true, '내 자산이 보인다');
+    // 2026-12-21(사용자 결정 ② — T2): 래퍼 화면의 자산 칸은 로그아웃 상태에서도 보인다 — 로그인되지 않았다는 것은 로그인 버튼·로그인 카드와 잔액 "-" 로 본다
+    assert.deepEqual(await page.evaluate(() => ({ login: document.getElementById('loginBtn').checkVisibility(), card: document.getElementById('assetsLoggedOut').checkVisibility(), logout: document.getElementById('logoutBtn')?.checkVisibility() ?? false, amts: [...document.querySelectorAll('.balance-list li')].filter((li) => li.checkVisibility()).map((li) => li.querySelector('.bal-amt').textContent) })).then((x) => ({ ...x, amts: x.amts.every((v) => v === '-') })), { login: true, card: true, logout: false, amts: true }, '로그인된 화면이 됐다');
     await shot('zk_card'); await shot('zk_card_narrow', { narrow: true });
     await page.click('#zkDetails summary'); await shot('zk_card_details'); await shot('zk_card_details_narrow', { narrow: true });
     await page.click('#zkDetails summary');   // 다시 접는다(아래 단계는 접힌 카드)
