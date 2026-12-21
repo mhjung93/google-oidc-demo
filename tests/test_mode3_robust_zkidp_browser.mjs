@@ -94,7 +94,7 @@ try {
     assert.equal(await btn.count(), 1, '열리지 않은 요청에 "열기" 버튼이 없다');
     assert.match(await text(p, '#traceReqs li[data-id="0"]'), /기다리는 중/);
     await btn.click();
-    await waitText(p, '#adminVerdict', /감사자의 응답이 모자랍니다/);
+    await waitText(p, '#adminVerdict', /감사자의 승인이 모자랍니다/);   // 2026-12-21(T7): 승인만 가리키던 "응답" 을 "승인" 으로
     assert.equal(opens, 1);
     await ctx.close();
   });
