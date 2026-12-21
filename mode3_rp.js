@@ -618,6 +618,8 @@ const ZKL_ENABLED = WALLET_KIND === 'zkwrapper';
 mountRpZkl(app, { enabled: ZKL_ENABLED, inactive: () => (verifier ? null : inactiveReason()), consumeChallenge,
   verify: createZklTokenVerifier({ jwks: idpJwks, issuer: idpIssuer, arid: () => (reg?.status === 'approved' && reg.arid ? String(reg.arid) : null) }), store: accountStore, onLogin: logCookieLogin });
 if (SOCIAL.google.enabled || SOCIAL.naver.enabled) console.log(`[rp] 소셜 로그인: Google ${SOCIAL.google.enabled ? '켜짐' : '꺼짐'} · 네이버 ${SOCIAL.naver.enabled ? `켜짐(콜백 ${SOCIAL.naver.redirectUri})` : '꺼짐'}`);
+// 2026-12-21(5차 G2 — 자동 보안 점검의 지적 "공개값으로 만든 개인 키" 를 숨기지 않는다): 사용자가 약점을 알고 고른 시연용 식이다 — 기동 기록에 그 사실을 한 줄로 남긴다(값은 찍지 않는다)
+if (WALLET_KIND === 'zkwrapper' && SOCIAL.google.enabled) console.warn('[rp] 경고: "Google 로 로그인"(일반 OIDC, 비교용)의 계정 키는 공개값(iss·aud·sub)으로만 만든다 — 그 셋을 아는 누구나 같은 키를 계산한다. 시연용이다 — 이 계정에 실제 자산을 넣지 마세요.');
 app.get('/api/mode3/rp_info', (req, res) => {
   res.json({ name: RP_NAME, requireDisclosure: REQUIRE_DISCLOSURE,   // 2026-10-15: 페이지 브랜드(zkONE/zkTWO) 표기용
        status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null, predicates: currentPredicates(),
