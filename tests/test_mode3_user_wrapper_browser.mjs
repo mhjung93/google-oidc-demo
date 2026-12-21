@@ -985,7 +985,7 @@ try {
   // 2026-12-11(스펙 attr-save-retires-credential D11): 띠와 "세션 복구" 가 없어졌다 — 입금 거절은 결과 칸(로그인 카드)의 사유 + 로그아웃된 화면, 다시 연 서비스 화면은 말없이 로그아웃 상태, 다시 하려면 "로그인"
   // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 입금 거절도 입금 칸(#ledgerVerdict)의 사유 + 로그인 그대로, /user 의 거절도 서비스에
   // 그 세션을 잊으라고 알리지 않는다 — 다시 연 서비스 화면은 로그인 상태다. 다시 하려면 "로그아웃" → "로그인"
-  await t('끝낸 세션: 서비스의 입금은 입금 칸의 거절 사유·로그인 그대로(다시 눌러도 같다) → "로그아웃" → "로그인"; 사용자 페이지의 "트랜잭션 보내기" 도 같은 거절 문장·"보낸 트랜잭션" 에 사유이고 세션은 남는다(서비스도 잊지 않는다) → 다시 연 서비스 화면은 로그인 상태; 영수증이 없으면 거절이라 하지 않는다; 서비스의 답만 있고 지갑에 세션이 없어도 거절로 보인다', async () => {
+  await t('끝낸 세션: 서비스의 입금은 입금 칸의 거절 사유·로그인 그대로(다시 눌러도 같다) → "로그아웃" → "로그인"; 사용자 페이지의 "트랜잭션 보내기" 도 같은 거절 문장·"보낸 트랜잭션" 에 사유이고 세션은 남는다(서비스도 잊지 않는다) → 다시 연 서비스 화면은 로그인 상태; 영수증이 없으면 거절이라 하지 않는다; 서비스의 답만 있고 지갑에 세션이 없으면 "서비스는 … 이라고 답했지만 확인하지 못했다"(셀프 피드백 4차 O4 — 그전에는 거절로 보였다)', async () => {
     const W = await newBrowserWith('e6'.repeat(32)), uidW = uidOf(google.provider, 'google-user-W');
     /** 지갑 저장소에서 세션 하나를 지운다(시험용 — 서비스가 거절 거래로 답할 때 그 세션이 이미 지워진 상태를 만든다). */
     const idbDropSession = (pg, key) => pg.evaluate(async (k) => { const open = indexedDB.open('mode3-user', 1); const db = await new Promise((r, x) => { open.onsuccess = () => r(open.result); open.onerror = () => x(open.error); }); const tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv'); const ss = await new Promise((r) => { const q = st.get('sessions'); q.onsuccess = () => r(q.result ?? {}); }); delete ss[k]; st.put(ss, 'sessions'); st.delete(`sk:${k}`); await new Promise((r) => { tx.oncomplete = r; }); db.close(); }, key);
@@ -1072,13 +1072,19 @@ try {
       let relayed = 0, realRepeat = null;
       await W.ctx.route('**/api/mode3/relay', async (route) => { relayed++; const res = await route.fetch(); const b = await res.json(); realRepeat = b.repeat === true; await idbDropSession(up, r_s); await route.fulfill({ response: res, json: b }); });
       try {
-        const rj = await withdrawRejected(rpPage, W.ctx);
+        // 셀프 피드백 4차 O4(B M5): 지갑이 영수증을 보지 못했으므로 서비스가 가스 추정 때 본 이름을 체인의 거절로 단정하지 않는다 — "서비스는 … 이라고 답했지만 이 브라우저는
+        // 체인에서 결과를 확인하지 못했습니다" + 거래 링크(그전에는 "계정이 … 받지 않았습니다 — 이 세션은 끝났습니다" 거절 문장이었다)
+        await rpPage.bringToFront(); await rpPage.evaluate(() => { const v = document.getElementById('txVerdict'); v.__verdictArgs = null; v.className = ''; v.textContent = ''; });
+        await rpPage.fill('#txValue', TX_AMT); await rpPage.click('#txBtn');
+        await rpPage.waitForFunction(() => (document.getElementById('txVerdict').textContent ?? '').includes('체인에서 결과를 확인하지 못했습니다'), null, { timeout: 120_000 })
+          .catch(async (e) => { throw new Error(`${e.message} — ${await flatC(rpPage, '#txVerdict')}`); });
+        const tv = await flatC(rpPage, '#txVerdict'), lk = await rpPage.$eval('#txVerdict a', (a) => ({ href: a.href, title: a.title }));
         await shot(rpPage, 'rp_tx_rejected_wallet_gone');
         assert.equal(relayed, 1); assert.equal(realRepeat, false, '서비스가 처음 거래를 다시 알려 줬다(repeat — 9부에서 없앴다)');
-        assert.ok(rj.text.includes('계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 끝났습니다.'), `지갑에 세션 없음이 거절로 보이지 않는다: ${rj.text}`);
-        assert.ok(!/nonce/.test(rj.text) && !/오류|실패/.test(rj.text), rj.text); assert.equal(rj.link?.href, `${EXPLORER}/tx/${rj.link?.title}`, j(rj));
-        assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '새로 나간 거절 거래가 아니다');
-        assertStillLoggedIn(rj, '지갑에 세션이 없는 거절 뒤');
+        assert.ok(tv.includes('서비스는 이 거래가 SessionBounded') && !tv.includes('거절됐습니다') && !tv.includes('전송 실패'), `서비스의 말만으로 거절이라 했다: ${tv}`);
+        assert.equal(lk.href, `${EXPLORER}/tx/${lk.title}`, j(lk));
+        assert.equal((await chainRead.getTransactionReceipt(lk.title))?.status, 0, '새로 나간 거절 거래가 아니다');
+        assert.equal(await rpPage.evaluate(() => document.getElementById('loginBtn').checkVisibility()), false, '지갑에 세션이 없는 거절 뒤 로그아웃했다');
       } finally { await W.ctx.unroute('**/api/mode3/relay'); }
       await rpPage.close(); await up.close();
     } finally { await W.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidW }).catch(() => {}); }

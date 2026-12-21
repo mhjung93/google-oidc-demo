@@ -647,9 +647,11 @@ try {
   const INNER_NOTE = 'Executed 이벤트의 success 가 false';
   const clearV = (up) => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
   await t('O2·O3 /user "트랜잭션 보내기": 계정 안 호출 실패 — AttrGate 에 공개 없이 claim 은 "출생연도 조건이 빠졌습니다"(need slot0), 잔액보다 큰 금액은 "계정 안 송금이 실패했습니다" — 결과 칸에 거래 링크와 탐색기 안내 한 줄, 표는 "계정 안 호출 실패" + 같은 문장 + 링크; 성공한 줄·거절된 줄에도 링크, 거절된 줄은 이름과 까닭 문장', async () => {
-    await (await freshLogin(A)).close();
+    // 따로 브라우저(계정)를 쓴다 — 이 사례의 거래 넷이 A 계정의 분당 중계 한도(10)를 먹어 뒤 사례(L7)의 중계가 relay_rate_limited 로 끝났다
+    const OA = await newBrowserWith('e2'.repeat(32));
+    await (await freshLogin(OA)).close();
     const gate = (await rp.get('/api/mode3/rp_info')).body.attrGateAddress; assert.ok(gate, '시험 전제: AttrGate');
-    const up = await openUser(A.ctx);
+    const up = await openUser(OA.ctx);
     const cases = [['AttrGate need slot0', async () => { await up.fill('#txData', '0x4e71d92d'); await userSend(up, '0', gate); }, '출생연도 조건이 빠졌습니다', 'need slot0'],
       ['잔액보다 큰 금액', async () => { await up.fill('#txData', ''); await userSend(up, '5', TO); }, '계정 안 송금이 실패했습니다', '보내려는 금액이 내 계정의 ETH 잔액보다 클 때']];
     const hashes = [];
@@ -682,13 +684,14 @@ try {
       const row = await waitTxRow(up, h, (r) => r.result.includes('거절됨(UntrustedKeys)'), '거절됨(UntrustedKeys)');
       assert.ok(row.link, `거절된 줄에 링크가 없다: ${j(row)}`); assert.ok(row.result.includes('증명의 발급자 키가 이 계정이 믿는 zkIdP 키가 아닙니다'), `거절된 줄에 까닭 문장이 없다: ${j(row)}`);
       await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 }); }
-    await up.close();
+    await up.close(); await OA.ctx.close();
   });
   // 셀프 피드백 4차 O16: 보내는 중에 누른 "조건 증명 보내기"·엔터는 칸을 바꾸지 않고 "진행 중" 한 줄
   await t('O16 /user 보내는 중에 "조건 증명 보내기"·받는 주소 칸의 엔터 — 칸(받는 주소·데이터)을 바꾸지 않고 결과 칸 아래에 "진행 중입니다 — 이번 누름은 보내지 않았습니다"', async () => {
-    await (await freshLogin(A)).close();
-    const up = await openUser(A.ctx);
-    const hold = await holdRoute(A, (u) => u.pathname.endsWith('/api/mode3/relay'));
+    const OB = await newBrowserWith('e3'.repeat(32));   // 따로 계정(A 계정의 분당 중계 한도를 쓰지 않게 — 위 O2·O3 와 같은 까닭)
+    await (await freshLogin(OB)).close();
+    const up = await openUser(OB.ctx);
+    const hold = await holdRoute(OB, (u) => u.pathname.endsWith('/api/mode3/relay'));
     try {
       await up.fill('#txData', ''); await userSend(up, '0', TO);
       await hold.came;
@@ -701,7 +704,7 @@ try {
       await waitText(up, '.busy-note', '이번 누름은 보내지 않았습니다', 10_000);
     } finally { await hold.release(); }
     await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 60_000 });
-    await up.close();
+    await up.close(); await OB.ctx.close();
   });
   // 셀프 피드백 4차 O19: 저장소가 막혀 Google 왕복의 대기분을 쓰지 못하면 internal 이 아니라 저장소 사유
   await t('O19 /user 잠금 카드 "Google 로 확인하고 패스키 연결": sessionStorage 쓰기가 막히면 "예상치 못한"·internal 이 아니라 storage_unavailable 문장 — Google 로 떠나지 않는다', async () => {

@@ -505,7 +505,8 @@ try {
       { const d = await flat(p, '#txsCard .desc'); assert.ok(d.includes('다시 띄우면 비워집니다') && d.includes('탐색기'), d); }
       await p.waitForSelector('#refusalsCard', { state: 'visible', timeout: 10_000 });
       await p.click('#refreshRefusals');
-      await p.waitForFunction(() => document.querySelectorAll('#refusals tbody tr').length === 2, null, { timeout: 15_000 });
+      // 비밀번호를 넣은 순간 읽은 진짜 목록(앞 사례들의 거절)이 먼저 그려졌을 수 있다 — 가짜 목록의 두 줄(사유 이름)이 그려질 때까지 본다
+      await p.waitForFunction(() => { const rs = [...document.querySelectorAll('#refusals tbody tr')]; return rs.length === 2 && rs.some((r) => r.textContent.includes('insufficient_krw')) && rs.some((r) => r.textContent.includes('bad_proof')); }, null, { timeout: 15_000 });
       const t1 = await flat(p, '#refusalsCard');
       assert.ok(t1.includes('체인에 실리지 않음'), t1);
       assert.ok(t1.includes('원화(KRW) 잔액이 모자랍니다') || t1.includes(String(await p.evaluate(() => Demo.reason('insufficient_krw')?.title))), `사유 문장이 없다: ${t1}`);
