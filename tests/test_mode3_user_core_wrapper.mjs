@@ -2049,7 +2049,7 @@ try {
     // 끝에서 끝: 서비스가 받는다 — 쿠키 세션(via zkl), seen 의 sub·ppid 가 지갑의 값
     const B = jarZ();
     const v = await B.post(rpZ2, '/api/rp/zkl/login', { id_token: r.body.id_token, ppid: r.body.ppid, r_s: ch.r_s });
-    assert.equal(v.status, 200, j(v.body)); assert.equal(v.body.session, true);
+    assert.equal(v.status, 200, j(v.body)); assert.deepEqual(Object.keys(v.body).sort(), ['ok', 'seen'], j(v.body));   // 2026-12-21(T6): 세션 표시(session)는 없다 — 늘 세션이다
     assert.deepEqual([v.body.seen.sub, v.body.seen.ppid, v.body.seen.aud], [r.body.sub, r.body.ppid, BigInt(infoZ2.arid).toString()]);
     const me = await B.get(rpZ2, '/api/rp/me'); assert.equal(me.status, 200, j(me.body)); assert.equal(me.body.via, 'zkl');
   });
