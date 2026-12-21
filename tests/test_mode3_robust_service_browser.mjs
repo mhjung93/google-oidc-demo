@@ -470,6 +470,44 @@ try {
     await p.unroute('**/api/mode3/txs'); await p.close();
   });
 
+  // ---- 셀프 피드백 4차(2026-12-21) O2·O9·O10: 서비스 관리자 화면에서 거절을 관찰한다 ----
+  await t('O2·O9·O10 서비스 관리자 화면: 거래 해시는 탐색기 링크, 계정 안 호출 실패는 사용자 화면과 같은 사유 제목, 보관·Google 출금·추적 기록 등록·개봉 요청의 내용 문장, 남의 계정으로 보낸 거래의 실제 계정, 목록 설명의 "다시 띄우면 비워집니다"; "거절한 요청(체인에 실리지 않음)" 표에 시각·동작·방식·계정·사유', async () => {
+    const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);
+    await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
+    await p.waitForSelector('#adminGate', { state: 'hidden', timeout: 20_000 });
+    const at = new Date().toISOString(), acct = '0x' + '11'.repeat(20), h = (b) => '0x' + b.repeat(32);
+    const txs = [
+      { at, txHash: h('a1'), account: acct, PPID: '1', kind: 'claim', target: TO, value: '0', deployTxHash: null, status: 'failed', blockNumber: 1, rejected: null, inner: 'inner_need_slot0', innerText: 'need slot0' },
+      { at, txHash: h('a2'), account: acct, PPID: null, kind: 'custody_withdraw', target: TO, value: '1000000000000000', deployTxHash: null, status: 'success', blockNumber: 2 },
+      { at, txHash: h('a3'), account: acct, PPID: '1', kind: 'trace_register', target: TO, value: '0', deployTxHash: null, status: 'success', blockNumber: 3 },
+      { at, txHash: h('a4'), account: acct, PPID: '1', kind: 'trace_request', target: TO, value: '0', deployTxHash: null, status: 'success', blockNumber: 4 },
+      { at, txHash: h('a5'), account: acct, PPID: '1', kind: 'transfer', target: TO, value: '0', deployTxHash: null, status: 'failed', blockNumber: 5, rejected: 'WrongWallet', sentTo: '0x' + '22'.repeat(20) },
+    ];
+    const refusals = [{ at, action: 'buy', via: 'zkl', account: acct, reason: 'insufficient_krw', status: 400 }, { at, action: 'login', via: 'zkid', account: null, reason: 'bad_proof', status: 401 }];
+    await p.route('**/api/mode3/txs', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ txs }) }));
+    await p.route('**/api/mode3/refusals', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ refusals }) }));
+    try {
+      await p.click('#refreshTxs');
+      await p.waitForFunction((x) => [...document.querySelectorAll('#txs code')].some((c) => c.title === x), h('a5'), { timeout: 15_000 });
+      const rowOf = (x) => p.evaluate((y) => { const tr = [...document.querySelectorAll('#txs tbody tr')].find((r) => [...r.querySelectorAll('code')].some((c) => c.title === y)); return tr ? { text: tr.textContent.replace(/\s+/g, ' '), href: tr.querySelector('a')?.getAttribute('href') ?? null } : null; }, x);
+      for (const x of txs) { const r = await rowOf(x.txHash); assert.equal(r?.href, `${EXPLORER}/tx/${x.txHash}`, `해시가 탐색기 링크가 아니다: ${j(r)}`); }
+      { const r = await rowOf(h('a1')); assert.ok(r.text.includes('출생연도 조건이 빠졌습니다'), `계정 안 호출 실패의 사유 제목이 없다: ${r.text}`); }
+      { const r = await rowOf(h('a2')); assert.ok(r.text.includes('보관·Google 계정의 출금') && r.text.includes('RP 가 서명'), r.text); }
+      { const r = await rowOf(h('a3')); assert.ok(r.text.includes('추적 기록 등록'), r.text); }
+      { const r = await rowOf(h('a4')); assert.ok(r.text.includes('추적 기록 개봉 요청'), r.text); }
+      { const r = await rowOf(h('a5')); assert.ok(r.text.includes('실제로 보낸 계정') && r.text.includes('거절됨(WrongWallet)'), r.text); }
+      { const d = await flat(p, '#txsCard .desc'); assert.ok(d.includes('다시 띄우면 비워집니다') && d.includes('탐색기'), d); }
+      await p.waitForSelector('#refusalsCard', { state: 'visible', timeout: 10_000 });
+      await p.click('#refreshRefusals');
+      await p.waitForFunction(() => document.querySelectorAll('#refusals tbody tr').length === 2, null, { timeout: 15_000 });
+      const t1 = await flat(p, '#refusalsCard');
+      assert.ok(t1.includes('체인에 실리지 않음'), t1);
+      assert.ok(t1.includes('원화(KRW) 잔액이 모자랍니다') || t1.includes(String(await p.evaluate(() => Demo.reason('insufficient_krw')?.title))), `사유 문장이 없다: ${t1}`);
+      assert.ok(t1.includes('insufficient_krw') && t1.includes('bad_proof'), `사유 이름이 없다: ${t1}`);
+      assert.ok(t1.includes('구매') && t1.includes('로그인'), `동작이 없다: ${t1}`);
+    } finally { await p.unroute('**/api/mode3/txs'); await p.unroute('**/api/mode3/refusals'); await p.close(); }
+  });
+
   // ---- 9부 셀프 피드백 2차 판정 Q9·Q10·Q12·Q19(2026-12-20) ----
   await t('Q12 서비스 관리자 화면의 거래 목록: 영수증 전(pending)의 줄은 추정 때의 이름이 있어도 "대기" — "거절됨(…)" 은 영수증 뒤에만', async () => {
     const p = await A.ctx.newPage(); await p.goto(`${rp.base}/admin`);

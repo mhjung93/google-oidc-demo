@@ -259,6 +259,55 @@ try {
     assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-fA-F]{64}$/, j(r.body));
     const rc = await provider.getTransactionReceipt(r.body.txHash);
     assert.equal(rc?.status, 0, `영수증 ${j(rc)}`);
+    // 셀프 피드백 4차 O5: 되돌림 이름(추정 때 읽은 것 — 팩토리는 글자 없이 되돌려 'unknown')을 응답과 관리자 목록에 싣는다
+    assert.equal(typeof r.body.rejected, 'string', `응답에 되돌림 이름이 없다: ${j(r.body)}`);
+    const row = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.txHash);
+    assert.equal(row?.kind, 'custody_withdraw', j(row)); assert.equal(row.status, 'failed'); assert.equal(row.rejected, r.body.rejected, j(row));
+  });
+  // 셀프 피드백 4차 O7: 확인 시간(60초) 안에 영수증이 오지 않은 구매는 관리자 목록의 "대기" 가 영수증이 오면 바뀐다(중계·끝내기와 같은 뒤따라 읽기)
+  await t('O7 채굴을 멈춘 동안의 구매: 60초 뒤 502 buy_unconfirmed(해시) — 관리자 목록은 대기, 채굴을 켜면 성공으로 바뀐다', async () => {
+    const who = await person('g-o7'); await wrapIssue(who, A.arid);
+    const Z = jar(); await zklLogin(Z, who, A.arid);
+    assert.equal((await Z.post(rp, '/api/rp/ledger', { body: `deposit:${Date.now()}` })).status, 200);
+    await provider.send('evm_setAutomine', [false]);
+    let r;
+    try {
+      r = await Z.post(rp, '/api/rp/ledger', { body: `buy:0.001:${Date.now()}` });
+      assert.deepEqual([r.status, r.body?.reason], [502, 'buy_unconfirmed'], j(r.body)); assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-f]{64}$/);
+      const row = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.txHash);
+      assert.equal(row?.status, 'pending', j(row));
+    } finally { await provider.send('evm_setAutomine', [true]); await provider.send('evm_mine', []); }
+    let row = null; const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) { row = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.txHash); if (row?.status !== 'pending') break; await new Promise((ok) => setTimeout(ok, 300)); }
+    assert.equal(row?.status, 'success', `영수증이 왔는데 "대기" 가 바뀌지 않았다: ${j(row)}`);
+  });
+  // 셀프 피드백 4차 O10: 체인에 실리지 않은 거절은 서비스 관리자가 나중에 볼 수 있다 — 메모리 목록(GET /api/mode3/refusals, 비밀번호 필요)에 시각·동작·방식·계정(아는 만큼)·사유 이름.
+  // 서비스가 원래 아는 공개값만 싣는다 — 토큰·증명·서명은 없다
+  await t('O10 체인에 실리지 않은 거절의 목록: zkLogin 방식 로그인(틀린 토큰)·Google 로그인·구매(KRW 모자람)·보관 출금(노드가 받지 않음)·중계(사전 거름)·끝내기(틀린 본문)·개봉 요청 — 동작·방식·사유, 계정은 쿠키 세션이면 있다, 토큰·증명 글자가 없다', async () => {
+    assert.equal((await rp.get('/api/mode3/refusals')).status, 401, '비밀번호 없이 읽혔다');
+    const before = (await rp.get('/api/mode3/refusals', rp.adminHeaders)).body.refusals.length;
+    const JUNK = 'eyJhbGciOiJub25lIn0.' + 'Q'.repeat(40) + '.junk-token-text';
+    const B = jar();
+    const zl = await B.post(rp, '/api/rp/zkl/login', { id_token: JUNK, ppid: '1', r_s: String((await challenge()).r_s) }); assert.ok(zl.status >= 400, j(zl.body));
+    const gl = await B.post(rp, '/api/rp/google', { id_token: JUNK, purpose: 'login' }); assert.ok(gl.status >= 400, j(gl.body));
+    const who = await person('g-o10'); await wrapIssue(who, A.arid);
+    const Z = jar(); await zklLogin(Z, who, A.arid);
+    const buy = await Z.post(rp, '/api/rp/ledger', { body: `buy:5:${Date.now()}` }); assert.equal(buy.body?.reason, 'insufficient_krw', j(buy.body));
+    const wd = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${'0x' + '00'.repeat(19) + 'a1'}:${10n ** 30n}:${Date.now()}` }); assert.equal(wd.body?.reason, 'insufficient_custody', j(wd.body));
+    const rl = await rp.post('/api/mode3/relay', { to: ethers.Wallet.createRandom().address, data: junkExecute('1', '2') }); assert.equal(rl.body?.reason, 'relay_bad_target', j(rl.body));
+    const se = await rp.post('/api/mode3/session/end', {}); assert.ok(se.status >= 400, j(se.body));
+    const tr = await rp.post('/api/mode3/trace/open', { PPID: '1', reason: '시험' }, rp.adminHeaders); assert.ok(tr.status >= 400, j(tr.body));
+    const rows = (await rp.get('/api/mode3/refusals', rp.adminHeaders)).body.refusals.slice(before);
+    const pick = (action, via, reason) => rows.find((x) => x.action === action && x.via === via && (reason ? x.reason === reason : true));
+    assert.ok(pick('login', 'zkl', zl.body.reason), `zkLogin 방식 로그인 거절이 없다: ${j(rows)}`);
+    assert.ok(pick('login', 'google', gl.body.reason), `Google 로그인 거절이 없다: ${j(rows)}`);
+    { const x = pick('buy', 'zkl', 'insufficient_krw'); assert.ok(x, j(rows)); assert.match(String(x.account ?? ''), /^[0-9a-zA-Z_:-]{1,80}$/, `쿠키 세션의 계정이 없다: ${j(x)}`); }
+    assert.ok(pick('withdraw', 'zkl', 'insufficient_custody'), j(rows));
+    assert.ok(pick('relay', 'zkid', 'relay_bad_target'), j(rows));
+    assert.ok(pick('session_end', 'zkid', se.body.reason), j(rows));
+    assert.ok(pick('trace_open', 'admin', tr.body.reason), j(rows));
+    for (const x of rows) { assert.match(x.at, /^\d{4}-\d\d-\d\dT/); assert.equal(typeof x.status, 'number'); assert.deepEqual(Object.keys(x).sort(), ['account', 'action', 'at', 'reason', 'status', 'via'], j(x)); }
+    assert.ok(!j(rows).includes('junk-token-text'), '토큰 글자가 목록에 있다');
   });
 
   // A#10: 서비스 재시작 뒤(계정 주소 캐시가 비었다) 체인이 끊긴 동안 관리자 로그인 기록 — 목록 전체가 500 이 아니라 주소만 비운 목록

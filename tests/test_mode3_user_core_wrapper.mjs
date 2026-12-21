@@ -1347,17 +1347,16 @@ try {
     await E.core.status();
     assert.equal((await txOf(E, relay.body.txHash)).rejected, 'SessionBounded', '다음 상태 읽기가 이름을 다시 가리지 않았다');
     assert.equal((await txOf(E, relay.body.txHash)).rejectedUnconfirmed ?? null, null, '가린 뒤에도 "확인하지 못한 이름" 이 남았다');
-    // O4: 세션을 모르는 확인 전 줄(다른 탭이 세션을 지웠다 등)도 영수증을 읽을 때 되돌림 이름을 남긴다 — 상태로 확인할 수 없으니 확인하지 못한 이름으로
-    { const t2 = await E.core.prepareTx({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' }); assert.equal(t2.status, 200, j(t2.body));
-      const r2 = await rp.post('/api/mode3/relay', { to: t2.body.walletAddr, data: t2.body.calldata }, { Origin: wallet.origin }); assert.equal(r2.body.rejected, 'SessionBounded', j(r2.body));
-      await provider.waitForTransaction(r2.body.txHash);
-      const noted = await E.core.noteSentTx({ r_s: '7', txHash: r2.body.txHash, wallet: t2.body.walletAddr }); assert.equal(noted.body.noted, true, j(noted.body));
-      await E.core.status();
-      const y = await txOf(E, r2.body.txHash); assert.equal(y.pending, undefined, j(y)); assert.equal(y.ok, false, j(y)); assert.equal(y.rejectedUnconfirmed, 'SessionBounded', `세션이 없는 줄이 이름을 버렸다: ${j(y)}`); }
     const rec2 = await E.core.recordTx({ r_s: rs, txHash: relay.body.txHash });
     assert.equal(rec2.status, 200, j(rec2.body)); assert.equal(rec2.body.rejected, 'SessionBounded'); assert.equal('sessionRemoved' in rec2.body, false);
     assert.ok(await sessionOf(E, a.ch), '거절을 가린 뒤 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);
     assert.equal((await txOf(E, relay.body.txHash)).rejected, 'SessionBounded', '다시 읽은 사유가 보낸 거래 기록에 적히지 않았다');
+    // O4: 세션을 모르는 확인 전 줄(다른 탭이 세션을 지웠다 등)도 영수증을 읽을 때 되돌림 이름을 남긴다 — 상태로 확인할 수 없으니 확인하지 못한 이름으로.
+    // 새 거래를 내지 않는다(계정의 분당 한도) — 같은 거절 거래를 기록에서 지우고, 이 브라우저에 없는 세션의 확인 전 줄로 다시 남긴다
+    await E.kv.set('txs', ((await E.kv.get('txs')) ?? []).filter((x) => x.txHash !== relay.body.txHash));
+    const noted = await E.core.noteSentTx({ r_s: '7', txHash: relay.body.txHash, wallet: tx.body.walletAddr }); assert.equal(noted.body.noted, true, j(noted.body));
+    await E.core.status();
+    const y = await txOf(E, relay.body.txHash); assert.equal(y.pending, undefined, j(y)); assert.equal(y.ok, false, j(y)); assert.equal(y.rejectedUnconfirmed, 'SessionBounded', `세션이 없는 줄이 이름을 버렸다: ${j(y)}`);
   });
   // 2026-12-10(스펙 §15.2): 유효 블록이 지난 세션을 지갑이 스스로 지우지 않는다 — 거래가 Expired 로 거절된 것을 본 뒤에 지웠다. 짧은 수명(ttlBlocks 12·grid 1)의 브라우저로 본다.
   // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절을 본 뒤에도 지우지 않는다 — 다시 보내면 새 거래·같은 사유(2026-12-20 9부 M3)
