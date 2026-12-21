@@ -1372,4 +1372,32 @@ t('결정 4차: 잠금 카드의 패스키 연결(버튼 하나)·서비스 화�
   } finally { Object.assign(S, keep); }
 });
 
+// 2026-12-21(사용자 지적 "rp 릴레이어 표현 이상한데 어떻게 바꾸지?" → "바꾸자"): zkIdP 방식의 사용자 화면에는 "릴레이(어)" 라는 낱말이 나오지 않는다 — 다른 문장들처럼
+// "서비스가 대신 보낸다" 로 말하고, 사용자가 할 수 없는 일("서버 로그를 확인")을 시키지 않는다. 관리자 화면의 거래 목록은 RP 를 그대로 두고 "중계 계정" 이라 부른다.
+t('사용자 지적 2026-12-21: 사용자 화면의 구매 실패·막힌 체인 요청 문장에 "릴레이" 가 없다("서비스가 대신 …"), 관리자 거래 목록은 "중계 계정"', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    Object.assign(S, { wrapper: true, noSnap: true });
+    const ui = (k, l) => S.text(S.ui[k], l);
+    for (const [page, key] of [['rp', 'buy_transfer_failed'], ['wallet', 'rpc_method_blocked']]) {
+      S.page = page;
+      for (const l of ['ko', 'en']) {
+        const r = S.reasonText(S.reasons[key], l), all = Object.values(r).join(' ');
+        for (const f of ['title', 'cause', 'action']) assert.ok(r[f], `${key}.${l}.${f}`);
+        assert.equal(/릴레이|relay|\bRP\b|서버 로그|server log|자세히|['’]/i.test(all), false, `${key}(${l}): ${all}`);   // RPC 는 낱말 RP 가 아니다
+      }
+    }
+    S.page = 'rp';
+    const b = S.reasonText(S.reasons.buy_transfer_failed, 'ko');
+    assert.equal(b.title, '구매한 ETH 를 보내지 못했습니다');
+    assert.match(b.cause, /서비스가 내 계정으로 ETH 를 보내지 못했거나, 보낸 거래가 체인에서 되돌려졌습니다/); assert.match(b.cause, /결제한 KRW 는 돌려놓았습니다/);
+    assert.match(b.action, /되풀이되면 서비스 운영자에게 알리세요/);
+    S.page = 'wallet';
+    assert.match(S.reasonText(S.reasons.rpc_method_blocked, 'ko').action, /거래는 서비스가 대신 보냅니다/);
+    S.page = 'rp_admin';
+    // 관리자 화면은 한국어의 "릴레이" 만 "중계 계정" 으로 — 영어의 relayer 는 그대로 둔다(지적은 한국어 표현이다)
+    for (const w of ['ko', 'ko_wr']) { const v = S.ui.rp_txs_desc[w]; assert.equal(/릴레이/.test(v), false, `rp_txs_desc.${w}: ${v}`); assert.match(v, /^이 RP 의 중계 계정이 사용자 대신 보낸 트랜잭션입니다/); }
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
