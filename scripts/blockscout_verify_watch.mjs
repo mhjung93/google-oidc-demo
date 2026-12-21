@@ -6,7 +6,7 @@
 //   node scripts/blockscout_verify_watch.mjs        BS_URL(기본 http://127.0.0.1:4000) BS_RPC(http://127.0.0.1:8547) BS_POLL_MS(3000)
 //   BS_VERIFY_WAIT_MS(60000 — 제출 뒤 검증 완료를 기다리는 시간) BS_INDEX_WAIT_MS(600000 — Blockscout 가 그 주소를 색인하기를 기다리는 시간)
 import { ethers } from 'ethers';
-import { loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, DEPLOY_SELECTOR, FACTORY_GETTERS } from '../lib/blockscout_verify.mjs';
+import { loadArtifacts, matchRuntime, ctorArgsFromCreation, walletCtorArgs, walletDeployOf, FACTORY_GETTERS } from '../lib/blockscout_verify.mjs';
 
 const BS_URL = (process.env.BS_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '');
 const BS_RPC = process.env.BS_RPC || 'http://127.0.0.1:8547';
@@ -31,12 +31,14 @@ function add(name, address, ctorArgs) {
   if (!items.has(k)) items.set(k, { name, address, ctorArgs, state: 'new', tries: 0, seenAt: Date.now(), submittedAt: 0 });
 }
 
-/** 블록 하나: 직접 배포(B4·B5)와 팩토리의 deploy 호출(B6)을 찾는다. 실패한 tx 는 건너뛴다. */
+/** 블록 하나: 직접 배포(B4·B5)와 계정 배포(팩토리의 deploy 호출 B6, 등록부의 register 가 부른 배포 — walletDeployOf)를 찾는다. 실패한 tx 는 건너뛴다. */
 async function scanBlock(n) {
   const block = await provider.getBlock(n, true);
   for (const tx of block?.prefetchedTransactions ?? []) {
     const to = tx.to ? tx.to.toLowerCase() : null;
-    if (to !== null && !(factories.has(to) && tx.data.startsWith(DEPLOY_SELECTOR))) continue;
+    // 계정 배포: 팩토리로 직접 간 deploy, 또는 추적 기록 등록(TraceRegistry.register)이 부른 배포(2026-12-21 — 그전에는 앞의 것만 봐서 등록 안에서 생긴 계정을 놓쳤다)
+    const made = to !== null ? walletDeployOf({ to, data: tx.data }, factories) : null;
+    if (to !== null && made === null) continue;
     const receipt = await provider.getTransactionReceipt(tx.hash);
     if (!receipt || receipt.status !== 1) continue;
     if (to === null) {
@@ -51,10 +53,10 @@ async function scanBlock(n) {
         factories.set(address.toLowerCase(), Object.fromEntries(await Promise.all(FACTORY_GETTERS.map(async (g) => [g, await f[g]()]))));
       }
     } else {
-      const [ppid] = factoryIface.decodeFunctionData('deploy', tx.data);
-      const address = await new ethers.Contract(tx.to, factoryIface, provider).computeAddress(ppid);
+      const { factory, ppid } = made;
+      const address = await new ethers.Contract(factory, factoryIface, provider).computeAddress(ppid);
       if (matchRuntime(await provider.getCode(address), arts) !== 'Mode3Wallet') { log(`verify Mode3Wallet ${address} skip(no_match)`); continue; }
-      add('Mode3Wallet', address, walletCtorArgs(factories.get(to), ppid));
+      add('Mode3Wallet', address, walletCtorArgs(factories.get(factory), ppid));
     }
   }
 }
