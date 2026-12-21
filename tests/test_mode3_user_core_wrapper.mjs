@@ -80,7 +80,8 @@ try {
       if (m) return Promise.reject(new Error(`RPC 실패(테스트 — ${String(p)})`));
       return v.apply(tgt, args);
     };
-    const proxyOf = (which) => new Proxy(provider, { get(tgt, p) { const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : fails(p, v, tgt, which); } });
+    // provider 칸(2026-12-21): ethers 의 Contract.queryFilter 는 runner.provider 로 로그를 읽는다 — 그 칸이 원래 객체를 돌려주면 가로채기를 건너뛰었다(개봉 알림의 eth_getLogs)
+    const proxyOf = (which) => new Proxy(provider, { get(tgt, p, recv) { if (p === 'provider') return recv; const v = Reflect.get(tgt, p, tgt); if (typeof v !== 'function') return v; return b.chainDown ? () => Promise.reject(new Error('RPC 꺼짐(테스트)')) : fails(p, v, tgt, which); } });
     const prov = chainDownAfterIssue || chainProxy ? proxyOf('app') : provider, canonProv = chainDownAfterIssue || chainProxy ? proxyOf('canon') : provider;
     const creds = new Map([[cid, { cid, s_u: salt, prf }], ...extra.map((c) => [c.cid, c])]);
     const passkey = {
@@ -2433,10 +2434,21 @@ try {
   });
   await t('S3 개봉 알림(traceAlerts): 등록부 읽기가 답하지 않으면 상한 안에 503 chain_unavailable', async () => {
     const TA = browser(undefined, 'Y2lkLVMzVA', Date.now, { chainProxy: true, cfg: { trace: { ...(config.trace ?? {}), registry: ethers.Wallet.createRandom().address } } });
-    TA.chainFail = (p) => (p === 'call' ? 'hang' : false);
+    // 지켜볼 계정이 있어야 체인을 읽는다(2026-12-21 — 내 계정 이벤트만 읽기). 읽기(로그·호출) 어느 것이든 답하지 않게 한다
+    await TA.kv.set('tracePpids', { 12345: { account: ethers.Wallet.createRandom().address, serviceName: 'zkONE', origin: null } });
+    TA.chainFail = (p) => (p === 'call' || p === 'getLogs' ? 'hang' : false);
     const t0 = Date.now();
     const out = await Promise.race([TA.core.traceAlerts(), sleep(45_000).then(() => ({ status: 'timeout', body: null }))]);
     assert.equal(out.status, 503, `멈춘 읽기를 끝없이 기다렸다(${Date.now() - t0}ms): ${j(out)}`); assert.equal(out.body.reason, 'chain_unavailable');
+  });
+  // 2026-12-21(사용자 결정 — 개봉 알림 "내 계정 이벤트만 읽기"): 지켜볼 계정(적어 둔 계정·세션의 계정)이 없는 브라우저는 체인을 읽지 않고 빈 목록이다
+  await t('개봉 알림(traceAlerts): 지켜볼 계정이 없으면 체인을 읽지 않고 200 빈 목록 — 읽기가 답하지 않는 체인에서도 곧바로', async () => {
+    const TB = browser(undefined, 'Y2lkLVQ1Qg', Date.now, { chainProxy: true, cfg: { trace: { ...(config.trace ?? {}), registry: ethers.Wallet.createRandom().address } } });
+    const seen = [];
+    TB.chainFail = (p) => { seen.push(String(p)); return 'hang'; };
+    const out = await Promise.race([TB.core.traceAlerts(), sleep(10_000).then(() => ({ status: 'timeout', body: null }))]);
+    assert.equal(out.status, 200, j(out)); assert.deepEqual(out.body.alerts, []); assert.equal(out.body.enabled, true);
+    assert.deepEqual(seen.filter((p) => ['call', 'getLogs', 'send', 'getBlockNumber'].includes(p)), [], `지켜볼 계정이 없는데 체인을 읽었다: ${j(seen)}`);
   });
   // ---- 판정 S6: 세션 키가 이 패스키로 열리지 않는 세션 — 지갑이 세션 레코드를 스스로 지우지 않는다(사유로 답한다) ----
   await t('S6 세션 키 암호문이 이 패스키로 열리지 않으면 거래 준비·세션 끝내기는 409 session_key_unreadable — 세션 레코드는 남는다(전에는 지우고 no_session)', async () => {

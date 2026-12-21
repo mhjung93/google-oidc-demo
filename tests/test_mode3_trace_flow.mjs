@@ -150,6 +150,37 @@ try {
     assert.deepEqual((await post('/respond/0')).body.ready?.sort(), [1, 2], '옛 길(셋 한꺼번에)');
     assert.ok(!man.out().includes(TOKEN), '로그에 토큰');
   });
+  // 2026-12-21(사용자 결정 — 개봉 알림 "내 계정 이벤트만 읽기"): 지갑의 개봉 알림은 OpenRequested 를 색인된 account 로 걸러 내 계정의 요청 번호만 읽는다 —
+  // 남이 다른 계정에 요청을 200건 넘게 내도 내 요청이 밀려나지 않는다(그전에는 최근 200건만 읽었다). 위의 자동·수동 감사자와 섞이지 않게 같은 키로 등록부를 새로 올린다
+  await t('개봉 알림(내 계정만): 남의 계정에 요청 201건 뒤에도 지갑의 traceAlerts 가 내 계정의 요청(#0)을 보인다 — listOpenRequestsFor 는 내 계정의 번호만·가장 최근 max 건, 계정이 없으면 빈 목록', async () => {
+    const again = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
+    const REG3 = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(again)[1], reg3 = traceRegistryAt(REG3, provider);
+    const carol = await user();
+    await (await reg3.connect(relayer).register(...alice.args)).wait();
+    await (await reg3.connect(relayer).register(...carol.args)).wait();
+    await (await reg3.connect(service).requestOpen(alice.account, ethers.id('내 계정'))).wait();
+    const svc = reg3.connect(service);
+    for (let i = 0; i < 201; i++) await svc.requestOpen(carol.account, ethers.id(`남의 계정 ${i}`));
+    await waitFor(async () => Number(await reg3.requestCount()) === 202);
+    assert.equal((await listOpenRequests(reg3)).some((q) => q.id === 0), false, '시험 전제: 최근 200건 읽기에서 #0 이 밀려나야 한다');
+    // 지갑 코어(브라우저의 /user 가 10초마다 부르는 것): 지켜볼 계정은 kv 의 tracePpids
+    const { createUserCore } = await import('../mode3/user/core/user_core.js'), { createMemKv } = await import('../mode3/user/core/kv_mem.js');
+    const kv = createMemKv(); await kv.set('tracePpids', { [alice.w.PPID.toString()]: { account: alice.account, serviceName: 'zkONE', origin: 'https://one.test' } });
+    const core = createUserCore({ kv, config: { trace: { registry: REG3 } }, provider, fullProve: { idp: async () => { throw new Error('없음'); }, cred: async () => { throw new Error('없음'); } } });
+    const r = await core.traceAlerts();
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.alerts.map((q) => q.id), [0], `내 계정의 요청이 보이지 않는다: ${JSON.stringify(r.body.alerts.map((q) => q.id))}`);
+    const a = r.body.alerts[0];
+    assert.deepEqual({ account: a.account, requester: a.requester, ppid: a.ppid, service: a.service, origin: a.origin, shares: a.shares }, { account: alice.account, requester: await service.getAddress(), ppid: alice.w.PPID.toString(), service: 'zkONE', origin: 'https://one.test', shares: [] });
+    assert.equal(typeof a.requestedAt, 'number'); assert.equal(a.reasonHash, ethers.id('내 계정'));
+    // 라이브러리: 내 계정의 번호만, 가장 최근 max 건, 계정이 없으면 빈 목록(체인을 읽지 않는다 — 아래 코어 시험이 본다)
+    const { listOpenRequestsFor } = await import('../lib/mode3_trace_chain.js');
+    assert.equal(typeof listOpenRequestsFor, 'function', 'listOpenRequestsFor 가 없다');
+    assert.deepEqual((await listOpenRequestsFor(reg3, [alice.account.toLowerCase()])).map((q) => q.id), [0]);
+    assert.deepEqual((await listOpenRequestsFor(reg3, [carol.account], { max: 3 })).map((q) => q.id), [199, 200, 201]);
+    assert.deepEqual(await listOpenRequestsFor(reg3, []), []);
+    assert.deepEqual((await listOpenRequestsFor(reg3, [NOBODY])), []);
+  });
   await t('기동 검사: 등록부의 키가 디렉터리의 키와 다르면 뜨지 않는다 — 토큰이 없거나 짧아도, 조각 파일이 공개 기록과 짝이 아니어도 뜨지 않는다; 키 파일이 일부만 있으면 배포가 멈춘다', async () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-aud2-'));
     const boot = (env) => new Promise((resolve) => { const p = spawnTied('mode3_auditors.js', { cwd: process.cwd(), env: { ...process.env, MODE3_AUDITOR_RPC: RPC, MODE3_TRACE_REGISTRY: REG, MODE3_AUDITOR_PORT: '5392', MODE3_AUDITOR_TOKEN: TOKEN, ...env }, out: 'pipe' }); let o = ''; p.stderr.on('data', (d) => { o += d; }); const k = setTimeout(() => p.kill(), 15_000); p.on('exit', (c) => { clearTimeout(k); resolve({ c, o }); }); });

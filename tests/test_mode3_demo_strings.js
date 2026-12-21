@@ -1311,4 +1311,36 @@ t('요구 반영 3차: 새 사유·바꾼 문장은 래퍼 화면에서 참이�
   } finally { Object.assign(S, keep); }
 });
 
+// 2026-12-21(사용자 결정 4차 — T1·T2·T4·T5): 바꾼 문장이 새 동작과 글자 그대로 맞다
+t('결정 4차: 잠금 카드의 패스키 연결(버튼 하나)·서비스 화면의 로그아웃 상태·조건 칸 설명·개봉 알림 문장', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    Object.assign(S, { wrapper: true, noSnap: true, page: 'wallet' });
+    const ui = (k, l) => S.text(S.ui[k], l);
+    // T1: 옛 두 버튼(만들기 / 이미 있는 패스키 쓰기)을 가리키는 말이 없다
+    for (const k of ['user_lock_nopk', 'user_lock_disconnected', 'user_lock_lost_noreg']) for (const l of ['ko', 'en']) {
+      const v = ui(k, l); assert.ok(v, `${k}.${l}`);
+      assert.equal(/이미 있는 패스키 쓰기|다른 패스키를 고르거나 새로 만드세요|다른 패스키로 다시 시작|Use an existing passkey|pick another passkey or create one|start again with another/.test(v), false, `${k}.${l} 이 옛 두 버튼을 가리킨다: ${v}`);
+      if (l === 'en') assert.equal(/['’]/.test(v), false, `${k}.en 에 아포스트로피`);
+    }
+    assert.match(ui('user_lock_nopk', 'ko'), /Google 로 계정을 확인합니다/); assert.match(ui('user_lock_disconnected', 'ko'), /Google 로 확인하고 패스키 연결/);
+    for (const k of ['user_lock_pk_btn', 'user_lock_pk_pick_btn', 'user_trip_pk_title', 'user_lock_pk_checked_title', 'user_lock_pk_new_note', 'user_lock_trace']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, `${k}.en`); }
+    assert.equal(ui('user_lock_pk_btn', 'ko'), 'Google 로 확인하고 패스키 연결');
+    assert.match(ui('user_lock_pk_new_note', 'ko'), new RegExp(`"${ui('user_pk_new_btn', 'ko')}"`), '안내가 버튼 이름을 그대로 말한다');
+    // T5: "감사자 셋 중 둘" 문장이 어느 변형에도 없고 나머지는 그대로, 잠금 카드의 한 줄은 수만
+    for (const [w, v] of Object.entries(S.ui.user_trace_desc)) assert.equal(/셋 중 둘|two of the three/i.test(v), false, `user_trace_desc.${w}: ${v}`);
+    assert.match(S.ui.user_trace_desc.ko, /여기에 보입니다\.$/); assert.match(S.ui.user_trace_desc.ko_wr, /그 기록을 남긴 서비스가 물으면 그 서비스에 전달됩니다/);
+    assert.equal(S.ui.user_lock_trace.ko.replace('{n}', '2'), '내 계정 주소에 온 개봉 요청이 2건 있습니다 — 패스키로 열면 내용이 보입니다.');
+    // T4: 래퍼 화면의 조건 칸 설명은 없어진 줄(국가 선택·예비)과 "자동으로 빠집니다"(판정 S1 뒤 거짓)를 말하지 않는다
+    for (const l of ['ko', 'en']) { const v = ui('wallet_disclose_desc', l); assert.equal(/국가는 선택|예비|자동으로 빠집니다|country is a selection|spares|dropped/.test(v), false, `wallet_disclose_desc(${l}): ${v}`); assert.match(v, l === 'ko' ? /집합 소속 조건/ : /Set membership/); }
+    // T2: 로그아웃 상태의 사유 — 서비스 화면(래퍼)에서 참이고 무엇을 누르면 되는지 말한다. no_rp_session 문장을 쓰지 않는다
+    Object.assign(S, { page: 'rp' });
+    for (const l of ['ko', 'en']) {
+      const r = S.reasonText(S.reasons.rp_logged_out, l); for (const f of ['title', 'cause', 'action']) assert.ok(r[f], `rp_logged_out.${l}.${f}`);
+      const all = Object.values(r).join(' '); assert.equal(/모릅니다|does not know|RP|릴레이|relay|['’]/.test(all), false, `rp_logged_out(${l}): ${all}`);
+      assert.match(r.action, l === 'ko' ? /"로그인"/ : /"Sign in"/, r.action);
+    }
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

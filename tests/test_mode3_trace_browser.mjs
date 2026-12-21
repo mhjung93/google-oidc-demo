@@ -125,6 +125,11 @@ try {
     await userPage.waitForSelector('#traceCard:not([hidden])', { timeout: 20_000 });
     assert.equal(await userPage.$eval('#traceEmpty', (e) => e.hidden), false);
     assert.equal(await userPage.$eval('#traceState', (e) => e.hidden), true); assert.equal((await text(userPage, '#traceCard')).includes('지켜보는'), false, await text(userPage, '#traceCard'));
+    // 2026-12-21(사용자 결정): 카드 설명에 "감사자 셋 중 둘" 문장이 없다
+    assert.equal(/셋 중 둘|two of the three/i.test(await text(userPage, '#traceCard')), false, await text(userPage, '#traceCard'));
+    // 잠긴 화면(새 탭은 잠겨 있다): 요청이 없으면 수의 줄이 없다
+    const lk = await A.ctx.newPage(); await lk.goto(`${wallet.base}/user`); await lk.waitForSelector('#userLockCard', { state: 'visible', timeout: 15_000 }); await lk.waitForTimeout(4000);
+    assert.equal(await lk.$eval('#userLockTrace', (e) => e.hidden), true, '요청이 없는데 잠금 카드에 개봉 요청 줄이 있다'); await lk.close();
   });
   await t('서비스 관리자의 개봉 요청은 체인의 거래다 — 관리자 비밀번호가 없으면 401, 기록 없는 PPID 는 404, 맞으면 요청 번호가 나온다', async () => {
     assert.equal((await rp.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' })).status, 401);
@@ -192,6 +197,16 @@ try {
   await t('사용자 화면에 알림이 뜬다 — 서비스 이름·요청 번호(감사자 응답 수는 보이지 않는다, 2026-12-18)', async () => {
     await userPage.waitForFunction(() => document.querySelectorAll('#traceList li').length === 1, null, { timeout: 30_000 });
     const li = await text(userPage, '#traceList li'); assert.ok(li.includes('zkONE') && li.includes('#0'), li); assert.equal(li.includes('/3'), false, li);
+    // 2026-12-21(사용자 결정 "잠긴 화면에 n건 한 줄"): 잠긴 /user 의 잠금 카드에 수만(서비스·요청자·번호는 없다). 체인을 읽지 못하면 줄을 보이지 않는다(거짓 "0건" 없음)
+    { const lk = await A.ctx.newPage(); await lk.goto(`${wallet.base}/user`); await lk.waitForSelector('#userLockTrace:not([hidden])', { timeout: 30_000 });
+      const line = await text(lk, '#userLockTrace'), card = await text(lk, '#userLockCard');
+      assert.equal(line, '내 계정 주소에 온 개봉 요청이 1건 있습니다 — 패스키로 열면 내용이 보입니다.'); assert.equal(await lk.evaluate(() => document.body.dataset.wrapView), 'locked');
+      assert.ok(!/zkONE|#0|요청자/.test(card), `잠긴 화면에 요청 내용이 보인다: ${card}`); await lk.close(); }
+    { const rpc = (await wallet.get('/user/config')).body.chainRpcUrl; assert.ok(rpc, '시험 전제: chainRpcUrl');
+      const lk = await A.ctx.newPage();
+      await lk.route((u) => u.href.startsWith(rpc), async (route) => { const b = route.request().postData() ?? ''; if (b.includes('eth_getLogs')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: (() => { try { return JSON.parse(b).id ?? 1; } catch { return 1; } })(), error: { code: -32000, message: 'down (test)' } }) }); return route.continue(); });
+      await lk.goto(`${wallet.base}/user`); await lk.waitForSelector('#userLockCard', { state: 'visible', timeout: 15_000 }); await lk.waitForTimeout(5000);
+      assert.equal(await lk.$eval('#userLockTrace', (e) => e.hidden), true, '체인을 읽지 못했는데 잠금 카드에 개봉 요청 줄이 있다'); await lk.close(); }
     await respond(0);
     await userPage.waitForTimeout(12_000);   // 알림을 다시 읽는 주기(10초)를 넘긴 뒤에도 줄에 응답 수가 붙지 않는다
     assert.equal((await text(userPage, '#traceList li')).includes('/3'), false, await text(userPage, '#traceList li'));
