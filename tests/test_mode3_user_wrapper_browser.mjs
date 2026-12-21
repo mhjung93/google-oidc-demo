@@ -205,6 +205,8 @@ try {
     const acc = await accounts(); assert.equal(acc.length, 1, j(acc.map((a) => a.id)));
     assert.equal(acc[0].id, 'jihoo@example.com'); assert.equal(String(acc[0].uid), UID_A); assert.ok(acc[0].auid, '첫 발급이 곧 등록이다');
     assert.equal(A.hits.create, 1); assert.equal(A.hits.get, 0, `만든 패스키로 바로 로그인된다 — 다시 묻지 않는다(2026-11-30): ${j(A.hits)}`);
+    // O1(셀프 피드백 4차): "받은 … 토큰(JWT) 본문 보기" 칸에 본문이 있다 — iss 는 zkIdP, aud 는 가려진 arid_s
+    { const body = JSON.parse(await rpPage.$eval('#seenJwt', (e) => e.textContent)); assert.ok(typeof body.iss === 'string' && body.iss.length > 0, j(body)); assert.ok(typeof body.aud === 'string' && body.aud.length > 0, j(body)); }
     await rpPage.close();
   });
   const userPage = await A.ctx.newPage();
@@ -3537,6 +3539,8 @@ try {
       assert.equal((await flat(p1, '.balance-list li[data-asset="ETH_CUSTODY"] .bal-label')), 'ETH (내 계정 — 키는 iss·aud·sub)');
       // "Google 이 이 서비스에 알려 준 것" 의 토큰 칸은 Google ID 토큰이라고 부른다(래퍼 변형의 "세션 토큰" 이 아니다)
       assert.equal(await flat(p1, '#seenBody details summary'), '받은 Google ID 토큰(JWT) 본문 보기');
+      // O1(셀프 피드백 4차): 접힌 칸 안에 받은 토큰 본문이 있다 — 줄 중간의 // 주석이 그 두 문장을 죽였던 회귀
+      { const body = JSON.parse(await p1.$eval('#seenJwt', (e) => e.textContent)); assert.equal(body.aud, GID1, j(body)); assert.equal(body.sub, SUB); assert.ok(typeof body.iss === 'string' && body.iss.length > 0, j(body)); }
       // 비교 카드 — Google 열은 이 로그인의 값, zkLogin 방식·zkIdP 열은 식만(이 탭에서 그 방식으로 로그인하지 않았다)
       await p1.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
       assert.equal((await text(p1, '#zklCard h2')).trim(), '로그인 방식 비교');
