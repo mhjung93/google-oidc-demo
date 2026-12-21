@@ -1997,14 +1997,14 @@ app.get('/cia/admin/trace/requests', requireAdmin, async (req, res) => {
   try {
     if (!TRACE_REGISTRY) return res.json({ enabled: false, requests: [] });
     const registry = traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN));
-    let ready = {};
-    try { const r = await auditorGet('/requests'); if (r.ok) ready = Object.fromEntries((await r.json()).requests.map((q) => [q.id, q.ready ?? []])); } catch { ready = {}; }
+    let ready = {}, rejected = {};   // rejected: 감사자가 거절한 번호(2026-12-21 T7 — 감사자 프로세스의 메모리에만 있다)
+    try { const r = await auditorGet('/requests'); if (r.ok) { const l = (await r.json()).requests; ready = Object.fromEntries(l.map((q) => [q.id, q.ready ?? []])); rejected = Object.fromEntries(l.map((q) => [q.id, auditorNums(q.rejected)])); } } catch { ready = {}; rejected = {}; }
     const svc = (arid) => state.rps[arid]?.name ?? null;
     const out = [];
     for (const q of await listOpenRequests(registry)) {
       // 2026-12-04: 요청은 계정 주소로 온다 — PPID·arid 는 그 계정의 기록에 있다(화면은 둘 다 보인다)
       let arid = null, ppid = null; try { const rec = await registry.recordOf(q.account); arid = rec.arid.toString(); ppid = rec.ppid.toString(); } catch { arid = null; ppid = null; }
-      out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], opened: traceOpeningFor(state.traceOpenings, q.id, q.account) });   // 번호 + 계정 주소(검토 M-1)
+      out.push({ ...q, ppid, arid, service: arid ? svc(arid) : null, ready: ready[q.id] ?? [], rejected: rejected[q.id] ?? [], opened: traceOpeningFor(state.traceOpenings, q.id, q.account) });   // 번호 + 계정 주소(검토 M-1)
     }
     // delivery(2026-12-17): 열린 결과를 요청한 서비스가 받아 가는 길(/cia/trace/result)이 있는 구성인가 — 화면이 "받아 갔습니다/아직" 을 보일지 정한다
     res.json({ enabled: true, registry: TRACE_REGISTRY, chainId: TRACE_CHAIN, delivery: TRACE_ONLY, requests: out });
@@ -2038,6 +2038,13 @@ app.post('/cia/admin/trace/:id/open', requireAdmin, async (req, res) => {
     } catch (e) { return res.status(502).json({ error: `auditor answer: ${e.message}`, reason: 'trace_auditors_unavailable' }); }
     // 체인에는 둘 넘게 응답했다고 남았는데 감사자 프로세스가 그 조각을 갖고 있지 않다(다시 떴다 — 조각은 메모리에만 있다, 2026-12-19 점검 C#12): "아직 응답하지 않았다" 가 아니다
     if ([1, 2, 3].filter((i) => (Number(q.shareBits) >> (i - 1)) & 1).length >= 2 && parts.length < 2) return res.status(409).json({ error: 'auditor partial decryptions are gone', reason: 'trace_shares_lost' });
+    // 감사자 둘이 거절했다(2026-12-21 T7): 남은 감사자가 하나라 승인 둘을 채울 수 없다 — "아직 응답하지 않았다"(trace_shares_short)가 아니다.
+    // 거절은 감사자 프로세스의 메모리에만 있다 — 프로세스가 다시 떠서 사라졌거나 읽지 못하면 지금처럼 아래의 미응답 사유로 간다
+    if (parts.length < 2) {
+      let nRej = 0;
+      try { const r = await auditorGet('/requests'); if (r.ok) nRej = auditorNums(((await r.json()).requests ?? []).find((x) => x.id === id)?.rejected).length; } catch { nRej = 0; }
+      if (nRej >= 2) return res.status(409).json({ error: 'two auditors rejected this request', reason: 'trace_auditors_rejected' });
+    }
     let partVals;
     try { partVals = parts.map(partFromJson); } catch (e) { return res.status(502).json({ error: `auditor answer: ${e.message}`, reason: 'trace_auditors_unavailable' }); }
     let opened;
@@ -2066,7 +2073,7 @@ function requireAuditorPage(req, res, next) {
   next();
 }
 // 감사자 프로세스(mode3_auditors.js POST /respond/:id/:i)가 내는 거절 사유 — 이 이름들만 화면까지 옮긴다
-const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable'];
+const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_auditor_inactive', 'trace_unknown_request', 'trace_not_final', 'trace_respond_failed', 'trace_unavailable', 'trace_already_rejected', 'trace_already_approved'];   // 뒤의 둘: 2026-12-21 T7(결정은 요청마다 한 번)
 const auditorNums = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => [1, 2, 3].includes(i)))].sort() : []);
 if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
@@ -2078,19 +2085,22 @@ if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, re
     if (!Array.isArray(list)) throw new Error('auditors: no request list');
   } catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
   res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active),
-    requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready) })) });
+    requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready), rejected: auditorNums(q.rejected) })) });
 });
-if (WRAPPER) app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, async (req, res) => {
+// 감사자 한 명의 승인(respond)·거절(reject — 2026-12-21 T7)을 감사자 프로세스로 이어 준다 — 같은 검사·같은 답 모양
+const auditorDecision = (act) => async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
   if (!/^[0-9]{1,9}$/.test(req.params.id)) return res.status(400).json({ error: 'bad id', reason: 'trace_bad_request' });
   if (!/^[1-3]$/.test(req.params.i)) return res.status(400).json({ error: 'bad auditor index', reason: 'trace_bad_auditor' });
   let r, b;
-  try { r = await auditorPost(`/respond/${req.params.id}/${req.params.i}`); b = await r.json().catch(() => null); }
+  try { r = await auditorPost(`/${act}/${req.params.id}/${req.params.i}`); b = await r.json().catch(() => null); }
   catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
   // 감사자 프로세스의 답에서 정한 칸만 옮긴다 — 거절이면 그 사유(정한 사유 이름만), 사유가 없으면(토큰 불일치 등) 닿지 못한 것으로 본다
   if (!r.ok) { const known = AUDITOR_REASONS.includes(b?.reason); return res.status(known ? r.status : 502).json({ error: 'auditor refused', reason: known ? b.reason : 'trace_auditors_unavailable' }); }
-  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), i: Number(req.params.i), responded: auditorNums(b?.ready) });
-});
+  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), i: Number(req.params.i), responded: auditorNums(b?.ready), rejected: auditorNums(b?.rejected) });
+};
+if (WRAPPER) app.post('/cia/auditor/respond/:id/:i', requireAuditorPage, auditorDecision('respond'));
+if (WRAPPER) app.post('/cia/auditor/reject/:id/:i', requireAuditorPage, auditorDecision('reject'));
 // 2026-12-17(스펙 ppid-account-trace §12, 사용자 승인 "추천대로 해줘"): 서비스가 자기 계정에 대한 개봉 요청의 상태·결과를 묻는다 — 래퍼 방식의 추적 기록 전용 구성(TRACE_ONLY)에서만.
 // 인증: 서비스 지갑(pk_service)의 서명. 메시지(traceResultMessage)는 체인·등록부·요청 번호·ts 에 묶이고 옛 결과 조회(mode3-open-result)와 접두어가 다르다.
 // 권한: 요청의 계정 기록이 가리키는 서비스(기록의 arid)의 pk_service 만 — 다른 등록 서비스의 서명에는 상태도 싣지 않는다(403). 체인의 요청자는 서비스의 릴레이어(노드의 개발 계정)라 서비스 키와 대조할 수 없다.

@@ -534,7 +534,7 @@
       // 받아 가기를 기다리는 것은 연 뒤 10분까지만(검토 I-1) — 서비스 관리자 화면은 그 서비스가 낸 요청만 물으므로, 콘솔 등이 낸 요청은 아무도 받아 가지 않을 수 있다. 그 뒤에는 줄만 남고 다시 읽지 않는다(탭 복귀·"모두 새로고침" 은 그대로)
       const deliveryWait = (o) => traceDelivery && !o.deliveredAt && Date.now() - Date.parse(o.openedAt) < 10 * 60_000;
       traceWaiting = r.body.requests.some((q) => !q.opened || deliveryWait(q.opened));
-      const sig = JSON.stringify(r.body.requests.map((q) => [q.id, q.shares.length, q.ready.length, q.opened ? 1 : 0, q.opened?.resolved ? 1 : 0, q.opened?.deliveredAt ?? null]));
+      const sig = JSON.stringify(r.body.requests.map((q) => [q.id, q.shares.length, q.ready.length, (q.rejected ?? []).length, q.opened ? 1 : 0, q.opened?.resolved ? 1 : 0, q.opened?.deliveredAt ?? null]));
       const ul = $('traceReqs');
       if (sig === traceSig && ul.childElementCount) return;
       traceSig = sig; ul.replaceChildren();
@@ -562,7 +562,8 @@
             }, b);
           });
           li.append(b);
-          if (Math.max(q.shares.length, q.ready.length) < 2) { const s = document.createElement('span'); s.className = 'muted'; s.textContent = ` ${Demo.t('admin_trace_waiting') || '감사자 둘의 응답을 기다리는 중입니다.'}`; li.append(s); }
+          // 2026-12-21(T7): 감사자 둘이 거절했으면(감사자 프로세스의 메모리) "기다리는 중" 이 아니라 열 수 없다고 말한다
+          if (Math.max(q.shares.length, q.ready.length) < 2) { const nr = (q.rejected ?? []).length, s = document.createElement('span'); s.className = 'muted'; s.textContent = ` ${nr >= 2 ? Demo.t('admin_trace_rejected', { n: String(nr) }) : (Demo.t('admin_trace_waiting') || '감사자 둘의 승인을 기다리는 중입니다.')}`; li.append(s); }
         }
         ul.append(li);
       }
