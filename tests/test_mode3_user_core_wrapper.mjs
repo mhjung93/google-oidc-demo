@@ -361,10 +361,11 @@ try {
     assert.equal(out.r.status, 200, j(out.r.body));
     assert.notEqual(await D.kv.get('registration'), undefined);
   });
-  await t('이 브라우저가 다른 Google 계정에 묶여 있으면 409 wrapper_account_mismatch — 발급 서버로 가지 않는다', async () => {
+  // 2026-12-22(사용자 결정 D4): 이 브라우저의 로그인 계정 목록만 보고 멈춘 갈래는 사유 이름이 따로다(_local — "이 브라우저가 아는 바로는 …", 목록을 맞추는 길을 말한다)
+  await t('이 브라우저가 다른 Google 계정에 묶여 있으면 409 wrapper_account_mismatch_local(이 브라우저의 목록으로 판정) — 발급 서버로 가지 않는다', async () => {
     A.sent.length = 0;
     const out = await wlogin(A, 'g-other');
-    assert.equal(out.r.status, 409, j(out.r.body)); assert.equal(out.r.body.reason, 'wrapper_account_mismatch');
+    assert.equal(out.r.status, 409, j(out.r.body)); assert.equal(out.r.body.reason, 'wrapper_account_mismatch_local');
     assert.equal(A.sent.some((x) => x.url.endsWith('/cia/issue')), false); assert.equal((await A.kv.get('registration')).uid, UID_A);
   });
   await t('예전 방식의 로컬 등록(wrapper 표시 없음)은 래퍼 로그인이 새 등록으로 바꾼다', async () => {
@@ -1561,7 +1562,9 @@ try {
     assert.equal((await sendRaw(tx2.body)).status, 1, '지금 root 의 캐시 증명인데 체인이 거절했다');
     honest = { H, h };
   });
-  await t('정직한 경합의 실패 영수증(Review Focus 1): 준비해 둔 거래를 다른 사용자의 가입 뒤에 보내면 StaleRegistryRoot 로 되돌려지지만 recordTx 는 rejected null — 세션이 남고 다시 준비하면 실행된다', async () => {
+  // 2026-12-22(사용자 결정 D3): 둘째 시도가 체인에서 거절되면 그 거절을 "자격증명이 내려갔다" 가 아니라 "증명을 만든 사이 등록부가 바뀌었다" 로 가린다 —
+  // rejected StaleRegistryRoot + staleRaced(이 세션의 리프가 캐노니컬 등록부에 그대로). 그전에는 rejected null + rejectedUnconfirmed(까닭을 확인하지 못함)였다
+  await t('정직한 경합의 실패 영수증(Review Focus 1·D3): 준비해 둔 거래를 다른 사용자의 가입 뒤에 보내면 StaleRegistryRoot 로 되돌려지고 recordTx 는 rejected StaleRegistryRoot + staleRaced — 세션이 남고 다시 준비하면 실행된다', async () => {
     assert.ok(honest, '시험 전제: 앞 사례'); const { H, h } = honest, rs = BigInt(h.ch.r_s).toString();
     const tx = await newTx(H, h.ch); assert.equal(tx.status, 200, j(tx.body)); assert.equal('expectReject' in tx.body, false);
     const O = browser(undefined, 'Y2lkLUhPTjI'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
@@ -1569,7 +1572,9 @@ try {
     await mirrorCaughtUp();
     const rc = await sendRaw(tx.body); assert.equal(rc.status, 0, '시험 전제: 옛 root 의 거래가 되돌려졌다'); assert.equal(await revertOf(rc), 'StaleRegistryRoot');
     const rec = await H.core.recordTx({ r_s: rs, txHash: rc.hash });
-    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.ok, false); assert.equal(rec.body.rejected, null, '정직한 경합의 실패를 거절로 가렸다'); assert.equal('sessionRemoved' in rec.body, false, j(rec.body));
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.ok, false); assert.equal('sessionRemoved' in rec.body, false, j(rec.body));
+    assert.equal(rec.body.rejected, 'StaleRegistryRoot', j(rec.body)); assert.equal(rec.body.staleRaced, true, `경합의 거절을 가리지 않았다: ${j(rec.body)}`); assert.equal('rejectedUnconfirmed' in rec.body, false, j(rec.body));
+    { const row = (await H.kv.get('txs')).find((x) => x.txHash === rc.hash); assert.equal(row?.rejected, 'StaleRegistryRoot', j(row)); assert.equal(row?.staleRaced, true, j(row)); }
     assert.ok(await sessionOf(H, h.ch), '정직한 경합의 실패로 세션을 지웠다'); assert.notEqual(await H.kv.get(`sk:${rs}`), undefined);
     const tx2 = await newTx(H, h.ch); assert.equal(tx2.status, 200, j(tx2.body)); assert.equal('expectReject' in tx2.body, false);
     assert.equal((await sendRaw(tx2.body)).status, 1);
@@ -2210,7 +2215,7 @@ try {
     const ch = await challenge();
     let u0 = ZR.urls.length, n0 = ZR.sent.length, c0 = ZR.calls;
     const pre = await ZR.core.zklPrecheck(zklBody(info, ch), { verifiedOrigin: info.origin });
-    assert.equal(pre.status, 403, j(pre.body)); assert.equal(pre.body.reason, 'account_disabled');
+    assert.equal(pre.status, 403, j(pre.body)); assert.equal(pre.body.reason, 'account_disabled_local', '이 브라우저의 폐기 표시로 멈춘 갈래는 account_disabled_local(D4)');
     zklQuiet(ZR, u0, n0); assert.equal(ZR.calls - c0, 0, '패스키를 물었다');
     // 다른 기기에서 폐기돼 이 브라우저가 모르는 경우: zkIdP 가 거절한다(사유 그대로)
     const reg = await ZR.kv.get('registration'); delete reg.accountRevokedAt; await ZR.kv.set('registration', reg);

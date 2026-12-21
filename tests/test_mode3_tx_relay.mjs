@@ -60,6 +60,18 @@ await t('M-8(a): D10 의 둘째도 relay_gas + StaleRegistryRoot 면 셋째는 �
   assert.equal(r.outcome, 'relay'); assert.equal(r.relay, second, '둘째 답이 결과가 아니다'); assert.equal(s.sends.length, 2); assert.equal(s.prepares.length, 2); assert.equal(s.reproves, 1);
 });
 
+// 2026-12-22(사용자 결정 D3): 첫 경합은 지금처럼 조용히 다시 하고, 둘째 시도에는 표시(expectReject: StaleRegistryRoot)를 단다 — 둘째도 경합이면 서비스가 그 거래를 실제로 내서
+// 계정이 거절한다({ ok: true, txHash, rejected }). 둘째가 통과할 거래면 서비스는 표시와 상관없이 보통 거래로 낸다(표시는 되돌림 갈래에서만 본다)
+await t('D3: 다시 보내는 둘째 시도에는 표시(expectReject: StaleRegistryRoot)를 단다 — 첫 시도에는 없다, 준비 답(p.body)도 그 표시를 싣는다', async () => {
+  const REJ = { ok: true, txHash: '0x' + 'bb'.repeat(32), rejected: 'StaleRegistryRoot' };
+  const { s, core, opts } = fake({ answers: [OK()], relays: [RACE, REJ] });
+  const r = await prepareAndRelay(core, opts);
+  assert.equal(r.outcome, 'relay'); assert.equal(r.relay, REJ);
+  assert.equal(s.sends.length, 2); assert.equal(s.sends[0].expectReject, undefined, '첫 시도에 표시를 달았다');
+  assert.equal(s.sends[1].expectReject, 'StaleRegistryRoot', `둘째 시도에 표시가 없다: ${JSON.stringify(s.sends[1])}`);
+  assert.equal(r.p.body.expectReject, 'StaleRegistryRoot');
+});
+
 await t('M-8(b): 표시(expectReject)를 실은 거래의 relay_gas + StaleRegistryRoot 는 다시 하지 않는다("그 세션 키가 이 서비스에 로그인한 적이 없다")', async () => {
   const { s, core, opts } = fake({ answers: [OK({ expectReject: 'StaleRegistryRoot' })], relays: [RACE, SENT] });
   const r = await prepareAndRelay(core, opts);

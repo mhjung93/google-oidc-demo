@@ -1418,8 +1418,47 @@ t('셀프 피드백 4차: 계정 안 호출 실패(inner_*)·게시·거울·감
     assert.match(S.text(S.ui.tx_inner_explorer_note, 'ko'), /탐색기에서는 이 거래가 성공으로 보입니다 — .*Executed 이벤트의 success 가 false/);
     for (const k of ['tx_service_rejected_unseen', 'rp_oidc_withdraw_ok', 'relay_gas_why_cap']) { S.page = 'rp'; const v = S.text(S.ui[k], 'ko'); assert.equal(/\bRP\b|릴레이/.test(v), false, `${k}(서비스 화면): ${v}`); }
     S.page = 'rp_admin'; assert.match(S.text(S.ui.rp_refusals_desc, 'ko'), /^RP 가 거래를 내지 않고 거절한 요청입니다/);
-    // O18: bad_amount 의 까닭이 실제 규칙(소수 18자리·2^256 wei 미만, 서비스는 0 초과·/user 는 0 도)과 맞다
-    { S.page = 'wallet'; const c = S.reasonText(S.reasons.bad_amount, 'ko').cause; assert.ok(c.includes('2^256 wei') && c.includes('소수 18자리') && c.includes('0 도 받습니다') && !/0 보다 큰 10진수/.test(c), c); }
+    // O18: bad_amount 의 까닭이 실제 규칙(소수 18자리·2^256 wei 미만)과 맞다 — 0 의 규칙은 6차 D1 에서 하나가 됐다(아래 사례)
+    { S.page = 'wallet'; const c = S.reasonText(S.reasons.bad_amount, 'ko').cause; assert.ok(c.includes('2^256 wei') && c.includes('소수 18자리') && c.includes('0 도 받') && !/0 보다 큰 10진수/.test(c), c); }
+  } finally { Object.assign(S, keep); }
+});
+
+// 2026-12-22 사용자 결정(6차) D1·D3·D4
+t('6차 D1: bad_amount 는 한 규칙 — 출금·보내기는 0 도 받고 구매는 0 보다 커야 한다(서비스 화면도 0 ETH 출금을 받는다)', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    Object.assign(S, { wrapper: true, noSnap: true });
+    for (const page of ['wallet', 'rp']) for (const l of ['ko', 'en']) {
+      S.page = page; const r = S.reasonText(S.reasons.bad_amount, l), all = [r.title, r.cause, r.action].join(' ');
+      assert.equal(/RP 화면|RP page|\/user\) 의 보내기는 0 도|0 보다 커야 하고, 사용자/.test(all), false, `${page}.${l}: 두 화면의 다른 규칙을 말한다 — ${all}`);
+      assert.ok(l === 'ko' ? r.cause.includes('출금·보내기는 0 도 받고') && r.cause.includes('구매는 0 보다 커야') : r.cause.includes('withdrawals and sends also accept 0') && r.cause.includes('purchases must be above 0'), `${page}.${l}: ${r.cause}`);
+      assert.equal(/\bRP\b|릴레이/.test(all), false, `${page}.${l}(사용자 화면): ${all}`);
+    }
+  } finally { Object.assign(S, keep); }
+});
+t('6차 D3: 경합으로 거절된 StaleRegistryRoot 의 문장(자격증명이 내려갔다고 말하지 않는다)·할 일이 ko·en 에 있다', () => {
+  for (const k of ['tx_rejected_stale_raced', 'tx_rejected_stale_raced_action']) { assert.ok(S.ui[k]?.ko && S.ui[k]?.en, `문구 ${k} 가 없다`); assert.equal(/['’]/.test(S.ui[k].en), false, `${k}.en 에 아포스트로피`); }
+  const ko = S.text(S.ui.tx_rejected_stale_raced, 'ko');
+  assert.ok(ko.includes('등록부') && ko.includes('그대로') && !/속성을 바꿔 저장|폐기됐/.test(ko), ko);
+  assert.equal(/로그아웃/.test(S.text(S.ui.tx_rejected_stale_raced_action, 'ko')) && !/필요는 없습니다/.test(S.text(S.ui.tx_rejected_stale_raced_action, 'ko')), false, '경합의 할 일이 다시 로그인을 시킨다');
+});
+t('6차 D4: 이 브라우저의 기록으로 멈춘 갈래(_local)의 사유는 "이 브라우저가 아는 바로는" 으로 말하고 기록을 맞추는 길을 말한다; 서버 갈래 wrapper_account_mismatch 는 "새로 고치세요" 를 말하지 않는다', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    Object.assign(S, { wrapper: true, noSnap: true, page: 'wallet' });
+    for (const k of ['account_disabled_local', 'link_limit_local', 'link_exists_local', 'wrapper_account_mismatch_local']) {
+      const R = S.reasons[k]; assert.ok(R, `사유 ${k} 가 없다`); assert.equal(R.where, 'wallet', k);
+      for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(R[l]?.[f], `${k}.${l}.${f}`);
+      assert.equal(/['’]/.test(Object.values(R.en).join(' ')), false, `${k}.en 에 아포스트로피`);
+      const ko = S.reasonText(R, 'ko'), en = S.reasonText(R, 'en');
+      assert.ok(ko.title.startsWith('이 브라우저가 아는 바로는'), `${k}: ${ko.title}`); assert.ok(/^As far as this browser knows/.test(en.title), `${k}: ${en.title}`);
+      assert.ok(ko.action.includes('"zkIdP 로 로그인"'), `${k}: 기록을 맞추는 길 — ${ko.action}`);
+      assert.equal(/새로 고치/.test(ko.action), false, `${k}: ${ko.action}`); assert.equal(/\bRP\b|릴레이/.test([ko.title, ko.cause, ko.action].join(' ')), false, k);
+    }
+    // 화면 시험이 찾는 원래 제목의 글자는 그대로 들어 있다
+    assert.ok(S.reasonText(S.reasons.account_disabled_local, 'ko').title.includes('폐기된 계정입니다'));
+    assert.ok(S.reasonText(S.reasons.link_exists_local, 'ko').title.includes('이미 연결된 계정입니다'));
+    for (const l of ['ko', 'en']) { const a = S.reasonText(S.reasons.wrapper_account_mismatch, l).action; assert.equal(/새로 고치|reload/i.test(a), false, `wrapper_account_mismatch.${l}: ${a}`); }
   } finally { Object.assign(S, keep); }
 });
 

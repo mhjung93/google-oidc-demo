@@ -159,11 +159,16 @@ try {
   });
 
   // A#16·A#17(판정 P6): 보관 출금의 금액 — 0 은 bad_amount, uint256 안의 큰 수는 미리 막지 않고 낸다(노드가 받지 않으면 insufficient_custody), uint256 밖은 bad_amount
-  await t('A#17 보관 출금: 0 은 400 bad_amount, 31자리 wei 는 실제로 내고 노드가 받지 않아 400 insufficient_custody, 2^256 이상·79자리는 400 bad_amount', async () => {
+  // 2026-12-22(사용자 결정 D1): 0 ETH 출금은 미리 막지 않는다 — 보관 계정의 단순 송금으로 그대로 낸다(가스는 그 계정의 잔고). 그전에는 400 bad_amount 였다
+  await t('A#17·D1 보관 출금: 0 은 실제로 낸다(200 + 거래 해시, 영수증 status 1·value 0), 31자리 wei 는 실제로 내고 노드가 받지 않아 400 insufficient_custody, 2^256 이상·79자리는 400 bad_amount', async () => {
     const Z = jar(); await zklLogin(Z, bob, A.arid);
     const to = ethers.Wallet.createRandom().address;
+    assert.equal((await Z.post(rp, '/api/rp/ledger', { body: `deposit:${Date.now()}` })).status, 200);
+    { const b = await Z.post(rp, '/api/rp/ledger', { body: `buy:0.001:${Date.now()}` }); assert.equal(b.status, 200, `시험 전제(가스를 낼 보관 잔고): ${j(b.body)}`); }
     const zero = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:0:${Date.now()}` });
-    assert.deepEqual([zero.status, zero.body?.reason], [400, 'bad_amount'], j(zero.body));
+    assert.equal(zero.status, 200, `0 ETH 출금을 내지 않았다: ${j(zero.body)}`); assert.equal(zero.body.ok, true, j(zero.body)); assert.match(String(zero.body.txHash ?? ''), /^0x[0-9a-fA-F]{64}$/, j(zero.body));
+    { const rc = await provider.getTransactionReceipt(zero.body.txHash), tx = await provider.getTransaction(zero.body.txHash);
+      assert.equal(rc?.status, 1, j(rc)); assert.equal(tx.value, 0n); assert.equal(String(tx.to).toLowerCase(), to.toLowerCase()); }
     const big = await Z.post(rp, '/api/rp/ledger', { body: `withdraw:${to}:${'1'.repeat(31)}:${Date.now()}` });
     assert.deepEqual([big.status, big.body?.reason], [400, 'insufficient_custody'], j(big.body));
     for (const w of [(2n ** 256n).toString(), '9'.repeat(79)]) {

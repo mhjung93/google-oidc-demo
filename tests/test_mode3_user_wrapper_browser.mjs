@@ -1665,6 +1665,7 @@ try {
       asD(); await page.bringToFront();
       google.setNextPick({ sub: 'google-user-D', claims: { email: 'dee@example.com', email_verified: true } }); await page.click('#loginsAddBtn'); await toUser();
       await waitText(page, '#loginsVerdict', '이미 연결된 계정입니다', 30_000);
+      { const v = await flat(page, '#loginsVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는'), `이 브라우저의 목록으로 멈춘 것을 말하지 않는다(D4): ${v}`); }
       await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_logins_exists');
       // 떼기: 더한 계정으로 확인해도 된다(이 신원의 아무 계정) → 확인 창 하나, 그 뒤에는 더 누르는 것도 패스키도 없다
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li button').length === 1, null, { timeout: 15_000 });   // /user 로 돌아와 목록을 다시 그린 뒤
@@ -1738,6 +1739,8 @@ try {
       await page.click('#wrapRevokeAccountBtn'); await toUser();
       await waitText(page, '#storageVerdict', '폐기하지 못했습니다', 30_000);
       assert.ok(!C.reqs.some((r) => r.url.includes('/cia/account/self_revoke')), '다른 계정의 토큰을 서버로 보냈다');
+      // 2026-12-22(사용자 결정 D4): 이 브라우저의 로그인 계정 목록으로 멈췄다 — 그렇게 말하고, "새로 고치세요"(목록을 고치지 못한다)가 아니라 목록을 맞추는 길을 말한다
+      { const v = await flat(page, '#storageVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"') && !v.includes('새로 고치'), `D4: ${v}`); }
       assert.ok(C.dialogs.at(-1)?.includes('되돌릴 수 없습니다'), `확인 창: ${C.dialogs.at(-1)}`);
       // 같은 계정이면 폐기된다
       google.setNextSub('google-user-C'); google.setNextClaims({ email: 'cee@example.com', email_verified: true });
@@ -1751,6 +1754,8 @@ try {
       { const n0 = C.reqs.length, u0 = page.url();
         await page.evaluate(() => document.getElementById('attrSaveBtn').click()); await waitText(page, '#attrCardVerdict', '폐기된 계정입니다', 10_000);
         await page.evaluate(() => document.getElementById('loginsAddBtn').click()); await waitText(page, '#loginsVerdict', '폐기된 계정입니다', 10_000);
+        // 2026-12-22(사용자 결정 D4): 이 브라우저의 기록만 보고 멈춘 것이라 그렇게 말하고, 기록을 맞추는 길("zkIdP 로 로그인")을 말한다
+        for (const id of ['#attrCardVerdict', '#loginsVerdict']) { const v = await flat(page, id); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"'), `${id}: ${v}`); }
         await page.click('#wrapRevokeAccountBtn'); await waitText(page, '#storageVerdict', '이미 폐기된 계정입니다', 10_000);
         await page.waitForTimeout(500);
         assert.equal(page.url(), u0, '폐기된 계정인데 Google 로 떠났다');
@@ -2796,13 +2801,15 @@ try {
   // D10: 정직한 경합 — 준비와 전송 사이에 다른 사용자의 저장으로 등록부 root 가 바뀌면(내 자격증명은 그대로) 중계가 표시 없는 StaleRegistryRoot 로 미리 거절하고, 승인 창이 한 번
   // 자동으로 다시 준비해 보낸다: 성공, 세션 유지, 실패 문장 없음, 체인에 실패 거래 없음. 그 뒤 움직이는 장부 요청(입금)은 root 가 달라 revalidate_required(스펙 §8)
   // → 2026-12-12(후속): 승인 창으로 다시 확인하고 그 입금을 이어 보낸다(로그인 유지). 그전(12-11)에는 결과 칸의 사유와 로그아웃된 화면이었다
-  await t('정직한 경합: 출금의 준비와 전송 사이에 다른 사용자가 속성을 저장하면 승인 창이 한 번 자동으로 다시 해 성공(세션 유지·실패 문장 없음); 그 뒤 입금은 revalidate_required → 승인 창이 한 번(패스키 한 번) 다시 확인하고 그 입금을 이어 보내 평소의 결과, 로그인 유지 — 그동안 입금·구매·출금은 잠기고, 이어서 구매는 창 없이 된다(후속 사례 1·7)', async () => {
+  await t('정직한 경합: 출금의 준비와 전송 사이에 다른 사용자가 속성을 저장하면 승인 창이 한 번 자동으로 다시 해 성공(세션 유지·실패 문장 없음); 그 뒤 입금은 revalidate_required → 승인 창이 한 번(패스키 한 번) 다시 확인하고 그 입금을 이어 보내 평소의 결과, 로그인 유지 — 그동안 출금은 잠기고 구매·잔액은 보낸다(D2 — 구매는 다시 확인을 같이 기다려 이어 보내고, 잔액은 그 칸에 다시 확인 중 문장을 남긴 채 보인다), 이어서 구매는 창 없이 된다(후속 사례 1·7)', async () => {
     const J = await newBrowserWith('b3'.repeat(32)), K = await newBrowserWith('b4'.repeat(32)), uidJ = uidOf(google.provider, 'google-user-raceJ'), uidK = uidOf(google.provider, 'google-user-raceK');
     const asJ = () => { google.setNextSub('google-user-raceJ'); google.setNextClaims({ email: 'jay@example.com', email_verified: true }); }, asK = () => { google.setNextSub('google-user-raceK'); google.setNextClaims({ email: 'kim@example.com', email_verified: true }); };
     try {
       asK(); { const { rpPage, popup } = await startLogin(K.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
       const kp = await openUser(await K.ctx.newPage()); await kp.waitForSelector('#wa_country'); await kp.fill('#wa_birthYear', '1977'); await kp.selectOption('#wa_country', 'DE');
       asJ(); const { rpPage, popup } = await startLogin(J.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      // D2(2026-12-22): 아래에서 다시 확인하는 동안 누르는 구매가 원화 부족으로 끝나지 않게 먼저 한 번 입금해 둔다(등록부가 바뀌기 전 — 창 없이 된다)
+      await rpPage.click('#depositBtn'); await rpPage.waitForFunction(() => document.getElementById('ledgerVerdict').classList.contains('ok'), null, { timeout: 30_000 });
       const relays = []; let raceErr = null;   // 가로채는 처리기 안의 오류는 프로세스를 죽인다 — 모아 두었다가 아래에서 던진다
       await J.ctx.route('**/api/mode3/relay', async (route) => {
         try {
@@ -2836,19 +2843,32 @@ try {
       assert.match(await text(rvPopup, '#authTitle'), /^zk\S+ — 다시 확인$/);
       await shot(rvPopup, 'popup_revalidating');
       { const st = await flat(rpPage, '#ledgerVerdict'); assert.ok(st.includes('승인 창에서 다시 확인하는 중입니다'), st); }
+      // D2(2026-12-22): 다시 확인하는 동안에도 구매·잔액은 보낸다 — 구매는 revalidate_required 를 받아 같은 다시 확인(창 하나)을 기다렸다 이어 보내고, 잔액은 그 칸에 다시 확인 중 문장을
+      // 남긴 채 결과를 보인다. 입금(같은 버튼 — 아직 진행 중)·출금(창이 필요한 동작)은 지금처럼 보내지 않고 창을 더 열지 않는다
+      const ledgerOuts = []; const onResp = async (r) => { try { if (r.request().method() === 'POST' && r.url().endsWith('/api/mode3/ledger')) ledgerOuts.push({ body: JSON.parse(r.request().postData() ?? '{}').body, out: await r.json() }); } catch { /* 닫힌 창 */ } };
+      rpPage.on('response', onResp);
       { const more = []; const onPage = (p) => more.push(p); J.ctx.on('page', onPage);
-        await rpPage.bringToFront(); await rpPage.click('#buyBtn'); await rpPage.click('#depositBtn'); await rpPage.click('#txBtn'); await rpPage.waitForTimeout(1500);
+        await rpPage.bringToFront(); await rpPage.fill('#buyAmount', '0.001'); await rpPage.click('#buyBtn'); await rpPage.click('#depositBtn'); await rpPage.click('#txBtn');
+        await rpPage.click('#balanceBtn'); await rpPage.waitForFunction(() => document.getElementById('ledgerVerdict').textContent.includes('잔액'), null, { timeout: 10_000 });
+        { const st = await flat(rpPage, '#ledgerVerdict'); assert.ok(st.includes('승인 창에서 다시 확인하는 중입니다'), `다시 확인하는 동안의 잔액 결과가 다시 확인 중 문장을 지웠다: ${st}`); }
+        await rpPage.waitForTimeout(1000);
         J.ctx.off('page', onPage);
         assert.equal(more.length, 0, '다시 확인하는 동안 승인 창이 하나 더 열렸다');
-        assert.equal(ledgerPosts(J).length, l0 + 1, `다시 확인하는 동안 요청이 나갔다: ${j(ledgerPosts(J).slice(l0).map((r) => r.body))}`); }
-      await rpPage.waitForFunction(() => { const v = document.getElementById('ledgerVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 120_000 });
-      { const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok(lv.startsWith('✓입금 완료') && lv.includes('원을 입금했습니다'), lv); assert.equal(/세션|만료|로그인|등록부/.test(lv), false, `결과에 덧붙인 안내가 있다: ${lv}`); }
+        assert.deepEqual(ledgerPosts(J).slice(l0).map((r) => JSON.parse(r.body).body.split(':')[0]), ['deposit', 'buy'], `다시 확인하는 동안 나간 요청: ${j(ledgerPosts(J).slice(l0).map((r) => r.body))}`); }
+      // 둘 다 다시 보낸 뒤(입금·구매가 각각 두 번 — 거절된 본문 하나, 새 본문 하나) 결과 칸은 나중에 끝난 쪽이다
+      await rpPage.waitForFunction(() => { const v = document.getElementById('ledgerVerdict'); return (v.classList.contains('ok') || v.classList.contains('bad')) && !v.textContent.includes('다시 확인하는 중'); }, null, { timeout: 120_000 });
+      for (let i = 0; i < 40 && ledgerOuts.filter((x) => /^(deposit|buy):/.test(x.body) && x.out?.ok).length < 2; i++) await rpPage.waitForTimeout(250);
+      rpPage.off('response', onResp);
+      { const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok((lv.startsWith('✓입금 완료') && lv.includes('원을 입금했습니다')) || lv.startsWith('✓구매 완료'), lv); assert.equal(/세션|만료|로그인|등록부/.test(lv), false, `결과에 덧붙인 안내가 있다: ${lv}`); }
       assert.equal(J.hits.get - g1, 1, `다시 확인에 패스키를 한 번이 아니게 물었다: ${j(J.hits)}`);
-      assert.equal(await krwNow(), krw0 + 1_000_000, '입금이 정확히 한 번 반영되지 않았다(fix round 1 M-5(b))');
-      { const bal = await rpPage.evaluate(async () => (await (await fetch('/api/mode3/ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'balance' }) })).json()).balance?.ledger?.KRW); assert.equal(Number(String(bal).replace(/[^0-9]/g, '')), krw0 + 1_000_000, `서비스 장부: ${bal}`); }
+      const bought = ledgerOuts.find((x) => /^buy:/.test(x.body) && x.out?.ok); assert.ok(bought, `구매가 다시 확인 뒤에 처리되지 않았다: ${j(ledgerOuts.map((x) => [x.body, x.out?.reason ?? x.out?.ok]))}`);
+      const cost = Number(String(bought.out.costKrw).replace(/[^0-9]/g, ''));
+      assert.equal(await krwNow(), krw0 + 1_000_000 - cost, '입금·구매가 정확히 한 번씩 반영되지 않았다(fix round 1 M-5(b))');
+      { const bal = await rpPage.evaluate(async () => (await (await fetch('/api/mode3/ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'balance' }) })).json()).balance?.ledger?.KRW); assert.equal(Number(String(bal).replace(/[^0-9]/g, '')), krw0 + 1_000_000 - cost, `서비스 장부: ${bal}`); }
       assert.equal(revalPosts(J).length, rv0 + 1, '서비스에 다시 확인을 한 번 보내지 않았다');
       { const rvBody = JSON.parse(revalPosts(J).at(-1).body); assert.deepEqual(Object.keys(rvBody).sort(), ['proof', 'publicSignals', 'r_s', 'sig']); }
-      { const sent = ledgerPosts(J).slice(l0).map((r) => JSON.parse(r.body).body); assert.equal(sent.length, 2, j(sent)); assert.match(sent[0], /^deposit:\d+$/); assert.match(sent[1], /^deposit:\d+$/); assert.notEqual(sent[1], sent[0], '다시 보낸 본문이 거절된 본문과 같다(시각을 새로 넣지 않았다)'); }
+      { const sent = ledgerPosts(J).slice(l0).map((r) => JSON.parse(r.body).body), dep = sent.filter((b) => /^deposit:\d+$/.test(b)), buy = sent.filter((b) => /^buy:/.test(b));
+        assert.equal(dep.length, 2, j(sent)); assert.equal(buy.length, 2, j(sent)); assert.notEqual(dep[1], dep[0], '다시 보낸 본문이 거절된 본문과 같다(시각을 새로 넣지 않았다)'); assert.notEqual(buy[1], buy[0]); }
       { const st = await rpPage.evaluate(async () => ({ bar: document.getElementById('sessionBar') !== null, login: document.getElementById('loginBtn').checkVisibility(), me: (await fetch('/api/rp/me')).status }));
         assert.deepEqual(st, { bar: false, login: false, me: 200 }, j(st)); }
       await shot(rpPage, 'rp_deposit_after_recheck'); await rpPage.setViewportSize({ width: 390, height: 800 }); await shot(rpPage, 'narrow_rp_deposit_after_recheck'); await rpPage.setViewportSize({ width: 1280, height: 720 });
@@ -2860,6 +2880,61 @@ try {
       // 새로 고쳐도 로그인 상태다(서비스가 세션을 다시 묶었다)
       await rpPage.reload(); await rpPage.waitForFunction(() => document.getElementById('logoutBtn')?.checkVisibility(), null, { timeout: 15_000 }); await rpPage.waitForTimeout(2500);
       assert.equal(await rpPage.evaluate(() => document.getElementById('loginBtn').checkVisibility()), false, '새로 고치니 로그아웃 상태다');
+      await rpPage.close(); await kp.close();
+    } finally { await J.ctx.close(); await K.ctx.close(); for (const u of [uidJ, uidK]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
+  });
+  // 2026-12-22(사용자 결정 D3): 등록부가 두 번 연달아 바뀐 경합 — 첫 시도는 지금처럼 조용히 다시 하고(거래 없음), 다시 보낸 둘째 시도에는 표시(expectReject)를 달아 그것도 경합이면
+  // 서비스가 그 거래를 실제로 내서 계정이 StaleRegistryRoot 로 거절한다. 문장은 "자격증명이 내려갔다" 가 아니라 "증명을 만든 뒤 등록부가 바뀌었다 — 다시 보내면 된다"(이 세션의
+  // 자격증명은 등록부에 그대로다). 서비스 결과 칸·/user "보낸 트랜잭션" 이 같은 말, 로그인 그대로. 그전에는 둘째 시도도 거래 없이 relay_gas 로 끝났다
+  await t('D3 두 번 연달아 바뀐 경합: 다시 보낸 둘째 시도에 표시 → 계정이 체인에서 StaleRegistryRoot 로 거절(거래 링크) — 서비스 결과 칸·/user 표가 "등록부가 바뀌었다·자격증명은 그대로" 로 말하고 로그인 그대로; 같은 버튼으로 다시 보내면 보낸다', async () => {
+    const J = await newBrowserWith('f3'.repeat(32)), K = await newBrowserWith('f4'.repeat(32)), uidJ = uidOf(google.provider, 'google-user-race2J'), uidK = uidOf(google.provider, 'google-user-race2K');
+    const asJ = () => { google.setNextSub('google-user-race2J'); google.setNextClaims({ email: 'jay2@example.com', email_verified: true }); }, asK = () => { google.setNextSub('google-user-race2K'); google.setNextClaims({ email: 'kim2@example.com', email_verified: true }); };
+    const RACED = '블록에 실리기 전에 등록부가 바뀌어';
+    try {
+      asK(); { const { rpPage } = await startLogin(K.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await rpPage.close(); }
+      const kp = await openUser(await K.ctx.newPage()); await kp.waitForSelector('#wa_country');
+      /** 다른 사용자(K)의 속성 저장 — 등록부 root 가 바뀐다(J 의 자격증명은 그대로). 앞 저장의 결과 칸을 비우고 기다린다 */
+      const kSave = async (year) => {
+        await kp.bringToFront(); await kp.evaluate(() => { const e = document.getElementById('attrCardVerdict'); e.textContent = ''; e.className = ''; });
+        await kp.fill('#wa_birthYear', year); await kp.selectOption('#wa_country', 'DE'); await kp.click('#attrSaveBtn'); await waitText(kp, '#attrCardVerdict', '저장했습니다', 150_000);
+      };
+      asJ(); const { rpPage } = await startLogin(J.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const relays = []; let raceErr = null;   // 가로채는 처리기 안의 오류는 프로세스를 죽인다 — 모아 두었다가 아래에서 던진다
+      await J.ctx.route('**/api/mode3/relay', async (route) => {
+        try {
+          const body = JSON.parse(route.request().postData() ?? '{}');
+          if (relays.length < 2) await kSave(relays.length ? '1979' : '1978');   // 준비는 끝났고 아직 보내지 않았다 — 두 번 다 다른 사용자의 저장이 root 를 바꾼다
+          const res = await route.fetch(); const out = await res.json(); relays.push({ body, out }); await route.fulfill({ response: res, json: out });
+        } catch (e) { raceErr ??= e; await route.continue().catch(() => {}); }
+      });
+      const g0 = J.hits.get;
+      await rpPage.bringToFront(); await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage); await rpPage.click('#txBtn');
+      await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 360_000 });
+      await J.ctx.unroute('**/api/mode3/relay');
+      if (raceErr) throw raceErr;
+      assert.equal(relays.length, 2, j(relays.map((x) => x.out)));
+      assert.deepEqual([relays[0].out.reason, relays[0].out.detail, relays[0].body.expectReject], ['relay_gas', 'StaleRegistryRoot', undefined], j(relays[0]));
+      assert.equal(relays[1].body.expectReject, 'StaleRegistryRoot', `다시 보낸 둘째 시도에 표시가 없다: ${j(relays[1].body)}`);
+      assert.equal(relays[1].out.ok, true, `둘째 시도의 거래를 내지 않았다: ${j(relays[1].out)}`); assert.equal(relays[1].out.rejected, 'StaleRegistryRoot', j(relays[1].out));
+      const txHash = relays[1].out.txHash;
+      { const rc = await chainRead.getTransactionReceipt(txHash); assert.equal(rc?.status, 0, '둘째 시도가 체인에서 거절된 거래로 남지 않았다'); assert.equal(await revertNameOf(txHash), 'StaleRegistryRoot'); }
+      const tv = await flat(rpPage, '#txVerdict');
+      assert.ok(tv.startsWith('✕') && tv.includes(RACED) && tv.includes('자격증명은 등록부에 그대로') && tv.includes('로그아웃할 필요는 없습니다'), `서비스 결과 칸: ${tv}`);
+      assert.equal(/속성을 바꿔 저장했거나|계정이 폐기됐거나/.test(tv), false, `경합의 거절을 내려간 자격증명으로 말한다: ${tv}`);
+      assert.equal(await rpPage.evaluate((h) => [...document.querySelectorAll('#txVerdict a, #txVerdict code')].some((e) => e.title === h), txHash), true, '결과 칸에 그 거래의 링크가 없다');
+      assert.equal(J.hits.get - g0, 1, `패스키를 한 번이 아니게 물었다: ${j(J.hits)}`);
+      assert.equal(await rpPage.evaluate(() => document.getElementById('loginBtn').checkVisibility()), false, '로그아웃 상태가 됐다');
+      await shot(rpPage, 'rp_registry_raced_twice');
+      // /user "보낸 트랜잭션": 거절됨(StaleRegistryRoot) + 같은 까닭
+      { const up = await openUser(await J.ctx.newPage());
+        const t0 = Date.now(); let row = null;
+        for (;;) { row = await up.evaluate((h) => { for (const tr of document.querySelectorAll('#txsList tbody tr')) if ([...tr.querySelectorAll('code')].some((c) => c.title === h)) return tr.cells[tr.cells.length - 1].textContent ?? ''; return null; }, txHash); if (row && row.includes('StaleRegistryRoot')) break; if (Date.now() - t0 > 30_000) throw new Error(`보낸 트랜잭션 줄: ${row}`); await up.waitForTimeout(500); }
+        assert.ok(row.includes('거절됨(StaleRegistryRoot)') && row.includes(RACED) && !/속성을 바꿔 저장했거나/.test(row), `/user 표: ${row}`);
+        await shot(up, 'user_txs_registry_raced'); await up.close(); }
+      // 같은 버튼으로 다시 보내면 지금의 등록부로 증명을 새로 만들어 보낸다
+      await rpPage.bringToFront(); await rpPage.click('#txBtn');
+      await rpPage.waitForFunction(() => { const v = document.getElementById('txVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 240_000 });
+      { const v = await flat(rpPage, '#txVerdict'); assert.ok(v.startsWith('✓') && v.includes('보냈습니다'), `다시 보낸 출금: ${v}`); }
       await rpPage.close(); await kp.close();
     } finally { await J.ctx.close(); await K.ctx.close(); for (const u of [uidJ, uidK]) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
@@ -3041,9 +3116,10 @@ try {
       await rpPage.close();
     } finally { await X.ctx.close(); for (const u of uids) await cia.adminPost('/cia/account/delete', { uid: u }).catch(() => {}); }
   });
-  // 2026-12-15(후속 G2): 서비스 화면의 승인 창은 한 번에 하나 — 승인 창이 열린 동안 입금·구매·출금은 잠기고, 누르면 열린 창을 앞으로 가져오며 그 결과 칸에 진행 중 문장(창이 끝나면 지운다).
+  // 2026-12-15(후속 G2): 서비스 화면의 승인 창은 한 번에 하나 — 승인 창이 열린 동안 출금·로그인은 잠기고, 누르면 열린 창을 앞으로 가져오며 그 결과 칸에 진행 중 문장(창이 끝나면 지운다).
+  // 2026-12-22(사용자 결정 D2): 입금·구매·잔액은 창이 필요 없어 잠그지 않는다(그전에는 함께 잠갔다).
   // 거절된 입금(revalidate_required)의 답이 출금 창이 열린 동안 오면 다시 확인의 창을 하나 더 열지 않고, 출금 창이 끝나면 "요청은 보내지 않았습니다" — 다음 누름은 다시 확인의 창부터 연다
-  await t('승인 창은 한 번에 하나(후속 G2): 출금 창이 열린 동안 입금·구매·출금 → 창이 하나뿐·요청 없음·입금 칸에 진행 중 문장 → 출금이 끝나면 그 문장이 지워지고 입금은 평소대로; 거절된 입금의 답이 출금 창이 열린 동안 오면 둘째 창 없음 → 출금이 끝나면 "다른 승인 창이 열려 있어 다시 확인하지 않았습니다" → 다시 누르면 다시 확인의 창부터 열어 입금', async () => {
+  await t('승인 창은 한 번에 하나(후속 G2·D2): 출금 창이 열린 동안 입금·구매·출금 → 창이 하나뿐·입금·구매는 보내 그 칸에 결과(출금 칸의 진행 표시는 그대로) → 출금이 끝나도 그 결과가 남고 입금은 평소대로; 거절된 입금의 답이 출금 창이 열린 동안 오면 둘째 창 없음 → 출금이 끝나면 "다른 승인 창이 열려 있어 다시 확인하지 않았습니다" → 다시 누르면 다시 확인의 창부터 열어 입금', async () => {
     const X = await newBrowserWith('cd'.repeat(32)), uids = [uidOf(google.provider, 'google-user-oneW')];
     const NOTE = '승인 창에서 진행 중입니다 — 그 창의 안내를 따르세요.';
     try {
@@ -3052,26 +3128,31 @@ try {
       const loggedIn = () => rpPage.evaluate(() => !document.getElementById('loginBtn').checkVisibility() && document.getElementById('assetsLoggedIn').checkVisibility());
       const krwNow = async () => Number(String(await rpPage.evaluate(async () => (await (await fetch('/api/mode3/ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'balance' }) })).json()).balance?.ledger?.KRW)).replace(/[^0-9]/g, ''));
       await rpPage.fill('#buyAmount', '0.001'); await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage);
-      // ⓐ 출금 창이 열린 동안(패스키 확인을 8초 늦춘다) 입금·구매·출금을 누른다
-      await slowPasskeyOnce(X.ctx, 8000);
+      // ⓐ 출금 창이 열린 동안(패스키 확인을 늦춘다) 입금·구매·출금을 누른다 — 2026-12-22(사용자 결정 D2): 입금·구매는 창이 필요 없어 보낸다(결과는 입금·구매 칸에,
+      // 출금 칸의 진행 표시는 그대로). 출금은 창이 필요한 동작이라 지금처럼 하나 — 열린 창을 앞으로 가져올 뿐 창을 더 열지 않는다. 그전에는 입금·구매도 보내지 않았다
+      await slowPasskeyOnce(X.ctx, 15000);
       let l0 = ledgerPosts(X).length; const krw0 = await krwNow();
       const [txWin] = await Promise.all([X.ctx.waitForEvent('page', { timeout: 30_000 }), rpPage.click('#txBtn')]);
       { const more = []; const onPage = (p) => more.push(p); X.ctx.on('page', onPage);
-        await rpPage.bringToFront(); await rpPage.click('#depositBtn'); await rpPage.click('#buyBtn'); await rpPage.click('#txBtn'); await rpPage.waitForTimeout(1500);
+        await rpPage.bringToFront(); const tv0 = await flat(rpPage, '#txVerdict');
+        await rpPage.click('#depositBtn'); await settled(rpPage, 'ledgerVerdict');
+        { const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok(lv.startsWith('✓입금 완료'), `출금 창이 열린 동안 누른 입금: ${lv}`); }
+        await rpPage.click('#buyBtn'); await rpPage.waitForFunction(() => !document.getElementById('ledgerVerdict').textContent.includes('입금'), null, { timeout: 20_000 }); await settled(rpPage, 'ledgerVerdict');
+        { const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok(lv.startsWith('✓구매 완료'), `출금 창이 열린 동안 누른 구매: ${lv}`); }
+        await rpPage.click('#txBtn'); await rpPage.waitForTimeout(1500);
         X.ctx.off('page', onPage);
         assert.equal(more.length, 0, `출금 창이 열린 동안 승인 창이 ${more.length}개 더 열렸다`);
         assert.equal(txWin.isClosed(), false, '시험 전제: 출금 창이 아직 열려 있다');
-        assert.equal(ledgerPosts(X).length, l0, `출금 창이 열린 동안 입금·구매 요청이 나갔다: ${j(ledgerPosts(X).slice(l0).map((r) => r.body))}`);
-        const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok(lv.includes(NOTE), `입금·구매 칸: ${lv}`); }
+        assert.deepEqual(ledgerPosts(X).slice(l0).map((r) => JSON.parse(r.body).body.split(':')[0]), ['deposit', 'buy'], `출금 창이 열린 동안 나간 장부 요청: ${j(ledgerPosts(X).slice(l0).map((r) => r.body))}`);
+        assert.equal(await flat(rpPage, '#txVerdict'), tv0, '입금·구매가 출금 칸의 진행 표시를 바꿨다'); }
       await settled(rpPage, 'txVerdict');
       { const tv = await flat(rpPage, '#txVerdict'); assert.ok(tv.includes('보냈습니다'), tv); }
-      await rpPage.waitForFunction((n) => !document.getElementById('ledgerVerdict').textContent.includes(n), NOTE, { timeout: 10_000 }).catch(() => {});
-      { const lv = await flat(rpPage, '#ledgerVerdict'); assert.equal(lv.includes('진행 중'), false, `출금 창이 끝났는데 진행 중 문장이 남았다: ${lv}`); }
-      assert.equal(await krwNow(), krw0, '잠긴 동안 누른 입금이 반영됐다');
+      { const lv = await flat(rpPage, '#ledgerVerdict'); assert.ok(lv.startsWith('✓구매 완료') && !lv.includes('진행 중'), `출금 창이 끝나며 구매 결과를 지우거나 덮었다: ${lv}`); }
+      const krwA = await krwNow(); assert.ok(krwA > krw0 && krwA < krw0 + 1_000_000, `창이 열린 동안의 입금·구매가 한 번씩 반영되지 않았다: ${krw0} → ${krwA}`);
       { const more = []; const onPage = (p) => more.push(p); X.ctx.on('page', onPage);
-        await rpPage.click('#depositBtn'); await settled(rpPage, 'ledgerVerdict'); X.ctx.off('page', onPage);
+        await rpPage.click('#depositBtn'); await rpPage.waitForFunction(() => document.getElementById('ledgerVerdict').textContent.includes('입금'), null, { timeout: 20_000 }); await settled(rpPage, 'ledgerVerdict'); X.ctx.off('page', onPage);
         assert.equal(more.length, 0); assert.ok((await flat(rpPage, '#ledgerVerdict')).startsWith('✓입금 완료'), await flat(rpPage, '#ledgerVerdict')); }
-      assert.equal(await krwNow(), krw0 + 1_000_000);
+      assert.equal(await krwNow(), krwA + 1_000_000);
       if (!txWin.isClosed()) await txWin.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
       // ⓑ 등록부를 바꾼 뒤(다른 사용자의 첫 로그인) 입금의 답을 붙잡아 두고 출금 창을 연 다음 놓는다 — 답(revalidate_required)이 출금 창이 열린 동안 온다
       await newcomer('ce'.repeat(32), 'google-user-oneW2', uids);

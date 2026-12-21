@@ -657,10 +657,13 @@ try {
     await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
     await Promise.all([A.ctx.waitForEvent('page'), page.click('#zklBtn')]);
     await waitText(page, '#verdict', '로그인 성공', 120_000);
-    // A#16(판정 P6): 보관 출금도 빈 칸·0 은 요청을 만들지 않고 bad_amount
+    // A#16(판정 P6): 보관 출금도 빈 칸은 요청을 만들지 않고 bad_amount. 0 은 2026-12-22(사용자 결정 D1)부터 미리 막지 않는다 — 요청을 보내 서비스가 답한다
     { const n0 = A.reqs.length;
-      for (const v of ['', '0']) { await page.fill('#txTo', TO); await page.fill('#txValue', v); await page.click('#txBtn'); await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000); }
-      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/rp/ledger') && r.body.includes('withdraw')).length, 0, '빈 칸·0 의 보관 출금 요청이 나갔다'); }
+      await page.fill('#txTo', TO); await page.fill('#txValue', ''); await page.click('#txBtn'); await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000);
+      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/rp/ledger') && r.body.includes('withdraw')).length, 0, '빈 칸의 보관 출금 요청이 나갔다');
+      await page.fill('#txValue', '0'); await page.click('#txBtn');
+      const v0 = await settled(page, '#txVerdict'); assert.equal(v0.includes('금액 형식이 틀렸습니다'), false, `0 ETH 보관 출금을 미리 막았다: ${v0}`);
+      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/rp/ledger') && /withdraw:0x[0-9a-fA-F]{40}:0:/.test(r.body)).length, 1, '0 ETH 보관 출금 요청이 나가지 않았다'); }
     await page.route('**/api/rp/ledger', (r) => r.abort());
     for (const btn of ['#depositBtn', '#balanceBtn']) {
       await page.click(btn);
@@ -673,11 +676,12 @@ try {
     await page.close();
   });
 
-  await t('A#16 출금 금액: 빈 칸·0·uint256 밖은 승인 창을 열지 않고 "금액 형식이 틀렸습니다" — 빈 칸이 0 ETH 거래로 나가지 않는다', async () => {
+  // 2026-12-22(사용자 결정 D1): 0 ETH 출금은 미리 막지 않는다 — 승인 창 → 중계로 가 다른 출금과 같은 결과(계정은 0 ETH 출금을 받는다). 빈 칸·uint256 밖은 그대로 bad_amount
+  await t('A#16·D1 출금 금액: 빈 칸·uint256 밖은 승인 창을 열지 않고 "금액 형식이 틀렸습니다" — 빈 칸이 0 ETH 거래로 나가지 않는다; 0 ETH 는 승인 창을 지나 "0 ETH 를 보냈습니다"', async () => {
     const page = await freshLogin(A);
     let opened = 0; const onPage = () => { opened++; }; A.ctx.on('page', onPage);
     try {
-      for (const v of ['', '0', '0.0', `1${'0'.repeat(78)}`]) {
+      for (const v of ['', `1${'0'.repeat(78)}`]) {
         await page.fill('#txTo', TO); await page.fill('#txValue', v); await page.click('#txBtn');
         await waitText(page, '#txVerdict', '금액 형식이 틀렸습니다', 10_000);
         await page.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
@@ -685,21 +689,38 @@ try {
       await page.waitForTimeout(500);
       assert.equal(opened, 0, '금액이 틀렸는데 승인 창이 열렸다');
     } finally { A.ctx.off('page', onPage); }
+    const n0 = A.reqs.length;
+    await page.fill('#txTo', TO); await page.fill('#txValue', '0'); await page.click('#txBtn');
+    const v = await settled(page, '#txVerdict', 120_000);
+    assert.ok(v.startsWith('✓') && v.includes('0 ETH 를 보냈습니다'), `0 ETH 출금: ${v}`);
+    assert.equal(relayPosts(A, n0), 1, '0 ETH 출금이 중계로 가지 않았다');
     await page.close();
   });
 
-  await t('A#12 출금 창이 열린 동안 누른 입금은 창이 끝난 뒤 "보내지 않았습니다" 를 남긴다(빈칸이 되지 않는다) — 장부는 그대로', async () => {
+  // 2026-12-22(사용자 결정 D2): 승인 창이 열려 있어도 입금·구매·잔액은 보낸다(창이 필요 없는 동작) — 결과는 자기 칸에, 출금 칸의 진행 표시는 그대로다.
+  // 그전(점검 A#12)에는 보내지 않고 창이 끝난 뒤 "보내지 않았습니다" 를 남겼다
+  await t('A#12·D2 출금 창이 열린 동안 누른 입금·잔액은 보내 자기 칸에 결과를 보인다 — 출금 칸의 진행 표시를 덮지 않고, 창을 닫은 뒤에도 입금 결과가 남는다', async () => {
     const page = await freshLogin(A);
     const untrap = await chainTrap(A, 'hold');
     try {
       const n0 = A.reqs.length;
       const popup = await clickTx(A, page, '0.0001');
       await popupSays(popup, 'ETH', 30_000);
+      const tv0 = await flat(page, '#txVerdict');
       await page.bringToFront(); await page.click('#depositBtn');
-      await waitText(page, '#ledgerVerdict', '진행 중', 10_000);
+      { const lv = await settled(page, '#ledgerVerdict', 20_000); assert.ok(lv.startsWith('✓입금 완료'), `출금 창이 열린 동안 누른 입금: ${lv}`); }
+      await page.click('#balanceBtn');
+      await page.waitForFunction(() => !document.getElementById('ledgerVerdict').textContent.includes('입금'), null, { timeout: 20_000 });
+      { const lv = await settled(page, '#ledgerVerdict', 20_000); assert.ok(lv.startsWith('✓'), `출금 창이 열린 동안 누른 잔액 새로고침: ${lv}`); }
+      assert.equal(popup.isClosed(), false, '시험 전제: 출금 창이 아직 열려 있다');
+      assert.equal(await flat(page, '#txVerdict'), tv0, '입금·잔액이 출금 칸의 진행 표시를 바꿨다');
+      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('deposit')).length, 1, '입금 요청이 한 번 나가지 않았다');
+      await page.click('#depositBtn'); await page.waitForFunction(() => document.getElementById('ledgerVerdict').textContent.includes('입금'), null, { timeout: 20_000 });
+      const lvDone = await settled(page, '#ledgerVerdict', 20_000); assert.ok(lvDone.startsWith('✓입금 완료'), lvDone);
       await popup.close();
-      await waitText(page, '#ledgerVerdict', '보내지 않았습니다', 15_000);
-      assert.equal(A.reqs.slice(n0).filter((r) => r.url.endsWith('/api/mode3/ledger') && r.body.includes('deposit')).length, 0, '입금 요청이 나갔다');
+      await waitText(page, '#txVerdict', '아무것도 보내지 않았', 15_000);
+      await page.waitForTimeout(800);
+      assert.equal(await flat(page, '#ledgerVerdict'), lvDone, '출금 창이 끝나며 입금 결과를 지우거나 덮었다');
     } finally { await untrap(); }
     await page.close();
   });
