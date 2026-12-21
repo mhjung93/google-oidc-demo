@@ -936,7 +936,8 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     if (channel !== 'cookie') return bad('malformed', { detail: '보관 계정 출금은 /api/rp/ledger 로' });
     let to; try { if (!/^0x[0-9a-fA-F]{40}$/.test(wd[1])) throw new Error('shape'); to = ethers.getAddress(wd[1]); } catch { return bad('bad_address'); }
     const wei = BigInt(wd[2]);
-    if (wei <= 0n || wei >= 2n ** 256n) return bad('bad_amount');
+    // 0 ETH(2026-12-22 사용자 결정 D1, 래퍼 방식만): 미리 막지 않고 단순 송금으로 낸다 — 서비스 화면·/user 의 출금과 같은 규칙. 다른 방식은 그대로 0 이 bad_amount
+    if ((WALLET_KIND !== 'zkwrapper' && wei <= 0n) || wei >= 2n ** 256n) return bad('bad_amount');
     const chainAcct = chainAccountOf(account), from = chainAcct.address;
     let fees;
     try { fees = await custodyFees(); } catch { return { status: 503, body: { ok: false, reason: 'withdraw_failed' } }; }
@@ -1214,6 +1215,7 @@ app.get('/api/mode3/trace/requests', requireRpAdmin, async (req, res) => {
 // 2026-12-11(스펙 attr-save-retires-credential §6·D6): StaleRegistryRoot 는 요청 몸에 지갑의 표시 expectReject: 'StaleRegistryRoot' 가 있을 때만 보낸다. 중계는 "자격증명이 내려감" 과
 //   "정직한 경합(prepare 와 send 사이 남의 변경으로 root 만 바뀜 — rootWindow 0 이면 매번)" 을 가를 수 없다 — 둘 다 같은 되돌림이다. 표시가 없으면 400 relay_gas 이고 자리를 돌려주며,
 //   지갑이 새 root 로 한 번 자동으로 다시 증명해 보낸다(D10 — 성공으로 가는 길이라 9부에서도 그대로 둔다). 표시가 있어도 다른 이름으로 되돌려지면 그 이름으로 보낸다.
+//   2026-12-22(사용자 결정 D3): 지갑은 그 다시 보내는 둘째 시도에 표시를 단다 — 둘째도 경합이면 여기서 거절 거래로 체인에 나가 계정이 거절한다(통과할 거래면 표시와 상관없이 보통 거래).
 const RELAY_GAS_CAP = BigInt(process.env.MODE3_RELAY_GAS_CAP || 1_200_000);
 const RELAY_RATE = Number(process.env.MODE3_RELAY_RATE || 10);     // 계정당 분당
 // 거절될 거래의 가스 — 주면 정수이고 21000 ≤ 값 ≤ 중계 상한이어야 한다. 아니면 기동하지 않는다(조용히 자르거나 고치지 않는다). 2026-12-20(판정 N1) 부터 중계의 거절 거래에는

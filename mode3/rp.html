@@ -807,7 +807,8 @@
     let activePopup = null;   // 지금 열려 있는 승인 창(없으면 null)
     const focusPopup = () => { try { if (activePopup && !activePopup.closed) activePopup.focus(); } catch { /* 다른 오리진으로 가 있는 동안에는 못 건드릴 수 있다 */ } };
     // 승인 창은 한 번에 하나(2026-12-15 후속 G2, zkIdP 방식만): 승인 창(로그인·zkLogin 방식·출금·다시 확인)이 열려 있는 동안 — 창을 여는 순간부터 결과·취소·창 닫힘·시간 초과·오류로 끝날 때까지 —
-    // 입금·구매·출금·로그인을 잠근다(다시 확인은 창부터 열고, 서비스에 다시 묶는 요청까지 잠근다 — 그전의 화면 잠금과 같다). 로그인·출금의 창을 열기 전의 일(챌린지 요청 등) 동안은 잠그지 않는다
+    // 출금·로그인을 잠근다(다시 확인은 창부터 열고, 서비스에 다시 묶는 요청까지 잠근다 — 그전의 화면 잠금과 같다; 2026-12-22 사용자 결정 D2 부터 창이 필요 없는 입금·구매·잔액은
+    // 잠그지 않는다 — zkidLedger). 로그인·출금의 창을 열기 전의 일(챌린지 요청 등) 동안은 잠그지 않는다
     // — 창 없이 "승인 창에서 진행 중" 이라 하지 않게(후속 검토 M-4). 잠긴 동안 누르면 새 창을 열지 않고 열린 창을 앞으로 가져오고, 누른 동작의 결과 칸에 "승인 창에서 진행 중입니다 — 그 창의 안내를
     // 따르세요." 를 보인다. 그 문장은 창이 끝날 때 지운다(누른 동작은 하지 않았다) — 그사이 다른 결과로 바뀐 칸은 그대로 둔다. 창이 끝난 뒤 덧붙일 문장이 있는 칸(거절된 입금·구매)은 그 동작이
     // 끝날 때 정리한다. 진행 중인 동작 자신의 결과 칸은 건드리지 않는다(그 칸이 이미 진행을 말한다). 잠금은 창이 끝나면 바로 풀린다 — "로그인 성공" 을 보고 곧바로 누른 구매가 막히지 않게
@@ -1812,10 +1813,14 @@
     /** zkIdP 방식의 장부 요청(2026-11-26 부터 쿠키 세션 — 승인 창으로 서명하지 않는다): /api/mode3/ledger. 움직이는 요청이 revalidate_required 로 거절되면 다시 확인하고 한 번 다시 보낸다. */
     async function zkidLedger(body, { busyBtn, okTitle, okSummary, quiet = false, verdictEl = null } = {}) {
       const vEl = verdictEl ?? $('ledgerVerdict'), moving = body !== 'balance';
-      // 승인 창이 열려 있는 동안(다시 확인·출금·로그인 — 2026-12-15 후속 G2): 창을 하나 더 열거나 요청을 보내지 않고 열린 창을 앞으로
-      // 창이 끝나면(2026-12-19 점검 A#12) "진행 중" 문장을 지우기만 하지 않고 그 누름은 보내지 않았다고 남긴다 — 그전에는 빈칸이 돼 입금했는지 알 수 없었다
-      if (moving && !quiet && lockedPress(vEl, (el) => setVerdict(el, false, 'request_failed', () => ({ summary: tt('rp_ledger_locked_unsent') || '승인 창이 열려 있는 동안 누른 요청은 보내지 않았습니다 — 잔액은 그대로입니다. 다시 누르세요.' })))) return null;
-      if (busyBtn && busyBtn.dataset.tourBusy === '1') return null;
+      // 2026-12-22(사용자 결정 D2): 승인 창(로그인·출금·다시 확인)이 열려 있어도 입금·구매·잔액은 보낸다 — 이 요청은 쿠키 세션이라 창이 필요 없다(그전에는 2026-12-15 후속 G2 부터
+      // 창이 끝날 때까지 보내지 않고 "보내지 않았습니다" 를 남겼다). 그 잠금이 막던 경합 — 거절된 입금(revalidate_required)이 다른 창이 열린 동안 둘째 창을 여는 것 — 은 아래의
+      // revalidate_required 갈래가 그대로 막는다(둘째 창 없이 rp_recheck_other_window). 다시 확인 중에 보낸 입금·구매는 revalidate_required 를 받아 같은 다시 확인(recheckOnce)을 기다렸다 이어 간다.
+      // 같은 버튼의 연타는 지금처럼 보내지 않는다(그 버튼의 요청이 다시 확인의 창을 기다리는 중이면 그 창을 앞으로)
+      if (busyBtn && busyBtn.dataset.tourBusy === '1') { if (windowLocked()) focusPopup(); return null; }
+      // 이 칸이 열려 있는 다시 확인 창의 칸이면(입금·구매·잔액이 같은 칸을 쓴다) 그 창의 진행 문장을 덮지 않는다 — "처리 중" 을 그리지 않고, 창이 열린 동안 끝난 결과에는 그 문장을 한 줄 남긴다
+      const windowCard = () => windowLocked() && windowRun.kind === 'recheck' && windowRun.card === vEl;
+      const windowNote = () => (windowCard() ? { note: tt('rp_recheck_in_popup') } : {});
       if (!currentSession) { if (!quiet) setVerdict(vEl, false, 'request_failed', { reason: 'no_session' }); return null; }
       const rs = currentSession;
       // 승인 창이 막혔던 세션: 이번 누름은 요청보다 창을 먼저 연다(누름의 제스처 안 — 아래 첫 await 보다 앞에서 window.open)
@@ -1844,7 +1849,7 @@
           if (!c.ok) return await recheckFailed(c, true);
           rechecked = true; rb = await send(freshBody(body));
         } else {
-          if (!quiet) pendingVerdict(vEl, 'working');
+          if (!quiet && !windowCard()) pendingVerdict(vEl, 'working');
           rb = await send(body);
           if (currentSession !== rs) return null;
           if (!rb.ok && rb.reason === 'revalidate_required' && moving && !quiet) {
@@ -1865,13 +1870,14 @@
         log(`장부 요청: ${JSON.stringify(rb)}`);
         // 다시 확인한 뒤에도 또 revalidate_required — 그사이 등록부가 또 바뀌었다. 되풀이하지 않는다(로그인 그대로, 다시 누르면 다시 확인한다)
         if (!rb.ok && rechecked && rb.reason === 'revalidate_required') rb = { ...rb, reason: 'registry_changed_again' };
+        const wn = windowNote();   // D2: 다시 확인 창이 아직 열려 있으면 그 진행 문장을 결과 아래에 남긴다
         if (!rb.ok) {
           if (quiet) { blankLedger(); return null; }   // 조용한 읽기가 실패하면 처음 값(0)을 실제 잔액처럼 남기지 않는다(2026-12-19 점검 A#21)
-          setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash) });   // 구매 거래가 나갔으면 그 링크(O6)
+          setVerdict(vEl, false, 'request_failed', { reason: rb.reason === 'no_session' ? 'no_rp_session' : rb.reason ?? 'internal', detail: rb, ...txLinkArgs(rb.txHash), ...wn });   // 구매 거래가 나갔으면 그 링크(O6)
           return null;
         }
         if (rb.balance) applyLedger(rb.balance);
-        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, ...txLinkArgs(rb.txHash), detail: rb }));   // 구매의 거래 링크(O6)
+        if (!quiet) setVerdict(vEl, true, okTitle ?? 'request_ok', () => ({ summary: okSummary ? okSummary(rb) : undefined, ...txLinkArgs(rb.txHash), detail: rb, ...wn }));   // 구매의 거래 링크(O6)
         progress.used = true;
         renderGuide();
         return rb;
@@ -1879,8 +1885,8 @@
         // 서비스에 닿지 못했다(2026-12-19 점검 A#18): 영문 원문이 아니라 rp_unreachable_request — 조용한 읽기는 잔액을 "-" 로(A#21)
         log(`오류: ${e.message}`);
         // 상한을 넘긴 입금·구매(2026-12-19 남긴 것 L10 — 판정 P1): 서비스가 그사이 반영했을 수 있다 — "실패" 가 아니라 확인하지 못했다고 말하고 잔액을 다시 읽는다
-        if (!quiet && moving && timedOut(e)) { setVerdict(vEl, null, 'request_unconfirmed', { pending: true, reason: 'rp_unreachable_request', detail: e.message }); refreshLedger(); return null; }
-        if (quiet) blankLedger(); else setVerdict(vEl, false, 'request_failed', { reason: 'rp_unreachable_request', detail: e.message });
+        if (!quiet && moving && timedOut(e)) { setVerdict(vEl, null, 'request_unconfirmed', { pending: true, reason: 'rp_unreachable_request', detail: e.message, ...windowNote() }); refreshLedger(); return null; }
+        if (quiet) blankLedger(); else setVerdict(vEl, false, 'request_failed', { reason: 'rp_unreachable_request', detail: e.message, ...windowNote() });
         return null;
       } finally { if (busyBtn) delete busyBtn.dataset.tourBusy; }
     }
@@ -1954,10 +1960,10 @@
       if (lockedPress($('txVerdict'))) return;   // 다른 승인 창(다시 확인·로그인)이 열려 있다 — 2026-12-12 다시 확인 중, 2026-12-15 후속 G2 모든 승인 창
       // 보관 계정 출금(2026-11-10, R5 — 2026-11-25 부터 체인 주소): 서비스가 보관한 이 계정의 키로 서명해 보낸다(from = 내 주소) — 쿠키 세션으로(zkIdP 로그인도 쿠키 세션을 만든다).
       if (!currentSession) {   // 2026-11-23: 출처는 세션 종류로 — zk 로그인 세션이 없으면(소셜 로그인) 거래소 보관
-        // 래퍼 방식(점검 A#16 — 판정 P6): 빈 칸·0·uint256 밖은 보내지 않고 bad_amount(서버도 0 은 bad_amount — 두 출금 길이 같다). 다른 방식은 그대로
+        // 래퍼 방식(점검 A#16 — 판정 P6): 빈 칸·uint256 밖은 보내지 않고 bad_amount. 0 ETH 는 2026-12-22(사용자 결정 D1)부터 보낸다(서버도 받는다 — 두 출금 길·/user 와 같은 규칙). 다른 방식은 그대로
         const WR = info?.walletKind === 'zkwrapper', ethText = $('txValue').value.trim() || (WR ? '' : '0');
         const to = $('txTo').value.trim(), value = ethToWei(ethText);
-        if (value === null || (WR && (BigInt(value) <= 0n || BigInt(value) >= 2n ** 256n))) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        if (value === null || (WR && BigInt(value) >= 2n ** 256n)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
         if (!rpMe) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'no_session' }); return; }
         $('txBtn').dataset.tourBusy = '1'; $('txHashRow').hidden = true; renderRaceRoots(null); pendingVerdict($('txVerdict'), 'working');
@@ -1998,12 +2004,13 @@
       const showHash = (h) => { if (!h) return; lastTxHash = h; $('txHashCode').textContent = Demo.short(h); $('txHashCode').title = h; $('txHashRow').hidden = false; };
       try {
         // 금액은 누를 때의 글자로(2026-12-19 점검 A#13) — 결과 문장이 승인 창이 열린 동안·끝난 뒤 바뀐 칸의 값을 말하지 않게
-        // 래퍼 방식(2026-12-19 점검 A#16 — 판정 P6): 빈 칸·0·uint256 밖은 요청을 만들 수 없는 금액 — 창을 열지 않고 bad_amount(그전에는 빈 칸이 0 ETH 거래로 나가 "0 ETH 를 보냈습니다").
-        // 그 밖의 양수는 아무리 커도 미리 막지 않는다(잔액 초과는 체인의 거절). 다른 방식은 그대로(빈 칸 = 0)
+        // 래퍼 방식(2026-12-19 점검 A#16 — 판정 P6): 빈 칸·uint256 밖은 요청을 만들 수 없는 금액 — 창을 열지 않고 bad_amount(그전에는 빈 칸이 0 ETH 거래로 나가 "0 ETH 를 보냈습니다").
+        // 0 ETH 는 2026-12-22(사용자 결정 D1)부터 미리 막지 않는다 — 계정은 0 ETH 출금을 받는다(/user 의 보내기와 같은 규칙). 그 밖의 금액도 아무리 커도 미리 막지 않는다(잔액 초과는 체인의 거절).
+        // 다른 방식은 그대로(빈 칸 = 0)
         const WR = info?.walletKind === 'zkwrapper';
         const ethText = $('txValue').value.trim() || (WR ? '' : '0');
         const to = $('txTo').value.trim(), value = ethToWei(ethText);   // 2026-11-05: 입력 단위는 ETH, 요청은 wei
-        if (value === null || (WR && (BigInt(value) <= 0n || BigInt(value) >= 2n ** 256n))) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
+        if (value === null || (WR && BigInt(value) >= 2n ** 256n)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_amount' }); return; }
         // 주소 모양은 승인 창을 열기 전에 본다(2026-12-02) — 그전에는 창이 열리고 패스키까지 간 뒤 "요청 형식이 잘못됐습니다" 로 끝났다
         if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { setVerdict($('txVerdict'), false, 'tx_failed', { reason: 'bad_address' }); return; }
         // 2026-12-18(사용자 지시 "출금을 초과해서 하면 rp에서 거절하는게 아니라 실제로 내고 거절당하는 걸로"): 잔액보다 큰 금액을 창을 열기 전에 막던 사전 검사를 없앴다 —
@@ -2102,6 +2109,10 @@
       return () => {
         // 2026-12-20(9부 M3): 다시 누르면 새 거래가 나간다 — 링크는 늘 이번 누름의 거래다(그전의 repeat·"처음 거절된 거래" 는 없앴다)
         const link = txLinkArgs(result.txHash);
+        // 경합(2026-12-22 사용자 결정 D3): 승인 창이 다시 보낸 둘째 시도도 등록부가 바뀌어 거절됐고 이 세션의 자격증명은 등록부에 그대로다(staleRaced) — 다시 누르면 된다
+        if (result.rejected === 'StaleRegistryRoot' && result.staleRaced === true) {
+          return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale_raced'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_raced_action')].filter(Boolean).join(' '), ...link, detail: result };
+        }
         if (result.rejected === 'StaleRegistryRoot') {
           return { title: tt('tx_rejected_stale_title') || '계정이 거래를 받지 않았습니다', summary: [tt('tx_rejected_stale'), tt('tx_rejected_unchanged'), tt('tx_rejected_stale_action')].filter(Boolean).join(' '), ...link, detail: result };
         }
