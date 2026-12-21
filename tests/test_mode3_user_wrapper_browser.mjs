@@ -1665,7 +1665,7 @@ try {
       asD(); await page.bringToFront();
       google.setNextPick({ sub: 'google-user-D', claims: { email: 'dee@example.com', email_verified: true } }); await page.click('#loginsAddBtn'); await toUser();
       await waitText(page, '#loginsVerdict', '이미 연결된 계정입니다', 30_000);
-      { const v = await flat(page, '#loginsVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는'), `이 브라우저의 목록으로 멈춘 것을 말하지 않는다(D4): ${v}`); }
+      { const v = await text(page, '#loginsVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는'), `이 브라우저의 목록으로 멈춘 것을 말하지 않는다(D4): ${v}`); }
       await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_logins_exists');
       // 떼기: 더한 계정으로 확인해도 된다(이 신원의 아무 계정) → 확인 창 하나, 그 뒤에는 더 누르는 것도 패스키도 없다
       await page.waitForFunction(() => document.querySelectorAll('#loginsList li button').length === 1, null, { timeout: 15_000 });   // /user 로 돌아와 목록을 다시 그린 뒤
@@ -1740,7 +1740,7 @@ try {
       await waitText(page, '#storageVerdict', '폐기하지 못했습니다', 30_000);
       assert.ok(!C.reqs.some((r) => r.url.includes('/cia/account/self_revoke')), '다른 계정의 토큰을 서버로 보냈다');
       // 2026-12-22(사용자 결정 D4): 이 브라우저의 로그인 계정 목록으로 멈췄다 — 그렇게 말하고, "새로 고치세요"(목록을 고치지 못한다)가 아니라 목록을 맞추는 길을 말한다
-      { const v = await flat(page, '#storageVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"') && !v.includes('새로 고치'), `D4: ${v}`); }
+      { const v = await text(page, '#storageVerdict'); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"') && !v.includes('새로 고치'), `D4: ${v}`); }
       assert.ok(C.dialogs.at(-1)?.includes('되돌릴 수 없습니다'), `확인 창: ${C.dialogs.at(-1)}`);
       // 같은 계정이면 폐기된다
       google.setNextSub('google-user-C'); google.setNextClaims({ email: 'cee@example.com', email_verified: true });
@@ -1755,7 +1755,7 @@ try {
         await page.evaluate(() => document.getElementById('attrSaveBtn').click()); await waitText(page, '#attrCardVerdict', '폐기된 계정입니다', 10_000);
         await page.evaluate(() => document.getElementById('loginsAddBtn').click()); await waitText(page, '#loginsVerdict', '폐기된 계정입니다', 10_000);
         // 2026-12-22(사용자 결정 D4): 이 브라우저의 기록만 보고 멈춘 것이라 그렇게 말하고, 기록을 맞추는 길("zkIdP 로 로그인")을 말한다
-        for (const id of ['#attrCardVerdict', '#loginsVerdict']) { const v = await flat(page, id); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"'), `${id}: ${v}`); }
+        for (const id of ['#attrCardVerdict', '#loginsVerdict']) { const v = await text(page, id); assert.ok(v.includes('이 브라우저가 아는 바로는') && v.includes('"zkIdP 로 로그인"'), `${id}: ${v}`); }
         await page.click('#wrapRevokeAccountBtn'); await waitText(page, '#storageVerdict', '이미 폐기된 계정입니다', 10_000);
         await page.waitForTimeout(500);
         assert.equal(page.url(), u0, '폐기된 계정인데 Google 로 떠났다');
