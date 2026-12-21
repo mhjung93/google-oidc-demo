@@ -45,6 +45,7 @@
 #        WALLET_MODE=zkwrapper ZKWRAPPER_GOOGLE_CLIENT_ID=… bash scripts/demo_split_start.sh  # (2026-11-20 스펙 zkwrapper) 별도 IdP 없이 zkWrapper: 이 PC 의 한 서버(:5100, https://zkwrapper.zkd.test — 2026-11-25 전에는 wallet.zkd.test)가
 #                                                          # 지갑 화면과 발급(Google 토큰 → 세션 토큰)을 함께 맡는다. IdP VM 에는 아무것도 띄우지 않는다. passkey-web 과 같은 데모 CA·hosts 가 필요하고,
 #                                                          # 래퍼 전용 Google 클라이언트 ID(서비스의 ID 와 달라야 한다 — 같으면 멈춘다)의 승인된 리디렉션 URI 에 https://127.0.0.1:5100/google-relay 가 있어야 한다.
+#                                                          # 세 ID(ZKWRAPPER_·RP1_·RP2_GOOGLE_CLIENT_ID)는 .env 에 같은 이름으로 적어 두면 셸에 주지 않아도 된다(2026-12-21, 셸의 값이 먼저).
 #        ZKLOGIN_PROOF=1 ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-13 스펙 zkl-style-login D7: 무거운 zkLogin 증명은 ZKLOGIN_PROOF=1 일 때만 — 기본은 꺼져 증명 서버를 띄우지 않고 서비스의 버튼도 숨는다. 2026-12-10 zkLogin 비교 로그인) build/zklogin/ 에 증명 키·wasm·검증 키가 모두 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(하나라도 없으면 그 이름을 대고 건너뜀). stop 이 내린다
 #        (zkLogin) 증명 키를 다시 만들었으면(groth16 setup) SYNC=1 로 다시 띄운다 — 아니면 서비스 VM 이 옛 검증 키를 써서 모든 zkLogin 이 zklogin_bad_proof 로 끝난다
 # 주소는 SPLIT_HOST_IP·SPLIT_IDP_IP·SPLIT_RP1_IP·SPLIT_RP2_IP·SPLIT_SSH_USER 로 바꿀 수 있다. 로그는 DEMO_LOG_DIR(기본 /tmp/mode3-split).
@@ -60,6 +61,16 @@ WALLET_MODE="${WALLET_MODE:-web}"
 # zkwrapper(2026-11-20 스펙 zkwrapper): 화면·인증서·hosts 규칙은 passkey-web 과 같다 — 모드는 passkey-web 으로 두고 ZW=1 표시로 다른 점만 가른다(지갑 서버 = 발급 서버, IdP VM 없음).
 ZW=0; [ "$WALLET_MODE" = zkwrapper ] && { ZW=1; WALLET_MODE=passkey-web; }
 ZW_DIR=".local/zkwrapper"   # zkWrapper 의 상태·열쇠 — 저장소 루트의 cia_keys.json(한 머신 데모 IdP)과 섞이지 않게 따로 둔다(.local 은 git 무시)
+# 2026-12-21(사용자 요청 — 매번 입력하지 않게): zkwrapper 의 Google 클라이언트 ID 셋(래퍼 전용 ZKWRAPPER_GOOGLE_CLIENT_ID · 서비스 RP1·RP2_GOOGLE_CLIENT_ID)은 셸에 없으면
+# 이 폴더 .env 의 같은 이름 줄에서 읽는다 — 셸의 값이 먼저이고 값은 출력하지 않는다. 그전에는 셸 변수로만 받아, 서비스 둘을 빼고 띄우면 말없이 .env 의 공유 ID 로 떨어졌다.
+# 다른 방식은 그대로 셸 변수만 본다. SPLIT_DOTENV 는 시험이 다른 파일을 가리키게 하는 자리다(기본 .env).
+if [ "$ZW" = 1 ]; then
+  for _k in ZKWRAPPER_GOOGLE_CLIENT_ID RP1_GOOGLE_CLIENT_ID RP2_GOOGLE_CLIENT_ID; do
+    [ -n "${!_k:-}" ] && continue
+    _v="$(sed -n "s/^$_k=//p" "${SPLIT_DOTENV:-.env}" 2>/dev/null | head -n1 | tr -d '\r"'"'")"
+    [ -n "$_v" ] && printf -v "$_k" '%s' "$_v"
+  done; unset _k _v
+fi
 case "$WALLET_MODE" in web) USER_PORT=5200 ;; snap|passkey) USER_PORT=5100 ;; passkey-web) USER_PORT=5100 ;; *) echo "WALLET_MODE 는 web·snap·passkey·passkey-web 중 하나: $WALLET_MODE"; exit 1 ;; esac
 # passkey(2026-11-17, 스펙 2026-11-17-mode3-passkey-mode): 지갑은 snap 처럼 에이전트(:5100)지만 MetaMask·스냅 서버가 없다. 패스키는 localhost 의 어느 포트 페이지든
 # 부를 수 있으므로(§2) 브라우저용 IdP·RP 주소는 터널을 127.0.0.1 로 연다 — IP 오리진에서는 WebAuthn 이 동작하지 않는다. 대신 RP 소셜 로그인(localhost 전용)은 쓸 수 없다.

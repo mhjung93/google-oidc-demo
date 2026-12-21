@@ -99,6 +99,8 @@ zkIdP 관리자 화면의 "uid ↔ auid 대응" 표에 "일반 OIDC 에서 본 �
 **zkIdP** 한 서버(이 PC 의 `https://zkwrapper.zkd.test:5100`)가 지갑 화면과 발급(Google ID 토큰 → 세션 토큰)을 함께 맡는 모드다(스펙 `docs/superpowers/specs/2026-11-20-mode3-zkwrapper-design.md`).
 IdP VM(.10)에는 아무것도 띄우지 않는다. 기동은 `WALLET_MODE=zkwrapper ZKWRAPPER_GOOGLE_CLIENT_ID=… AUTO_APPROVE=1 bash scripts/demo_split_start.sh` 이다 — 래퍼 전용 Google 클라이언트 ID 가 없거나
 서비스(zkONE·zkTWO)의 ID 와 같으면 아무것도 내리기 전에 멈춘다. Google 콘솔에서 그 클라이언트 ID 의 "승인된 리디렉션 URI" 에 `https://127.0.0.1:5100/google-relay` 를 넣는다.
+세 ID(`ZKWRAPPER_GOOGLE_CLIENT_ID`·서비스의 `RP1_GOOGLE_CLIENT_ID`·`RP2_GOOGLE_CLIENT_ID`)는 이 PC 의 `.env` 에 같은 이름으로 적어 두면 명령에 넣지 않아도 된다(2026-12-21 — 셸에 준 값이 먼저다).
+서비스의 둘이 셸에도 `.env` 에도 없으면 두 서비스가 `.env` 의 공유 ID(`GOOGLE_CLIENT_ID`)로 뜨고 시작 스크립트가 경고한다.
 passkey-web 과 같은 데모 CA·hosts 가 필요하다(`bash scripts/zkd_tls_setup.sh` — 이미 했으면 그대로).
 
 탭은 셋이다: `https://zkwrapper.zkd.test:5100/`(홈 — "zk-Delegation 쓰는 법" 카드 하나: 사용자 세 단계·운영자 두 단계(서비스 만들기와 인증서 발급 요청 — "운영자 화면" 링크 · 로그인 버튼 두기)·"전체 플로우" 링크·"사용자 페이지" 링크 — 링크는 모두 이름으로 보이고 주소는 마우스를 올리면 나온다, 맨 위에는 관리자·운영자 화면과 같은 "zkIdP" 이름 줄이 있다(2026-11-30), 카드 오른쪽 위에 "관리자 화면" 버튼), `https://zkone.zkd.test:3100`, `https://zktwo.zkd.test:3101`.
