@@ -12,6 +12,11 @@
     term(name) { const e = S.terms[name]; if (!e) return name; return S.wrapper ? S.wrapperText(e[D.lang], D.lang) : e[D.lang]; },
     verdictText(key) { const e = S.verdicts[key]; return e ? S.text(e, D.lang) : key; },
     reason(code) { const r = S.reasons[code]; return r ? S.reasonText(r, D.lang) : null; },
+    /** relay_gas 의 요약 한 줄(셀프 피드백 4차 O11): 서비스 답의 detail 로 세 까닭을 가른다 — StaleRegistryRoot(등록부가 다시 바뀜)·'gas N > cap M'(가스 상한)·그 밖(체인이 추정에 답하지 못함). */
+    relayGasSummary(detail) {
+      const d = String(detail ?? ''), k = d === 'StaleRegistryRoot' ? 'relay_gas_why_stale' : /^gas [0-9]+ > cap [0-9]+$/.test(d) ? 'relay_gas_why_cap' : 'relay_gas_why_chain';
+      return [D.reason('relay_gas')?.title, D.t(k)].filter(Boolean).join(' — ');
+    },
     /** 지갑 모드(2026-11-18 사용자 요청): passkey-web 이면 화면에서 "스냅" 을 빼고 지갑 자리를 "zk 클라이언트" 라 부른다(strings.js noSnap).
      *  값은 <html data-wallet-kind> 와 localStorage 에 남긴다 — 다음에 열 때는 처음부터 맞게 그린다. */
     setWalletKind(kind) {
@@ -113,7 +118,7 @@
     verdict(el, args) { el.__verdictArgs = args; D.renderVerdict(el, typeof args === 'function' ? args() : args); },
     /** 인자를 들고 있는 결과 카드를 전부 다시 그린다 — 페이지가 따로 기억할 필요가 없다. */
     rerenderVerdicts() { document.querySelectorAll('.verdict').forEach((el) => { if (el.__verdictArgs) D.verdict(el, el.__verdictArgs); }); },
-    renderVerdict(el, { ok, title, summary, reason, detail, pending, brief, link }) {
+    renderVerdict(el, { ok, title, summary, reason, detail, pending, brief, link, note }) {
       // 페이지가 붙여 둔 다른 클래스(레이아웃·browser 테스트가 잡는 것)를 지우지 않는다 — 판정 클래스만 갈아 끼운다.
       el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending'); el.classList.add(pending ? 'pending' : ok ? 'ok' : 'bad');
       const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = pending ? '…' : ok ? '✓' : '✕'; el.appendChild(badge);
@@ -133,6 +138,8 @@
         p.append(a); el.appendChild(p);
       }
       if (r && !ok && !oneLine) { const c = document.createElement('p'); c.className = 'cause'; c.textContent = r.cause; el.appendChild(c); const a = document.createElement('p'); a.className = 'action'; a.textContent = r.action; el.appendChild(a); }
+      // note(2026-12-21 셀프 피드백 4차 O2): 결과 칸 밖에서 확인하는 방법 한 줄(예: 탐색기에서는 성공으로 보이는 거래의 실패를 어디서 보는가)
+      if (note) { const n = document.createElement('p'); n.className = 'note muted'; n.textContent = note; el.appendChild(n); }
       // 2026-11-05: 사유 코드·원문(detail)은 화면에 싣지 않는다(전문가 보기가 없어졌다) — 디버깅용으로 콘솔에만 남긴다.
       if (!ok && !pending && (reason || detail !== undefined)) { try { console.debug('[verdict]', title, reason ?? '', detail ?? ''); } catch { /* 콘솔 없음 */ } }
     },

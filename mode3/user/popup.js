@@ -392,7 +392,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       if (!idToken) out = { ok: false, ...googleFail(error) };
       else {
         const r = await core.wrapperRevokeAccount({ idToken });
-        out = r.status === 200 ? { ok: true, sessions: r.body.sessions ?? 0, rpNotified: r.body.rpNotified ?? 0 }
+        out = r.status === 200 ? { ok: true, sessions: r.body.sessions ?? 0, rpNotified: r.body.rpNotified ?? 0, ...(r.body.unpublished ? { unpublished: true } : {}) }
           : failOut(r);
       }
     } catch (e) { out = { ok: false, reason: e?.reason ?? 'internal', detail: e?.message ?? null }; }
@@ -1047,7 +1047,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
         // unconfirmed(L15): 상한을 넘겨 끊었다 — 서비스가 그사이 거래를 냈을 수 있다. 서비스 화면이 "전송 실패" 가 아니라 "보냈을 수 있습니다" 로 끝낸다(이 표시를 모르는 옛 화면은 지금처럼 실패로 읽는다)
         if (relay.thrown) { step(relayTimedOut ? '릴레이가 제한 시간 안에 답하지 않았다' : '릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: relay.detail, ...(relayTimedOut ? { unconfirmed: true } : {}) }); }
-        if (!relay.ok) { step('릴레이 거절'); log(`${relay.reason ?? ''} ${relay.detail ?? ''}`); return reply({ ok: false, reason: relay.reason ?? 'internal', detail: relay.detail ?? null }); }
+        // 셀프 피드백 4차 O12(래퍼): 중계가 실은 배포·거래 해시(chain_unavailable — 이미 낸 거래)를 서비스 화면까지 넘긴다(그전에는 사유·detail 만)
+        if (!relay.ok) { step('릴레이 거절'); log(`${relay.reason ?? ''} ${relay.detail ?? ''}`); return reply({ ok: false, reason: relay.reason ?? 'internal', detail: relay.detail ?? null, ...(WRAP && relay.txHash ? { txHash: relay.txHash } : {}), ...(WRAP && relay.deployTxHash ? { deployTxHash: relay.deployTxHash } : {}) }); }
         step('영수증 대기…'); if (WRAP) say('user_tx_waiting', '거래를 보냈습니다 — 블록에 실리기를 기다리는 중입니다…');
         let rec = { status: 202, body: { pending: true, txHash: relay.txHash } };
         for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await core.recordTx({ r_s: req.r_s, txHash: relay.txHash }); if (rec.status === 202) await new Promise((res) => setTimeout(res, 700)); }
@@ -1059,6 +1060,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // reason 은 같은 뜻의 세션 사유(revoked_session·expired)다 — 서비스 화면이 rejected 를 모르는 옛 빌드여도 끝난 세션으로 읽는다.
         // 2026-12-11(스펙 attr-save-retires-credential §7): 셋째 사유 StaleRegistryRoot — 이 세션을 만든 자격증명이 등록부에서 내려갔다(속성 저장·계정 폐기). reason 은 stale_credential.
         // 표시를 실었어도 SessionBounded·Expired 일 수 있고, 각자 제 사유로 답한다.
+        // 셀프 피드백 4차 O4(래퍼, B M5): 이 브라우저에 그 세션이 없어(404) 영수증을 보지 못했으면 서비스가 가스 추정 때 본 이름을 체인의 거절로 단정하지 않는다 —
+        // 서비스 화면이 "서비스는 … 이라고 답했지만 이 브라우저는 체인에서 확인하지 못했습니다" 와 거래 링크를 그린다
+        if (WRAP && rec.status === 404 && relay.rejected) {
+          step(`서비스는 ${relay.rejected} 로 거절된다고 답했지만 이 브라우저에 그 세션이 없어 확인하지 못했다 — 창을 닫는다.`); say('user_tx_sent_unrecorded', '거래는 보냈지만 결과를 확인하지 못했습니다 — 서비스 화면의 거래 링크로 확인하세요. 창을 닫습니다.');
+          return reply({ ok: false, reason: 'tx_record_failed', serviceRejected: relay.rejected, txHash: relay.txHash });
+        }
         const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
         if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot') {
           step(`계정이 거래를 거절했다(${rejected}) — 창을 닫는다.`); if (WRAP) say('user_tx_rejected', '거래가 거절됐습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.');
@@ -1085,6 +1092,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         // 블록에 실렸지만 되돌려진 거래(status 0, 2026-11-23)는 실패다 — 그전에는 Executed 가 없어 ok 가 null 이라 성공으로 넘어갔다(가스 추정이 막아 보통은 오지 않았다).
         if (rec.body.status === 0) {
           step('거래가 블록에서 되돌려졌다 — 창을 닫는다.');
+          // 셀프 피드백 4차 O4(래퍼): 이름을 체인 상태로 가리지 못한 되돌림 — 읽은 이름이 있으면 그것(rejectedUnconfirmed), 없으면 이름 모름('unknown')으로 서비스 화면이 거절 문장과 링크를 그린다
+          if (WRAP) return reply({ ok: false, reason: 'tx_reverted', ...(rec.body.rejectedUnconfirmed ? { rejectedUnconfirmed: rec.body.rejectedUnconfirmed } : { rejected: 'unknown' }), txHash: relay.txHash, wallet: pub.wallet ?? null, blockNumber: rec.body.blockNumber ?? null });
           return reply({ ok: false, reason: 'tx_reverted', detail: relay.expectRevert ?? null, txHash: relay.txHash, wallet: pub.wallet ?? null, blockNumber: rec.body.blockNumber ?? null, ...(p.body.race ? { race: p.body.race } : {}) });
         }
         await postPresence(core);
@@ -1094,7 +1103,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (xferFailed) { step('계정 안 송금 실패 — 창을 닫는다.'); if (WRAP) say('user_tx_transfer_failed', '거래는 블록에 실렸지만 계정 안 송금이 실패했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.'); }
         else { step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.'); }
         // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 선택 공개는 이 요청에 없다(사용자 페이지 쪽).
-        return reply({ ok: !xferFailed, ...(xferFailed ? { reason: 'transfer_failed' } : {}), ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
+        // 셀프 피드백 4차 O2(래퍼): 사유는 코어가 그 블록 상태에 안쪽 호출을 다시 걸어 읽은 것(rec.body.inner — 잔액보다 큰 금액이면 transfer_failed, 받는 쪽의 되돌림이면 그 글자)
+        return reply({ ok: !xferFailed, ...(xferFailed ? { reason: WRAP ? rec.body.inner ?? 'inner_unread' : 'transfer_failed' } : {}), ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
       }
 
       if (req.type === 'mode3-request') {

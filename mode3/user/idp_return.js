@@ -129,7 +129,11 @@ export async function wrapperLoginHint(core) {
   try { const r = await core.wrapperLogins(); const l = r?.status === 200 && r.body?.registered ? r.body.logins : []; const e = (l.find((x) => x?.primary) ?? l[0])?.email; return typeof e === 'string' && e ? e : null; } catch { return null; }
 }
 /** Google 로 가기 전에 이어받을 로그인을 남긴다(이 오리진·이 창의 sessionStorage). 정해진 칸만 남긴다. */
-export function saveWrapperPending(storage, { state, at, req, origin }) { storage.setItem(WRAPPER_PENDING_KEY, JSON.stringify({ state, at, req, origin })); }
+// 저장소가 막혔으면(사생활 모드·용량) storage_unavailable 로 태그해 던진다(셀프 피드백 4차 O19 — 부르는 쪽이 internal 이 아니라 그 사유로 말한다)
+export function saveWrapperPending(storage, { state, at, req, origin }) {
+  try { storage.setItem(WRAPPER_PENDING_KEY, JSON.stringify({ state, at, req, origin })); }
+  catch (e) { throw Object.assign(new Error(e?.message ?? 'storage'), { reason: 'storage_unavailable' }); }
+}
 /** Google 에서 돌아온 길인지 본다 — takeGoogleReturn 과 같은 규칙(state·10분·1회용). 맞으면 { pend: { state, at, req, origin }, idToken, error }. */
 export function takeWrapperReturn({ hash, storage, now }) {
   return takeBack(WRAPPER_PENDING_KEY, { hash, storage, now }, (pend) => Boolean(pend.req) && typeof pend.req === 'object' && typeof pend.origin === 'string');

@@ -22,6 +22,7 @@ import { attrCommit } from '../../../lib/mode3_attr_commit.js';
 import { verifyRpCert } from '../../../lib/mode3_rp_cert.js';
 import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
 import { bounded } from '../../../lib/mode3_health.js';
+import { readInnerFailure } from '../../../lib/mode3_inner_call.js';
 import { uidOf, regNonce, issueNonce } from '../../../lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest, zklTokenDigest, accountDigest } from '../../../lib/mode3_wrapper_auth.js';
 import { zklSub, zklSalt, zklPpid } from '../../../lib/mode3_zkl.js';
@@ -1161,20 +1162,35 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
 
   /** 확인 전 거래(noteSentTx — 2026-12-19 L7)의 영수증을 다시 읽어 결과로 바꾼다. status() 가 부른다 — 화면의 주기 새로고침이 곧 다시 읽기다. 체인 읽기는 상한 안에서(못 읽거나 아직 없으면 그대로 둔다).
    *  세션이 남아 있으면 recordTx 가 사유(거절)까지 가린다. 세션이 그 사이 사라졌으면 항목에 적어 둔 계정 주소로 영수증의 실행 결과만 적는다(되돌려진 거래는 실패 — 사유는 가리지 않는다). 던지지 않는다. */
+  /** 세션 끝내기의 마지막 실패 한 번(셀프 피드백 4차 O14, 래퍼): 세션 레코드의 lastEndTry = { at, reason, rejected?, txHash } — /user 세션 상자가 새로 고친 뒤에도 보인다. */
+  async function noteEndTry(rsKey, { reason, rejected = null, txHash = null }) {
+    await updateSessions((all) => { if (all[rsKey]) all[rsKey].lastEndTry = { at: new Date(now()).toISOString(), reason, ...(rejected ? { rejected } : {}), txHash }; });
+  }
   async function settleSentTxs() {
-    const pend = (await getTxs()).filter((x) => x.pending === true && typeof x.txHash === 'string').slice(-5);
+    // 셀프 피드백 4차 O4(래퍼): 되돌려졌는데(status 0) 이름을 가리지 못한 줄도 다음 상태 읽기에서 다시 가린다 — 한 줄에 다섯 번까지(가릴 수 없는 줄을 끝없이 다시 읽지 않게)
+    const again = (x) => WRAP && x.status === 0 && !x.rejected && (x.settleTries ?? 0) < 5;
+    const pend = (await getTxs()).filter((x) => (x.pending === true || again(x)) && typeof x.txHash === 'string').slice(-5);
     await Promise.allSettled(pend.map(async (x) => {
       const rc = await bounded(provider.getTransactionReceipt(x.txHash), 3000);
       if (!rc) return;
+      if (again(x) && x.pending !== true) await updateTxs((txs) => { const e = txs.find((y) => y.txHash === x.txHash); if (e) e.settleTries = (e.settleTries ?? 0) + 1; });
       const s = (await getSessions())[x.r_s];
       if (s?.factoryAddress) { await bounded(ops.recordTx({ r_s: x.r_s, txHash: x.txHash }), 6000); return; }
+      if (x.pending !== true) return;
       const wallet = typeof x.wallet === 'string' ? x.wallet : null;
       const res = wallet ? receiptResult(rc, wallet, null) : null;
+      // 세션이 그 사이 사라진 줄(O4): 이름을 버리지 않는다 — 되돌려졌으면 그 블록 상태에 다시 걸어 읽은 이름(세 이름은 세션의 상태로 확인할 수 없어 "확인하지 못한 이름"),
+      // 계정 안 호출만 실패했으면 그 까닭(O2). 못 읽으면 지금처럼 비운다
+      let named = null, inner = null;
+      if (WRAP && rc.status === 0 && rc.blockNumber != null) { try { const tx = await bounded(provider.getTransaction(x.txHash), 3000); named = tx ? await chain.revertNameAt(tx, Number(rc.blockNumber)) : null; } catch { named = null; } }
+      if (WRAP && rc.status === 1 && res?.ok === false && wallet) { const tx = await bounded(provider.getTransaction(x.txHash), 3000).catch(() => null); if (tx) inner = await readInnerFailure(provider, { account: wallet, txData: tx.data, blockTag: Number(rc.blockNumber), gasLimit: tx.gasLimit }); }
       await updateTxs((txs) => {
         const e = txs.find((y) => y.txHash === x.txHash && y.pending === true);
         if (!e) return;
         delete e.pending;
-        Object.assign(e, { ok: rc.status === 0 ? false : res?.ok ?? null, nonce: res?.nonce ?? null });
+        Object.assign(e, { ok: rc.status === 0 ? false : res?.ok ?? null, nonce: res?.nonce ?? null, status: rc.status });
+        if (named) Object.assign(e, CHAIN_SESSION_REJECTS.has(named) ? { rejectedUnconfirmed: named } : { rejected: named });
+        if (inner) Object.assign(e, { inner: inner.reason, innerText: inner.text });
       });
     }));
   }
@@ -1207,7 +1223,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 세션의 PPID 계정 주소(CREATE2 라 배포 전에도 정해진다). 로그인 때 못 구했으면(RPC 실패) 여기서 다시 묻는다(캐시).
         const account = e.account ?? (e.factoryAddress ? await bounded(chain.accountAddressOf(e.factoryAddress, e.PPID), CHAIN_READ_MS).catch(() => null) : null);   // 상한(L9) — 못 읽으면 null(표기만 비운다)
         // ended(2026-12-10 스펙 §15.2): 이 지갑이 끝낸 세션 — { atNonce, txHash, at }. 끝내도 세션은 그 거래가 체인에서 거절될 때까지 남는다.
-        sessions[r_s] = { account, arid: e.arid, PPID: e.PPID, max_height: e.credential.max_height, chainid: e.credential.chainid, allowAgent: e.allowAgent, factoryAddress: e.factoryAddress, attrGateAddress: e.attrGateAddress ?? null, sessionAddress: e.sessionAddress ?? null, issuedAt: e.issuedAt, pk_trace: e.pk_trace, serviceName: e.serviceName ?? null, origin: e.origin ?? null, allowedCountries: e.policy?.allowedCountries ?? null, minAge: e.policy?.minAge ?? null, ...(e.ended ? { ended: e.ended } : {}) };
+        sessions[r_s] = { account, arid: e.arid, PPID: e.PPID, max_height: e.credential.max_height, chainid: e.credential.chainid, allowAgent: e.allowAgent, factoryAddress: e.factoryAddress, attrGateAddress: e.attrGateAddress ?? null, sessionAddress: e.sessionAddress ?? null, issuedAt: e.issuedAt, pk_trace: e.pk_trace, serviceName: e.serviceName ?? null, origin: e.origin ?? null, allowedCountries: e.policy?.allowedCountries ?? null, minAge: e.policy?.minAge ?? null, ...(e.ended ? { ended: e.ended } : {}), ...(e.lastEndTry ? { lastEndTry: e.lastEndTry } : {}) };
       }
       // userCred.revoked 는 마지막 등록부 확인(lastRegistry)으로 판정한다(여기서 다시 확인하지 않는다, V9 §8.2). 아직 확인이 없으면 null.
       const uc = reg?.userCred ?? null;
@@ -2039,9 +2055,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (WRAP && named && !CHAIN_SESSION_REJECTS.has(named)) rejection = { rejected: named };
         // 읽은 이름이 세 이름 가운데 하나면 그 이름의 판정만 본다(9부 검토 판정 N8) — 지금 상태의 다른 사유로 바꿔 보이지 않는다(예: Expired 로 되돌려진 뒤 세션을 끝내도 SessionBounded 가 아니다).
         // 상태가 그 이름을 받쳐 주지 않거나 counter 를 못 읽으면 null(아래와 같은 규칙)
-        else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && bound !== 0n ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null }; }
-        else if (WRAP && named === 'Expired') rejection = receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height) ? { rejected: 'Expired', maxHeight: String(s.credential.max_height) } : { rejected: null };
-        else if (WRAP && named === 'StaleRegistryRoot') rejection = receipt.blockNumber != null && (await staleRejection(tx, receipt, s)) ? { rejected: 'StaleRegistryRoot' } : { rejected: null };
+        // 셀프 피드백 4차 O4: 받쳐 주지 못해도 읽은 이름은 버리지 않는다 — rejectedUnconfirmed(화면은 "이름은 … 이지만 체인 상태로 확인하지 못했다")
+        else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && bound !== 0n ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null, rejectedUnconfirmed: named }; }
+        else if (WRAP && named === 'Expired') rejection = receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height) ? { rejected: 'Expired', maxHeight: String(s.credential.max_height) } : { rejected: null, rejectedUnconfirmed: named };
+        else if (WRAP && named === 'StaleRegistryRoot') rejection = receipt.blockNumber != null && (await staleRejection(tx, receipt, s)) ? { rejected: 'StaleRegistryRoot' } : { rejected: null, rejectedUnconfirmed: named };
         else {
           const bound = await chain.sessionBound(walletAddr, s.pk_i);
           if (bound === null) rejection = { rejected: null };
@@ -2053,16 +2070,22 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           else if (WRAP && named === null) rejection = { rejected: 'unknown' };
         }
       }
+      // 계정 안 호출만 실패한 거래(셀프 피드백 4차 O2, 래퍼): 영수증 status 1·Executed(success=false) — 그 블록 상태에 안쪽 호출을 다시 걸어 까닭을 읽는다(3초, 못 읽으면 inner_unread)
+      const inner = WRAP && receipt.status === 1 && result.ok === false && tx ? await readInnerFailure(provider, { account: walletAddr, txData: tx.data, blockTag: Number(receipt.blockNumber), gasLimit: tx.gasLimit }) : null;
+      const innerFields = inner ? { inner: inner.reason, innerText: inner.text } : {};
       const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
       // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
-      const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected };
+      const entry = { txHash, r_s: rsKey, arid: s.arid, origin: s.origin ?? null, serviceName: s.serviceName ?? null, at: new Date(now()).toISOString(), ok: result.ok, disclosed, wallet: walletAddr, nonce: result.nonce, to: dec?.payload?.to ?? null, value: dec?.payload?.value != null ? String(dec.payload.value) : null, rejected: rejection.rejected,
+        ...(WRAP ? { status: receipt.status } : {}), ...(rejection.rejectedUnconfirmed ? { rejectedUnconfirmed: rejection.rejectedUnconfirmed } : {}), ...innerFields };
       // 체인을 읽은 뒤의 쓰기는 지금 값에 이 거래 하나만 적용한다(2026-12-19 L1)
       await updateTxs((txs) => {
         const known = txs.find((x) => x.txHash === txHash);
         // 확인 전 항목(noteSentTx — 2026-12-19 L7)이면 그 자리를 결과로 바꾼다(보낸 시각은 그대로)
         if (!known) txs.push(entry);
         else if (known.pending === true) { delete known.pending; Object.assign(known, { ...entry, at: known.at ?? entry.at }); }
-        else if (rejection.rejected && (!known.rejected || known.rejected === 'unknown')) known.rejected = rejection.rejected;   // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
+        else if (rejection.rejected && (!known.rejected || known.rejected === 'unknown')) { known.rejected = rejection.rejected; delete known.rejectedUnconfirmed; }   // 처음 기록할 때 체인을 못 읽어 사유를 몰랐다 — 이번에 가린 사유를 적는다
+        else if (rejection.rejectedUnconfirmed && !known.rejected) known.rejectedUnconfirmed = rejection.rejectedUnconfirmed;
+        if (known && known.pending !== true && WRAP) { if (known.status === undefined) known.status = receipt.status; if (inner && !known.inner) Object.assign(known, innerFields); }
       });
       // 증명 기록: 이 거래에 실린 증명(공개 입력이 호출 데이터의 것과 글자 그대로 같다)에 거래 해시를 붙인다 — 화면이 탐색기 링크를 건다.
       // 2026-12-07(스펙 no-rcl): 한 증명이 여러 거래에 실린다(등록부 root 가 같은 동안) — 기록 하나에 해시를 여럿 단다(txHashes). 옛 기록의 txHash 하나는 그 목록의 처음으로 옮긴다.
@@ -2079,7 +2102,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           return ps;
         });
       }
-      if (WRAP) return R(200, { ...result, ...rejection });
+      if (WRAP) return R(200, { ...result, ...rejection, ...innerFields });
       // 다른 방식(흐름을 바꾸지 않는다): 체인이 이 세션을 거절했으면 세션·세션 키·π 캐시를 지운다
       const sessionRemoved = rejection.rejected !== null;
       if (sessionRemoved) await deleteSession(rsKey);
@@ -2147,6 +2170,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const reason = typeof body?.reason === 'string' ? body.reason : 'session_end_failed';
         // 실패 응답의 거래 해시도 성공과 같이 확인한 것만 넘긴다(2026-12-09 검토 — B4 와 같은 규칙). 보낸 뒤 체인을 못 읽은 503 은 진짜 해시를 싣는다.
         const shownFail = await sessionEndTxOf(txHash, account, s.pk_i);
+        // 셀프 피드백 4차 O14(래퍼): 거래가 나간 실패는 새로 고친 뒤에도 세션 상자에 남긴다(마지막 한 번 — 시각·사유·확인한 해시)
+        if (WRAP && shownFail) await noteEndTry(rsKey, { reason, txHash: shownFail });
         return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(shownFail ? { txHash: shownFail } : {}) });
       }
       // 체인이 거절한 끝내기(2026-12-20 9부 M6): 서비스가 보낸 거래를 계정이 되돌렸다(BadSignature·SessionAlreadyEnded …). 그 거래가 이 계정으로 가서 되돌려졌는지 체인에서 확인한 뒤
@@ -2161,6 +2186,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const bound = await chain.sessionBound(account, s.pk_i);
         const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
         if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
+        // O14(래퍼): 체인이 거절한 끝내기를 새로 고친 뒤에도 세션 상자에 남긴다 — 이름과(확인한 것만) 그 거래
+        if (WRAP) await noteEndTry(rsKey, { reason: 'session_end_rejected', rejected, txHash: shown ? shown.txHash : null });
         return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown.txHash } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
       }
       // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
@@ -2175,7 +2202,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
       const atNonce = (bound - 1n).toString();
       // 이미 ended 기록이 있으면 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게. 거절 갈래와 같다)
-      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; });
+      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; if (all[rsKey]) delete all[rsKey].lastEndTry; });
       // rpNotified: 이 요청이 서비스에 닿아 서비스가 체인에 기록했다(서비스는 그 세션을 잊지 않는다 — 스펙 §15.4).
       return R(200, { ended: true, txHash: shown, atNonce, already, rpNotified: true });
     },
@@ -2200,7 +2227,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         let rpNotified = 0;
         for (const [k, s] of sessions) { await deleteSession(k); if (await notifyRpLogout(s, k)) rpNotified++; }
         await updateReg((x) => { x.accountRevokedAt = Math.trunc(now()); });   // 등록은 남긴다(R11) — 폐기됐다는 것만 적어 /user 가 그렇게 보인다
-        return R(200, { revoked: true, sessions: sessions.length, rpNotified });
+        // 셀프 피드백 4차 O21: zkIdP 가 등록부에 아직 게시하지 못했으면(게시 실패 — 다음 하트비트가 올린다) 그 사실을 화면에 넘긴다(게시할 것이 없던 경우는 아니다)
+        const unpublished = q.r?.body?.published === false && q.r?.body?.publishSkipped !== true;
+        return R(200, { revoked: true, sessions: sessions.length, rpNotified, ...(unpublished ? { unpublished: true } : {}) });
       } finally { if (slot) await kv.del(slot); }
     },
     /** salt 봉투 — 백업 더하기(계획 2026-11-24 salt-envelope Task 4): kind 'passkey'(백업 패스키) 또는 'code'(복구 코드). 지금의 salt(패스키 한 번)를 그 백업의 열쇠로 잠가

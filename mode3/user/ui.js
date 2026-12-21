@@ -474,12 +474,21 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const cb = document.createElement('button'); cb.type = 'button'; cb.className = 'copy-btn'; cb.textContent = '⧉'; cb.title = tt('copy_txhash_title') || '트랜잭션 해시 복사'; cb.setAttribute('aria-label', cb.title);
       cb.addEventListener('click', () => copyText(x.txHash, cb)); hx.append(' ', cb);
       const res = row.insertCell(); const b = document.createElement('span'); b.className = `badge ${x.ok === false ? 'bad' : 'ok'}`; b.textContent = x.ok === false ? (tt('wallet_tx_result_fail') || '실패(revert)') : (tt('wallet_tx_result_ok') || '성공');
+      let why = null;   // 셀프 피드백 4차 O2·O3: 배지 아래 한 줄 — 결과 칸과 같은 까닭 문장
       // 2026-12-10(스펙 §15.5): 계정이 거절한 거래(끝낸 세션·지난 유효 블록)는 그 사유를 상태 칸에 보인다
-      if (x.rejected) { const why = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why }) || `거절됨(${why})`; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라 "이름 모름"(9부 검토 판정 N11)
+      if (x.rejected) { const nm = x.rejected === 'unknown' ? (tt('tx_status_rejected_unnamed') || '이름 모름') : x.rejected; b.textContent = tt('tx_status_rejected', { why: nm }) || `거절됨(${nm})`; why = WRAP ? rejectedWhy(x.rejected) : null; }   // 이름을 읽지 못한 거절은 날 것의 unknown 이 아니라 "이름 모름"(9부 검토 판정 N11)
+      // 이름을 체인 상태로 확인하지 못한 되돌림(O4) — 읽은 이름을 버리지 않는다
+      else if (WRAP && x.rejectedUnconfirmed) { b.textContent = tt('tx_status_rejected_unconfirmed', { name: x.rejectedUnconfirmed }); why = tt('tx_rejected_name_unconfirmed', { name: x.rejectedUnconfirmed }); }
+      // 블록에 실렸지만 계정 안 호출만 실패(O2·O3 — 되돌려지지 않았다): "실패(되돌려짐)" 이 아니라 그 일을 말하는 배지와 결과 칸과 같은 까닭
+      else if (WRAP && x.ok === false && x.status !== 0 && x.inner) { b.textContent = tt('wallet_tx_result_inner'); why = innerWhy(x.inner, x.innerText); }
+      // 실행 결과를 읽지 못한 줄(O4 — ok null): "성공" 이 아니다
+      else if (WRAP && x.ok !== true && x.ok !== false && x.pending !== true) { b.className = 'badge muted'; b.textContent = tt('wallet_tx_result_unknown'); }
       // 확인 전(2026-12-19 L7): 보냈지만 영수증을 아직 읽지 못한 거래 — 결과 대신 "확인 전" 과 탐색기 링크(다시 읽을 때 영수증이 나오면 결과로 바뀐다)
       if (x.pending === true) { b.className = 'badge muted'; b.textContent = tt('wallet_tx_result_pending') || '확인 전'; }
       res.appendChild(b);
-      if (x.pending === true && cfg.explorerUrl) { const a = document.createElement('a'); a.href = `${cfg.explorerUrl}/tx/${x.txHash}`; a.target = '_blank'; a.rel = 'noopener'; a.title = x.txHash; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; res.append(' ', a); }
+      if (why) { b.title = why; const w = document.createElement('div'); w.className = 'muted tx-why'; w.textContent = why; res.appendChild(w); }
+      // 탐색기 링크는 결과가 나온 줄에도(O3 — 그전에는 확인 전 줄에만). 다른 방식은 지금처럼 확인 전 줄에만
+      if ((x.pending === true || WRAP) && cfg.explorerUrl) { const a = document.createElement('a'); a.href = `${cfg.explorerUrl}/tx/${x.txHash}`; a.target = '_blank'; a.rel = 'noopener'; a.title = x.txHash; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; res.append(' ', a); }
       if (x.disclosed) { const d = document.createElement('span'); d.className = 'badge muted'; d.textContent = tt('wallet_tx_disclosed') || '조건 공개'; res.append(' ', d); }
     }
     host.appendChild(table);
@@ -781,7 +790,17 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
       btn.addEventListener('click', () => endSession(r_s, c, btn));
       if (endingSessions.has(r_s)) markEnding(btn);   // 끝내는 중인 세션 — 2초마다 다시 그려도 잠긴 채로 둔다
-      if (endedLine) box.append(dl, endedLine, btn); else box.append(dl, btn);
+      // 셀프 피드백 4차 O14(래퍼): 끝내기의 마지막 실패(거절·확인 못 함)는 새로 고친 뒤에도 남는다 — 시각·까닭(이름)·거래 링크
+      let tryLine = null;
+      if (WRAP && c.lastEndTry) {
+        const e = c.lastEndTry, p = document.createElement('p'); p.className = 'session-end-try muted';
+        const why = e.rejected ? (tt('tx_status_rejected', { why: e.rejected === 'unknown' ? tt('tx_status_rejected_unnamed') : e.rejected }) + ' — ' + rejectedWhy(e.rejected)) : (Demo.reason(e.reason)?.title ?? e.reason);
+        const t = new Date(e.at); p.textContent = tt('wallet_session_last_end_try', { at: Number.isNaN(t.getTime()) ? String(e.at ?? '') : t.toLocaleString(locale()), why });
+        const hash = /^0x[0-9a-fA-F]{64}$/.test(e.txHash ?? '') ? e.txHash : null;
+        if (hash) { const a = document.createElement(cfg.explorerUrl ? 'a' : 'code'); a.textContent = Demo.short(hash); a.title = hash; if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; } p.append(` · ${tt('wallet_session_end_tx') || '거래:'} `, a); }
+        tryLine = p;
+      }
+      box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn);
       acts.appendChild(box);
     }
   }
@@ -1029,11 +1048,13 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       saveWrapperPending(window.sessionStorage, { state, at: Date.now(), req, origin: location.origin });
       location.assign(url);
     } catch (e) {
-      setVerdict(el, false, fail, { reason: 'internal', detail: e.message });
+      // 저장소가 막혀 대기분을 쓰지 못했다(셀프 피드백 4차 O19 — saveWrapperPending 이 storage_unavailable 로 태그한다): internal 이 아니라 그 사유
+      setVerdict(el, false, fail, { reason: e?.reason === 'storage_unavailable' ? 'storage_unavailable' : 'internal', detail: e.message });
     } finally { delete btn.dataset.busy; }
   }
   const TRIP_OK = {
-    account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '"zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝났습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.' })),
+    // O21: zkIdP 가 등록부에 아직 게시하지 못했으면 그 사실을 덧붙인다(r.unpublished)
+    account: (el, r) => setVerdict(el, true, 'wallet_wrap_account_revoked', () => ({ ...(r.unpublished ? { note: tt('wallet_wrap_account_revoked_unpublished') } : {}), summary: tt('wallet_wrap_account_revoked_summary', { n: String(r.sessions ?? 0) }) || '"zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝났습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.' })),
     backup: (el, r) => setVerdict(el, true, r.op === 'remove' ? 'user_backup_removed' : 'user_backup_added', () => ({ summary: tt(r.op === 'remove' ? 'user_backup_removed_summary' : 'user_backup_added_summary', { n: String(r.n ?? 0) }) })),
     // 패스키 연결(결정 ①·T1 보완): 계정 유무의 답을 이 탭에 기억하고 곧바로 — 계정이 있으면 고르기 창, 없으면 만드는 창(승인 창과 같은 걸음 — 더 누를 것이 없다)
     pk: (el, r) => { savePkAnswer(r); lockPkPress(); },
@@ -1135,6 +1156,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const li = document.createElement('li'); li.dataset.id = String(q.id); li.title = `${q.account}${q.ppid ? ` · PPID ${q.ppid}` : ''}`;   // 2026-12-04: 요청은 계정 주소로 온다
       const b = document.createElement('b'); b.textContent = q.service ?? q.origin ?? Demo.short(q.account);
       li.append(b, document.createTextNode(` — ${tt('user_trace_item', { id: String(q.id), block: String(q.requestedAt), who: Demo.short(q.requester) }) || `요청 #${q.id} · 블록 ${q.requestedAt} · 요청자 ${String(q.requester).slice(0, 10)}…`}`));
+      // 체인에서 확인할 링크(셀프 피드백 4차 O15): 요청 거래, 해시를 모르면 등록부 컨트랙트
+      if (cfg.explorerUrl) {
+        const h = /^0x[0-9a-fA-F]{64}$/.test(q.txHash ?? '') ? q.txHash : null, reg = /^0x[0-9a-fA-F]{40}$/.test(lastTrace.registry ?? '') ? lastTrace.registry : null;
+        if (h || reg) { const a = document.createElement('a'); a.href = h ? `${cfg.explorerUrl}/tx/${h}` : `${cfg.explorerUrl}/address/${reg}`; a.target = '_blank'; a.rel = 'noopener'; a.title = h ?? reg; a.textContent = tt(h ? 'user_trace_tx_link' : 'user_trace_registry_link'); li.append(' · ', a); }
+      }
       ul.append(li);
     }
     $('traceEmpty').hidden = (lastTrace.alerts ?? []).length > 0 || Boolean(lastTrace.error);
@@ -1269,6 +1295,27 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let txSentHash = null;   // 이번 누름에서 중계가 돌려준 거래 해시(보낸 뒤인지 가른다 — B#2)
   // demo(시연 덮어쓰기)가 실린 실패는 "[시연 모드]" 를 앞에 붙인다(wallet.html 과 같은 규칙).
   const txFailed = (summaryKey, reason, detail) => setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: detail?.demo ? `[시연 모드] ${Demo.reason(reason)?.title ?? ''}` : (summaryKey ? (tt(summaryKey) || undefined) : undefined), reason, detail }));
+  /** 진행 중에 누른 동작의 한 줄(셀프 피드백 4차 O16): 결과 칸(el) 바로 아래에 "진행 중입니다 — 끝난 뒤 다시 누르세요"(8초 뒤 지운다). 결과 칸의 진행 표시는 그대로 둔다. */
+  function busyNote(el) {
+    if (!el) return;
+    let n = el.nextElementSibling?.classList?.contains('busy-note') ? el.nextElementSibling : null;
+    if (!n) { n = document.createElement('p'); n.className = 'busy-note muted'; el.after(n); }
+    n.textContent = tt('wallet_busy_note'); clearTimeout(n.__t); n.__t = setTimeout(() => n.remove(), 8000);
+  }
+  /** 거래의 탐색기 링크 한 줄(판정 인자의 link) — 해시가 32바이트 hex 일 때만. 탐색기 주소가 없으면 글자만. */
+  const txLinkOf = (txHashIn) => { const h = /^0x[0-9a-fA-F]{64}$/.test(txHashIn ?? '') ? txHashIn : null; return h ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(h), title: h, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${h}` : null } } : {}; };
+  /** 거절된 거래의 까닭 한 문장(셀프 피드백 4차 O3 — "보낸 트랜잭션" 표): 결과 칸과 같은 이름별 문장. */
+  function rejectedWhy(name) {
+    if (name === 'SessionBounded') return tt('tx_rejected_bounded_plain');
+    if (name === 'Expired') return tt('tx_rejected_expired_plain');
+    if (name === 'StaleRegistryRoot') return tt('tx_rejected_stale');
+    return tt(`tx_revert_${name}`) || (name === 'unknown' ? tt('tx_revert_unknown') : tt('tx_revert_named', { name }));
+  }
+  /** 계정 안 호출 실패의 까닭 한 줄(O2 — 표·결과 칸이 같은 말): 사유의 제목, 모르는 되돌림 글자면 그 글자를 덧붙인다. */
+  function innerWhy(reason, text) {
+    const r = Demo.reason(reason);
+    return [r?.title ?? reason, reason === 'inner_reverted' && text ? tt('tx_inner_text', { text }) : ''].filter(Boolean).join(' — ');
+  }
   function showTxResult(b, extra, deployed) {
     txLog(`${extra}PPID 계정=${b.wallet}  nonce=${b.nonce}  ok(실행 성공)=${b.ok}  gasUsed=${b.gasUsed}\n공개=${JSON.stringify(b.disclosure)}\n온체인 공개(Disclosure 이벤트)=${JSON.stringify(b.onchainDisclosure)}\n실행=${JSON.stringify(b.executed)}`);
     // 영수증은 받았지만 계정 안의 호출이 revert 된 경우에는 성공으로 보이면 안 된다 — 안내 바의 '이용' 완료 신호도 이 값에 달려 있다.
@@ -1276,6 +1323,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const hash = b.txHash;
     const detail = safeDetail(b);
     if (!okx) {
+      // 셀프 피드백 4차 O2(래퍼): 코어가 그 블록 상태에 안쪽 호출을 다시 걸어 읽은 까닭 — 사유 문장·거래 링크·탐색기 안내 한 줄(서비스 화면·표·관리자 목록과 같은 사유)
+      if (WRAP) { const reason = b.inner ?? 'inner_unread'; setVerdict($('txVerdict'), false, 'tx_failed', () => ({ reason, ...(reason === 'inner_reverted' && b.innerText ? { summary: innerWhy(reason, b.innerText) } : {}), ...txLinkOf(hash), note: tt('tx_inner_explorer_note'), detail })); return; }
       setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: tt('wallet_tx_inner_failed', { hash: hash ?? '-' }) || '트랜잭션은 보냈지만 내부 호출이 실패했습니다.', detail }));
       return;
     }
@@ -1285,9 +1334,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (d && (String(d.mask ?? '0') !== '0' || d.set)) progress.disclosed = true;
     lastProof = { ms: b.timings?.proveMs ?? null, cache: b.cacheHit };
     renderProofInfo();
+    // 성공에도 거래 링크(O6 — 래퍼, 그전에는 해시 글자만)
     setVerdict($('txVerdict'), true, 'tx_ok', () => ({
-      summary: [tt(deployed ? 'wallet_tx_deployed' : 'wallet_tx_sent'), hash ? tt('wallet_tx_hash', { hash }) : ''].filter(Boolean).join(' '),
-      detail,
+      summary: [tt(deployed ? 'wallet_tx_deployed' : 'wallet_tx_sent'), hash && !WRAP ? tt('wallet_tx_hash', { hash }) : ''].filter(Boolean).join(' '),
+      ...(WRAP ? txLinkOf(hash) : {}), detail,
     }));
   }
   /** 계정이 거절한 거래(2026-12-10 스펙 §15.5 — 끝낸 세션 SessionBounded·지난 유효 블록 Expired, 2026-12-11 — 내려간 자격증명 StaleRegistryRoot): 서비스 화면의 출금과 같은 문장·거래 링크. 목록을 다시 읽는다(2026-12-18 부터 코어는 그 세션을 지우지 않는다 — 목록에 남고, 다시 보내면 같은 거절).
@@ -1375,6 +1425,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     if (!relay.ok) {
       txLog(`릴레이 거절 — ${relay.reason ?? ''} ${relay.detail ?? ''}`);
+      // 셀프 피드백 4차 O11(래퍼): relay_gas 의 세 까닭(등록부가 또 바뀜·가스 상한·체인이 추정에 답하지 못함)을 서비스의 detail 로 가른 한 줄
+      if (WRAP && relay.reason === 'relay_gas') { setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: Demo.relayGasSummary(relay.detail), reason: 'relay_gas', detail: relay })); return; }
       txFailed(null, relay.reason ?? 'internal', b.demo ? { ...relay, demo: b.demo } : relay);
       return;
     }
@@ -1389,6 +1441,20 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 2026-12-18(사용자 지시 "멋대로 로그아웃하지 말고 로그아웃 버튼 누르기 전에는 항상 로그인 상태 유지"): 래퍼 방식은 거절 뒤 서비스에 그 세션을 잊으라고 알리던 것(/api/mode3/logout)을 뺐다 —
     // 서비스 화면은 로그인 그대로이고 지갑도 세션을 남긴다
     { const rejected = rec.status === 200 && rec.body?.status === 0 ? rec.body.rejected ?? null : rec.status === 404 ? relay.rejected ?? null : null;
+      // O4(래퍼, B M5): 이 브라우저에 그 세션이 없어(404) 영수증을 보지 못했다 — 서비스가 가스 추정 때 본 이름을 체인의 거절로 단정하지 않는다(블록에서는 실행됐을 수 있다)
+      if (WRAP && rec.status === 404 && relay.rejected) {
+        txLog(`서비스는 ${relay.rejected} 로 거절된다고 답했다 — 이 브라우저는 체인에서 확인하지 못했다`);
+        setVerdict($('txVerdict'), null, 'tx_sent_unconfirmed', () => ({ pending: true, summary: tt('tx_service_rejected_unseen', { name: relay.rejected }), ...txLinkOf(relay.txHash), detail: safeDetail(rec.body ?? {}) }));
+        refresh(); return;
+      }
+      // 셀프 피드백 4차 O4(래퍼): 체인이 되돌렸는데 이름을 상태로 가리지 못했다 — 읽은 이름이 있으면 "이름은 … 이지만 확인하지 못했다", 없으면 이름 모름(그전에는 "계정 안의 호출이 실패" 라는 사실과 다른 문장)
+      if (WRAP && rec.status === 200 && rec.body?.status === 0 && !rejected) {
+        const name = rec.body.rejectedUnconfirmed ?? null;
+        txLog(`체인이 거래를 되돌렸다 — 이름 ${name ?? '모름'}(체인 상태로 확인하지 못함)`);
+        if (name) setVerdict($('txVerdict'), false, 'tx_rejected', () => ({ summary: [tt('tx_rejected_name_unconfirmed', { name }), tt('tx_rejected_unchanged'), tt('tx_rejected_chain_action')].filter(Boolean).join(' '), ...txLinkOf(relay.txHash), detail: safeDetail(rec.body) }));
+        else showTxRejected('unknown', rec.body, relay.txHash);
+        refresh(); return;
+      }
       if (rejected === 'SessionBounded' || rejected === 'Expired' || rejected === 'StaleRegistryRoot' || (WRAP && typeof rejected === 'string' && rejected)) {
         txLog(`계정이 거래를 거절했다 — ${rejected}`);
         showTxRejected(rejected, rec.status === 200 ? rec.body : null, relay.txHash);
@@ -1410,6 +1476,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
 
   // "Selective disclosure proof 보내기"(U4): to/data 를 이 세션의 AttrGate 로 채우고, 조건이 비어 있으면 내 속성으로 늘 만족되는 값으로 채운다.
   $('claimBtn').addEventListener('click', () => {
+    // 보내는 중이면 칸을 바꾸지 않고 "진행 중" 한 줄(셀프 피드백 4차 O16 — 그전에는 칸만 덮고 조용히 끝났다)
+    if (WRAP && $('txBtn').dataset.busy === '1') { busyNote($('txVerdict')); return; }
     const c = lastSessions[$('txSession').value];
     // 래퍼(2026-12-19 점검 B#6): 보낼 세션이 없거나 그 서비스에 조건 증명을 받는 곳(AttrGate)이 없으면 결과 칸에 까닭 — 그전에는 아무 일도 없었다
     if (WRAP && !c) { txFailed(null, 'tx_no_session', null); return; }
@@ -1446,7 +1514,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // 트랜잭션 칸(받는 주소·금액·데이터)에서 엔터는 보내기(2026-12-19 점검 B#6 — 그전에는 아무 일도 없었다)
   if (WRAP) for (const id of ['txTo', 'txValue', 'txData']) $(id)?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('txBtn').click(); } });
   $('txBtn').addEventListener('click', async () => {
-    if ($('txBtn').dataset.busy === '1') return;   // 처리 중 재클릭만 무시(2026-10-16)
+    if ($('txBtn').dataset.busy === '1') { if (WRAP) busyNote($('txVerdict')); return; }   // 처리 중 재클릭(2026-10-16) — 래퍼는 "진행 중" 한 줄(셀프 피드백 4차 O16 — 엔터 키도 이 길)
     $('txBtn').dataset.busy = '1'; $('txLog').textContent = '';
     pendingVerdict($('txVerdict'), 'proving');
     txSentHash = null;
@@ -1627,7 +1695,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 브라우저(WebAuthn) 오류는 passkey_store 가 이미 사유를 붙인다 — 사유 없는 오류는 예상하지 못한 것이다(passkey_unsupported 로 뭉뚱그리지 않는다).
       // 만든 뒤의 확인에서 멈췄다(L2): 그 패스키는 인증기에 있다 — 오류에 실린 credentialId 를 들고, 다시 누르면 새로 만들지 않고 그것으로 확인한다(결과 칸이 그렇게 말한다)
       if (WRAP && typeof e?.credentialId === 'string') { madeLeft = { credentialId: e.credentialId, info: e.info ?? null }; labelMade(); }
-      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: failAs ?? e?.reason ?? 'internal', detail: e?.message, ...(WRAP && madeLeft ? { summary: tt('user_pk_made_unverified') || '방금 만든 패스키는 인증기에 남아 있습니다 — "방금 만든 패스키로 확인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.' } : {}) });
+      // failAs(폐기된 계정의 account_disabled)는 창이 닫힌 때(passkey_cancelled)만 — 다른 실패(PRF 미지원·인증기 오류 …)는 그 사유 그대로(셀프 피드백 4차 O17)
+      setVerdict(out, false, 'wallet_setup_passkey_failed', { reason: (failAs && e?.reason === 'passkey_cancelled' ? failAs : null) ?? e?.reason ?? 'internal', detail: e?.message, ...(WRAP && madeLeft ? { summary: tt('user_pk_made_unverified') || '방금 만든 패스키는 인증기에 남아 있습니다 — "방금 만든 패스키로 확인" 을 누르면 새로 만들지 않고 그 패스키로 확인합니다.' } : {}) });
     } finally { btns.forEach((b) => { delete b.dataset.busy; }); refresh().finally(() => applyWrapView()); }
   }
   /** 잠금 카드의 버튼(결정 ①): 답이 없으면 Google 로 확인하러 떠난다. 계정이 있으면 고르기 창(폐기된 계정이면 창이 닫히거나 실패할 때 account_disabled — 승인 창의 S23 과 같다),
@@ -1646,7 +1715,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     $('pkExistingBtn').addEventListener('click', () => linkPasskey((o) => passkey.derive(o)));
     if (WRAP) $('lockPkBtn').addEventListener('click', () => lockPkPress());
     // "다른 계정으로"(T1 보완): 남은 답을 지우고 Google 의 계정 고르기 화면으로 다시(승인 창의 authWrapOtherGoogleBtn 과 같다 — select_account)
-    if (WRAP) $('lockPkOtherGoogle').addEventListener('click', (ev) => { ev.preventDefault(); savePkAnswer(null); googleTrip($('lockPkBtn'), 'pk', { type: 'mode3-pk-connect' }, null, { select: true }); });
+    // 진행 중에 누르면(셀프 피드백 4차 O16) 답을 지우지 않고 "진행 중" 한 줄 — 그전에는 답만 지우고 조용히 끝났다
+    if (WRAP) $('lockPkOtherGoogle').addEventListener('click', (ev) => { ev.preventDefault(); if ($('lockPkBtn').dataset.busy === '1') { busyNote($('userLockVerdict')); return; } savePkAnswer(null); googleTrip($('lockPkBtn'), 'pk', { type: 'mode3-pk-connect' }, null, { select: true }); });
     // salt 보기(스펙 §2 4단계): 누를 때마다 패스키에서 얻는다. 창에만 보이고 닫으면 지운다 — 저장·전송하지 않는다.
     $('pkShowSaltBtn').addEventListener('click', async () => {
       clearVerdict(storageVerdict());
