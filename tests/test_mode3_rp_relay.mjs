@@ -95,6 +95,29 @@ try {
     }
     assert.match(txs[0].deployTxHash, /^0x[0-9a-f]{64}$/, '첫 건은 계정 배포가 함께 있었다'); assert.equal(txs[1].deployTxHash, null);
   });
+  // 셀프 피드백 4차 O2(2026-12-21): 블록에 실렸지만 계정 안 호출만 실패한 거래(영수증 status 1·Executed(success=false)) — 관리자 목록이 까닭(inner)을 싣는다.
+  // 잔액보다 큰 금액은 transfer_failed, AttrGate 의 되돌림 글자는 그 글자의 사유(공개 없이 claim → "need slot0"), 그 밖의 거래는 inner 칸이 없다
+  await t('O2 계정 안 호출 실패: 잔액보다 큰 금액 → 기록 inner transfer_failed, 공개 없이 AttrGate.claim → inner_need_slot0(innerText "need slot0") — 영수증 status 1, 상태 failed', async () => {
+    let gate = info.attrGateAddress;
+    for (let i = 0; i < 50 && !gate; i++) { await sleep(200); gate = (await rp.get('/api/mode3/rp_info')).body.attrGateAddress; }
+    assert.ok(gate, '시험 전제: 이 서비스에 AttrGate 가 있다');
+    const want = {};
+    for (const [label, args] of [['transfer_failed', { value: 10n ** 24n }], ['inner_need_slot0', { to: gate, data: '0x4e71d92d' }]]) {
+      const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L0.proof, publicSignals: L0.publicSignals, session: L0.session, ...args });
+      const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rejected, undefined, JSON.stringify(r.body));
+      const rc = await waitReceipt(r.body.txHash); assert.equal(rc.status, 1); assert.equal(parseExecuteReceipt(rc, x.walletAddr).executed?.success, false, `${label}: 시험 전제 — 안쪽 호출이 실패했다`);
+      want[r.body.txHash] = label;
+    }
+    let rows = []; const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) { rows = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.filter((x) => want[x.txHash]); if (rows.length === 2 && rows.every((x) => x.status !== 'pending')) break; await sleep(200); }
+    assert.equal(rows.length, 2, JSON.stringify(rows));
+    for (const x of rows) {
+      assert.equal(x.status, 'failed', JSON.stringify(x)); assert.equal(x.rejected, null, JSON.stringify(x)); assert.equal(x.inner, want[x.txHash], JSON.stringify(x));
+      if (x.inner === 'inner_need_slot0') { assert.equal(x.innerText, 'need slot0'); assert.equal(x.kind, 'claim'); } else assert.equal(x.innerText ?? null, null, JSON.stringify(x));
+    }
+    const ok = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.status === 'success');
+    assert.ok(ok && !('inner' in ok), `성공한 거래에 inner 가 있다: ${JSON.stringify(ok)}`);
+  });
   await t('음성: value 가 0 이 아니면·to 가 주소가 아니면·data 가 hex 가 아니면 400 relay_bad_calldata', async () => {
     const p = (await prepare()).body;
     for (const b of [{ to: p.walletAddr, data: p.calldata, value: '1' }, { to: 'nope', data: p.calldata }, { to: p.walletAddr, data: 'zz' }]) { const r = await relay(b); assert.equal(r.status, 400, JSON.stringify(b).slice(0, 60)); assert.equal(r.body.reason, 'relay_bad_calldata'); }

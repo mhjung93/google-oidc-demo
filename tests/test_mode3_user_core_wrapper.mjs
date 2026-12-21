@@ -1221,6 +1221,8 @@ try {
     assert.equal(rec.body.rejected, null); assert.equal('sessionRemoved' in rec.body, false, j(rec.body));
     assert.ok(await sessionOf(E, txs.a.ch), '거절이 아닌데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${txs.rs}`), undefined);
     assert.equal((await txOf(E, relay.body.txHash)).rejected, null);
+    // 셀프 피드백 4차 O2: 그 블록 상태에 안쪽 호출을 다시 걸어 까닭을 읽는다 — 보낸 금액이 계정 잔액보다 크다(transfer_failed). 답과 보낸 거래 기록이 같은 사유
+    assert.equal(rec.body.inner, 'transfer_failed', j(rec.body)); assert.equal((await txOf(E, relay.body.txHash)).inner, 'transfer_failed');
     txs.hashes.push(relay.body.txHash);
   });
   // 2026-12-07(진행자 결정 3): 한 증명이 여러 거래에 실린다 — 증명 기록 하나에 거래 해시를 여럿 단다(그전에는 첫 거래만 붙고 다음 거래는 아무 기록에도 붙지 않았다)
@@ -1232,6 +1234,15 @@ try {
     assert.deepEqual(recs[0].txHashes, txs.hashes); assert.equal('txHash' in recs[0], false, '옛 칸(txHash)을 새로 쓰지 않는다');
     const again = await E.core.recordTx({ r_s: txs.rs, txHash: txs.hashes[1] }); assert.equal(again.status, 200, j(again.body));
     const rec2 = (await E.core.proofs()).body.proofs.find((x) => x.id === recs[0].id); assert.deepEqual(rec2.txHashes, txs.hashes);
+  });
+  // 셀프 피드백 4차 O2: AttrGate 가 되돌림 글자로 받지 않은 조건 증명(공개 없이 claim → "need slot0") — 영수증 status 1·ok false, 사유는 그 글자의 이름(inner_need_slot0)과 글자
+  await t('O2 안쪽 호출 실패(AttrGate 되돌림 글자): 공개 없이 AttrGate.claim — recordTx 의 inner 가 inner_need_slot0·innerText "need slot0", 보낸 거래 기록에도 같은 값; 성공한 거래에는 inner 가 없다', async () => {
+    assert.ok(info.attrGateAddress, '시험 전제: AttrGate');
+    const { rec, relay } = await relayTx(E, txs.rs, { to: info.attrGateAddress, data: '0x4e71d92d' });
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.status, 1); assert.equal(rec.body.ok, false, '시험 전제: AttrGate 가 받지 않았다');
+    assert.equal(rec.body.inner, 'inner_need_slot0', j(rec.body)); assert.equal(rec.body.innerText, 'need slot0');
+    const x = await txOf(E, relay.body.txHash); assert.equal(x.inner, 'inner_need_slot0'); assert.equal(x.innerText, 'need slot0');
+    const good = await relayTx(E, txs.rs); assert.equal(good.rec.body.ok, true, j(good.rec.body)); assert.equal(good.rec.body.inner ?? null, null, j(good.rec.body));
   });
   await t('다른 사용자가 가입해 등록부 root 가 바뀌면 다음 거래 준비가 새 증명을 만든다(옛 증명을 다시 쓰지 않는다) — 새 root 를 싣고 체인이 실행한다', async () => {
     const O = browser(undefined, 'Y2lkLU9U'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
@@ -1330,6 +1341,19 @@ try {
     assert.equal(rec.body.rejected, null); assert.equal('sessionRemoved' in rec.body, false, j(rec.body));
     assert.ok(await sessionOf(E, a.ch), '사유를 가리지 못했는데 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);
     assert.equal((await txOf(E, relay.body.txHash)).rejected, null);
+    // 셀프 피드백 4차 O4: 읽은 이름(SessionBounded)은 버리지 않는다 — 체인 상태로 확인하지 못한 이름(rejectedUnconfirmed)으로 답과 기록에 남는다
+    assert.equal(rec.body.rejectedUnconfirmed, 'SessionBounded', j(rec.body)); assert.equal((await txOf(E, relay.body.txHash)).rejectedUnconfirmed, 'SessionBounded');
+    // O4: status 0 인데 이름을 가리지 못한 줄은 다음 상태 읽기(status)가 다시 가린다 — recordTx 를 다시 부르지 않아도
+    await E.core.status();
+    assert.equal((await txOf(E, relay.body.txHash)).rejected, 'SessionBounded', '다음 상태 읽기가 이름을 다시 가리지 않았다');
+    assert.equal((await txOf(E, relay.body.txHash)).rejectedUnconfirmed ?? null, null, '가린 뒤에도 "확인하지 못한 이름" 이 남았다');
+    // O4: 세션을 모르는 확인 전 줄(다른 탭이 세션을 지웠다 등)도 영수증을 읽을 때 되돌림 이름을 남긴다 — 상태로 확인할 수 없으니 확인하지 못한 이름으로
+    { const t2 = await E.core.prepareTx({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' }); assert.equal(t2.status, 200, j(t2.body));
+      const r2 = await rp.post('/api/mode3/relay', { to: t2.body.walletAddr, data: t2.body.calldata }, { Origin: wallet.origin }); assert.equal(r2.body.rejected, 'SessionBounded', j(r2.body));
+      await provider.waitForTransaction(r2.body.txHash);
+      const noted = await E.core.noteSentTx({ r_s: '7', txHash: r2.body.txHash, wallet: t2.body.walletAddr }); assert.equal(noted.body.noted, true, j(noted.body));
+      await E.core.status();
+      const y = await txOf(E, r2.body.txHash); assert.equal(y.pending, undefined, j(y)); assert.equal(y.ok, false, j(y)); assert.equal(y.rejectedUnconfirmed, 'SessionBounded', `세션이 없는 줄이 이름을 버렸다: ${j(y)}`); }
     const rec2 = await E.core.recordTx({ r_s: rs, txHash: relay.body.txHash });
     assert.equal(rec2.status, 200, j(rec2.body)); assert.equal(rec2.body.rejected, 'SessionBounded'); assert.equal('sessionRemoved' in rec2.body, false);
     assert.ok(await sessionOf(E, a.ch), '거절을 가린 뒤 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined);

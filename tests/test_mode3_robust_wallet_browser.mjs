@@ -643,6 +643,46 @@ try {
     await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
     await up.close();
   });
+  // ---- 셀프 피드백 4차(2026-12-21) O2·O3·O4: 블록에 실렸지만 계정 안 호출만 실패한 거래 · "보낸 트랜잭션" 표의 링크·까닭 ----
+  const INNER_NOTE = 'Executed 이벤트의 success 가 false';
+  await t('O2·O3 /user "트랜잭션 보내기": 계정 안 호출 실패 — AttrGate 에 공개 없이 claim 은 "출생연도 조건이 빠졌습니다"(need slot0), 잔액보다 큰 금액은 "계정 안 송금이 실패했습니다" — 결과 칸에 거래 링크와 탐색기 안내 한 줄, 표는 "계정 안 호출 실패" + 같은 문장 + 링크; 성공한 줄·거절된 줄에도 링크, 거절된 줄은 이름과 까닭 문장', async () => {
+    await (await freshLogin(A)).close();
+    const gate = (await rp.get('/api/mode3/rp_info')).body.attrGateAddress; assert.ok(gate, '시험 전제: AttrGate');
+    const up = await openUser(A.ctx);
+    const cases = [['AttrGate need slot0', async () => { await up.fill('#txData', '0x4e71d92d'); await userSend(up, '0', gate); }, '출생연도 조건이 빠졌습니다', 'need slot0'],
+      ['잔액보다 큰 금액', async () => { await up.fill('#txData', ''); await userSend(up, '5', TO); }, '계정 안 송금이 실패했습니다', '보내려는 금액이 내 계정의 ETH 잔액보다 클 때']];
+    const hashes = [];
+    for (const [what, go, title, cause] of cases) {
+      await clearTxVerdict(up); await go();
+      const v = await settled(up, '#txVerdict', 120_000);
+      assert.ok(v.includes(title) && v.includes(cause), `${what}: ${v}`);
+      assert.ok(v.includes(INNER_NOTE) && v.includes('성공'), `${what}: 탐색기 안내가 없다 — ${v}`);
+      assert.ok(!v.includes('트랜잭션은 보냈지만 계정 안의 호출이 실패했습니다. 해시'), `${what}: 옛 문장 — ${v}`);
+      const h = await up.$eval('#txVerdict a', (a) => a.title).catch(() => null); assert.match(h ?? '', /^0x[0-9a-f]{64}$/, `${what}: 결과 칸에 거래 링크가 없다 — ${v}`);
+      assert.equal(await up.$eval('#txVerdict a', (a) => a.href), `${EXPLORER}/tx/${h}`);
+      const row = await waitTxRow(up, h, (r) => r.result.includes('계정 안 호출 실패'), '"계정 안 호출 실패"');
+      assert.ok(row.link, `${what}: 표의 줄에 링크가 없다 — ${j(row)}`); assert.ok(row.result.includes(title), `${what}: 표의 줄이 같은 말이 아니다 — ${j(row)}`);
+      assert.ok(!row.result.includes('되돌려짐'), `${what}: 되돌려지지 않은 거래에 "되돌려짐" — ${j(row)}`);
+      hashes.push(h);
+      await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
+    }
+    // 성공한 줄에도 링크(O3)
+    { const acct = await up.evaluate(() => [...document.querySelectorAll('#txsList tbody tr')].map((tr) => tr.cells[2].title).find(Boolean));
+      await chainRead.send('hardhat_setBalance', [acct, '0xde0b6b3a7640000']);
+      await up.fill('#txData', ''); await clearTxVerdict(up); await userSend(up, '0.000001', TO);
+      await waitText(up, '#txVerdict', '보냈', 120_000);
+      const h = await up.$eval('#txVerdict a', (a) => a.title).catch(() => null); assert.match(h ?? '', /^0x[0-9a-f]{64}$/, `성공 결과 칸에 거래 링크가 없다(O6) — ${await flat(up, '#txVerdict')}`);
+      const row = await waitTxRow(up, h, (r) => r.result.includes('성공'), '"성공"'); assert.ok(row.link, `성공한 줄에 링크가 없다: ${j(row)}`);
+      await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 }); }
+    // 거절된 줄(UntrustedKeys)에도 링크와 이름의 까닭 문장(O3)
+    { const undo = await relayMutate(up, (d) => { const pub = [...d[5]]; pub[7] = BigInt(pub[7]) + 1n; return [d[0], d[1], d[2], d[3], d[4], pub]; });
+      try { await clearTxVerdict(up); await userSend(up); await waitText(up, '#txVerdict', '체인(계정 컨트랙트)이 거절했습니다', 120_000); } finally { await undo(); }
+      const h = await up.$eval('#txVerdict a', (a) => a.title);
+      const row = await waitTxRow(up, h, (r) => r.result.includes('거절됨(UntrustedKeys)'), '거절됨(UntrustedKeys)');
+      assert.ok(row.link, `거절된 줄에 링크가 없다: ${j(row)}`); assert.ok(row.result.includes('증명의 발급자 키가 이 계정이 믿는 zkIdP 키가 아닙니다'), `거절된 줄에 까닭 문장이 없다: ${j(row)}`);
+      await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 }); }
+    await up.close();
+  });
   await t('L7 기록 못 한 거래: 출금 승인 창이 해시를 받자마자 닫혀도(영수증 전) /user "보낸 트랜잭션" 에 링크와 "확인 전" 으로 남고, 그 세션이 사라져도 남으며, 영수증이 나오면 결과로 바뀐다 — /user 보내기도 같다', async () => {
     const page = await freshLogin(A);
     // 결과가 "성공" 이 되게 화면의 계정 주소에 ETH 를 넣는다(같은 서비스·같은 Google 계정이라 /user 보내기도 같은 계정이다)

@@ -2119,6 +2119,8 @@ try {
         NOTE(`잔액보다 큰 출금 → ${rj.text.replace(/\s+/g, ' ').slice(0, 260)}`);
         assert.equal(U.hits.get - g, 1, `패스키를 한 번 묻지 않았다: ${j(U.hits)}`); assert.ok(pagesNow() >= pz, '승인 창');
         for (const want of ['전송 실패', '계정 안 송금이 실패했습니다', '거래는 블록에 실렸지만', '내 계정의 잔액은 그대로입니다']) assert.ok(rj.text.includes(want), `"${want}" 가 없다: ${rj.text}`);
+        // 셀프 피드백 4차 O2: 탐색기에서는 이 거래가 성공으로 보인다는 것과 실패를 어디서 보는지 한 줄
+        assert.ok(rj.text.includes('탐색기에서는 이 거래가 성공으로 보입니다') && rj.text.includes('Executed 이벤트의 success 가 false'), `탐색기 안내가 없다: ${rj.text}`);
         assert.equal(/예상치 못한|요청을 끝내지 못했습니다|오류/.test(rj.text), false, rj.text);
         assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
         const rc = await chainRead.getTransactionReceipt(rj.link.title); assert.equal(rc?.status, 1, '거래가 블록에 실리지 않았다');
