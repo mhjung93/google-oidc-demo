@@ -405,7 +405,8 @@ try {
     assert.equal((await fetch(`${cia.base}/cia/admin/trace/requests`, { headers: { 'X-CIA-Admin-Secret': AUD_PAGE } })).status, 401, '감사자 비밀번호로 관리자 목록이 열렸다');
     assert.equal(Number((await registry.requestOf(id)).shareBits), 0, '인증 없는 응답이 체인에 표시를 남겼다');
     const l = await audGet(); assert.equal(l.status, 200, j(l.body));
-    assert.deepEqual(Object.keys(l.body).sort(), ['active', 'auto', 'enabled', 'requests']); assert.deepEqual([l.body.enabled, l.body.auto, l.body.active], [true, false, [1, 2]]);
+    assert.deepEqual(Object.keys(l.body).sort(), ['active', 'auto', 'enabled', 'explorer', 'requests', 'total']);   // explorer·total: 셀프 피드백 4차 O20·O23(공개값 — 탐색기 주소·체인의 요청 수)
+    assert.equal(l.body.explorer, EXP); assert.equal(l.body.total, Number(await registry.requestCount())); assert.deepEqual([l.body.enabled, l.body.auto, l.body.active], [true, false, [1, 2]]);
     const q = l.body.requests.find((x) => x.id === id); assert.ok(q, j(l.body));
     assert.deepEqual(Object.keys(q).sort(), ['account', 'block', 'id', 'rejected', 'requester', 'responded', 'shares'], j(q));   // rejected: 2026-12-21(T7)
     assert.deepEqual([q.account, q.responded, q.shares, q.rejected], [acctA, [], [], []]); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
