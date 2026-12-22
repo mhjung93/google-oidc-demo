@@ -55,7 +55,7 @@
     <section class="card compliance-panel" id="txsCard">
       <div class="compliance-block">
         <h3 data-i18n="rp_txs_title">트랜잭션 기록</h3>
-        <p class="desc" data-i18n="rp_txs_desc">이 RP 가 낸 트랜잭션입니다 — 중계 계정이 사용자 대신 보낸 거래·구매 입금·추적 기록 등록과 개봉 요청, 그리고 보관·Google 계정의 출금(RP 가 서명). RP 는 계정 주소만 압니다. 이 목록은 RP 를 다시 띄우면 비워집니다 — 지난 거래는 탐색기에서 보세요.</p>
+        <p class="desc" data-i18n="rp_txs_desc">이 RP 가 낸 트랜잭션입니다 — 중계 계정이 사용자 대신 보낸 거래·구매 입금·추적 기록 등록과 개봉 요청, 그리고 보관 계정의 출금(RP 가 서명). RP 는 계정 주소만 압니다. 이 목록은 RP 를 다시 띄우면 비워집니다 — 지난 거래는 탐색기에서 보세요.</p>
         <p><button id="refreshTxs" class="btn-ghost" data-i18n="refresh">새로고침</button></p>
         <div id="txs"></div>
       </div>
@@ -270,7 +270,7 @@
         const ac = row.insertCell(); const acc = document.createElement('code'); acc.textContent = shortAddr(x.account); acc.title = x.account ? `${x.account}${x.PPID ? `\nPPID ${x.PPID}` : ''}` : String(x.PPID ?? ''); ac.appendChild(acc);
         // 2026-11-05: 금액은 wei 가 아니라 ETH 로; 'buy' 는 거래소(릴레이어)가 세션 계정에 넣어 준 구매 입금.
         const ethOf = (wei) => Demo.weiToEth(wei);   // 공용(demo.js)
-        // 셀프 피드백 4차 O9: 보관·Google 계정의 출금(그 계정이 낸 거래 — RP 가 서명), 추적 기록 등록·개봉 요청도 같은 목록. 남의 계정으로 보낸 거래는 실제로 받은 계정(sentTo)을 덧붙인다
+        // 셀프 피드백 4차 O9: 보관 계정의 출금(그 계정이 낸 거래 — RP 가 서명), 추적 기록 등록·개봉 요청도 같은 목록. 남의 계정으로 보낸 거래는 실제로 받은 계정(sentTo)을 덧붙인다
         const content = x.kind === 'session_end' ? (tt('rp_tx_content_session_end') || '세션 끝내기') : x.kind === 'claim' ? (tt('rp_tx_content_claim') || '조건 확인(AttrGate)') : x.kind === 'buy' ? (tt('rp_tx_content_buy', { to: shortAddr(x.target), value: ethOf(x.value) }) || `구매 — ${shortAddr(x.target)} 에 ${ethOf(x.value)} ETH 입금`)
           : x.kind === 'custody_withdraw' ? tt('rp_tx_content_custody_withdraw', { to: shortAddr(x.target), value: ethOf(x.value) }) : x.kind === 'trace_register' ? tt('rp_tx_content_trace_register') : x.kind === 'trace_request' ? tt('rp_tx_content_trace_request')
           : (tt('rp_tx_content_transfer', { to: shortAddr(x.target), value: ethOf(x.value) }) || `${shortAddr(x.target)} 로 ${ethOf(x.value)} ETH`);

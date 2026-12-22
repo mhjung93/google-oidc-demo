@@ -140,18 +140,6 @@
 - 화면: 선택 창의 두 버튼, zkONE 에 해당하는 스택에서 로그인 → 보관 계정 화면 + 카드, 입금 → 구매 → 보관 출금, 관리자 화면의 서비스 이름, 조건 서비스는 카드만, 계정 없는 브라우저의 안내, 이어서 zkIdP 로 로그인하면 두 PPID 가 다르다, 좁은 화면 캡처.
 - 무거운 zkLogin 의 테스트 그룹은 `MODE3_RP_ZKLOGIN_PROOF=1` 로 계속 돈다.
 
-## 13. 서비스의 "Google 로 로그인"(일반 OIDC, 비교용)과 세 방식 비교(2026-12-21, 5차)
+## 13. 서비스의 "Google 로 로그인"(일반 OIDC) — 뺐다
 
-사용자 결정(2026-12-21, 물음의 답 그대로):
-1. "구글로 로그인 버튼을 추가해서, unlinkability 관련한 부분 비교도 추가" → **넣는다**. "그리고 aud를 시드로 블록체인 계정을 만들어서 실제 동작 가능하게."
-2. 계정 키의 유도: **iss·aud·sub 만으로(비밀 없음)** — zkLogin 의 주소 식에서 salt 를 뺀 꼴. 그 셋을 아는 누구나 같은 키를 계산한다는 것을 알고 고른 시연용 식이다(자동 보안 점검이 "공개값으로 만든 개인 키" 로 짚었으나 사용자 결정이라 서비스 시드를 섞지 않는다 — 대신 카드·내 자산의 안내·서비스 기동 기록·코드 머리가 그 사실과 "실제 자산 금지" 를 말한다).
-3. zkLogin 방식의 계정: **Google 로그인만 바꾼다** — zkLogin 방식·다른 쿠키 로그인의 보관 계정과 zkIdP(PPID) 계정은 그대로.
-4. 계정의 종류: **일반 계정(EOA)** — 잔액을 넘는 출금은 지금의 보관 출금처럼 노드가 받지 않는다(`insufficient_custody`).
-
-키의 식(고정, `lib/mode3_oidc_account.js`): `privateKey = keccak256(utf8("zkd-oidc-account-v1|" + iss + "|" + aud + "|" + sub))`, 주소는 그 키의 주소. 0 이거나 곡선 차수 이상이면 오류. iss 는 서비스가 설정한 Google 발급자(`MODE3_RP_GOOGLE_ISSUER`, 기본 `https://accounts.google.com` — 토큰이 `accounts.google.com` 꼴로 와도 같은 값으로 적는다), aud 는 서비스의 클라이언트 ID(= 토큰의 aud).
-
-- 서비스(`mode3_rp.js`, 래퍼 방식만): Google 로그인 계정의 칸 `google = { sub, iss, aud, address }` — 키는 두지 않고 쓸 때마다 계산한다(`chainAccountOf`). 재료 없이 만든 옛 칸은 다음 Google 로그인이 채운다(있는 재료는 바꾸지 않는다 — 같은 계정은 같은 주소). 잔액·구매(그 주소로 ETH)·출금(그 키로 서명)이 그 계정이다. `/api/rp/me` 의 seen 에 `oidcAccount`(재료·주소). Google 로그인이 켜져 있으면 기동 기록에 경고 한 줄(값 없음).
-- 서비스 화면(`mode3/rp.html`): 선택 창 맨 아래(무거운 zkLogin 버튼이 켜져 있으면 그 아래) "Google 로 로그인 (일반 OIDC)" 과 비교용 설명. 네이버·zkIdP 일반 OIDC·GIS·"내 계정" 은 그대로 숨긴다. 꺼진 서비스는 버튼이 보이고 누르면 선택 창에 까닭.
-- 비교 카드(§8): 제목 "로그인 방식 비교", 열 Google(일반 OIDC) · zkLogin 방식 · zkIdP, 줄 여섯(aud·sub·PPID·증명·ETH 계정(무엇으로 정해지나)·주소를 계산해 잇는 사람). 카드는 비교용 로그인(Google·zkLogin 방식)의 값이 이 탭에 있을 때 보이고, 열마다 이 탭에서 그 방식으로 받은 값만(없으면 식만), 지난 값이면 그 열 머리에 출처, "닫기" 는 비교용 로그인 중이 아닐 때 — 세 열에 같은 규칙. zkIdP 로그인만으로는 카드가 생기지 않는다(그전 규칙 그대로 — 주 흐름의 화면을 바꾸지 않으려고). 공유 클라이언트 ID(`MODE3_RP_ZKLOGIN_SHARED_ID=1`)면 "aud 가 서비스마다 다르다" 고 말하지 않고 두 서비스의 주소가 같다고 말한다.
-- 하지 않은 것: 네이버·zkIdP 일반 OIDC 버튼, 전체 플로우·사용자 페이지의 OIDC 표시, 계정을 컨트랙트 계정으로 바꾸기, 잔액 초과 출금을 체인에서 거절되게 하기.
-- 시험: `tests/test_mode3_oidc_account.mjs`(식), `tests/test_mode3_rp_accounts.mjs`(칸), `tests/test_mode3_rp_google.mjs`(chain — 주소·입금·구매·출금·두 서비스·식의 범위·기동 경고), `tests/test_mode3_user_wrapper_browser.mjs`("G1 …", "G1·G2·G3 …"). 실제 Google 로는 확인하지 않았다.
+2026-12-22 사용자 결정: 서비스의 Google 로그인(일반 OIDC)과 그 계정·비교 열을 뺐다(2026-12-21 에 넣었던 것).
