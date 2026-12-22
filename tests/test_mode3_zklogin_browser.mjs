@@ -187,15 +187,13 @@ try {
     await openRp();
     for (const id of ['#loginBtn', '#cardLoginBtn']) assert.equal((await text(id)).trim(), '로그인', id);
     await openChooser();
-    // 2026-12-21(5차 G1): 맨 아래(무거운 zkLogin 버튼 아래)에 비교용 "Google 로 로그인 (일반 OIDC)" 과 설명 한 줄
-    const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.replace(/\s+/g, ' ').trim(), disabled: b.disabled })));
-    assert.deepEqual(vis.map((b) => b.id), ['idpLoginBtn', 'zklBtn', 'zkloginBtn', 'googleLoginBtn'], j(vis));
-    assert.deepEqual(vis.map((b) => b.text), ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인', 'zkLogin 으로 로그인', 'G Google 로 로그인 (일반 OIDC)']);
+    const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.trim(), disabled: b.disabled })));
+    assert.deepEqual(vis.map((b) => b.id), ['idpLoginBtn', 'zklBtn', 'zkloginBtn'], j(vis));
+    assert.deepEqual(vis.map((b) => b.text), ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인', 'zkLogin 으로 로그인']);
     assert.ok(vis.every((b) => !b.disabled), j(vis));
     const descs = await page.$$eval('#loginModal .social-desc', (ps) => ps.filter((p) => p.checkVisibility()).map((p) => p.textContent.trim()));
     assert.deepEqual(descs, ['Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.', '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', '비교용 — Google 이 이 서비스를 봅니다. 이 브라우저에서 증명을 만드는 데 수십 초가 걸립니다.',
-      '브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다',
-      '비교용 — Google 이 이 서비스의 클라이언트 ID(aud)를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 계정 키는 iss·aud·sub 로만 만들어 비밀이 없습니다 — 누구나 계산할 수 있습니다.']);
+      '브라우저 대신 증명 서버로 만들기(메모리 약 5GB 가 없는 기기) — 토큰과 salt 를 증명 서버에 보냅니다']);
     // 셀프 피드백 H4: 증명 서버 고르기는 zkLogin 버튼 아래, 기본은 꺼짐(브라우저)
     const pick = await page.evaluate(() => ({ checked: document.getElementById('zkloginServerPick').checked, disabled: document.getElementById('zkloginServerPick').disabled, stored: localStorage.getItem('rp.zkloginProver'),
       after: !!(document.getElementById('zkloginBtn').compareDocumentPosition(document.getElementById('zkloginServerPickRow')) & Node.DOCUMENT_POSITION_FOLLOWING) }));

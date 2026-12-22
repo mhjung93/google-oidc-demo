@@ -6,8 +6,7 @@ import { SignJWT, generateKeyPair, exportJWK } from 'jose';
 
 // 네이버 흉내(2026-11-09 연결 로그인): /oauth2/authorize 는 로그인 화면 없이 바로 redirect_uri 로 code 를 돌려주고(누가 로그인했는지는
 // setNextSub 로 정한다), /oauth2/token 은 client_secret·redirect_uri·PKCE(code_verifier)를 확인해 인가 때의 nonce 를 담은 id_token 을 준다.
-// clientIds(2026-12-21): 이 발급자가 받는 클라이언트 ID 들 — 두 서비스가 같은 Google(같은 iss·같은 sub)에 서로 다른 클라이언트 ID 로 붙는 것을 흉내 낸다. 암묵 흐름의 토큰은 요청의 client_id 를 aud 로 싣는다. 기본은 [clientId]
-export async function startOidcIssuerStub({ clientId = 'mode3-test-client', provider = 'stub', clientSecret = 'stub-secret', clientIds = [clientId] } = {}) {
+export async function startOidcIssuerStub({ clientId = 'mode3-test-client', provider = 'stub', clientSecret = 'stub-secret' } = {}) {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const kid = 'stub-' + Date.now().toString(36);
   const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' };
@@ -46,7 +45,7 @@ export async function startOidcIssuerStub({ clientId = 'mode3-test-client', prov
           return res.end(`<!doctype html><meta charset="utf-8"><title>로그인 - Google 계정(대역)</title><body style="font-family:sans-serif;padding:24px"><h1 style="font-size:20px">로그인</h1><p>Google 계정 사용(테스트 대역)</p><p><input id="stubEmail" type="email" value="${esc(q.get('login_hint'))}" placeholder="이메일 또는 휴대전화"></p><p><a id="stubNext" href="${esc(next.pathname + next.search)}">다음</a> · <a id="stubCancel" href="${esc(cancel.toString())}">취소</a></p></body>`);
         }
         const frag = new URLSearchParams({ state: q.get('state') ?? '' });
-        if (!clientIds.includes(q.get('client_id')) || !q.get('nonce')) frag.set('error', 'invalid_request'); else { const pick = q.get('prompt') === 'select_account' ? nextPick : null; if (pick) nextPick = null; frag.set('id_token', await mint({ sub: pick?.sub ?? nextSub, nonce: q.get('nonce'), aud: q.get('client_id'), extra: pick?.claims ?? nextClaims })); }
+        if (q.get('client_id') !== clientId || !q.get('nonce')) frag.set('error', 'invalid_request'); else { const pick = q.get('prompt') === 'select_account' ? nextPick : null; if (pick) nextPick = null; frag.set('id_token', await mint({ sub: pick?.sub ?? nextSub, nonce: q.get('nonce'), extra: pick?.claims ?? nextClaims })); }
         back.hash = frag.toString();
         res.writeHead(302, { Location: back.toString() }); return res.end();
       }

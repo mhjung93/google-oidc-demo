@@ -10,7 +10,6 @@ import { createHash, createHmac } from 'node:crypto';
 import { chromium } from '@playwright/test';
 import { startIsolatedMode3Stack, RP_ADMIN_SECRET } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
-import { startOidcIssuerStub } from './helpers/oidc_issuer_stub.mjs';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { attrCommit } from '../lib/mode3_attr_commit.js';
 import { ethers } from 'ethers';
@@ -44,20 +43,10 @@ const browser = await launchBrowser();
 const SPLIT = process.env.MODE3_TEST_SPLIT === '1';
 const KIND = 'zkwrapper';   // 서비스가 아는 지갑 종류 — 데모 스크립트처럼 래퍼 방식이면 배치와 관계없이 zkwrapper(서비스 페이지가 지갑 서버를 부르지 않는다)
 const EXPLORER = 'http://explorer.test';   // 2026-12-07: 탐색기 주소(가짜 — 링크의 href 만 본다). 세션 끝내기 결과·증명 기록의 거래 링크가 이 주소로 간다(2026-12-10: 서비스 화면의 거절된 거래 링크도 — 서비스에도 준다)
-// 2026-12-21(5차 G1): 서비스의 "Google 로 로그인"(일반 OIDC, 비교용) — 두 서비스가 같은 Google(대역 하나 — 같은 iss·같은 sub)에 서로 다른 클라이언트 ID 로 붙는다(데모의 .env 와 같은 꼴).
-// zkIdP 의 Google(stack.oidc, 'mode3-test-client')과는 다른 발급자다. 돌아올 주소는 지갑 자리의 /google-relay
-const GID1 = 'zkone-svc-client.apps.googleusercontent.com', GID2 = 'zktwo-svc-client.apps.googleusercontent.com';
-const svcGoogle = await startOidcIssuerStub({ clientId: GID1, provider: 'google', clientIds: [GID1, GID2] });
-const svcGEnv = (id) => ({ MODE3_RP_GOOGLE_CLIENT_ID: id, MODE3_RP_GOOGLE_ISSUER: svcGoogle.issuer, MODE3_RP_GOOGLE_JWKS_URL: svcGoogle.jwksUrl, MODE3_RP_GOOGLE_AUTHORIZE_URL: svcGoogle.authorizeUrl, MODE3_RP_GOOGLE_REDIRECT_URI: '{walletOrigin}/google-relay' });
-// 5차 G1·G3 의 문장(글자 그대로 — 모든 갈래에서 참이어야 한다)
-const GOOGLE_DESC = '비교용 — Google 이 이 서비스의 클라이언트 ID(aud)를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 계정 키는 iss·aud·sub 로만 만들어 비밀이 없습니다 — 누구나 계산할 수 있습니다.';
-const LINK_G = 'iss·aud·sub 를 아는 누구나 — 키에 비밀이 없어 그 셋을 아는 누구나 같은 키를 계산할 수 있습니다. aud 가 서비스마다 달라 주소는 다르지만, 두 서비스의 클라이언트 ID 와 sub 를 알면 두 주소를 모두 계산해 잇습니다.';
-const LINK_G_SHARED = 'iss·aud·sub 를 아는 누구나 — 키에 비밀이 없어 그 셋을 아는 누구나 같은 키를 계산할 수 있습니다. 이 데모는 두 서비스가 클라이언트 ID 를 함께 써 두 서비스에서 주소가 같습니다.';
-const GOOGLE_FACT = 'Google 열의 계정 키는 Google ID 토큰의 iss·aud·sub 만으로 계산합니다 — 비밀이 없어, 그 세 값을 아는 누구나(Google·이 서비스·토큰을 본 누구든) 같은 키를 계산해 그 계정의 ETH 를 옮길 수 있습니다. 시연용으로 일부러 고른 식입니다(zkLogin 의 주소 식에서 salt 를 뺀 꼴 — zkLogin 은 salt 를 모르면 주소를 계산하지 못합니다). 이 계정에 실제 자산을 넣지 마세요.';
 const stack = await startIsolatedMode3Stack({ userMode: SPLIT ? 'web' : 'zkwrapper', walletHost: 'localhost', wrapper: true, autoRelay: true,
-  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: KIND, MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0', ...svcGEnv(GID1) },
+  walletEnv: { MODE3_WALLET_SECRETS: 'passkey-web', MODE3_WRAPPER: '1', MODE3_WRAPPER_CLIENT_ID: 'mode3-test-client' }, rpEnv: { MODE3_WALLET_KIND: KIND, MODE3_EXPLORER_URL: EXPLORER, MODE3_ROOT_WINDOW: '0' },
   ciaEnv: { MODE3_WALLET_KIND: 'passkey-web', MODE3_OIDC_REDIRECT_URI: '{walletOrigin}/google-relay', MODE3_EXPLORER_URL: EXPLORER },
-  extraRps: [{ name: 'zkTWO', env: { MODE3_WALLET_KIND: KIND, MODE3_EXPLORER_URL: EXPLORER, MODE3_ALLOWED_COUNTRIES: 'KR,JP', MODE3_REQUIRE_DISCLOSURE: '1', MODE3_ROOT_WINDOW: '0', ...svcGEnv(GID2) } }] });
+  extraRps: [{ name: 'zkTWO', env: { MODE3_WALLET_KIND: KIND, MODE3_EXPLORER_URL: EXPLORER, MODE3_ALLOWED_COUNTRIES: 'KR,JP', MODE3_REQUIRE_DISCLOSURE: '1', MODE3_ROOT_WINDOW: '0' } }] });
 // MODE3_ROOT_WINDOW 0(2026-12-11): 라이브 래퍼 데모(demo_split_start.sh 의 ROOT_WINDOW 기본 0)와 같게 — 등록부가 바뀌면 그전 root 의 증명은 바로 StaleRegistryRoot 다.
 // 그래야 속성 저장 직후의 옛 세션 거래가 체인에서 거절된다(창이 20이면 지갑이 20블록 동안 지금처럼 revoked 로 끝낸다 — Task 2 의 가드)
 const { cia, wallet, rp } = stack;
@@ -1121,12 +1110,11 @@ try {
     } finally { await Z.ctx.close(); }
   });
   // 2026-12-13(스펙 zkl-style-login §8): 둘째 갈래는 "zkLogin 방식으로 로그인" — 무거운 zkLogin 증명("zkLogin 으로 로그인")은 MODE3_RP_ZKLOGIN_PROOF=1 일 때만 셋째로 보인다
-  // 2026-12-21(5차 G1): 셋째로(맨 아래) 비교용 "Google 로 로그인 (일반 OIDC)"
-  await t('서비스의 로그인 버튼은 "로그인" 이고, 누르면 선택 창의 세 갈래("zkIdP 로 로그인"·"zkLogin 방식으로 로그인"·"Google 로 로그인 (일반 OIDC)") — 2026-12-10·12-13·12-21', async () => {
+  await t('서비스의 로그인 버튼은 "로그인" 이고, 누르면 선택 창의 두 갈래("zkIdP 로 로그인"·"zkLogin 방식으로 로그인") — 2026-12-10·12-13', async () => {
     const page = await openRp(A.ctx, rp); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
     for (const id of ['#loginBtn', '#cardLoginBtn']) assert.equal((await text(page, id)).trim(), '로그인', id);
     await page.click('#cardLoginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
-    assert.deepEqual(await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.replace(/\s+/g, ' ').trim())), ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인', 'G Google 로 로그인 (일반 OIDC)']);
+    assert.deepEqual(await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.trim())), ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인']);
     await page.close();
   });
   await t('전체 플로우 한 장: 아랫줄에 Google 이 있고 π_IdP 가 없다 — 실제 값이 채워진다', async () => {
@@ -1838,11 +1826,9 @@ try {
     const page = await openRp(A.ctx, rp);
     const vis = (sel) => page.$eval(sel, (el) => el.checkVisibility());
     await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
-    // 2026-12-10(스펙 zklogin-comparison-login §5): 선택 창에는 "zkIdP 로 로그인"·"zkLogin 방식으로 로그인"(2026-12-13 — 그전에는 "zkLogin 으로 로그인") — 네이버·일반 OIDC·아이디/비밀번호는 없다. 고르면 창이 닫히고 승인 창이 열린다
-    // 2026-12-21(5차 G1): 맨 아래에 비교용 "Google 로 로그인 (일반 OIDC)" 이 다시 보인다(아래 G1 사례)
+    // 2026-12-10(스펙 zklogin-comparison-login §5): 선택 창에는 "zkIdP 로 로그인"·"zkLogin 방식으로 로그인"(2026-12-13 — 그전에는 "zkLogin 으로 로그인") 두 갈래만 — Google·네이버·일반 OIDC·아이디/비밀번호는 없다. 고르면 창이 닫히고 승인 창이 열린다
     await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
-    for (const sel of ['#naverLoginBtn', '#zkoidcLoginBtn', '#loginGsiSlot', '#directLoginBtn']) assert.equal(await vis(sel), false, `${sel} 가 보인다`);
-    assert.equal(await vis('#googleLoginBtn'), true, 'Google 로 로그인(비교용)이 보이지 않는다');
+    for (const sel of ['#googleLoginBtn', '#naverLoginBtn', '#zkoidcLoginBtn', '#loginGsiSlot', '#directLoginBtn']) assert.equal(await vis(sel), false, `${sel} 가 보인다`);
     // 2026-12-13(스펙 zkl-style-login D7): 둘째 갈래는 "zkLogin 방식으로 로그인"(#zklBtn) — 무거운 zkLogin 증명 버튼(#zkloginBtn)은 설정이 없으면 숨는다(잠긴 채 남지 않는다)
     assert.equal(await vis('#idpLoginBtn'), true); assert.equal(await vis('#zklBtn'), true); assert.equal(await vis('#zkloginBtn'), false);
     const [zkPopup] = await Promise.all([A.ctx.waitForEvent('page'), page.click('#idpLoginBtn')]);
@@ -3292,11 +3278,10 @@ try {
         assert.equal(info1.zklogin?.reason, 'not_shown', j(info1.zklogin)); assert.deepEqual(info1.zkl, { enabled: true }); assert.deepEqual(info2.zkl, { enabled: true });   // 2026-12-21(T6): 조건 서비스도 같다 — 세션 표시가 없다
         const page = await openRp(A.ctx, rp); await page.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
         await page.click('#loginBtn'); await page.waitForSelector('#loginModal:not([hidden])');
-        const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.replace(/\s+/g, ' ').trim(), disabled: b.disabled })));
-        // 2026-12-21(5차 G1): 맨 아래에 비교용 "Google 로 로그인 (일반 OIDC)"(무거운 zkLogin 버튼이 켜져 있으면 그 아래 — test_mode3_zklogin_browser)
-        assert.deepEqual(vis, [{ id: 'idpLoginBtn', text: 'zkIdP 로 로그인', disabled: false }, { id: 'zklBtn', text: 'zkLogin 방식으로 로그인', disabled: false }, { id: 'googleLoginBtn', text: 'G Google 로 로그인 (일반 OIDC)', disabled: false }], j(vis));
+        const vis = await page.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => ({ id: b.id, text: b.textContent.trim(), disabled: b.disabled })));
+        assert.deepEqual(vis, [{ id: 'idpLoginBtn', text: 'zkIdP 로 로그인', disabled: false }, { id: 'zklBtn', text: 'zkLogin 방식으로 로그인', disabled: false }], j(vis));
         const descs = await page.$$eval('#loginModal .social-desc', (ps) => ps.filter((p) => p.checkVisibility()).map((p) => p.textContent.trim()));
-        assert.deepEqual(descs, ['Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.', '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', GOOGLE_DESC], j(descs));
+        assert.deepEqual(descs, ['Google 은 zkIdP 만 봅니다. 서비스는 누구인지 모릅니다.', '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.'], j(descs));
         for (const id of ['zkloginBtn', 'zkloginDesc', 'zkloginServerPickRow', 'zkloginOff', 'zkloginCard']) assert.equal(await page.$eval(`#${id}`, (e) => e.checkVisibility()), false, `#${id} 가 보인다`);
         await shot(page, 'zkl_chooser');
         await page.keyboard.press('Escape'); await page.close();
@@ -3364,22 +3349,17 @@ try {
         const ppid = String(await zklPpid({ iss: me.seen.iss, aud: String(BigInt(info1.arid)), sub, salt }));
         assert.equal(me.seen.sub, sub); assert.equal(me.seen.ppid, ppid, '서비스가 받은 PPID 가 독립 계산과 다르다');
         await zPage.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
-        // 2026-12-21(5차 G3): 카드는 세 방식 — 제목 "로그인 방식 비교", 열은 Google(일반 OIDC) · zkLogin 방식 · zkIdP(그 순서), 줄은 여섯(주소를 누가 계산해 잇는가)
-        assert.equal((await text(zPage, '#zklCard h2')).trim(), '로그인 방식 비교');
-        assert.ok((await flatText(zPage, '#zklFirst')).startsWith('"zkLogin 방식" 은 zkLogin 이 아닙니다'), await flatText(zPage, '#zklFirst'));
-        assert.deepEqual(await zPage.$$eval('#zklTable thead th', (hs) => hs.map((h) => h.childNodes[0]?.textContent?.trim() ?? '')), ['', 'Google (일반 OIDC)', 'zkLogin 방식', 'zkIdP 로 로그인']);
+        assert.equal((await text(zPage, '#zklCard h2')).trim(), 'zkLogin 방식 비교');
+        assert.ok((await flatText(zPage, '#zklFirst')).startsWith('이것은 zkLogin 이 아닙니다'), await flatText(zPage, '#zklFirst'));
         assert.equal(await cardVal(zPage, 'sub'), sub); assert.equal(await cardVal(zPage, 'ppid'), ppid); assert.equal(await cardVal(zPage, 'aud'), String(BigInt(info1.arid)));
-        const rows = await zklRows(zPage); assert.equal(rows.length, 6, j(rows));
-        assert.ok(rows[0][2].includes(info1.name) && rows[0][2].startsWith('압니다'), j(rows[0])); assert.ok(rows[0][3].startsWith('세션 토큰으로는 모릅니다'), j(rows[0]));
-        // 이 탭에서 Google 로 로그인하지 않았다 — Google 열은 식만(값을 지어내지 않는다)
-        assert.equal(await cardVal(zPage, 'g-addr'), null); assert.ok(rows[4][1].includes('여기서 Google 로 로그인하면 나옵니다'), j(rows[4]));
+        const rows = await zklRows(zPage); assert.equal(rows.length, 5, j(rows));
+        assert.ok(rows[0][2].includes(info1.name) && rows[0][2].startsWith('압니다'), j(rows[0])); assert.ok(rows[0][1].startsWith('세션 토큰으로는 모릅니다'), j(rows[0]));
         { const aud = await zPage.$eval('#zklCard [data-zkl="aud"]', (c) => ({ text: c.textContent, copy: Boolean(c.closest('td').querySelector('.copy-btn')) }));
           assert.deepEqual(aud, { text: shortOf(BigInt(info1.arid)), copy: true }, 'aud 칸이 sub·PPID 와 다른 꼴로 줄이거나 복사 버튼이 없다'); }
         assert.deepEqual(await zklPast(zPage), { note: false, noteText: null, close: false }, '지금 로그인된 값인데 지난 값 표시·닫기가 보인다');
         assert.ok(rows[1][2].includes('모든 서비스에서 같은 값'), j(rows[1]));
-        assert.ok(rows[2][2].includes('Poseidon(H(iss), aud, sub, salt)') && rows[2][3].includes('Poseidon(s_u, arid, chainid)'), j(rows[2]));
-        assert.ok(rows[3][2].includes('검증하지 못했습니다'), j(rows[3])); assert.ok(rows[4][2].includes('서비스가 보관하는 계정') && rows[4][3].includes('PPID 스마트 계정'), j(rows[4]));
-        assert.ok(rows[5][2].includes('sub 로 계정을 잇습니다') && rows[5][3].includes('s_u 는 서비스에 가지 않습니다'), j(rows[5]));
+        assert.ok(rows[2][2].includes('Poseidon(H(iss), aud, sub, salt)') && rows[2][1].includes('Poseidon(s_u, arid, chainid)'), j(rows[2]));
+        assert.ok(rows[3][2].includes('검증하지 못했습니다'), j(rows[3])); assert.ok(rows[4][2].includes('서비스가 보관하는 계정') && rows[4][1].includes('PPID 스마트 계정'), j(rows[4]));
         assert.notEqual(ppid, String(zkPPID), '두 PPID 가 같다');
         assert.equal(await zPage.$eval('#accountAddr', (e) => e.checkVisibility()), false, 'zkLogin 방식의 PPID 가 계정 주소처럼 보인다');
         await shot(zPage, 'zkl_logged_in');
@@ -3457,17 +3437,17 @@ try {
         await p2.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
         assert.equal(await cardVal(p2, 'sub'), zklSeen1.sub, 'sub 가 서비스마다 다르다'); assert.notEqual(await cardVal(p2, 'ppid'), zklSeen1.ppid, 'PPID 가 서비스마다 같다');
         assert.equal(await cardVal(p2, 'aud'), String(BigInt(info2.arid)));
-        const rows = await zklRows(p2); assert.equal(rows.length, 6, j(rows)); assert.ok(rows[0][2].includes('zkTWO'), j(rows[0])); assert.ok(rows[3][3].includes('약 1.2초'), j(rows[3]));
-        assert.ok(rows[4][2].includes('서비스가 보관하는 계정') && rows[4][3].includes('PPID 스마트 계정'), `ETH 줄이 zkONE 과 다르다: ${j(rows[4])}`);
+        const rows = await zklRows(p2); assert.equal(rows.length, 5, j(rows)); assert.ok(rows[0][2].includes('zkTWO'), j(rows[0])); assert.ok(rows[3][1].includes('약 1.2초'), j(rows[3]));
+        assert.ok(rows[4][2].includes('서비스가 보관하는 계정') && rows[4][1].includes('PPID 스마트 계정'), `ETH 줄이 zkONE 과 다르다: ${j(rows[4])}`);
         assert.deepEqual(await zklPast(p2), { note: false, noteText: null, close: false }, '지금 로그인된 값인데 지난 값 표시·닫기가 보인다(zkONE 과 다르다)');
         { const t2 = (await flatText(p2, '#zklCard')); assert.equal(/세션을 만들지 않|비교 보기|조건 증명이 필요해/.test(t2), false, t2); }
         await shot(p2, 'zkl_condition_card');
         await p2.setViewportSize({ width: 390, height: 844 }); await p2.waitForTimeout(300);
         assert.ok(await p2.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '좁은 화면에서 옆으로 넘친다');
         assert.deepEqual(await zklCodesOneLine(p2), [], '좁은 화면에서 줄인 값이 가운데에서 꺾인다');
-        // 검토 N-10: grid 로 바뀐 좁은 화면에서도 접근성 트리에 표로 남는다(행 머리 6·칸 18, 열 머리는 세 방식 — 빈 귀퉁이 머리는 좁은 화면에서 숨는다; 5차 G3 에 Google 열·"누가 잇는가" 줄)
+        // 검토 N-10: grid 로 바뀐 좁은 화면에서도 접근성 트리에 표로 남는다(행 머리 5·칸 10, 열 머리는 두 방식 — 빈 귀퉁이 머리는 좁은 화면에서 숨는다)
         { const a = { rowheader: await p2.locator('#zklTable').getByRole('rowheader').count(), columnheader: await p2.locator('#zklTable').getByRole('columnheader').count(), cell: await p2.locator('#zklTable').getByRole('cell').count(), eth: await p2.locator('#zklTable').getByRole('rowheader', { name: 'ETH 계정' }).count() };
-          assert.ok(a.rowheader === 6 && a.columnheader === 3 && a.cell === 18 && a.eth === 1 && (await p2.locator('#zklTable').getAttribute('role')) === 'table', j(a)); }
+          assert.ok(a.rowheader === 5 && a.columnheader === 2 && a.cell === 10 && a.eth === 1 && (await p2.locator('#zklTable').getAttribute('role')) === 'table', j(a)); }
         await shot(p2, 'zkl_condition_card_narrow');
         await p2.setViewportSize({ width: 1280, height: 900 });
         await p2.click('#logoutBtn'); await p2.waitForSelector('#loginBtn:not([hidden])');   // 다음 사례가 zkTWO 의 로그인 상태에 기대지 않게
@@ -3483,7 +3463,7 @@ try {
         await zPage.waitForFunction(() => document.getElementById('viaBadge').textContent.trim() === 'zkIdP', null, { timeout: 15_000 });
         assert.equal(await zPage.$eval('#zklCard', (c) => c.checkVisibility()), true);
         assert.equal(await cardVal(zPage, 'ppid-zk'), String(zkPPID)); assert.notEqual(await cardVal(zPage, 'ppid-zk'), await cardVal(zPage, 'ppid'));
-        assert.ok((await zklRows(zPage))[3][3].startsWith('π_RP —'), j((await zklRows(zPage))[3]));
+        assert.ok((await zklRows(zPage))[3][1].startsWith('π_RP —'), j((await zklRows(zPage))[3]));
         assert.deepEqual(await zklPast(zPage), { note: true, noteText: NOTE_PAST, close: true }, '끝난 zkLogin 방식 로그인의 값인데 출처가 없다');
         // 각 세션은 제 계정을 본다(검토 초점 5) — zkIdP 계정의 장부에는 zkLogin 방식 계정의 입금이 없고, 보관 줄·계정 번호 줄이 없다
         await zPage.waitForFunction(() => document.getElementById('accountPPID').checkVisibility(), null, { timeout: 15_000 });
@@ -3541,7 +3521,7 @@ try {
         for (const stale of [{ PPID: '12345', proveMs: 1000, arid: '999' }, { PPID: '12345', proveMs: 1000 }]) {
           await zPage.evaluate((v) => sessionStorage.setItem('rp.zkidLast', JSON.stringify(v)), stale);
           await zPage.reload(); await zPage.waitForFunction(() => document.getElementById('zklCard')?.checkVisibility(), null, { timeout: 20_000 });
-          const r = await zklRows(zPage); assert.ok(r[2][3].includes('여기서 zkIdP 로 로그인하면 나옵니다') && r[3][3].includes('약 1.2초'), j({ stale, row: r[2] }));
+          const r = await zklRows(zPage); assert.ok(r[2][1].includes('여기서 zkIdP 로 로그인하면 나옵니다') && r[3][1].includes('약 1.2초'), j({ stale, row: r[2] }));
           assert.equal(await cardVal(zPage, 'ppid-zk'), null, j(stale)); assert.equal(await zPage.evaluate(() => sessionStorage.getItem('rp.zkidLast')), null, '옛 값을 지우지 않았다');
         }
       });
@@ -3565,145 +3545,6 @@ try {
       });
     } finally { await Z.ctx.close().catch(() => {}); await cia.adminPost('/cia/account/delete', { uid: uidZ }).catch(() => {}); }
   }
-  // 5차 G 사례는 "특이한 상황 3" 앞에 둔다 — 그 사례가 zkTWO 의 인증서를 회수해 zkTWO 가 지갑의 서비스 목록에서 빠지면 Google 중계가 zkTWO 로 돌려보내지 않는다(묶음 실행에서 드러남)
-  // 2026-12-21(사용자 결정 5차 G1): 래퍼 방식 서비스의 선택 창 맨 아래에 "Google 로 로그인 (일반 OIDC)"(비교용 — 서비스가 Google 의 클라이언트다)와 설명 한 줄. 네이버·zkIdP 일반 OIDC·GIS 자리·"내 계정" 은 그대로 숨는다.
-  // 두 서비스에서 같다. 서비스에 Google 이 꺼져 있으면 버튼은 보이고 누르면 선택 창의 안내 칸에 까닭(미리 숨기거나 잠그지 않는다 — U3)
-  await t('G1 선택 창(zkONE·zkTWO 같다): 맨 아래 "Google 로 로그인 (일반 OIDC)" 과 비교용 설명 한 줄 — 네이버·일반 OIDC·GIS·내 계정은 숨는다; Google 이 꺼진 서비스는 누르면 까닭(이동 없음)', async () => {
-    const B = await newBrowserWith('c1'.repeat(32));
-    try {
-      const seen = [];
-      for (const svc of [rp, rp2]) {
-        const p = await openRp(B.ctx, svc); await p.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1', null, { timeout: 15_000 });
-        await p.click('#loginBtn'); await p.waitForSelector('#loginModal:not([hidden])');
-        const vis = await p.$$eval('#loginModal button.social-btn', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.textContent.replace(/\s+/g, ' ').trim()));
-        const descs = await p.$$eval('#loginModal .social-desc', (ps) => ps.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()));
-        const shown = await p.evaluate(() => ['naverLoginBtn', 'zkoidcLoginBtn', 'loginGsiSlot', 'account', 'directLoginBtn'].filter((id) => document.getElementById(id).checkVisibility()));
-        seen.push({ vis, descs });
-        assert.deepEqual(vis, ['zkIdP 로 로그인', 'zkLogin 방식으로 로그인', 'G Google 로 로그인 (일반 OIDC)'], `${svc.base}: ${j(vis)}`);
-        assert.equal(descs.length, 3, j(descs)); assert.equal(descs[2], GOOGLE_DESC, j(descs)); assert.deepEqual(shown, [], `숨어야 할 것이 보인다: ${j(shown)}`);
-        await p.keyboard.press('Escape'); await p.close();
-      }
-      assert.deepEqual(seen[1], seen[0], 'zkTWO 의 선택 창이 zkONE 과 다르다');
-      // 꺼진 서비스(클라이언트 ID 없음 · 돌아올 주소 없음) — 화면이 받는 rp_info 를 바꿔 본다: 버튼은 보이고 잠기지 않으며, 누르면 선택 창의 안내 칸에 까닭, Google 로 가지 않는다
-      for (const [patch, need] of [[{ enabled: false, clientId: null }, '이 서비스에 Google 클라이언트 ID 가 없어 Google 로그인을 쓸 수 없습니다.'], [{ redirectUri: null }, 'Google 에서 돌아올 주소가 설정되지 않아 Google 로그인을 쓸 수 없습니다.']]) {
-        const p = await B.ctx.newPage();
-        await p.route('**/api/mode3/rp_info', async (r) => { const res = await r.fetch(); const b = await res.json(); b.social.google = { ...b.social.google, ...patch }; await r.fulfill({ response: res, body: JSON.stringify(b) }); });
-        await p.goto(`${rp.base}/`); await p.waitForFunction(() => document.documentElement.dataset.rpWrapper === '1' && !document.getElementById('loginBtn').hidden, null, { timeout: 15_000 });
-        await p.click('#loginBtn'); await p.waitForSelector('#loginModal:not([hidden])');
-        assert.equal(await p.$eval('#googleLoginBtn', (b) => b.checkVisibility() && !b.disabled), true, '꺼진 서비스에서 버튼이 숨거나 잠겼다');
-        const n0 = B.reqs.length; await p.click('#googleLoginBtn');
-        await waitText(p, '#loginModalNote', need, 10_000);
-        await p.waitForTimeout(300);
-        assert.deepEqual(B.reqs.slice(n0).filter((x) => x.nav || x.url.includes('/api/rp/oidc/nonce')).map((x) => x.url), [], '꺼진 서비스에서 Google 로 떠났다');
-        assert.equal(await p.$eval('#loginModal', (m) => m.hidden), false, '선택 창이 닫혔다');
-        await shot(p, `g1_google_off_${patch.enabled === false ? 'id' : 'redirect'}`);
-        await p.close();
-      }
-      // 이 탭에서 시작하지 않은 Google 귀환(대기 표시 없음 — 무거운 zkLogin 이 꺼진 서비스): 로그인 카드의 결과 칸에 사유, 토큰을 서비스에 내지 않고 조각을 지운다
-      { const p = await B.ctx.newPage(); const n0 = B.reqs.length;
-        await p.goto(`${rp.base}/#google_back=1&state=Zm9yZWlnbg.0123abcd&id_token=x.y.z`);
-        await waitText(p, '#verdict', 'Google 로그인 요청을 찾지 못했습니다', 15_000);
-        assert.ok((await flat(p, '#verdict')).includes('"Google 로 로그인 (일반 OIDC)"'), await flat(p, '#verdict'));
-        assert.equal(await p.evaluate(() => location.hash), '', '조각(토큰)이 주소에 남았다');
-        assert.equal(B.reqs.slice(n0).some((x) => x.url.includes('/api/rp/google')), false, '토큰을 서비스에 냈다');
-        await p.close(); }
-    } finally { await B.ctx.close(); }
-  });
-  // 2026-12-21(사용자 결정 5차 G2·G3): Google 로그인의 체인 계정은 토큰의 iss·aud·sub 만으로 만든 키의 일반 계정 — 같은 Google 계정이 zkONE·zkTWO 에서 다른 주소(aud), 같은 sub.
-  // 비교 카드에 Google(일반 OIDC) 열 — 값은 이 탭에서 Google 로 받은 것만, 키에 비밀이 없다는 것을 숨기지 않는다. 카드·"닫기" 의 규칙은 zkLogin 방식과 같다
-  await t('G1·G2·G3 Google 로 로그인(일반 OIDC): zkONE → 대역 Google → 로그인된 화면(배지 Google·iss·aud·sub 키의 계정) — 비교 카드의 Google 열(aud·sub·주소 = 따로 계산), 입금·구매·출금(그 주소)·잔액 초과; zkTWO 는 같은 sub·다른 주소; 로그아웃 → 지난 값 표시·닫기; 공유 클라이언트 ID 문장', async () => {
-    const G = await newBrowserWith('c2'.repeat(32)), SUB = 'g-cmp-1001', DEAD = '0x000000000000000000000000000000000000dEaD';
-    const gAddr = (aud) => new ethers.Wallet(ethers.id(`zkd-oidc-account-v1|${svcGoogle.issuer}|${aud}|${SUB}`)).address;
-    const cardVal = (page, name) => page.$eval(`#zklCard [data-zkl="${name}"]`, (c) => c.dataset.value).catch(() => null);
-    const rowsOf = (page) => page.$$eval('#zklTable tbody tr', (trs) => trs.map((tr) => [...tr.children].map((c) => c.textContent.replace(/\s+/g, ' ').trim())));
-    const pastOf = (page) => page.evaluate(() => Object.fromEntries(['googleColNote', 'zklColNote', 'zkidColNote', 'zklCloseBtn'].map((id) => [id, document.getElementById(id)?.checkVisibility() ? document.getElementById(id).textContent.trim() : null])));
-    const loginG = async (svc) => {
-      const p = await openRp(G.ctx, svc);
-      svcGoogle.setNextSub(SUB);
-      await p.click('#loginBtn'); await p.waitForSelector('#loginModal:not([hidden])');
-      await p.click('#googleLoginBtn');
-      await until(p, () => document.getElementById('viaBadge')?.checkVisibility() === true && document.getElementById('viaBadge').textContent.trim() === 'Google', 60_000, 'Google 로그인');
-      return p;
-    };
-    try {
-      const p1 = await loginG(rp), want1 = gAddr(GID1);
-      await p1.waitForFunction((a) => document.getElementById('custodyAddr')?.textContent === a, want1, { timeout: 15_000 }).catch(async () => { throw new Error(`내 주소가 iss·aud·sub 키의 주소가 아니다: ${await text(p1, '#custodyAddr')}`); });
-      assert.equal(await p1.$eval('#loginBtn', (b) => b.checkVisibility()), false, '로그인된 화면이 아니다');
-      { const row = await flat(p1, '#custodyIdRow'); assert.ok(row.includes('Google 토큰의 iss·aud·sub 로 만든 키의 계정') && !row.includes('서비스가 보관'), row); }
-      { const h = await flat(p1, '#custodyHint'); assert.ok(h.includes('비밀이 없어') && h.includes('누구나 같은 키를 계산할 수 있습니다') && h.includes('실제 자산을 넣지 마세요'), h); }
-      { const d = await flat(p1, '#txDesc'); assert.ok(d.includes('iss·aud·sub 로 만든 키') && !d.includes('키를 보관'), d); }
-      assert.equal((await flat(p1, '.balance-list li[data-asset="ETH_CUSTODY"] .bal-label')), 'ETH (내 계정 — 키는 iss·aud·sub)');
-      // "Google 이 이 서비스에 알려 준 것" 의 토큰 칸은 Google ID 토큰이라고 부른다(래퍼 변형의 "세션 토큰" 이 아니다)
-      assert.equal(await flat(p1, '#seenBody details summary'), '받은 Google ID 토큰(JWT) 본문 보기');
-      // O1(셀프 피드백 4차): 접힌 칸 안에 받은 토큰 본문이 있다 — 줄 중간의 // 주석이 그 두 문장을 죽였던 회귀
-      { const body = JSON.parse(await p1.$eval('#seenJwt', (e) => e.textContent)); assert.equal(body.aud, GID1, j(body)); assert.equal(body.sub, SUB); assert.ok(typeof body.iss === 'string' && body.iss.length > 0, j(body)); }
-      // 비교 카드 — Google 열은 이 로그인의 값, zkLogin 방식·zkIdP 열은 식만(이 탭에서 그 방식으로 로그인하지 않았다)
-      await p1.waitForSelector('#zklCard:not([hidden])', { timeout: 10_000 });
-      assert.equal((await text(p1, '#zklCard h2')).trim(), '로그인 방식 비교');
-      assert.deepEqual(await p1.$$eval('#zklTable thead th', (hs) => hs.map((h) => h.childNodes[0]?.textContent?.trim() ?? '')), ['', 'Google (일반 OIDC)', 'zkLogin 방식', 'zkIdP 로 로그인']);
-      assert.deepEqual([await cardVal(p1, 'g-aud'), await cardVal(p1, 'g-sub'), await cardVal(p1, 'g-addr')], [GID1, SUB, want1]);
-      assert.deepEqual([await cardVal(p1, 'sub'), await cardVal(p1, 'ppid'), await cardVal(p1, 'ppid-zk')], [null, null, null], '이 탭에서 하지 않은 로그인의 값이 있다');
-      const rows1 = await rowsOf(p1);
-      assert.equal(rows1.length, 6, j(rows1));
-      assert.ok(rows1[0][0] === '로그인 제공자가 아는 서비스(토큰의 aud)' && rows1[0][1].startsWith('압니다 — aud = 이 서비스의 Google 클라이언트 ID'), j(rows1[0]));
-      assert.ok(rows1[1][1].startsWith('Google 의 sub 그대로 — 같은 Google 계정이면 모든 서비스에서 같은 값'), j(rows1[1]));
-      assert.ok(rows1[4][1].includes('일반 계정 — 키 = keccak256("zkd-oidc-account-v1|" + iss + "|" + aud + "|" + sub)'), j(rows1[4]));
-      assert.equal(rows1[5][0], '주소를 계산해 잇는 사람'); assert.equal(rows1[5][1], LINK_G);
-      assert.ok(rows1[2][2].includes('여기서 zkLogin 방식으로 로그인하면 나옵니다') && rows1[2][3].includes('여기서 zkIdP 로 로그인하면 나옵니다'), j(rows1[2]));
-      assert.ok((await flat(p1, '#zklFacts')).includes(GOOGLE_FACT), await flat(p1, '#zklFacts'));
-      assert.deepEqual(await pastOf(p1), { googleColNote: null, zklColNote: null, zkidColNote: null, zklCloseBtn: null }, '지금 로그인된 값인데 지난 값 표시·닫기가 보인다');
-      { const st = await p1.evaluate(() => JSON.stringify({ ls: Object.entries(localStorage), ss: Object.entries(sessionStorage) })); assert.ok(!/eyJ[A-Za-z0-9_-]{10,}\.eyJ/.test(st), '토큰이 웹 저장소에 있다'); }
-      await shot(p1, 'g3_google_card');
-      // 좁은 화면(390px): 세 열이어도 옆으로 넘치지 않고 줄인 값이 꺾이지 않는다
-      await p1.setViewportSize({ width: 390, height: 844 }); await p1.waitForTimeout(300);
-      { const o = await p1.evaluate(() => ({ doc: document.documentElement.scrollWidth - window.innerWidth, card: ['zklCard', 'zklTable'].map((id) => { const e = document.getElementById(id); return e.scrollWidth - e.clientWidth; }), broken: [...document.querySelectorAll('#zklTable code[data-zkl]')].filter((c) => c.getClientRects().length !== 1).map((c) => c.dataset.zkl) }));
-        assert.ok(o.doc <= 0 && o.card.every((d) => d <= 1) && o.broken.length === 0, j(o)); }
-      await shot(p1, 'g3_google_card_narrow');
-      await p1.setViewportSize({ width: 1280, height: 900 });
-      // 그 계정으로 실제 동작: 입금 → 구매(그 주소로 ETH) → 잔액 초과 출금(노드가 받지 않음) → 출금(그 키로 서명)
-      await p1.click('#depositBtn'); await waitText(p1, '#ledgerVerdict', '입금 완료', 30_000);
-      const held0 = await chainRead.getBalance(want1);
-      await p1.fill('#buyAmount', '0.01'); await p1.click('#buyBtn'); await waitText(p1, '#ledgerVerdict', '구매 완료', 60_000);
-      assert.equal(await chainRead.getBalance(want1) - held0, 10n ** 16n, '산 ETH 가 그 주소에 없다');
-      { const b0 = await chainRead.getBlockNumber();
-        await p1.fill('#txTo', DEAD); await p1.fill('#txValue', '1'); await p1.click('#txBtn');
-        await waitText(p1, '#txVerdict', '노드가 출금 거래를 받지 않았습니다', 60_000);
-        const tv = await flat(p1, '#txVerdict'); assert.ok(tv.includes('서비스가 대신 서명하는 내 계정의 잔액') && !tv.includes('보관'), tv);
-        assert.equal(await chainRead.getBlockNumber(), b0, '노드가 받지 않은 출금인데 블록이 생겼다'); }
-      await p1.fill('#txTo', DEAD); await p1.fill('#txValue', '0.001'); await p1.click('#txBtn');
-      await waitText(p1, '#txVerdict', '전송 성공', 60_000);
-      { const h = await p1.$eval('#txHashCode', (e) => e.title), tx = await chainRead.getTransaction(h); assert.equal(tx.from, want1, '출금 거래를 그 주소가 서명하지 않았다'); }
-      // 새로 고쳐도 로그인·카드 그대로
-      await p1.reload(); await until(p1, () => document.getElementById('viaBadge')?.textContent.trim() === 'Google' && document.getElementById('zklCard')?.checkVisibility() === true, 20_000, '새로 고친 뒤 로그인·카드');
-      assert.equal(await cardVal(p1, 'g-addr'), want1);
-      // zkTWO: 같은 Google 계정 — sub 는 같고 주소는 다르다(aud 가 다르다); 카드의 줄 이름·"누가 잇는가" 문장은 zkONE 과 같다
-      const p2 = await loginG(rp2), want2 = gAddr(GID2);
-      await p2.waitForFunction((a) => document.getElementById('custodyAddr')?.textContent === a, want2, { timeout: 15_000 }).catch(async () => { throw new Error(`zkTWO 의 주소: ${await text(p2, '#custodyAddr')}`); });
-      assert.notEqual(want2, want1);
-      assert.deepEqual([await cardVal(p2, 'g-sub'), await cardVal(p2, 'g-aud'), await cardVal(p2, 'g-addr')], [SUB, GID2, want2]);
-      { const rows2 = await rowsOf(p2); assert.deepEqual(rows2.map((r) => r[0]), rows1.map((r) => r[0])); assert.equal(rows2[5][1], LINK_G); }
-      await shot(p2, 'g3_google_card_zktwo');
-      await p2.click('#logoutBtn'); await p2.waitForSelector('#loginBtn:not([hidden])'); await p2.close();
-      // 로그아웃: 카드는 남고(이 탭이 받은 값) Google 열 머리에 지난 값 표시와 "닫기"
-      await p1.bringToFront(); await p1.click('#logoutBtn'); await p1.waitForSelector('#loginBtn:not([hidden])');
-      await p1.waitForFunction(() => document.getElementById('zklCard')?.checkVisibility() === true, null, { timeout: 10_000 });
-      assert.deepEqual(await pastOf(p1), { googleColNote: '이 탭에서 마지막으로 Google 로 받은 값', zklColNote: null, zkidColNote: null, zklCloseBtn: '닫기' });
-      // 두 서비스가 클라이언트 ID 하나를 함께 쓰는 구성(MODE3_RP_ZKLOGIN_SHARED_ID=1 — rp_info.zklogin.sharedClientId): "aud 가 서비스마다 다르다" 고 말하지 않는다
-      await p1.route('**/api/mode3/rp_info', async (r) => { const res = await r.fetch(); const b = await res.json(); b.zklogin = { ...b.zklogin, sharedClientId: true }; await r.fulfill({ response: res, body: JSON.stringify(b) }); });
-      await p1.reload(); await p1.waitForFunction(() => document.getElementById('zklCard')?.checkVisibility() === true, null, { timeout: 20_000 });
-      { const r = await rowsOf(p1); assert.ok(r[0][1].startsWith('압니다 — aud = 두 서비스가 함께 쓰는 Google 클라이언트 ID'), j(r[0])); assert.equal(r[5][1], LINK_G_SHARED);
-        const all = await flat(p1, '#zklCard'); assert.equal(all.includes('서비스마다 달라'), false, all); }
-      await shot(p1, 'g3_google_card_shared');
-      await p1.unroute('**/api/mode3/rp_info'); await p1.reload(); await p1.waitForFunction(() => document.getElementById('zklCard')?.checkVisibility() === true, null, { timeout: 20_000 });
-      // 닫기: 카드를 숨기고 이 탭에 남긴 표시 값만 지운다 — 새로 고쳐도 다시 나오지 않는다
-      await p1.click('#zklCloseBtn');
-      assert.equal(await p1.$eval('#zklCard', (c) => c.checkVisibility()), false, '닫기를 눌러도 카드가 보인다');
-      assert.equal(await p1.evaluate(() => sessionStorage.getItem('rp.googleSeen')), null, '닫기가 Google 열의 값을 지우지 않았다');
-      await p1.reload(); await p1.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 }); await p1.waitForTimeout(800);
-      assert.equal(await p1.$eval('#zklCard', (c) => c.checkVisibility()), false, '새로 고치니 닫은 카드가 다시 나왔다');
-      await p1.close();
-    } finally { await G.ctx.close(); }
-  });
   await t('특이한 상황 3(관리자·만료): 관리자 비밀번호 틀림; 로그인한 사용자의 계정을 관리자가 삭제; 블록이 흘러 세션이 만료 → 거절(로그인 그대로) → "로그아웃" → 다시 로그인; 서비스의 인증서를 회수 → 서비스 화면', async () => {
     const M = await newBrowserWith('e3'.repeat(32)), uidM = uidOf(google.provider, 'google-user-M');
     const N = await newBrowserWith('e4'.repeat(32)), uidN = uidOf(google.provider, 'google-user-N');
@@ -3833,7 +3674,6 @@ try {
 } finally {
   await browser.close().catch(() => {});
   await stack.stop();
-  await svcGoogle.stop().catch(() => {});
 }
 console.log(failed ? `\n${failed} 실패` : '\n모두 통과');
 process.exit(failed ? 1 : 0);

@@ -503,8 +503,7 @@ t('서버·화면 소스의 reason 리터럴이 전부 사전(reasons)에 있다
   for (const f of files) for (const m of fs.readFileSync(new URL(f, root), 'utf8').matchAll(/reason: ([^,}\n]{1,200})/g)) for (const q of m[1].matchAll(/'([a-z0-9_]+)'/g)) if (!S.reasons[q[1]]) missing.add(`${q[1]}@${f}`);
   assert.deepEqual([...missing], [], '사전에 없는 사유');
   // 계정 저장소(lib/mode3_rp_accounts.js)는 사유를 fail(상태, '코드') 로 던져 위 검사에 걸리지 않는다 — zkLogin 방식 계정 칸의 둘(2026-12-13)은 여기서 본다
-  // bad_oidc_account(2026-12-21 5차 G2): 래퍼 방식의 Google 계정 칸에 둘 재료·주소의 모양이 틀렸다
-  for (const k of ['zkl_ppid_mismatch', 'zkl_no_link', 'bad_oidc_account']) { assert.ok(S.reasons[k], k); assert.ok(fs.readFileSync(new URL('lib/mode3_rp_accounts.js', root), 'utf8').includes(`'${k}'`), k); }
+  for (const k of ['zkl_ppid_mismatch', 'zkl_no_link']) { assert.ok(S.reasons[k], k); assert.ok(fs.readFileSync(new URL('lib/mode3_rp_accounts.js', root), 'utf8').includes(`'${k}'`), k); }
   for (const k of ['revalidate_required', 'needs_consent']) { assert.equal(/재검증"을|재검증해/.test(S.reasons[k].ko.action), false, S.reasons[k].ko.action); assert.match(S.reasons[k].ko.action, /다시 로그인/); assert.match(S.reasons[k].en.action, /log in again/i); }
 });
 
@@ -873,11 +872,10 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     for (const k of keys) for (const l of ['ko', 'en']) { assert.ok(typeof ui[k][l] === 'string' && ui[k][l], `${k}.${l}`); assert.equal(S.text(ui[k], l), ui[k][l], `${k}.${l}: 래퍼 변형에서 바뀌었다`); }
     assert.equal(S.text(ui.rp_zkl_btn, 'ko'), 'zkLogin 방식으로 로그인');
     assert.equal(S.text(ui.rp_zkl_desc, 'ko'), '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
-    // 2026-12-21(5차 G3): 카드는 세 방식(Google · zkLogin 방식 · zkIdP) — 제목이 넓어지고, 첫 줄은 zkLogin 방식을 이름으로 가리키며 현재형(Google 로만 로그인해도 참이다)
-    assert.equal(S.text(ui.rp_zkl_title, 'ko'), '로그인 방식 비교');
-    assert.match(ui.rp_zkl_first.ko, /^"zkLogin 방식" 은 zkLogin 이 아닙니다 — /); assert.match(ui.rp_zkl_first.ko, /증명은 만들지 않습니다\.$/); assert.match(ui.rp_zkl_first.en, /^"zkLogin-style" is not zkLogin — /);
+    assert.equal(S.text(ui.rp_zkl_title, 'ko'), 'zkLogin 방식 비교');
+    assert.match(ui.rp_zkl_first.ko, /^이것은 zkLogin 이 아닙니다 — /); assert.match(ui.rp_zkl_first.ko, /증명은 만들지 않았습니다\.$/); assert.match(ui.rp_zkl_first.en, /^This is not zkLogin — /);
     assert.equal(ui.rp_zkl_v_proof_zkl.ko, '없음 — 서비스는 이 PPID 를 검증하지 못했습니다');
-    assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정 — 서비스의 보관 시드와 계정 번호로 정해집니다');
+    assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정');
     assert.match(ui.rp_zkl_fact_proof.ko, /회로는 논문 §5\.1 에 따르면 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
     // 최종 검토 I-2(조정자 결정): 두 사실만 — 두 방식의 노출을 견주지 않는다
     assert.equal(ui.rp_zkl_fact_sub.ko, '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.');
@@ -1175,9 +1173,7 @@ t('로그인 유지·실제 거래의 거절(2026-12-18): 래퍼 서비스 화�
     }
     for (const l of ['ko', 'en']) assert.match(S.text(ui.tx_rejected_relogin, l), l === 'ko' ? /"로그아웃"/ : /"Log out"/);
     const ic = S.reasonText(R.insufficient_custody, 'ko'), ie = S.reasonText(R.insufficient_custody, 'en');
-    // 2026-12-21(5차 G2): 이 사유는 Google 로그인 계정(iss·aud·sub 키 — 서비스가 보관하지 않는다)에도 나온다 — 두 갈래에서 참인 말로
-    assert.equal(ic.cause, '서비스가 거래를 체인에 냈지만 노드가 받지 않았습니다 — 서비스가 대신 서명하는 내 계정의 잔액이 금액과 수수료를 합한 것보다 적습니다. 블록에 실린 거래는 없고 잔액은 그대로입니다.');
-    for (const k of ['insufficient_custody', 'withdraw_reverted', 'withdraw_failed']) for (const l of ['ko', 'en']) { const r = S.reasonText(R[k], l); assert.equal(/보관|custody|held by the service|holds for you/i.test(`${r.title} ${r.cause} ${r.action}`), false, `${k}.${l}: Google 로그인 계정에는 거짓인 "보관" — ${r.cause}`); }
+    assert.equal(ic.cause, '서비스가 거래를 체인에 냈지만 노드가 받지 않았습니다 — 서비스가 보관하는 내 계정의 잔액이 금액과 수수료를 합한 것보다 적습니다. 블록에 실린 거래는 없고 잔액은 그대로입니다.');
     assert.match(ie.cause, /did not accept/); assert.match(ie.cause, /No transaction was included in a block and the balance is unchanged/);
     const tf = S.reasonText(R.transfer_failed, 'ko'), tfe = S.reasonText(R.transfer_failed, 'en');
     assert.equal(tf.cause, '거래는 블록에 실렸지만 계정 안의 송금이 실패했습니다 — 보내려는 금액이 내 계정의 ETH 잔액보다 클 때 그렇습니다. 내 계정의 잔액은 그대로입니다(수수료는 서비스가 냈습니다).');
@@ -1207,29 +1203,11 @@ t('/user 잠금 문구(2026-12-18): 10분 무동작 잠금을 말하지 않고 "
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   assert.equal(S.text(ui.user_lock_btn, 'ko'), '잠그기'); assert.equal(S.text(ui.user_lock_btn, 'en'), 'Lock');
 });
-// 2026-12-21(5차 G1·G3): 서비스의 "Google 로 로그인"(일반 OIDC, 비교용) — 버튼·설명·꺼짐 문장·Google 계정 보기·비교 카드의 Google 열.
-// 키에 비밀이 없다는 것(그 셋을 아는 누구나 같은 키를 계산)을 숨기지 않는다 — 열·안내·사실 문단이 말한다. 공유 클라이언트 ID 문장은 "서비스마다 다르다" 고 말하지 않는다
-t('5차 G1·G3: Google 로그인(비교용)의 버튼·설명·꺼짐·계정 보기·비교 카드 문장 — 비밀 없음을 말하고, 공유 ID 문장은 서비스마다 다르다고 하지 않는다', () => {
-  const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
-  try {
-    S.wrapper = true; S.noSnap = true; S.page = 'rp';
-    assert.equal(S.text(ui.rp_google_btn_oidc, 'ko'), 'Google 로 로그인 (일반 OIDC)');
-    assert.equal(S.text(ui.rp_google_desc, 'ko'), '비교용 — Google 이 이 서비스의 클라이언트 ID(aud)를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 계정 키는 iss·aud·sub 로만 만들어 비밀이 없습니다 — 누구나 계산할 수 있습니다.');
-    assert.equal(S.text(ui.rp_google_off_no_id, 'ko'), '이 서비스에 Google 클라이언트 ID 가 없어 Google 로그인을 쓸 수 없습니다.');
-    assert.equal(S.text(ui.rp_google_off_no_redirect, 'ko'), 'Google 에서 돌아올 주소가 설정되지 않아 Google 로그인을 쓸 수 없습니다.');
-    for (const k of ['rp_cmp_v_link_g', 'rp_cmp_v_link_g_shared', 'rp_oidc_hint', 'rp_cmp_fact_google']) {
-      assert.match(S.text(ui[k], 'ko'), /누구나.*같은 키를 계산/, k); assert.match(S.text(ui[k], 'en'), /anyone .*same key/i, k);
-    }
-    for (const k of ['rp_oidc_hint', 'rp_cmp_fact_google']) { assert.match(S.text(ui[k], 'ko'), /실제 자산을 넣지 마세요/, k); assert.match(S.text(ui[k], 'en'), /real assets/, k); }
-    for (const l of ['ko', 'en']) {
-      for (const k of ['rp_cmp_v_link_g_shared', 'rp_cmp_v_aud_g_shared']) assert.equal(/서비스마다 달라|서비스마다 다른|differs? (per|by|at each) service|each service has its own/i.test(S.text(ui[k], l)), false, `${k}.${l}`);
-      for (const k of ['rp_oidc_account_note', 'rp_oidc_hint', 'rp_oidc_tx_desc', 'rp_eth_oidc']) assert.equal(/보관|held by|holds/i.test(S.text(ui[k], l)), false, `${k}.${l}: 키를 서비스가 보관하지 않는다`);
-    }
-    assert.equal(S.text(ui.rp_cmp_v_link_g, 'ko'), 'iss·aud·sub 를 아는 누구나 — 키에 비밀이 없어 그 셋을 아는 누구나 같은 키를 계산할 수 있습니다. aud 가 서비스마다 달라 주소는 다르지만, 두 서비스의 클라이언트 ID 와 sub 를 알면 두 주소를 모두 계산해 잇습니다.');
-    assert.equal(S.text(ui.rp_cmp_v_link_g_shared, 'ko'), 'iss·aud·sub 를 아는 누구나 — 키에 비밀이 없어 그 셋을 아는 누구나 같은 키를 계산할 수 있습니다. 이 데모는 두 서비스가 클라이언트 ID 를 함께 써 두 서비스에서 주소가 같습니다.');
-    // 영어 문장에 아포스트로피를 쓰지 않는다(새 키)
-    for (const k of Object.keys(ui).filter((x) => /^rp_(google_desc|google_off_|oidc_|eth_oidc|cmp_)/.test(x))) assert.equal(/['’]/.test(ui[k].en), false, `${k}.en`);
-  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+// 2026-12-22(사용자 결정 "그냥 Google로 로그인은 역시 빼자"): 2026-12-21 에 넣은 서비스의 "Google 로 로그인 (일반 OIDC)" — 그 버튼·iss·aud·sub 키의 계정·비교 카드의 Google 열 — 의 문구가 남지 않는다
+t('서비스의 Google 로그인(일반 OIDC)을 뺐다(2026-12-22): 그 설명·꺼짐 문장·계정 보기·비교 카드 Google 열의 문구와 사유가 없다', () => {
+  const gone = Object.keys(S.ui).filter((k) => /^rp_(cmp_|oidc_|eth_oidc$|google_desc$|google_off_|seen_jwt_google$)/.test(k));
+  assert.deepEqual(gone, [], '남은 문구 키');
+  assert.equal(S.reasons.bad_oidc_account, undefined, '남은 사유 bad_oidc_account');
 });
 // 2026-12-19(이상행동 점검 A#19): 서비스 서버·검증기가 내는 사유 리터럴은 전부 사전에 있다 — 없으면 서비스 화면이 제목("로그인 실패")만 남기고 까닭을 말하지 않는다.
 // 화면에 오지 않는 서버끼리의 사유(zkIdP·감사자에게 받은 답을 그대로 옮기는 것 등)는 여기서 다루지 않는다 — 문자열 리터럴 reason: '…' 만 본다
@@ -1396,8 +1374,10 @@ t('사용자 지적 2026-12-21: 사용자 화면의 구매 실패·막힌 체인
     assert.match(S.reasonText(S.reasons.rpc_method_blocked, 'ko').action, /거래는 서비스가 대신 보냅니다/);
     S.page = 'rp_admin';
     // 관리자 화면은 한국어의 "릴레이" 만 "중계 계정" 으로 — 영어의 relayer 는 그대로 둔다(지적은 한국어 표현이다)
-    // 셀프 피드백 4차 O9: 목록에는 중계 계정이 보낸 것 말고도 보관·Google 계정의 출금·추적 기록 거래가 있다 — 설명이 그것을 말하고, 다시 띄우면 비워진다고 말한다(래퍼 변형은 없앴다)
+    // 셀프 피드백 4차 O9: 목록에는 중계 계정이 보낸 것 말고도 보관 계정의 출금·추적 기록 거래가 있다 — 설명이 그것을 말하고, 다시 띄우면 비워진다고 말한다(래퍼 변형은 없앴다)
     { const v = S.ui.rp_txs_desc.ko; assert.equal(/릴레이/.test(v), false, `rp_txs_desc.ko: ${v}`); assert.match(v, /^이 RP 가 낸 트랜잭션입니다 — 중계 계정이 사용자 대신 보낸 거래/); assert.match(v, /다시 띄우면 비워집니다 — 지난 거래는 탐색기에서/); }
+    // 2026-12-22(사용자 결정 — 서비스의 Google 로그인을 뺐다): 보관 계정의 출금만 있다 — 따로 키를 쓰던 "Google 계정" 은 없다
+    for (const k of ['rp_txs_desc', 'rp_tx_content_custody_withdraw']) for (const l of ['ko', 'en']) assert.equal(/Google/.test(S.text(S.ui[k], l)), false, `${k}.${l}: ${S.text(S.ui[k], l)}`);
   } finally { Object.assign(S, keep); }
 });
 
@@ -1411,12 +1391,12 @@ t('셀프 피드백 4차: 계정 안 호출 실패(inner_*)·게시·거울·감
     for (const k of NEW.filter((x) => x.startsWith('inner_')).concat(['transfer_failed'])) { const all = Object.values(S.reasonText(S.reasons[k], 'ko')).join(' '); assert.equal(/릴레이|\bRP\b/.test(all), false, `${k}(사용자 화면): ${all}`); }
     assert.ok(S.reasonText(S.reasons.inner_already_claimed, 'ko').cause.includes('"already claimed"'));
     for (const k of ['tx_inner_explorer_note', 'tx_inner_text', 'wallet_tx_result_inner', 'wallet_tx_result_unknown', 'tx_rejected_name_unconfirmed', 'tx_status_rejected_unconfirmed', 'tx_service_rejected_unseen', 'relay_gas_why_stale', 'relay_gas_why_cap', 'relay_gas_why_chain',
-      'wallet_busy_note', 'wallet_session_last_end_try', 'user_trace_tx_link', 'user_trace_registry_link', 'wallet_wrap_account_revoked_unpublished', 'rp_oidc_withdraw_ok', 'rp_refusals_title', 'rp_refusals_desc', 'rp_tx_content_custody_withdraw', 'rp_tx_content_trace_register', 'rp_tx_content_trace_request', 'rp_tx_content_sent_to',
+      'wallet_busy_note', 'wallet_session_last_end_try', 'user_trace_tx_link', 'user_trace_registry_link', 'wallet_wrap_account_revoked_unpublished', 'rp_refusals_title', 'rp_refusals_desc', 'rp_tx_content_custody_withdraw', 'rp_tx_content_trace_register', 'rp_tx_content_trace_request', 'rp_tx_content_sent_to',
       'admin_kv_last_publish', 'admin_kv_last_publish_error', 'admin_revoke_summary_none', 'admin_trace_total', 'console_help_why']) {
       assert.ok(S.ui[k]?.ko && S.ui[k]?.en, `문구 ${k} 가 없다`); assert.equal(/['’]/.test(S.ui[k].en), false, `${k}.en 에 아포스트로피`);
     }
     assert.match(S.text(S.ui.tx_inner_explorer_note, 'ko'), /탐색기에서는 이 거래가 성공으로 보입니다 — .*Executed 이벤트의 success 가 false/);
-    for (const k of ['tx_service_rejected_unseen', 'rp_oidc_withdraw_ok', 'relay_gas_why_cap']) { S.page = 'rp'; const v = S.text(S.ui[k], 'ko'); assert.equal(/\bRP\b|릴레이/.test(v), false, `${k}(서비스 화면): ${v}`); }
+    for (const k of ['tx_service_rejected_unseen', 'relay_gas_why_cap']) { S.page = 'rp'; const v = S.text(S.ui[k], 'ko'); assert.equal(/\bRP\b|릴레이/.test(v), false, `${k}(서비스 화면): ${v}`); }
     S.page = 'rp_admin'; assert.match(S.text(S.ui.rp_refusals_desc, 'ko'), /^RP 가 거래를 내지 않고 거절한 요청입니다/);
     // O18: bad_amount 의 까닭이 실제 규칙(소수 18자리·2^256 wei 미만)과 맞다 — 0 의 규칙은 6차 D1 에서 하나가 됐다(아래 사례)
     { S.page = 'wallet'; const c = S.reasonText(S.reasons.bad_amount, 'ko').cause; assert.ok(c.includes('2^256 wei') && c.includes('소수 18자리') && c.includes('0 도 받') && !/0 보다 큰 10진수/.test(c), c); }

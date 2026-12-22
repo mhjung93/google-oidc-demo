@@ -61,8 +61,6 @@ UNIT=(
   tests/test_mode3_attr_commit.mjs
   tests/test_mode3_rp_accounts.mjs
   tests/test_mode3_rp_custody.mjs
-  # 서비스의 "Google 로 로그인"(일반 OIDC, 비교용)의 체인 계정 키(2026-12-21 5차 G2) — keccak256("zkd-oidc-account-v1|iss|aud|sub"), 비밀 없음
-  tests/test_mode3_oidc_account.mjs
   tests/test_mode3_cia_state.js
   tests/test_mode3_secret_source.js
   tests/test_mode3_wallet_lib.js
@@ -159,7 +157,7 @@ CHAIN=(
   tests/test_mode3_session_end.mjs
   # zkLogin 방식 로그인(2026-12-13 스펙 zkl-style-login §7) — 서비스의 POST /api/rp/zkl/login(세션 토큰 확인·쿠키 세션·보관 계정)·조건 서비스·무거운 zkLogin 끄기. 격리 zkIdP(래퍼) + 서비스 셋
   tests/test_mode3_rp_zkl.mjs
-  # 서비스의 "Google 로 로그인"(일반 OIDC, 비교용 — 2026-12-21 5차 G2): 래퍼 방식의 Google 계정은 iss·aud·sub 키의 일반 계정 — 입금·구매·출금, zkONE·zkTWO 의 다른 주소. 격리 zkIdP(래퍼) + 서비스 셋 + 대역 Google
+  # 래퍼 방식 서비스의 Google 로그인 계정은 서비스가 보관하는 계정(2026-12-22 사용자 결정 — 2026-12-21 5차의 iss·aud·sub 키 계정을 뺐다; 화면의 버튼은 숨는다). 격리 zkIdP(래퍼) + 서비스 하나 + 대역 Google
   tests/test_mode3_rp_google.mjs
   # 서비스 서버의 이상행동(2026-12-19 점검 A) — 다른 탭의 세션·zkIdP 쿠키 세션의 쿠키 장부·끊긴 체인·직접 요청의 봉투. 격리 zkIdP(래퍼) + 서비스 하나, 체인 RPC 대리 서버
   tests/test_mode3_robust_service.mjs
