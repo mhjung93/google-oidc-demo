@@ -464,19 +464,23 @@
       $('assetsLoggedIn').hidden = !loggedIn && !WR;
       if (WR && !loggedIn) for (const v of document.querySelectorAll('.balance-list .bal-amt')) v.textContent = '-';
       // 0x 계정 주소(잔액 조회 뒤)를 우선 보이고, 아직 없으면 PPID 앞자리(2026-11-05).
-      const shown = lastAccount ? Demo.short(lastAccount) : lastPPID ? Demo.short(lastPPID) : '-';
+      // 2026-12-22(사용자 지적 — zkIdP 방식): 로그아웃 상태에서는 지난 로그인의 값을 보이지 않는다 — 자산 칸이 로그아웃 상태에서도 보이게 된 뒤(결정 ②) 지난 로그인의 PPID(10진수)가
+      // "주소" 이름표로 남았다. 주소 줄은 보유·잔액처럼 "-" 이고 복사 버튼이 없다(처음 온 브라우저도 같다). lastPPID 는 그대로 둔다 — 다음 로그인의 "지난번과 같은 계정" 에 쓴다
+      const out = WR && !loggedIn;
+      const acct = out ? null : lastAccount, ppid = out ? null : lastPPID;
+      const shown = acct ? Demo.short(acct) : ppid ? Demo.short(ppid) : '-';
       $('accountAddr').textContent = shown;
       $('accountPPID').textContent = shown;
-      $('accountPPID').title = lastAccount ?? lastPPID ?? ''; $('accountAddr').title = lastAccount ?? lastPPID ?? '';
-      $('copyPpidBtn').hidden = !(lastAccount || lastPPID);   // 복사할 값이 있을 때만 보인다
+      $('accountPPID').title = acct ?? ppid ?? ''; $('accountAddr').title = acct ?? ppid ?? '';
+      $('copyPpidBtn').hidden = !(acct || ppid);   // 복사할 값이 있을 때만 보인다
       // 2026-11-19(화면 셀프 리뷰): Google·일반 OIDC 로그인에는 PPID 계정 주소가 없다 — "-" 만 남던 줄과 상단 배지의 주소·복사 버튼을 숨긴다.
-      const hasAddr = Boolean(lastAccount || lastPPID);
+      const hasAddr = Boolean(acct || ppid);
       $('accountAddr').hidden = !hasAddr; $('copyPpidNavBtn').hidden = !hasAddr;
       // 2026-11-25(zkWrapper 만): 주소가 없는 쿠키 세션(Google·네이버)은 서비스가 보관하는 계정 — 계정 번호·보관 잔액 한 줄·안내를 보인다. 다른 방식은 전과 같다.
       const custodyView = info?.walletKind === 'zkwrapper' && loggedIn && !hasAddr && typeof rpMe?.account === 'string';
       shownCustodyView = custodyView;
-      $('accountKv').hidden = !hasAddr && !custodyView;
-      $('ppidAddrLabel').hidden = !hasAddr; $('ppidAddrRow').hidden = !hasAddr;
+      $('accountKv').hidden = !hasAddr && !custodyView && !out;
+      $('ppidAddrLabel').hidden = !hasAddr && !out; $('ppidAddrRow').hidden = !hasAddr && !out;
       $('custodyIdLabel').hidden = !custodyView; $('custodyIdRow').hidden = !custodyView;
       $('custodyAccountId').textContent = custodyView ? rpMe.account : '-';
       $('custodyHint').hidden = !custodyView;

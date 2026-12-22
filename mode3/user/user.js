@@ -111,7 +111,8 @@ async function main() {
     try {
       const seen = await kv.get('demoGeneration');
       // 2026-11-18(사용자 요청): 리셋 때는 패스키 연결도 끊는다(passkey-web) — 새 데모는 패스키 설정부터 다시 한다. 패스키 자체는 인증기(Google 비밀번호 관리자 등)에 남는다.
-      if (seen && seen !== config.demoGeneration) { await core.wipe({ keepPasskey: false }); demoReset = true; }
+      // 2026-12-22(사용자 요청): 이 브라우저가 알던 첫 로그인 계정의 이메일만 남긴다(keepLoginHint — 래퍼 방식만 남는다) — 리셋 뒤 첫 로그인에 Google 의 계정 고르기 화면이 뜨지 않게
+      if (seen && seen !== config.demoGeneration) { await core.wipe({ keepPasskey: false, keepLoginHint: true }); demoReset = true; }
       await kv.set('demoGeneration', config.demoGeneration);
     } catch { /* 저장소 오류면 그대로 진행 — 수동 "모두 지우기"가 남아 있다 */ }
   }

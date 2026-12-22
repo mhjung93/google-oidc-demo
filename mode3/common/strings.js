@@ -1464,7 +1464,10 @@ window.DemoStrings = {
     user_wipe_done_title: { ko: '모두 지웠습니다', en: 'Everything was erased' },
     user_demo_reset_title: { ko: '데모가 초기화됨', en: 'Demo was reset' },
     user_demo_reset: { ko: '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지웠습니다(데모 설정). 다시 등록하세요.', en: 'The demo stack was restarted, so this browser’s previous registration and sessions were cleared (demo setting). Register again.',
-      ko_pk: '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지우고 패스키 연결도 끊었습니다(데모 설정). "이미 있는 패스키 쓰기" 또는 "패스키 만들기" 로 다시 연결하세요.', en_pk: 'The demo stack was restarted, so this browser’s previous registration and sessions were erased and the passkey was disconnected (demo setting). Reconnect with "Use an existing passkey" or "Create passkey".' },
+      ko_pk: '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지우고 패스키 연결도 끊었습니다(데모 설정). "이미 있는 패스키 쓰기" 또는 "패스키 만들기" 로 다시 연결하세요.', en_pk: 'The demo stack was restarted, so this browser’s previous registration and sessions were erased and the passkey was disconnected (demo setting). Reconnect with "Use an existing passkey" or "Create passkey".',
+      // 래퍼 방식(2026-12-22 사용자 요청): 리셋은 이 브라우저가 알던 첫 로그인 계정의 이메일만 남긴다(user_core wipe 의 keepLoginHint — Google 에 login_hint 로만 쓴다). 잠금 카드의 버튼은 하나다(T1)
+      ko_wr: '데모 스택이 새로 시작되어 이 브라우저의 이전 등록·세션을 지우고 패스키 연결도 끊었습니다(데모 설정). 이 브라우저가 알던 Google 계정의 이메일(첫 로그인 계정)이 있었으면 그것만 남겼습니다 — 다음 로그인에서 Google 이 계정을 다시 고르게 하지 않으려는 것이고, 이 페이지를 패스키로 연 뒤 "모두 지우기" 로 지울 수 있습니다. 서비스에서 "zkIdP 로 로그인" 하거나 이 화면의 "Google 로 확인하고 패스키 연결" 로 다시 시작하세요.',
+      en_wr: 'The demo stack was restarted, so the previous registration and sessions kept in this browser were erased and the passkey was disconnected (demo setting). If this browser knew the email of its Google account (the first sign-in account), only that was kept — so that Google does not ask which account to use at the next sign-in — and "Erase everything" removes it once this page is opened with the passkey. Start again with "Sign in with zkIdP" on a service, or with "Confirm with Google and link a passkey" on this page.' },
     user_vault_pw_label: { ko: '금고 비밀번호', en: 'Vault password' },
     user_vault_pw2_label: { ko: '확인', en: 'Confirm' },
     user_vault_pw_mismatch: { ko: '두 비밀번호가 다릅니다', en: 'The two passwords differ' },

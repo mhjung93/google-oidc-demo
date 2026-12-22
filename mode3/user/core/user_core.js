@@ -281,6 +281,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   const mineUid = (reg, uid) => String(reg?.uid) === uid || (Array.isArray(reg?.logins) && reg.logins.some((l) => String(l?.uid) === uid));
   const cleanLogins = (list) => (Array.isArray(list) ? list.filter((l) => l && typeof l.uid === 'string' && /^[0-9]{1,80}$/.test(l.uid)).slice(0, 8)
     .map((l) => ({ uid: l.uid, email: typeof l.email === 'string' ? l.email.slice(0, 200) : null, ...(l.primary === true ? { primary: true } : {}) })) : null);
+  // 데모 리셋이 남긴 Google 계정 이메일(kv loginHint — wipe 의 keepLoginHint, 2026-12-22): Google 에 login_hint 로만 쓴다. 없으면 null
+  const keptLoginHint = async () => { const e = await kv.get('loginHint'); return typeof e === 'string' && e ? e.slice(0, 200) : null; };
+  /** 이 브라우저가 아는 Google 계정의 이메일(login_hint 로 넘길 값) — 등록이 있으면 그 첫 로그인 계정(이메일을 모르면 null — 앞서 남긴 값은 다른 계정의 것일 수 있다), 등록이 없으면 앞서 남긴 값. */
+  const loginHintNow = async () => {
+    const reg = await getReg();
+    if (!reg || reg.wrapper !== true || reg.pendingIdp) return keptLoginHint();
+    const l = cleanLogins(reg.logins) ?? [], e = (l.find((x) => x.primary) ?? l[0])?.email;
+    return typeof e === 'string' && e ? e : null;
+  };
   async function updateSessions(fn) { await kvUpdate('sessions', (v) => { const s = v ?? {}; fn(s); return s; }); }
   async function updateSecrets(fn) { const s = await vault.readSecrets(); s.sessionKeys ??= {}; fn(s); await vault.writeSecrets(s); }
   // 세션 키(래퍼 2026-12-03 안 1a: 레코드별 암호문 — 읽기·쓰기는 그 동작의 금고 키(keys.vaultKey)로, 지우기는 키 없이). 그 밖의 모드는 금고의 secrets.sessionKeys 그대로.
@@ -2411,10 +2420,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         return R(200, { enabled: true, registry: addr, watching: mine.size, alerts: all.filter(hit).map((q) => ({ ...q, ppid: hit(q).ppid, service: hit(q).serviceName, origin: hit(q).origin })) });
       } catch (e) { return R(503, { reason: 'chain_unavailable', detail: e.message }); }
     },
-    /** 이 브라우저가 아는 로그인 계정 목록 — 발급·연결 응답으로 받은 것. 아직 받은 적이 없으면 이 브라우저가 등록한 계정 하나(이메일 모름). */
+    /** 이 브라우저가 아는 로그인 계정 목록 — 발급·연결 응답으로 받은 것. 아직 받은 적이 없으면 이 브라우저가 등록한 계정 하나(이메일 모름).
+     *  등록이 없으면 데모 리셋이 남긴 이메일(hint — wipe 의 keepLoginHint, 2026-12-22)을 함께 준다: Google 에 login_hint 로만 쓴다(없으면 칸이 없다). */
     async wrapperLogins() {
       const reg = await getReg();
-      if (!reg || reg.wrapper !== true || reg.pendingIdp) return R(200, { registered: false, logins: [] });
+      if (!reg || reg.wrapper !== true || reg.pendingIdp) { const hint = await keptLoginHint(); return R(200, { registered: false, logins: [], ...(hint ? { hint } : {}) }); }
       return R(200, { registered: true, logins: cleanLogins(reg.logins) ?? [{ uid: String(reg.uid), email: null, primary: true }] });
     },
     /** salt 봉투 — 이 브라우저가 아는 목록(Task 5 의 /user 백업 카드가 읽는다): 더하기·지우기·복구 응답으로 바뀐 kv envelopes 그대로(id·kind·credentialId·createdAt — 암호문 없음).
@@ -2513,12 +2523,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       await putSessions({}); await kv.del('loginFlow'); lastSync = null; lastRegistry = null;
       return R(200, { uid, slot: r0.body.slot, auid: auid.toString(), format: seedHex ? 'seed' : 'raw' });
     },
-    async wipe({ keepPasskey = true } = {}) {
+    async wipe({ keepPasskey = true, keepLoginHint = false } = {}) {
       // R-12: passkey-web 은 패스키 연결(credential ID — 공개값)을 남긴다 — 금고·등록·세션은(예전 버전의 salt 보관분도) 지운다. 연결 끊기는 passkeyDisconnect.
       // 2026-11-18(사용자 요청): 데모 리셋은 연결도 끊는다 — 사용자 페이지가 데모 세대가 바뀌었을 때 keepPasskey:false 로 부른다(화면의 "모두 지우기" 는 기본값 그대로).
+      // 2026-12-22(사용자 요청 — 래퍼 방식): 데모 리셋은 이 브라우저가 알던 첫 로그인 계정의 이메일만 남긴다(keepLoginHint) — 리셋 뒤 첫 로그인에도 login_hint 를 넘겨 Google 의 계정 고르기 화면이
+      // 뜨지 않게(wrapperLogins 의 hint). 화면의 "모두 지우기" 는 남기지 않는다
       const keep = PK && keepPasskey ? ((await kv.get('passkey')) ?? null) : null;
+      const hint = WRAP && keepLoginHint ? await loginHintNow() : null;
       await kv.clear(); vault.reset(); lastSync = null; lastRegistry = null; pendingReg = null; saltMemo = null; keyMemo = null; saltHold = null; dropRecover();
       if (keep) await kv.set('passkey', keep);
+      if (hint) await kv.set('loginHint', hint);
       return R(200, { ok: true });
     },
     /** 가장 최근에 성공한 로그인의 단계별 기록(스펙 2026-11-19 login-flow F1) — 없으면 flow null. 화면의 "로그인 전체 플로우" 카드가 읽는다. */

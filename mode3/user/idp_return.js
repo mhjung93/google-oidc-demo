@@ -124,9 +124,14 @@ export const WRAPPER_PENDING_KEY = 'mode3.wrapper.pending';
  *  그전(스펙 zkwrapper §10 C2)에는 늘 select_account 였다 — 같은 클라이언트 ID 로 사용자 모르게 토큰이 나오는 길을 좁히려던 것이다. 토큰은 여전히 이 창이 만든 1회용 요청 키(nonce)에
  *  묶이고 등록된 리디렉션 주소(중계 화면)로만 돌아오므로 남의 페이지가 가로채 쓸 수는 없다. prompt=none 은 여전히 쓰지 않는다(로그인이 안 돼 있으면 Google 화면이 떠야 한다). */
 export function googleAuthUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand = null, select = false, loginHint = null }) { return googleSignupUrl({ authorizeUrl, clientId, redirectUri, nonce, walletOrigin, rand, prompt: select ? 'select_account' : null, loginHint: select ? null : loginHint }); }
-/** 이 브라우저가 아는 Google 계정(등록의 첫 로그인 계정 이메일) — Google 에 login_hint 로 넘길 값. 등록이 없거나 이메일을 모르면 null. */
+/** 이 브라우저가 아는 Google 계정(등록의 첫 로그인 계정 이메일) — Google 에 login_hint 로 넘길 값. 등록이 없으면 데모 리셋이 남긴 이메일(코어의 hint — 2026-12-22: 리셋 뒤 첫 로그인에도
+ *  Google 의 계정 고르기 화면이 뜨지 않게). 등록은 있는데 이메일을 모르면 남긴 값을 쓰지 않는다(다른 계정의 것일 수 있다). 아는 것이 없으면 null. */
 export async function wrapperLoginHint(core) {
-  try { const r = await core.wrapperLogins(); const l = r?.status === 200 && r.body?.registered ? r.body.logins : []; const e = (l.find((x) => x?.primary) ?? l[0])?.email; return typeof e === 'string' && e ? e : null; } catch { return null; }
+  try {
+    const r = await core.wrapperLogins(); if (r?.status !== 200) return null;
+    const l = r.body?.registered ? r.body.logins : [], e = r.body?.registered ? (l.find((x) => x?.primary) ?? l[0])?.email : r.body?.hint;
+    return typeof e === 'string' && e ? e : null;
+  } catch { return null; }
 }
 /** Google 로 가기 전에 이어받을 로그인을 남긴다(이 오리진·이 창의 sessionStorage). 정해진 칸만 남긴다. */
 // 저장소가 막혔으면(사생활 모드·용량) storage_unavailable 로 태그해 던진다(셀프 피드백 4차 O19 — 부르는 쪽이 internal 이 아니라 그 사유로 말한다)
