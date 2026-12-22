@@ -2504,6 +2504,21 @@ try {
     assert.equal((await core.wrapperEnvelopeAdd({ idToken: 'a.b.c', kind: 'code' })).body.reason, 'not_wrapper_mode');
     assert.equal((await core.wrapperEnvelopeRemove({ idToken: 'a.b.c', id: '0'.repeat(32) })).body.reason, 'not_wrapper_mode');
   });
+  // 2026-12-22(사용자 요청): 데모 초기화(세대 바뀜 — user.js)의 지우기는 이 브라우저가 알던 첫 로그인 계정의 이메일만 남긴다 — 초기화 뒤 첫 로그인에도 login_hint 를 넘겨
+  // Google 의 계정 고르기 화면이 뜨지 않게. 화면의 "모두 지우기"(기본 wipe)는 그것도 지운다
+  await t('wipe({ keepLoginHint: true }): 등록·세션·패스키 연결은 지우고 첫 로그인 계정의 이메일만 남긴다 — wrapperLogins 가 { registered: false, hint }, 등록 없이 한 번 더 초기화해도 이어지고, 기본 wipe() 는 지운다', async () => {
+    const H = browser(undefined, 'Y2lkLWhpbnQ'); await H.core.passkeyConnect({ credentialId: H.cid, s_u: H.salt });
+    assert.deepEqual((await H.core.wrapperLogins()).body, { registered: false, logins: [] }, '남긴 것이 없으면 hint 칸이 없다');
+    const out = await wlogin(H, 'g-hint'); assert.equal(out.r.status, 200, j(out.r.body));
+    const before = (await H.core.wrapperLogins()).body; assert.equal(before.registered, true); assert.equal(before.logins.find((x) => x.primary)?.email, 'g-hint@example.com'); assert.equal('hint' in before, false, '등록이 있으면 hint 칸이 없다');
+    assert.equal((await H.core.wipe({ keepPasskey: false, keepLoginHint: true })).status, 200);
+    assert.deepEqual(await H.kv.keys(), ['loginHint'], `남은 키: ${j(await H.kv.keys())}`);
+    assert.deepEqual((await H.core.wrapperLogins()).body, { registered: false, logins: [], hint: 'g-hint@example.com' });
+    assert.equal((await H.core.wipe({ keepPasskey: false, keepLoginHint: true })).status, 200);
+    assert.equal((await H.core.wrapperLogins()).body.hint, 'g-hint@example.com', '등록 없이 한 번 더 초기화해도 남긴 값이 이어진다');
+    assert.equal((await H.core.wipe()).status, 200);
+    assert.deepEqual(await H.kv.keys(), []); assert.deepEqual((await H.core.wrapperLogins()).body, { registered: false, logins: [] }, '"모두 지우기" 는 남긴 이메일도 지운다');
+  });
 } finally { await stack.stop(); }
 console.log(fails ? `\n${fails} 실패` : '\n모두 통과');
 process.exit(fails ? 1 : 0);

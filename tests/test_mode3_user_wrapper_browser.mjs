@@ -3760,6 +3760,8 @@ try {
   // "로그인하지 않았습니다"(rp_logged_out — no_rp_session 의 "서비스가 이 로그인을 모릅니다" 가 아니다), 요청은 나가지 않는다. 보유·잔액은 지어내지 않는다("-")
   await t('T2 서비스 화면(zkONE·zkTWO): 로그아웃 상태에서도 입금·구매·잔액 새로고침·출금 칸이 보이고 누르면 "로그인하지 않았습니다"(요청 없음) — 로그인 카드도 보이고 잔액은 "-", 로그인 → 로그아웃 뒤 앞 로그인의 잔액이 남지 않는다', async () => {
     const B = await newBrowserWith('ab'.repeat(32));
+    const acctRow = (pg) => pg.evaluate(() => ({ row: document.getElementById('ppidAddrRow').checkVisibility(), text: document.getElementById('accountPPID').textContent.trim(), title: document.getElementById('accountPPID').title, copy: document.getElementById('copyPpidBtn').checkVisibility() }));
+    const LOGGED_OUT_ROW = { row: true, text: '-', title: '', copy: false };
     try {
       for (const svc of [rp, rp2]) {
         const p = await openRp(B.ctx, svc);
@@ -3770,6 +3772,8 @@ try {
           amts: [...document.querySelectorAll('.balance-list li')].filter((li) => li.checkVisibility()).map((li) => li.querySelector('.bal-amt').textContent) }));
         assert.deepEqual({ login: st.login, card: st.card, btns: st.btns }, { login: true, card: true, btns: [true, true, true, true] }, `${svc.base}: ${j(st)}`);
         assert.ok(st.amts.length > 0 && st.amts.every((a) => a === '-'), `${svc.base}: 로그아웃 상태의 잔액이 "-" 가 아니다: ${j(st.amts)}`);
+        // 2026-12-22(사용자 지적): 계정 주소 줄도 로그아웃 상태에서는 "-" 이고 복사 버튼이 없다 — 처음 온 브라우저든 로그인했던 브라우저든 같다
+        { const a = await acctRow(p); assert.deepEqual(a, LOGGED_OUT_ROW, `${svc.base}: 로그아웃 상태의 계정 주소 줄 — ${j(a)}`); }
         for (const [btn, out] of [['#depositBtn', '#ledgerVerdict'], ['#buyBtn', '#ledgerVerdict'], ['#balanceBtn', '#ledgerVerdict'], ['#txBtn', '#txVerdict']]) {
           await p.evaluate((o) => { const v = document.querySelector(o); v.__verdictArgs = null; v.className = ''; v.textContent = ''; }, out);
           const n0 = B.reqs.length, pages0 = B.ctx.pages().length;
@@ -3789,8 +3793,42 @@ try {
       await rpPage.click('#logoutBtn'); await rpPage.waitForFunction(() => document.getElementById('loginBtn').checkVisibility(), null, { timeout: 15_000 });
       const after = await rpPage.evaluate(() => ({ assets: document.getElementById('assetsLoggedIn').checkVisibility(), amts: [...document.querySelectorAll('.balance-list li')].filter((li) => li.checkVisibility()).map((li) => li.querySelector('.bal-amt').textContent) }));
       assert.equal(after.assets, true); assert.ok(after.amts.every((a) => a === '-'), `로그아웃 뒤 앞 로그인의 잔액이 남았다: ${j(after.amts)}`);
+      // 2026-12-22(사용자 지적): 로그아웃 뒤 계정 주소 줄에 앞 로그인의 PPID(10진수)가 "주소" 이름표로 남았다 — "-" 여야 하고, 새로 고쳐도(서비스가 이 브라우저의 지난 PPID 를 알려 줘도) 같다
+      { const a = await acctRow(rpPage); assert.deepEqual(a, LOGGED_OUT_ROW, `로그아웃 뒤의 계정 주소 줄 — ${j(a)}`); }
+      await rpPage.reload(); await rpPage.waitForFunction(() => document.getElementById('loginBtn')?.checkVisibility() && document.getElementById('assetsLoggedIn')?.checkVisibility(), null, { timeout: 15_000 });
+      await rpPage.waitForTimeout(1500);   // 서비스의 /api/rp/me 답이 온 뒤
+      { const a = await acctRow(rpPage); assert.deepEqual(a, LOGGED_OUT_ROW, `로그아웃 상태로 새로 고친 뒤의 계정 주소 줄 — ${j(a)}`); }
       await rpPage.close();
     } finally { await B.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-t2') }).catch(() => {}); }
+  });
+  // 2026-12-22(사용자 요청): 데모를 다시 띄우면(세대 바뀜) 지갑이 이 브라우저의 등록·패스키 연결을 지운다 — 그 뒤 첫 로그인에도 Google 의 계정 고르기 화면이 뜨지 않게
+  // 이 브라우저가 알던 첫 로그인 계정의 이메일만 남겨 login_hint 로 넘긴다. 세대는 /user/config 의 답을 바꿔 흉내 낸다(시험 스택은 세대를 내지 않는다)
+  await t('데모 초기화 뒤 첫 로그인: 등록은 지워졌어도 이 브라우저가 알던 Google 계정을 login_hint 로 넘기고(prompt 없음) 로그인이 끝까지 된다 — 초기화 안내가 남긴 것을 말한다', async () => {
+    const R = await newBrowserWith('3c'.repeat(32));
+    let gen = 'test-gen-1';
+    await R.ctx.route('**/user/config', async (route) => { const res = await route.fetch(); await route.fulfill({ response: res, json: { ...(await res.json()), demoGeneration: gen } }); });
+    const askOf = (visited) => { const u = new URL(visited.find((x) => x.startsWith(google.authorizeUrl))); return { prompt: u.searchParams.get('prompt'), hint: u.searchParams.get('login_hint') }; };
+    try {
+      google.setNextSub('google-user-reset'); google.setNextClaims({ email: 'reset@example.com', email_verified: true });
+      const one = await startLogin(R.ctx, rp); await waitText(one.rpPage, '#verdict', '로그인 성공', 120_000);
+      assert.deepEqual(askOf(one.visited), { prompt: null, hint: null }, '처음에는 아는 계정이 없다');
+      await one.rpPage.click('#logoutBtn'); await one.rpPage.waitForFunction(() => document.getElementById('loginBtn').checkVisibility(), null, { timeout: 15_000 });
+      await one.popup.close().catch(() => {}); await one.rpPage.close();
+      gen = 'test-gen-2';   // 데모가 다시 떴다 — 다음에 뜨는 지갑 화면이 등록을 지운다
+      const up = await R.ctx.newPage(); await up.goto(`${wallet.base}/user`);
+      await up.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 15_000 });
+      await waitText(up, '#userLockVerdict', '데모가 초기화됨', 10_000);
+      const note = (await text(up, '#userLockVerdict')).replace(/\s+/g, ' ');
+      assert.ok(note.includes('Google 계정의 이메일') && note.includes('모두 지우기'), `초기화 안내가 남긴 것을 말하지 않는다: ${note}`);
+      const dump = await idbDump(up);
+      assert.deepEqual({ reg: dump.registration ?? null, pk: dump.passkey ?? null, sessions: Object.keys(dump.sessions ?? {}).length, hint: dump.loginHint ?? null, gen: dump.demoGeneration ?? null },
+        { reg: null, pk: null, sessions: 0, hint: 'reset@example.com', gen: 'test-gen-2' }, `초기화 뒤의 저장소: ${j(Object.keys(dump))}`);
+      await up.close();
+      google.setNextSub('google-user-reset'); google.setNextClaims({ email: 'reset@example.com', email_verified: true });
+      const two = await startLogin(R.ctx, rp); await waitText(two.rpPage, '#verdict', '로그인 성공', 120_000);
+      assert.deepEqual(askOf(two.visited), { prompt: null, hint: 'reset@example.com' }, '초기화 뒤 첫 로그인도 아는 계정을 넘긴다');
+      await two.popup.close().catch(() => {}); await two.rpPage.close();
+    } finally { await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, 'google-user-reset') }).catch(() => {}); }
   });
 } finally {
   await browser.close().catch(() => {});

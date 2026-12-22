@@ -1,7 +1,7 @@
 // passkey-web 승인 팝업의 IdP 인증 창 왕복(mode3/user/idp_return.js, 계획 Task 6) — DOM 전역은 인자로 받으므로 Node 에서 돈다.
 //   node tests/test_mode3_user_idp_return.mjs   (unit)
 import assert from 'node:assert/strict';
-import { PENDING_KEY, PENDING_MAX_AGE_MS, RECOVER_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, SIGNUP_PENDING_KEY, googleSignupUrl, saveSignupPending, takeGoogleReturn, WRAPPER_PENDING_KEY, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from '../mode3/user/idp_return.js';
+import { PENDING_KEY, PENDING_MAX_AGE_MS, RECOVER_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, SIGNUP_PENDING_KEY, googleSignupUrl, saveSignupPending, takeGoogleReturn, WRAPPER_PENDING_KEY, googleAuthUrl, wrapperLoginHint, saveWrapperPending, takeWrapperReturn } from '../mode3/user/idp_return.js';
 
 let fails = 0;
 async function t(name, fn) { try { await fn(); console.log('ok   -', name); } catch (e) { fails++; console.log('FAIL -', name, '\n      ', e.stack ?? e.message); } }
@@ -212,6 +212,18 @@ await t('googleAuthUrl: 기본은 prompt 없음(login_hint 만), select:true 일
     const q = new URL(googleAuthUrl({ ...base, select: true, ...extra }).url).searchParams;
     assert.equal(q.get('prompt'), 'select_account', `select:true ${JSON.stringify(extra)}`); assert.equal(q.get('login_hint'), null, '고르는 자리에는 힌트를 주지 않는다');
   }
+});
+// 2026-12-22(사용자 요청): 데모를 다시 띄우면 지갑이 이 브라우저의 등록을 지운다 — 그 뒤 첫 로그인에도 Google 의 계정 고르기 화면이 뜨지 않게, 코어가 남긴 이메일(hint)을 넘긴다.
+// 등록이 있으면 그 등록의 첫 로그인 계정이 먼저다. 등록은 있는데 이메일을 모르면 남긴 값은 쓰지 않는다(다른 계정의 것일 수 있다)
+await t('wrapperLoginHint: 등록이 있으면 첫 로그인 계정의 이메일, 등록이 없으면 코어가 남긴 hint — 둘 다 없으면 null', async () => {
+  const coreOf = (body, status = 200) => ({ wrapperLogins: async () => ({ status, body }) });
+  assert.equal(await wrapperLoginHint(coreOf({ registered: true, logins: [{ uid: '2', email: 'b@example.com' }, { uid: '1', email: 'a@example.com', primary: true }], hint: 'old@example.com' })), 'a@example.com', '등록이 있으면 그 계정이 먼저다');
+  assert.equal(await wrapperLoginHint(coreOf({ registered: true, logins: [{ uid: '1', email: null, primary: true }], hint: 'old@example.com' })), null, '등록의 이메일을 모르면 남긴 값을 쓰지 않는다');
+  assert.equal(await wrapperLoginHint(coreOf({ registered: false, logins: [], hint: 'old@example.com' })), 'old@example.com');
+  assert.equal(await wrapperLoginHint(coreOf({ registered: false, logins: [] })), null);
+  for (const bad of ['', 7, null, { a: 1 }]) assert.equal(await wrapperLoginHint(coreOf({ registered: false, logins: [], hint: bad })), null, `hint ${JSON.stringify(bad)}`);
+  assert.equal(await wrapperLoginHint(coreOf({ reason: 'internal' }, 500)), null);
+  assert.equal(await wrapperLoginHint({ wrapperLogins: async () => { throw new Error('x'); } }), null);
 });
 await t('saveWrapperPending·takeWrapperReturn: state 가 맞으면 요청·오리진·토큰을 돌려주고 저장분을 지운다(1회용) — 저장분에는 공개값뿐', async () => {
   const st = fakeStorage();
