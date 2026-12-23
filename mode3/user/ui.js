@@ -1065,7 +1065,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 할 수 없을 때는 확인 창·패스키 전에 그 칸에 사유(끝내기 버튼과 같은 사유 이름)
     if (!svc || typeof c?.origin !== 'string' || !/^https?:\/\//.test(c.origin)) { fail({ reason: 'session_no_origin' }); return; }
     if (!c?.account && !c?.factoryAddress) { fail({ reason: 'session_no_account' }); return; }
-    if (c.ended) { fail(() => ({ summary: tt('wallet_race_ended') })); return; }
+    // 끝난 세션도 미리 자르지 않는다(2026-12-24 고치기 F8 — 같은 상자의 "이 세션 끝내기"·"트랜잭션 보내기" 처럼): 두 거래가 체인에 가서 계정이 가린다
     const to = q.toEl.value.trim(), wei = ethToWei(q.valEl.value.trim() || '0');
     if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { fail({ reason: 'bad_address' }); return; }
     if (!/^[0-9]+$/.test(wei) || BigInt(wei) >= 2n ** 256n) { fail({ reason: 'bad_amount' }); return; }

@@ -135,7 +135,7 @@
     </section>
     <!-- 2026-12-23(스펙 §2.4·§2.5): 공격 ③ — RP 가 건넨 식별자를 이 zkIdP 의 계정과 견준다(POST /cia/admin/attack/whois). 못 찾으면 견준 것까지만 말한다 -->
     <section class="card span2" id="secAttackWhois" hidden style="display:none">
-      <h3 data-i18n="admin_attack_whois_title">서비스가 건넨 식별자로 사용자 찾기</h3>
+      <h3 data-i18n="admin_attack_whois_title">RP 가 건넨 식별자로 사용자 찾기</h3>
       <p class="desc" data-i18n="admin_attack_whois_desc">RP 가 건넨 식별자를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다.</p>
       <p><label><span data-i18n="admin_attack_whois_label">식별자</span> <input id="whoisValue" size="60" autocomplete="off" spellcheck="false" autocapitalize="off" /></label> <button id="whoisBtn" type="button" data-i18n="admin_attack_whois_btn">찾기</button></p>
       <div id="whoisResult"></div>
@@ -1004,7 +1004,7 @@
       for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
-      for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 서비스 이용'], ['#secAttackWhois', 'admin_attack_whois_title', '서비스가 건넨 식별자로 사용자 찾기']]) {
+      for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 서비스 이용'], ['#secAttackWhois', 'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기']]) {
         if (menu && !menu.querySelector(`a[href="${href}"]`)) { const a = document.createElement('a'); a.href = href; a.dataset.i18n = key; a.textContent = Demo.t(key) || fb; menu.querySelector('a.menu-tool') ? menu.insertBefore(a, menu.querySelector('a.menu-tool')) : menu.append(a); }
       }
       // 체인 콘솔(2026-12-04): 터미널을 띄우지 않고 브라우저에서 — 새 탭으로 연다(/common/console.html). 절 메뉴의 오른쪽 끝에 둔다(절로 가는 링크가 아니라 도구다)

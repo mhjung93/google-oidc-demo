@@ -341,7 +341,7 @@ window.DemoStrings = {
     rp_tx_logout_stopped: { ko: '로그아웃하며 진행 중이던 출금 창을 닫았습니다 — 거래를 보내기 전이라 아무것도 보내지 않았습니다.', en: 'Logging out closed the withdrawal window in progress — the transaction had not been sent yet, so nothing was sent.' },
     // 2026-12-10(스펙 §15.5): 끝낸·만료된 세션의 거래는 체인에 가서 계정이 거절한다 — 서비스 화면·사용자 페이지의 "트랜잭션 보내기" 가 같은 문장을 쓴다.
     // _plain 은 nonce·블록을 모를 때(서비스가 처음 거절 거래를 다시 알려 주고 지갑에서는 그 세션이 이미 지워졌을 때)
-    tx_rejected_bounded: { ko: '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce {n} 에서 끝났습니다.', en: 'The account did not accept a transaction from this session key — this session ended at nonce {n}.' },
+    tx_rejected_bounded: { ko: '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {n}). 이 세션 키의 거래는 nonce {n} 부터 받지 않습니다.', en: 'The account did not accept a transaction from this session key — the ending of this session key is recorded in the account (c = {n}). The account accepts no transaction from this session key from nonce {n} on.' },   // 2026-12-24: {n} 은 계정에 적힌 c(끝낸 순간의 nonce 가 아니다)
     tx_rejected_bounded_plain: { ko: '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 끝났습니다.', en: 'The account did not accept a transaction from this session key — this session has ended.' },
     tx_rejected_expired: { ko: '계정이 거래를 받지 않았습니다 — 이 세션의 유효 블록({h})이 지났습니다.', en: 'The account did not accept the transaction — the valid block of this session ({h}) has passed.' },
     tx_rejected_expired_plain: { ko: '계정이 거래를 받지 않았습니다 — 이 세션의 유효 블록이 지났습니다.', en: 'The account did not accept the transaction — the valid block of this session has passed.' },
@@ -372,7 +372,7 @@ window.DemoStrings = {
     tx_revert_RootTooOld: { ko: '등록부가 너무 오래 게시되지 않아 계정이 거래를 받지 않습니다.', en: 'The registry has not been published for too long, so the account does not accept transactions.' },
     tx_revert_RootTooOld_action: { ko: '로그아웃할 필요는 없습니다 — zkIdP 가 등록부를 다시 게시한 뒤 같은 버튼으로 다시 보내세요(그 전에는 로그인도 같은 까닭으로 거절됩니다).', en: 'There is no need to log out — send again with the same button after the zkIdP publishes the registry again (until then, signing in is refused for the same reason).' },
     tx_revert_TooFarExpiry: { ko: '증명의 유효 블록이 계정이 허용하는 범위보다 멉니다.', en: 'The valid block of the proof is further away than the account allows.' },
-    tx_revert_SessionAlreadyEnded: { ko: '이 세션은 이미 nonce {n} 에서 끝났습니다.', en: 'This session already ended at nonce {n}.' },
+    tx_revert_SessionAlreadyEnded: { ko: '이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = {n}) — 이 세션 키의 거래는 nonce {n} 부터 받지 않습니다.', en: 'This session key has already ended and is recorded in the account (c = {n}) — the account accepts no transaction from this session key from nonce {n} on.' },
     tx_revert_SessionAlreadyEnded_plain: { ko: '이 세션은 이미 끝났습니다.', en: 'This session has already ended.' },
     tx_revert_CounterTooLarge: { ko: '끝내기의 c 가 너무 큽니다(2^256 − 1 은 받지 않습니다).', en: 'The c of the ending is too large (2^256 − 1 is not accepted).' },   // 2026-12-23 스펙 attacks-counter-multinode §3.1
     tx_revert_named: { ko: '되돌림 이름: {name}.', en: 'Revert name: {name}.' },
@@ -1118,10 +1118,9 @@ window.DemoStrings = {
     wallet_race_sending: { ko: '두 요청을 보내고 체인에 실리기를 기다리는 중…', en: 'Sending both requests and waiting for them on the chain…' },
     wallet_race_failed: { ko: '거래와 끝내기를 보내지 못했습니다', en: 'Could not send the transaction and the ending' },
     wallet_race_title: { ko: '{svc}: 거래와 끝내기의 결과', en: '{svc}: result of the transaction and the ending' },
-    wallet_race_ended: { ko: '이 세션은 이미 끝났습니다 — 거래와 끝내기를 함께 보내려면 서비스에 새로 로그인하세요.', en: 'This session has already ended. To send a transaction and the ending together, log in to the service anew.' },
     wallet_race_line_c: { ko: '끝내기의 c = {c}, 함께 보낸 거래의 nonce = {n}', en: 'c of the ending = {c}, nonce of the transaction sent with it = {n}' },
     wallet_race_line_first: { ko: '먼저 채굴된 것: {first}(블록 {b1} · 순번 {i1}), 그다음: {second}(블록 {b2} · 순번 {i2})', en: 'Mined first: {first} (block {b1}, index {i1}), then {second} (block {b2}, index {i2})' },
-    wallet_race_first_unknown: { ko: '두 거래가 모두 체인에 실린 것을 확인하지 못해 어느 쪽이 먼저인지 말할 수 없습니다.', en: 'Both transactions were not confirmed on the chain, so which came first is unknown.' },
+    wallet_race_first_unknown: { ko: '두 거래가 모두 체인에 실린 것을 확인하지 못해 어느 쪽이 먼저인지 말할 수 없습니다.', en: 'It could not be confirmed that both transactions are on the chain, so which came first is unknown.' },
     wallet_race_tx_word: { ko: '거래', en: 'the transaction' },
     wallet_race_end_word: { ko: '끝내기', en: 'the ending' },
     wallet_race_tx_ok_below: { ko: '거래: 계정이 받았습니다 — nonce {n} 은 c = {c} 보다 작아 끝내기가 먼저 실려도 이 세션의 거래입니다.', en: 'Transaction: accepted by the account — nonce {n} is below c = {c}, so it belongs to this session even if the ending is mined first.' },
@@ -1181,7 +1180,7 @@ window.DemoStrings = {
     wallet_session_revoke_failed: { ko: '세션 폐기 실패', en: 'Session revocation failed', ko_wr: '세션을 끝내지 못했습니다', en_wr: 'Could not end the session' },
     wallet_session_ended: { ko: '세션을 끝냈습니다', en: 'Session ended' },
     wallet_session_ended_svc: { ko: '{svc} 세션을 끝냈습니다', en: 'The {svc} session was ended' },
-    // 2026-12-07(스펙 no-rcl §8): 세션 끝내기의 진행 줄(패스키 → 체인)과 결과 — 계정이 그 세션 키의 sessionBound 에 c + 1 을 적는다(c = 끝낸 순간의 계정 nonce)
+    // 2026-12-07(스펙 no-rcl §8): 세션 끝내기의 진행 줄(패스키 → 체인)과 결과 — 계정이 그 세션 키의 sessionBound 에 c + 1 을 적는다(c = 끝내기 요청에 실은 값 — 2026-12-23 부터. 이 버튼은 지갑이 읽은 계정의 지금 nonce 를 싣는다)
     wallet_session_end_passkey: { ko: '패스키를 확인하는 중…', en: 'Checking the passkey…' },
     wallet_session_end_chain: { ko: '체인에 기록하는 중…', en: 'Recording on the chain…' },
     wallet_session_end_summary: { ko: '계정이 이 세션 키의 거래를 더 받지 않습니다.', en: 'The account no longer accepts transactions from this session key.' },
@@ -1689,7 +1688,7 @@ window.DemoStrings = {
     admin_attack_kind_zkid: { ko: 'zkIdP 로 로그인', en: 'Sign in with zkIdP' },
     admin_attack_zkid_unknown: { ko: '알 수 없음 — 가려진 값을 승인된 RP {n}개와 견줬으나 같은 것이 없음', en: 'Unknown — the hidden value was compared with {n} approved RPs and none was the same' },
     admin_attack_zkid_matched: { ko: '가려진 값이 승인된 RP {n}개 가운데 {m}개의 arid 와 같음', en: 'The hidden value was the same as the arid of {m} of {n} approved RPs' },
-    admin_attack_whois_title: { ko: '서비스가 건넨 식별자로 사용자 찾기', en: 'Find a user from an identifier a service handed over' },
+    admin_attack_whois_title: { ko: 'RP 가 건넨 식별자로 사용자 찾기', en: 'Find a user from an identifier an RP handed over' },   // 2026-12-24: 관리자 화면은 "RP"(그전 "서비스가 건넨 …")
     admin_attack_whois_desc: { ko: 'RP 가 건넨 식별자(zkLogin 방식의 sub, PPID, auid_s 등)를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다(발급 기록에 auid_s 를 남기는 구성이면 그 기록과도). 10진·16진 표기는 같은 값으로 봅니다.', en: 'Compares an identifier an RP handed over (zkLogin-style sub, PPID, auid_s and so on) with the zkLogin-style sub, auid and uid of every account of this zkIdP (and with the issuance record of auid_s when this setup keeps one). Decimal and hex forms count as the same value.' },
     admin_attack_whois_label: { ko: '식별자', en: 'Identifier' },
     admin_attack_whois_btn: { ko: '찾기', en: 'Find' },
@@ -1701,8 +1700,8 @@ window.DemoStrings = {
     admin_attack_match_auid: { ko: 'auid', en: 'auid' },
     admin_attack_match_uid: { ko: 'uid', en: 'uid' },
     admin_attack_match_auid_s: { ko: '발급 기록의 auid_s', en: 'auid_s in the issuance record' },
-    // 2026-12-23(스펙 attacks-counter-multinode §2.3): 공격 ② — 서비스 관리자 화면의 "다른 서비스와 기록 합치기". 맞추는 식은 /common/attack_link.js(화면에서 한다 — RP 끼리 묻는 길은 없다)
-    rp_attack_title: { ko: '다른 서비스와 기록 합치기', en: 'Combine records with another service' },
+    // 2026-12-23(스펙 attacks-counter-multinode §2.3): 공격 ② — 서비스 관리자 화면의 "다른 RP 와 기록 합치기". 맞추는 식은 /common/attack_link.js(화면에서 한다 — RP 끼리 묻는 길은 없다)
+    rp_attack_title: { ko: '다른 RP 와 기록 합치기', en: 'Combine records with another RP' },   // 2026-12-24: 관리자 화면은 "RP"(그전 "다른 서비스와 …")
     rp_attack_desc: { ko: '이 RP 가 로그인에서 받았거나 정한 식별자를 모두 내보내고, 다른 RP 가 내보낸 기록과 견줘 같은 값이 나온 로그인의 쌍을 찾습니다. 두 운영자가 글을 주고받는 것과 같습니다 — RP 끼리 직접 묻는 길은 없습니다. 이름이 달라도 값이 같으면 잡고, 10진·16진 표기는 같은 값으로 봅니다.', en: 'Exports every identifier this RP received or set at sign-in and compares it with the record another RP exported, to find pairs of sign-ins with the same value. It is the same as two operators handing text to each other — RPs have no way to ask each other directly. Values are caught even under different names, and decimal and hex forms count as the same value.' },
     rp_attack_export_btn: { ko: '내 기록 내보내기', en: 'Export my record' },
     rp_attack_copy_title: { ko: '값 복사', en: 'Copy value' },
@@ -2221,9 +2220,9 @@ window.DemoStrings = {
     console_session_live: { ko: '살아 있음', en: 'Live' },
     console_session_ended: { ko: '끝남', en: 'Ended' },
     console_session_live_note: { ko: '이 세션 키는 끝나지 않았습니다(counter 0). 사용자 페이지에서 이 세션을 끝낸 뒤 다시 부르면 끝내기의 c 가 적혀 있습니다.', en: 'This session key has not ended (counter 0). End this session on the user page and call this again to see the c of that ending.' },
-    console_session_ended_note: { ko: '이 세션 키는 계정 nonce {c} 에서 끝났습니다 — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로는 더 보낼 수 없습니다.', en: 'This session key ended at account nonce {c}. The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can send nothing more.' },
+    console_session_ended_note: { ko: '이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {c}) — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로는 더 보낼 수 없습니다.', en: 'The ending of this session key is recorded in the account (c = {c}). The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can send nothing more.' },
     // 2026-12-23: c 는 세션 키가 서명한 값이라 지금 nonce 가 c 보다 작을 수 있다(거래와 끝내기를 함께 보내기의 c = n + 1) — 그 사이의 거래는 아직 받는다
-    console_session_ended_open_note: { ko: '이 세션 키는 계정 nonce {c} 에서 끝났습니다 — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로 nonce {c} 보다 작은 거래는 아직 보낼 수 있습니다.', en: 'This session key ended at account nonce {c}. The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can still send a transaction with a nonce below {c}.' },
+    console_session_ended_open_note: { ko: '이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {c}) — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로 nonce {c} 보다 작은 거래는 아직 보낼 수 있습니다.', en: 'The ending of this session key is recorded in the account (c = {c}). The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can still send a transaction with a nonce below {c}.' },
     console_help_title: { ko: '쓸 수 있는 명령', en: 'Commands' },
     console_help_tx: { ko: '거래 해시로 출금 거래를 꺼낸다 — 영수증의 상태(성공·되돌려짐·계정 안 호출 실패)도 함께', en: 'Pull a withdrawal by its hash, with its receipt status (success, reverted, call inside the account failed)' },
     console_help_why: { ko: '지난 거래가 왜 실패했는지 — 되돌려진 거래는 그 블록 상태에 다시 걸어 되돌림 이름을 읽고, 계정 안 호출만 실패한 거래는 영수증에서 계정이 남긴 까닭 이벤트를 읽는다', en: 'Why a past transaction failed: for a reverted transaction, run it again on the state of its block and read the revert name; for a transaction where only the call inside the account failed, read the cause event that the account left in the receipt' },   // O24
@@ -2702,7 +2701,7 @@ window.DemoStrings = {
     wrapper_nonce_mismatch: { where: 'aa', ko: { title: 'Google 토큰이 이 요청의 것이 아닙니다', cause: '토큰의 nonce 가 요청에 실린 1회용 키와 맞지 않습니다 — 다른 로그인에서 받은 토큰입니다.', action: '서비스 페이지에서 다시 로그인하세요.' }, en: { title: 'The Google token does not belong to this request', cause: 'The token nonce does not match the one-time key in the request — it was issued for another sign-in.', action: 'Sign in again from the service page.' } },
     wrapper_bad_signature: { where: 'aa', ko: { title: '요청의 서명이 맞지 않습니다', cause: '요청 본문이 1회용 키로 서명한 것과 다릅니다(중간에 바뀌었거나 다른 키의 서명입니다).', action: '서비스 페이지에서 다시 로그인하세요.' }, en: { title: 'The request signature does not verify', cause: 'The request body differs from what the one-time key signed (changed in transit, or signed by another key).', action: 'Sign in again from the service page.' } },
     // zkLogin 방식의 세션 토큰(2026-12-13 스펙 zkl-style-login §5 — POST /cia/wrapper/zkl_token)
-    // 2026-12-23(스펙 attacks-counter-multinode §2.4): zkIdP 관리자 화면의 "서비스가 건넨 식별자로 사용자 찾기" — 견줄 수 있는 값이 아니어서 아무것과도 견주지 않았다
+    // 2026-12-23(스펙 attacks-counter-multinode §2.4): zkIdP 관리자 화면의 "RP 가 건넨 식별자로 사용자 찾기" — 견줄 수 있는 값이 아니어서 아무것과도 견주지 않았다
     whois_bad_value: { where: 'aa', ko: { title: '견줄 수 있는 식별자가 아닙니다', cause: '찾기는 10진 또는 0x 로 시작하는 16진 정수(200자 이하)만 견줍니다 — 칸이 비었거나 다른 글자가 섞여, 아무것과도 견주지 않았습니다.', action: 'RP 관리자 화면에서 값 옆 ⧉ 로 복사해 그대로 붙여 넣으세요.' }, en: { title: 'Not an identifier that can be compared', cause: 'The lookup compares only decimal integers or hex integers starting with 0x (at most 200 characters) — the field was empty or had other characters, so nothing was compared.', action: 'Copy the value with ⧉ on the RP admin page and paste it as is.' } },
     zkl_no_account: { where: 'wallet', ko: { title: 'zkIdP 계정이 없습니다', cause: 'zkLogin 방식은 이미 있는 zkIdP 계정으로만 로그인합니다 — 이 브라우저에 zkIdP 계정이 없거나, 이 Google 계정의 zkIdP 계정이 없습니다. 계정은 "zkIdP 로 로그인" 에서만 만들어집니다.', action: '먼저 서비스에서 "zkIdP 로 로그인" 으로 한 번 로그인한 뒤 다시 누르세요.' }, en: { title: 'No zkIdP account', cause: 'The zkLogin-style sign-in only uses an existing zkIdP account — this browser has no zkIdP account, or this Google account has none. Accounts are created only by "Sign in with zkIdP".', action: 'Sign in once with "Sign in with zkIdP" on the service, then try again.' } },
     zkl_bad_request: { where: 'wallet', ko: { title: 'zkLogin 방식 요청의 형식이 잘못됐습니다', cause: '서비스 페이지가 승인 창에 보낸 요청, 또는 승인 창이 zkIdP 에 보낸 세션 토큰 요청에 형식이 맞지 않는 값(서비스 주소·서비스 식별자(arid)·1회용 값(r_s)·인증서·Google 토큰·요청 키·계정 식별자)이 있습니다. 세션 토큰을 받지 않았고 서비스에 넘기지 않았습니다.', action: '서비스 페이지를 새로고침하고 다시 누르세요. 되풀이되면 관리자에게 알리세요.' }, en: { title: 'The zkLogin-style request is malformed', cause: 'The request the service page sent to the approval window, or the session-token request the approval window sent to zkIdP, has a malformed value (service address, service identifier (arid), one-time value (r_s), certificate, Google token, request key or account identifier). No session token was received, so none was passed to the service.', action: 'Reload the service page and try again. If it repeats, tell the administrator.' } },   // 2026-12-15(미뤄 둔 Minor B3): zkIdP 의 POST /cia/wrapper/zkl_token 도 형식 오류에 이 사유를 낸다 — 그 길은 Google 을 다녀온 뒤라 "Google 로 가지 않았습니다" 를 뺐다

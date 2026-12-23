@@ -1,5 +1,5 @@
 // 공격 시연의 맞추는 식(스펙 2026-12-23 attacks-counter-multinode §2.3·§2.4) — 전역 AttackLink.
-// 서비스 관리자 화면(rp_admin.html — "다른 서비스와 기록 합치기")·zkIdP 서버(cia.js — 건네받은 식별자로 사용자 찾기의 값 정규화)·단위 시험(tests/test_mode3_attack_link.mjs)이 이 파일 하나를 쓴다.
+// 서비스 관리자 화면(rp_admin.html — "다른 RP 와 기록 합치기")·zkIdP 서버(cia.js — 건네받은 식별자로 사용자 찾기의 값 정규화)·단위 시험(tests/test_mode3_attack_link.mjs)이 이 파일 하나를 쓴다.
 // strings.js 처럼 전역 스크립트다(빌드 없음). 화면은 <script src>, Node 는 import 한 번으로 globalThis.AttackLink 를 얻는다.
 (function () {
   const VIAS = ['zkl', 'zkid'];
