@@ -165,7 +165,7 @@ event InnerCallReverted(uint256 indexed nonceUsed, string reason, bytes returnDa
 ```
 
   - 호출 전 잔액보다 보낸 금액이 크면 앞의 것, 아니면 뒤의 것. `reason` 은 되돌림 값이 `Error(string)` 이면 그 글자, 아니면 빈 글자. 호출 자체와 nonce·`Executed` 는 그대로다.
-- **[정함]** 서비스·지갑이 그 까닭을 읽는 곳(`lib/mode3_inner_call.js`)은 "그 블록에 다시 걸어 보기" 대신 이 이벤트를 읽는다 — 익스플로러와 우리 화면이 같은 사실을 말한다. 사유 이름(`transfer_failed`·`inner_reverted`·`inner_refused`·AttrGate 의 다섯)은 그대로다.
+- **[정함]** 서비스·지갑이 그 까닭을 읽는 곳(`lib/mode3_inner_call.js`)은 "그 블록에 다시 걸어 보기" 대신 이 이벤트를 읽는다 — 익스플로러와 우리 화면이 같은 사실을 말한다. 사유 이름(`transfer_failed`·`inner_reverted`·`inner_refused`·AttrGate 의 다섯)은 그대로다. (2026-12-24 고치기: `reason` 이 빈 글자면 `returnData` 를 풀어 Panic 이면 그전처럼 `inner_reverted` + `Panic(0x..)`, 풀리지 않으면 `inner_refused`. 사유 문장은 "다시 걸어 본 호출" 이 아니라 영수증의 까닭 이벤트를 말한다.)
 - 시연 문서에 표 "거절 이름 ↔ 뜻 ↔ 익스플로러에서 보는 자리".
 
 ## 6. 하지 않는 것
