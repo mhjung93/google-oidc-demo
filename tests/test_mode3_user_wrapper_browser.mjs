@@ -1151,6 +1151,7 @@ try {
         const v = await text(up, `${P(r_s)} .race-result`);
         const links = await up.$$eval(`${P(r_s)} .race-result a`, (as) => as.map((x) => x.title));
         assert.ok(!v.includes('이 세션은 이미 끝났습니다'), `끝난 세션을 화면에서 미리 잘랐다: ${v}`);
+        assert.equal(R.dialogs.at(-1), 'zkONE 세션은 이미 끝나 있습니다. 거래 하나와 끝내기를 함께 보냅니다 — 끝내기는 고른 c 가 계정에 적힌 c 보다 낮을 때만 적히고, 적히면 되돌릴 수 없습니다.', '끝난 세션의 확인 창(고치기 F14)');
         assert.ok(v.includes(`끝내기의 c = ${k + 1n}, 함께 보낸 거래의 nonce = ${k}`), v);
         assert.ok(v.includes('거래: 체인에서 거절됨 — SessionBounded') && v.includes('끝내기: 체인에서 거절됨 — SessionAlreadyEnded'), v);
         assert.equal(links.length, 2, `두 거래의 링크: ${v}`);

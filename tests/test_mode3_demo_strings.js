@@ -1564,4 +1564,17 @@ t('고치기 F10: strings.js 의 같은 절 안에 겹친 키가 없다; 함께 
   assert.ok(uiSrc.includes("q.desc.textContent = tt('wallet_race_both_desc')"), 'ui.js 의 함께 보내기 칸이 새 키를 쓰지 않는다');
 });
 
+// 2026-12-24 고치기 F13·F14(재검토 I-1·m-2): 끝난 세션에서 누른 "함께 보내기" — 거래가 통과한 줄과 확인 창의 문장
+t('고치기 F13·F14: wallet_race_tx_ok_prior·confirm_race_end_prior 가 글자 그대로 있고, ui.js 가 끝난 세션의 확인 창과 거래 줄에 그것을 쓴다', () => {
+  assert.equal(S.ui.wallet_race_tx_ok_prior?.ko, '거래: 계정이 받았습니다 — 이 세션 키의 끝내기가 이미 계정에 적혀 있었지만(c = {c0}), nonce {n} 은 그 c 보다 작아 이 세션의 거래입니다.');
+  assert.equal(S.ui.wallet_race_tx_ok_prior?.en, 'Transaction: accepted by the account — the ending of this session key was already recorded in the account (c = {c0}), but nonce {n} is below that c, so it belongs to this session.');
+  assert.equal(S.ui.confirm_race_end_prior?.ko, '{svc} 세션은 이미 끝나 있습니다. 거래 하나와 끝내기를 함께 보냅니다 — 끝내기는 고른 c 가 계정에 적힌 c 보다 낮을 때만 적히고, 적히면 되돌릴 수 없습니다.');
+  assert.equal(S.ui.confirm_race_end_prior?.en, 'The {svc} session has already ended. This sends one transaction and an ending together — the ending is recorded only if the chosen c is lower than the c recorded in the account, and once recorded it cannot be undone.');
+  for (const k of ['wallet_race_tx_ok_prior', 'confirm_race_end_prior']) assert.equal(/['’]|\bRP\b|릴레이|relay/i.test(`${S.ui[k].ko} ${S.ui[k].en}`), false, k);
+  const uiSrc = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
+  const confirmLine = uiSrc.split('\n').find((l) => l.includes('window.confirm(') && l.includes('confirm_race_end')) ?? '';
+  assert.ok(confirmLine.includes('c.ended') && confirmLine.includes("'confirm_race_end_prior'") && confirmLine.includes("'confirm_race_end'"), `확인 창 줄: ${confirmLine}`);
+  assert.ok(uiSrc.includes('raceTxOkLine('), 'ui.js 의 거래 줄이 raceTxOkLine 을 쓰지 않는다');
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

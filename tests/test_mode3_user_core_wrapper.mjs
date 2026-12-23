@@ -932,6 +932,7 @@ try {
       assert.equal(r.status, 200, j(r.body)); assert.equal(F.calls - calls0, 1, '패스키는 한 번'); assert.deepEqual(steps, ['passkey', 'chain']);
       const c = cMode === 'next' ? n0 + 1n : n0;
       assert.equal(r.body.n, n0.toString()); assert.equal(r.body.c, c.toString()); assert.equal(r.body.cMode, cMode);
+      assert.equal(r.body.endedBefore, false, `살아 있던 세션의 endedBefore(고치기 F13): ${j(r.body)}`);
       assert.equal(F.ends.length, ends0 + 1); assert.equal(F.ends.at(-1).c, c.toString()); assert.equal(F.ends.at(-1).race, true);
       const { tx, end } = r.body;
       assert.equal(end.ok, true, j(end)); assert.equal(end.atNonce, c.toString()); assert.equal(end.lane, 'main'); assert.match(end.txHash, /^0x[0-9a-f]{64}$/);
@@ -1014,6 +1015,7 @@ try {
     assert.ok((await sessionOf(F, a.ch)).ended, '시험 전제: 끝난 세션');
     const r1 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'next' });
     assert.equal(r1.status, 200, j(r1.body)); assert.equal(r1.body.n, n.toString()); assert.equal(r1.body.c, (n + 1n).toString());
+    assert.equal(r1.body.endedBefore, (n + 1n).toString(), `누르기 전에 계정에 적혀 있던 c(고치기 F13): ${j(r1.body)}`);
     assert.equal(r1.body.end.ok, false, j(r1.body.end)); assert.equal(r1.body.end.rejected, 'SessionAlreadyEnded', j(r1.body.end)); assert.match(String(r1.body.end.txHash ?? ''), /^0x[0-9a-f]{64}$/, j(r1.body.end));
     assert.equal(r1.body.tx.ok, true, `nonce n(< c)의 거래는 계정이 받는다: ${j(r1.body.tx)}`); assert.equal(r1.body.tx.status, 1);
     assert.equal(await walletAt(s.account, provider).nonce(), n + 1n);
@@ -1022,6 +1024,25 @@ try {
     assert.equal(r2.body.end.rejected, 'SessionAlreadyEnded', j(r2.body.end));
     assert.equal(r2.body.tx.ok, false, j(r2.body.tx)); assert.equal(r2.body.tx.status, 0); assert.equal(r2.body.tx.rejected, 'SessionBounded', j(r2.body.tx));
     assert.equal(await boundOf(s.account, s.pk_i), n + 2n, '거절된 끝내기가 c 를 바꿨다');
+  });
+  // 2026-12-24 고치기 F13(재검토 I-1): 끝난 세션(c0 = n + 1, nonce n 은 안 실림)에서 c = n 으로 누르면 끝내기는 낮추기로 통과한다 — 거래(nonce n)는 거래가 먼저면 통과(n < c0),
+  // 끝내기가 먼저면 SessionBounded. 답의 endedBefore 는 누르기 전에 계정에 적혀 있던 c(화면이 "그때는 세션이 끝나 있지 않았습니다" 를 말하지 않게)
+  await t('고치기 F13: c0 = n + 1 로 끝낸 세션에서 sendWithEnd(c = n) — endedBefore = String(n + 1), 끝내기는 낮추기로 통과(적힌 c = n), 거래는 first 에 따라 통과(tx) 또는 SessionBounded(end)', async () => {
+    const F = await raceBrowser('f13');
+    const a = await wlogin(F, 'g-race-f13'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const n = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    const e = await F.core.endSession({ r_s: rs, c: (n + 1n).toString() }); assert.equal(e.status, 200, j(e.body));
+    assert.equal(await boundOf(s.account, s.pk_i), n + 2n, '시험 전제: c0 = n + 1');
+    const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'now' });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.n, n.toString()); assert.equal(r.body.c, n.toString());
+    assert.equal(r.body.endedBefore, (n + 1n).toString(), j(r.body));
+    assert.equal(r.body.end.ok, true, `낮추기: ${j(r.body.end)}`); assert.equal(r.body.end.atNonce, n.toString(), j(r.body.end));
+    assert.equal(await boundOf(s.account, s.pk_i), n + 1n, '낮춘 c 가 적히지 않았다');
+    assert.ok(r.body.first === 'tx' || r.body.first === 'end', j(r.body));
+    if (r.body.first === 'tx') { assert.equal(r.body.tx.ok, true, j(r.body.tx)); assert.equal(r.body.tx.status, 1); assert.equal(await walletAt(s.account, provider).nonce(), n + 1n); }
+    else { assert.equal(r.body.tx.ok, false, j(r.body.tx)); assert.equal(r.body.tx.rejected, 'SessionBounded', j(r.body.tx)); assert.equal(await walletAt(s.account, provider).nonce(), n); }
+    console.log(`      F13 c = n 의 실제 순서: ${r.body.first === 'tx' ? '거래 먼저' : '끝내기 먼저'}`);
   });
   // ---- 2026-12-20(9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — recordTx 는 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 상태만 보고 가리지 않는다) ----
   /** 준비한 거래의 calldata 를 바꿔(mutate(dec) → 새 calldata) 중계로 보내고 recordTx 가 끝낼 때까지. { relay, rec } */

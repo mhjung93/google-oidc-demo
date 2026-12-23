@@ -83,6 +83,8 @@ UNIT=(
   tests/test_mode3_tx_relay.mjs
   # 계정 안 호출 실패의 까닭을 영수증의 이벤트에서 읽는다(2026-12-23 스펙 attacks-counter-multinode §5) — 대역 provider
   tests/test_mode3_inner_call.mjs
+  # "거래와 끝내기를 함께 보내기" 결과 칸의 거래 줄 고르기(2026-12-24 고치기 F13 — 끝난 세션에서 누른 경우) — 순수 함수
+  tests/test_mode3_race_result.mjs
   # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
   tests/test_mode3_receipt.mjs
   tests/test_mode3_prover_client.mjs
