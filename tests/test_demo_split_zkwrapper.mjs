@@ -385,7 +385,7 @@ t('zkLogin 증명 서버: stop_local 이 포트의 주인이 mode3_zklogin_prove
   // 가짜 ss 가 :5400 의 주인으로 두 프로세스를 댄다 — 명령줄이 증명 서버인 것만 죽는다
   const out = spawnSync('bash', ['-c', `bash -c 'exec -a "node mode3_zklogin_prover.js" sleep 30' & A=$!; sleep 30 & X=$!; sleep 0.3
 ss() { echo "LISTEN 0 511 127.0.0.1:5400 0.0.0.0:* users:((\\"node\\",pid=$A,fd=20))"; echo "LISTEN 0 511 127.0.0.1:5400 0.0.0.0:* users:((\\"sleep\\",pid=$X,fd=3))"; }
-stop_verify_watch() { :; }; stop_verify_watch_rcl() { :; }
+stop_verify_watch() { :; }; stop_verify_watch_rcl() { :; }; appchain_down() { :; }
 APP_PORT=1 REV_PORT=2 SNAP_PORT=3 IDP_PORT=4 RP1_PORT=6 RP2_PORT=7 TUNNEL_SPEC=x RP1_TUNNEL=y RP2_TUNNEL=z WALLET_MODE=passkey-web
 ${fn}
 stop_local; sleep 0.3; kill -0 $A 2>/dev/null && echo A-alive; kill -0 $X 2>/dev/null && echo X-alive; kill $A $X 2>/dev/null; true`], { encoding: 'utf8' }).stdout.trim().split('\n');
@@ -453,6 +453,139 @@ t('후속 G1: 서비스의 MODE3_REV_CHAIN_RPC=http://$HOST:$REV_PORT 는 zkwrap
 // 최종 검토 m-8: 증명 키를 다시 만든 뒤 SYNC 없이 띄우면 서비스 VM 이 옛 검증 키를 쓴다 — 머리말에 한 줄
 t('zkLogin: 머리말에 "증명 키를 다시 만들었으면 SYNC=1" 한 줄(아니면 모든 zkLogin 이 zklogin_bad_proof)', () => {
   assert.ok(lines.slice(0, 60).some((l) => /^#.*증명 키를 다시 만들었으면.*SYNC=1.*zklogin_bad_proof/.test(l)), '그 줄이 없다');
+});
+
+// 2026-12-23(스펙 attacks-counter-multinode §4.6, 작업 3b-1): 래퍼 방식의 응용 체인(:8547)은 기본으로 geth 노드 셋(scripts/app_chain_nodes.sh) — APP_NODES=1 이면 지금의 hardhat 하나.
+// 등록부 체인(:8548)은 hardhat 그대로. 함수(appchain_*)는 잘라서 가짜 docker·ip·tailscale·scripts/app_chain_nodes.sh 로 돌린다 — 실제 노드·라이브 이름에 닿지 않는다.
+const fnSrc = (name) => { const m = src.match(new RegExp(`\\n${name}\\(\\) \\{[\\s\\S]*?\\n\\}`)); assert.ok(m, `${name} 함수 없음`); return m[0]; };
+/** 임시 폴더에 가짜 명령(이름 → 본문)을 둔 bin 과, PATH 를 그 bin + 지정한 실제 명령만으로 좁힌 bin(onlyBin)을 만든다 */
+function fakeDir(fakes = {}, { only = null } = {}) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zkd-an-')), bin = path.join(d, 'bin'); fs.mkdirSync(bin);
+  for (const [n, body] of Object.entries(fakes)) fs.writeFileSync(path.join(bin, n), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  if (only) for (const n of only) { const p = spawnSync('bash', ['-c', `command -v ${n}`], { encoding: 'utf8' }).stdout.trim(); if (p && !fs.existsSync(path.join(bin, n))) fs.symlinkSync(p, path.join(bin, n)); }
+  return { d, bin, PATH: only ? bin : `${bin}:${process.env.PATH}` };
+}
+const BASIC = ['bash', 'grep', 'awk', 'sed', 'head', 'paste', 'cut', 'tr', 'cat', 'sort', 'timeout', 'rm', 'mkdir', 'ls', 'sleep'];
+t('APP_NODES: 래퍼 방식의 기본은 3, APP_NODES=1 이면 1, 다른 방식은 늘 1(3 을 주면 경고), 1·3 밖의 값은 멈춘다 — 내림보다 먼저, 머리말에 사용법', () => {
+  const a = idx(/^APP_NODES="\$\{APP_NODES:-/), c = idx(/^case "\$APP_NODES" in 1\|3\)/, a), o = idx(/^\[ "\$ZW" = 1 \] \|\| \{ \[ "\$APP_NODES" = 3 \]/, a);
+  assert.ok(a >= 0 && c === a + 1 && o === a + 2, `줄: ${a + 1} ${c + 1} ${o + 1}`);
+  const zw = idx(/^ZW=0; \[ "\$WALLET_MODE" = zkwrapper \]/), stopArg = idx(/^if \[ "\$\{1:-\}" = "stop" \]/);
+  assert.ok(zw < a && o < stopArg && o < firstStop, `순서: ZW ${zw + 1} < APP_NODES ${a + 1}..${o + 1} < stop 인자 ${stopArg + 1}·내림 ${firstStop + 1}`);
+  const body = lines.slice(a, o + 1).join('\n');
+  const run = (env) => { const r = spawnSync('bash', ['-c', `set -u\n${body}\necho "@@$APP_NODES"`], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }); return { code: r.status, out: r.stdout.trim() }; };
+  assert.equal(run({ ZW: '1' }).out, '@@3'); assert.equal(run({ ZW: '1', APP_NODES: '1' }).out, '@@1'); assert.equal(run({ ZW: '1', APP_NODES: '3' }).out, '@@3');
+  assert.equal(run({ ZW: '0' }).out, '@@1');
+  let r = run({ ZW: '0', APP_NODES: '3' }); assert.match(r.out, /^경고: [^\n]*APP_NODES=3[^\n]*zkIdP 방식[^\n]*\n@@1$/, r.out);
+  for (const v of ['2', '0', 'x', ' 3']) { r = run({ ZW: '1', APP_NODES: v }); assert.equal(r.code, 1, `APP_NODES=${v}`); assert.match(r.out, /^APP_NODES 는 1 또는 3: /, r.out); assert.doesNotMatch(r.out, /@@/); }
+  const head = lines.slice(0, idx(/^set -u$/)).join('\n');
+  assert.match(head, /^#\s+APP_NODES=1 [^\n]*bash scripts\/demo_split_start\.sh[^\n]*hardhat[^\n]*3[^\n]*app_chain_nodes\.sh/m, '머리말에 APP_NODES');
+});
+t('응용 체인: APP_NODES=3 이면 노드 셋(appchain_up), 아니면 지금의 hardhat(start_chain $APP_PORT …) — 등록부 체인은 hardhat 그대로, 그 앞에서', () => {
+  const i = idx(/^if \[ "\$APP_NODES" = 3 \]; then appchain_up; else start_chain \$APP_PORT \$APP_CHAIN app; fi$/), r = idx(/^start_chain \$REV_PORT \$REV_CHAIN rev$/);
+  assert.ok(r >= 0 && i === r + 1, `줄: 등록부 ${r + 1} 응용 ${i + 1}`);
+  assert.equal(lines.filter((l) => /^\s*start_chain \$APP_PORT/.test(l)).length, 0, '응용 체인을 갈래 밖에서 hardhat 으로 띄운다');
+  assert.match(src, /^APP_PORT=8547 APP_CHAIN=31339 APP_N2_PORT=8557 APP_N3_PORT=8567 REV_PORT=8548 /m);
+  assert.match(fnSrc('start_chain'), /--hostname 0\.0\.0\.0/, 'APP_NODES=1(과 등록부 체인)은 지금 그대로');
+});
+t('appchain_up: 데이터 폴더($LOGS/appchain)를 비우고 노드 셋을 띄운다 — 포트·chainId·바인딩·CORS(지갑 오리진)를 넘기고, 확인 줄 둘이 없거나 실패하면 까닭·로그·APP_NODES=1 을 대고 멈춘다', () => {
+  const fake = `echo "$1 DIR=$APPCHAIN_DIR ID=$APPCHAIN_ID PORTS=$APPCHAIN_PORTS BIND=$APPCHAIN_BIND CORS=$APPCHAIN_CORS VH=\${APPCHAIN_VHOSTS-unset} LEFT=$(ls -A "$APPCHAIN_DIR" | wc -l)" >> "$CALLS"
+case "\${MODE:-ok}" in ok) echo "OK chainId 31339 · peer 2·2·2"; echo "up: zkid-appchain-n1(서명) :8547";; blocked) echo "BLOCKED: 이미지 x 가 이 PC 에 없다" >&2; exit 2;; nook) echo "up: zkid-appchain-n1(서명) :8547";; esac`;
+  const { d } = fakeDir(); fs.mkdirSync(path.join(d, 'scripts')); fs.writeFileSync(path.join(d, 'scripts/app_chain_nodes.sh'), fake);
+  try {
+    const run = (env) => { const logs = path.join(d, 'logs'); fs.mkdirSync(path.join(logs, 'appchain'), { recursive: true }); fs.writeFileSync(path.join(logs, 'appchain/genesis.json'), 'old');
+      const calls = path.join(d, 'calls'); fs.rmSync(calls, { force: true });
+      const r = spawnSync('bash', ['-c', `set -u\n${fnSrc('appchain_up')}\nappchain_up; echo "@@rc=$?"`], { cwd: d, encoding: 'utf8', env: { PATH: process.env.PATH, CALLS: calls, LOGS: logs, APP_PORT: '8547', APP_N2_PORT: '8557', APP_N3_PORT: '8567', APP_CHAIN: '31339', APP_BIND: '127.0.0.1,10.0.0.5,172.17.0.1', WALLET_ORIGIN: 'https://zkwrapper.zkd.test:5100', ...env } });
+      return { code: r.status, out: r.stdout.trim(), calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim() : '' }; };
+    let r = run({});
+    assert.equal(r.calls, `up DIR=${path.join(d, 'logs/appchain')} ID=31339 PORTS=8547,8557,8567 BIND=127.0.0.1,10.0.0.5,172.17.0.1 CORS=https://zkwrapper.zkd.test:5100 VH=unset LEFT=0`, '옛 체인 파일이 남은 채 띄웠다');
+    assert.match(r.out, /^chain app :8547 up \(chainId 31339, geth 노드 셋[^\n]*n2 :8557[^\n]*n3 :8567[^\n]*\)\n@@rc=0$/, r.out);
+    for (const [mode, why] of [['blocked', /BLOCKED: 이미지 x/], ['nook', /끝 값 0/]]) {
+      r = run({ MODE: mode }); assert.equal(r.code, 1, `${mode}: ${r.out}`); assert.doesNotMatch(r.out, /@@rc/);
+      assert.match(r.out, /^chain app\(노드 셋\) :8547 실패/, r.out); assert.match(r.out, why, r.out); assert.match(r.out, /appchain_up\.log[^\n]*APP_NODES=1/, r.out);
+    }
+    assert.equal(fs.statSync(path.join(d, 'logs/appchain')).mode & 0o777, 0o700, '데이터 폴더는 0700');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+  assert.doesNotMatch(fnSrc('appchain_up'), /\*/, 'CORS·vhosts 에 * 를 쓴다');
+  assert.equal(lines.filter((l) => /APPCHAIN_(CORS|VHOSTS)=[^ ]*\*/.test(l)).length, 0);
+});
+t('내리기: stop_local 이 APP_NODES 와 무관하게 hardhat(:8547, 명령줄이 우리 것일 때만)과 노드 셋(appchain_down)을 둘 다 정리한다', () => {
+  const fn = fnSrc('stop_local');
+  assert.match(fn, /for spec in "\$APP_PORT:chain\.config\.cjs"/, 'hardhat 항목'); assert.match(fn, /^\s*appchain_down$/m, 'appchain_down 을 조건 없이 부르지 않는다'); assert.doesNotMatch(fn, /APP_NODES/);
+  for (const n of ['1', '3']) {
+    const out = spawnSync('bash', ['-c', `ss() { :; }; stop_verify_watch() { :; }; stop_verify_watch_rcl() { :; }; appchain_down() { echo DOWN-CALLED; }
+APP_PORT=1 REV_PORT=2 SNAP_PORT=3 IDP_PORT=4 RP1_PORT=6 RP2_PORT=7 TUNNEL_SPEC=x RP1_TUNNEL=y RP2_TUNNEL=z WALLET_MODE=passkey-web APP_NODES=${n}
+${fn}
+stop_local`], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(out, 'DOWN-CALLED', `APP_NODES=${n}: ${out}`);
+  }
+  // 내린 뒤 포트 확인에 n2·n3 포트도(노드 셋일 때)
+  const p = idx(/^for p in \$APP_PORT \$REV_PORT \$USER_PORT/); assert.ok(p > firstStop, '내린 뒤의 포트 확인');
+  assert.match(lines[p], /\$\(\[ "\$APP_NODES" = 3 \] && echo "\$APP_N2_PORT \$APP_N3_PORT"\)/);
+});
+t('appchain_down: 도커가 있으면 scripts/app_chain_nodes.sh down(자기 이름만), 남은 것이 있었을 때만 "stop" 줄, 도커가 없으면 아무것도 안 한다', () => {
+  const fn = fnSrc('appchain_down');
+  const { d, bin } = fakeDir({ docker: 'echo "docker $*" >> "$CALLS"; [ "$1" = ps ] && [ -n "${HAD:-}" ] && echo abc123; exit 0' });
+  fs.mkdirSync(path.join(d, 'scripts')); fs.writeFileSync(path.join(d, 'scripts/app_chain_nodes.sh'), 'echo "nodes $1 NAME=${APPCHAIN_NAME-unset}" >> "$CALLS"; exit "${DOWN_RC:-0}"');
+  try {
+    const run = (env, PATH = `${bin}:${process.env.PATH}`) => { const calls = path.join(d, 'calls'); fs.rmSync(calls, { force: true });
+      const r = spawnSync('bash', ['-c', `${fn}\nappchain_down; echo "@@rc=$?"`], { cwd: d, encoding: 'utf8', env: { PATH, CALLS: calls, ...env } });
+      return { out: r.stdout.trim(), calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' }; };
+    let r = run({ HAD: '1' }); assert.match(r.calls, /docker ps -aq --filter name=\^zkid-appchain-n\[123\]\$/); assert.match(r.calls, /^nodes down NAME=unset$/m); assert.match(r.out, /^stop 응용 체인 노드 셋 \(zkid-appchain-n1\.\.3\)\n@@rc=0$/, r.out);
+    r = run({}); assert.match(r.calls, /^nodes down/m, '컨테이너가 없어도 네트워크를 지우러 down 을 부른다'); assert.equal(r.out, '@@rc=0');
+    r = run({ HAD: '1', DOWN_RC: '1' }); assert.match(r.out, /^WARN 응용 체인 노드 셋[^\n]*남았다/, r.out); assert.match(r.out, /@@rc=0$/, '내리기 실패가 stop 을 멈추지 않는다');
+    const nod = fakeDir({}, { only: BASIC });
+    try { r = run({}, nod.PATH); assert.equal(r.out, '@@rc=0'); assert.equal(r.calls, '', '도커가 없는데 무엇을 불렀다'); } finally { fs.rmSync(nod.d, { recursive: true, force: true }); }
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+t('사전 검사(APP_NODES=3): 도커·이미지·$HOST 가 이 PC 의 주소인지 — 없으면 APP_NODES=1 을 대고 BLOCKED, 컴파일·내림보다 먼저(라이브를 건드리지 않는다)', () => {
+  const call = idx(/^\[ "\$APP_NODES" = 3 \] && \{ appchain_precheck \|\| exit 1; \}$/), comp = idx(/^npx hardhat compile\b/), pk = idx(/^if \[ "\$WALLET_MODE" = passkey-web \]; then$/);
+  assert.ok(call > pk && call < comp && call < firstStop && call < firstOn, `순서: passkey-web 사전 검사 ${pk + 1} < 노드 셋 검사 ${call + 1} < 컴파일 ${comp + 1}·내림 ${firstStop + 1}`);
+  const img = src.match(/^APPCHAIN_IMG="([^"]+)"/m)?.[1]; assert.ok(img, 'APPCHAIN_IMG 없음');
+  assert.equal(img, fs.readFileSync(new URL('../scripts/app_chain_nodes.sh', import.meta.url), 'utf8').match(/^IMG="([^"]+)"/m)?.[1], 'scripts/app_chain_nodes.sh 의 IMG 와 다르다');
+  const fn = fnSrc('appchain_precheck');
+  for (const l of fn.split('\n').filter((x) => /BLOCKED/.test(x))) { assert.match(l, /APP_NODES=1/, l.trim()); assert.match(l, /return 1/, l.trim()); }
+});
+t('사전 검사(APP_NODES=3)의 바인딩: 127.0.0.1·$HOST·도커 다리(실행 때 도커에 묻는다)·Tailscale(있으면, APPCHAIN_TAILNET=0 이면 뺀다) — 0.0.0.0 은 없다, 다리를 못 구하면 경고하고 계속', () => {
+  const fn = fnSrc('appchain_precheck');
+  const IPOUT = '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n2: ens33    inet 10.0.0.5/24 brd 10.0.0.255 scope global ens33\n9: tailscale0    inet 100.75.1.2/32 scope global tailscale0';
+  const { d, bin } = fakeDir({
+    docker: 'case "$1 $2" in "image inspect") exit "${IMG_RC:-0}";; "network inspect") [ "$3 $4" = "bridge -f" ] && printf "%s\\n" "${BR-172.17.0.1}"; exit 0;; esac; exit 0',
+    ip: `[ "$*" = "-4 -o addr show" ] && printf '%b\\n' "\${IPOUT}"`,
+    tailscale: '[ "$*" = "ip -4" ] && printf "%s\\n" "${TS-100.75.1.2}"',
+  });
+  try {
+    const run = (env, PATH = `${bin}:${process.env.PATH}`) => { const r = spawnSync('bash', ['-c', `set -u\nAPPCHAIN_IMG=img:x\n${fn}\nappchain_precheck; echo "@@rc=$? BIND=$APP_BIND"`], { encoding: 'utf8', env: { PATH, IPOUT, HOST: '10.0.0.5', APP_BIND: '', ...env } }); return r.stdout.trim(); };
+    assert.equal(run({}), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1,100.75.1.2');
+    assert.equal(run({ APPCHAIN_TAILNET: '0' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1');
+    assert.equal(run({ TS: '192.168.1.9' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1', 'Tailscale 주소대가 아니면 넣지 않는다');
+    assert.equal(run({ TS: '100.80.0.1' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1', '이 PC 의 주소가 아니면 넣지 않는다');
+    assert.equal(run({ HOST: '127.0.0.1' }), '@@rc=0 BIND=127.0.0.1,172.17.0.1,100.75.1.2', '겹친 주소는 한 번만');
+    let out = run({ BR: '' }); assert.match(out, /^  경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
+    out = run({ BR: '<no value>' }); assert.match(out, /경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
+    for (const [env, why] of [[{ HOST: '10.9.9.9' }, /SPLIT_HOST_IP\(10\.9\.9\.9\)/], [{ HOST: '0.0.0.0' }, /SPLIT_HOST_IP\(0\.0\.0\.0\)/], [{ IMG_RC: '1' }, /이미지 img:x/]]) {
+      out = run(env); assert.match(out, /^BLOCKED: [^\n]*APP_NODES=1[^\n]*\n@@rc=1 BIND=/, out); assert.match(out, why, out);
+    }
+    const nod = fakeDir({ ip: `printf '%b\\n' "\${IPOUT}"` }, { only: BASIC });
+    try { out = run({}, nod.PATH); assert.match(out, /^BLOCKED: [^\n]*docker[^\n]*APP_NODES=1[^\n]*\n@@rc=1/, out); } finally { fs.rmSync(nod.d, { recursive: true, force: true }); }
+    for (const env of [{}, { HOST: '127.0.0.1' }, { BR: '' }]) assert.doesNotMatch(run(env), /0\.0\.0\.0/);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+t('경합의 두 길: 노드 셋일 때만 두 서비스의 설정 줄에 MODE3_RACE_RPC_A=http://$HOST:8557·MODE3_RACE_RPC_B=http://$HOST:8567', () => {
+  const i = idx(/^RACE_A_LINE=""; RACE_B_LINE=""; /); assert.ok(i >= 0, '줄 없음');
+  const run = (n) => spawnSync('bash', ['-c', `${lines[i]}\necho "@@$RACE_A_LINE|$RACE_B_LINE"`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOST: '10.0.0.5', APP_N2_PORT: '8557', APP_N3_PORT: '8567', APP_NODES: n } }).stdout.trim();
+  assert.equal(run('3'), '@@MODE3_RACE_RPC_A=http://10.0.0.5:8557|MODE3_RACE_RPC_B=http://10.0.0.5:8567'); assert.equal(run('1'), '@@|');
+  for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{RACE_A_LINE:\\+"\\$RACE_A_LINE"\\} \\$\\{RACE_B_LINE:\\+"\\$RACE_B_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
+  assert.ok(i < idx(/^\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP1_PORT"/), '서비스 설정 줄보다 먼저');
+  const common = src.match(/\nCOMMON="([^"]*)"/); assert.ok(!/RACE/.test(common[1]), 'zkIdP 에도 가는 COMMON 에 넣었다');
+});
+t('요약: 응용 체인의 구성 한 줄 — 노드 셋이면 세 포트·바인딩·geth attach 들어가는 법·되돌리기, 하나면 hardhat 한 줄', () => {
+  const a = idx(/^if \[ "\$APP_NODES" = 3 \]; then$/, idx(/^printf -- "--- 체인 구성: "/)), e = idx(/^echo "SPLIT_DONE/);
+  assert.ok(a > 0 && a < e, `순서: ${a + 1} < SPLIT_DONE ${e + 1}`);
+  const body = lines.slice(a, a + 5).join('\n'); assert.match(body, /\nfi$/);
+  const run = (n) => spawnSync('bash', ['-c', `${body}`], { encoding: 'utf8', env: { PATH: process.env.PATH, APP_NODES: n, APP_PORT: '8547', APP_N2_PORT: '8557', APP_N3_PORT: '8567', APP_CHAIN: '31339', APP_BIND: '127.0.0.1,10.0.0.5' } }).stdout.trim();
+  const three = run('3');
+  for (const s of [':8547', ':8557', ':8567', 'chainId 31339', '127.0.0.1,10.0.0.5', 'docker exec -it zkid-appchain-n1 geth attach --datadir /data /data/geth.ipc', 'APP_NODES=1']) assert.ok(three.includes(s), `${s}: ${three}`);
+  assert.match(run('1'), /^--- 응용 체인: hardhat 노드 하나 :8547 \(chainId 31339\)$/);
 });
 
 console.log(fails ? `\n${fails} FAILED` : '\nall ok');
