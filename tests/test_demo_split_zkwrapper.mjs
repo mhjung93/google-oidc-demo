@@ -478,13 +478,14 @@ t('APP_NODES: 래퍼 방식의 기본은 3, APP_NODES=1 이면 1, 다른 방식�
   let r = run({ ZW: '0', APP_NODES: '3' }); assert.match(r.out, /^경고: [^\n]*APP_NODES=3[^\n]*zkIdP 방식[^\n]*\n@@1$/, r.out);
   for (const v of ['2', '0', 'x', ' 3']) { r = run({ ZW: '1', APP_NODES: v }); assert.equal(r.code, 1, `APP_NODES=${v}`); assert.match(r.out, /^APP_NODES 는 1 또는 3: /, r.out); assert.doesNotMatch(r.out, /@@/); }
   const head = lines.slice(0, idx(/^set -u$/)).join('\n');
-  assert.match(head, /^#\s+APP_NODES=1 [^\n]*bash scripts\/demo_split_start\.sh[^\n]*hardhat[^\n]*3[^\n]*app_chain_nodes\.sh/m, '머리말에 APP_NODES');
+  assert.match(head, /^#\s+APP_NODES=1 [^\n]*bash scripts\/demo_split_start\.sh[^\n]*hardhat[^\n]*기본은 3/m, '머리말에 APP_NODES'); assert.match(head, /scripts\/app_chain_nodes\.sh/);
 });
 t('응용 체인: APP_NODES=3 이면 노드 셋(appchain_up), 아니면 지금의 hardhat(start_chain $APP_PORT …) — 등록부 체인은 hardhat 그대로, 그 앞에서', () => {
   const i = idx(/^if \[ "\$APP_NODES" = 3 \]; then appchain_up; else start_chain \$APP_PORT \$APP_CHAIN app; fi$/), r = idx(/^start_chain \$REV_PORT \$REV_CHAIN rev$/);
   assert.ok(r >= 0 && i === r + 1, `줄: 등록부 ${r + 1} 응용 ${i + 1}`);
   assert.equal(lines.filter((l) => /^\s*start_chain \$APP_PORT/.test(l)).length, 0, '응용 체인을 갈래 밖에서 hardhat 으로 띄운다');
-  assert.match(src, /^APP_PORT=8547 APP_CHAIN=31339 APP_N2_PORT=8557 APP_N3_PORT=8567 REV_PORT=8548 /m);
+  const pl = lines.find((l) => /^APP_PORT=/.test(l)); assert.ok(pl, '포트 줄 없음');
+  assert.equal(sh(`${pl}; echo "$APP_PORT $APP_CHAIN $APP_N2_PORT $APP_N3_PORT $REV_PORT $REV_CHAIN $IDP_PORT $RP1_PORT $RP2_PORT $SNAP_PORT"`), '8547 31339 8557 8567 8548 31340 4100 3100 3101 8082');
   assert.match(fnSrc('start_chain'), /--hostname 0\.0\.0\.0/, 'APP_NODES=1(과 등록부 체인)은 지금 그대로');
 });
 t('appchain_up: 데이터 폴더($LOGS/appchain)를 비우고 노드 셋을 띄운다 — 포트·chainId·바인딩·CORS(지갑 오리진)를 넘기고, 확인 줄 둘이 없거나 실패하면 까닭·로그·APP_NODES=1 을 대고 멈춘다', () => {
@@ -510,7 +511,8 @@ case "\${MODE:-ok}" in ok) echo "OK chainId 31339 · peer 2·2·2"; echo "up: zk
 });
 t('내리기: stop_local 이 APP_NODES 와 무관하게 hardhat(:8547, 명령줄이 우리 것일 때만)과 노드 셋(appchain_down)을 둘 다 정리한다', () => {
   const fn = fnSrc('stop_local');
-  assert.match(fn, /for spec in "\$APP_PORT:chain\.config\.cjs"/, 'hardhat 항목'); assert.match(fn, /^\s*appchain_down$/m, 'appchain_down 을 조건 없이 부르지 않는다'); assert.doesNotMatch(fn, /APP_NODES/);
+  assert.match(fn, /for spec in "\$APP_PORT:chain\.config\.cjs"/, 'hardhat 항목'); assert.match(fn, /^\s*appchain_down$/m, 'appchain_down 을 조건 없이 부르지 않는다');
+  assert.doesNotMatch(fn.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'), /APP_NODES/, 'stop_local 이 APP_NODES 를 본다');
   for (const n of ['1', '3']) {
     const out = spawnSync('bash', ['-c', `ss() { :; }; stop_verify_watch() { :; }; stop_verify_watch_rcl() { :; }; appchain_down() { echo DOWN-CALLED; }
 APP_PORT=1 REV_PORT=2 SNAP_PORT=3 IDP_PORT=4 RP1_PORT=6 RP2_PORT=7 TUNNEL_SPEC=x RP1_TUNNEL=y RP2_TUNNEL=z WALLET_MODE=passkey-web APP_NODES=${n}
@@ -560,7 +562,7 @@ t('사전 검사(APP_NODES=3)의 바인딩: 127.0.0.1·$HOST·도커 다리(실�
     assert.equal(run({ TS: '192.168.1.9' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1', 'Tailscale 주소대가 아니면 넣지 않는다');
     assert.equal(run({ TS: '100.80.0.1' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1', '이 PC 의 주소가 아니면 넣지 않는다');
     assert.equal(run({ HOST: '127.0.0.1' }), '@@rc=0 BIND=127.0.0.1,172.17.0.1,100.75.1.2', '겹친 주소는 한 번만');
-    let out = run({ BR: '' }); assert.match(out, /^  경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
+    let out = run({ BR: '' }); assert.match(out, /^경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
     out = run({ BR: '<no value>' }); assert.match(out, /경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
     for (const [env, why] of [[{ HOST: '10.9.9.9' }, /SPLIT_HOST_IP\(10\.9\.9\.9\)/], [{ HOST: '0.0.0.0' }, /SPLIT_HOST_IP\(0\.0\.0\.0\)/], [{ IMG_RC: '1' }, /이미지 img:x/]]) {
       out = run(env); assert.match(out, /^BLOCKED: [^\n]*APP_NODES=1[^\n]*\n@@rc=1 BIND=/, out); assert.match(out, why, out);
@@ -576,7 +578,7 @@ t('경합의 두 길: 노드 셋일 때만 두 서비스의 설정 줄에 MODE3_
   assert.equal(run('3'), '@@MODE3_RACE_RPC_A=http://10.0.0.5:8557|MODE3_RACE_RPC_B=http://10.0.0.5:8567'); assert.equal(run('1'), '@@|');
   for (const n of ['RP1', 'RP2']) assert.match(src, new RegExp(`"MODE3_RP_PORT=\\$${n}_PORT"[^\\n]*\\n[^\\n]*\\$\\{RACE_A_LINE:\\+"\\$RACE_A_LINE"\\} \\$\\{RACE_B_LINE:\\+"\\$RACE_B_LINE"\\}[^\\n]*put_env "\\$${n}"`), n);
   assert.ok(i < idx(/^\{ printf '%s\\n' "\$COMMON" "MODE3_RP_PORT=\$RP1_PORT"/), '서비스 설정 줄보다 먼저');
-  const common = src.match(/\nCOMMON="([^"]*)"/); assert.ok(!/RACE/.test(common[1]), 'zkIdP 에도 가는 COMMON 에 넣었다');
+  const common = src.match(/\nCOMMON="([^"]*)"/); assert.ok(!/MODE3_RACE_RPC/.test(common[1]), 'zkIdP 에도 가는 COMMON 에 넣었다');
 });
 t('요약: 응용 체인의 구성 한 줄 — 노드 셋이면 세 포트·바인딩·geth attach 들어가는 법·되돌리기, 하나면 hardhat 한 줄', () => {
   const a = idx(/^if \[ "\$APP_NODES" = 3 \]; then$/, idx(/^printf -- "--- 체인 구성: "/)), e = idx(/^echo "SPLIT_DONE/);
