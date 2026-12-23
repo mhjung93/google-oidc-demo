@@ -1677,7 +1677,7 @@ window.DemoStrings = {
     // 2026-12-23(스펙 attacks-counter-multinode §2.2·§2.4·§2.5): 공격 ①(발급 기록으로 본 사용자의 서비스 이용)·③(건네받은 식별자로 사용자 찾기) — zkIdP 관리자 화면(래퍼 방식에서만 보인다).
     // 그전(2026-12-13 D12)의 계정 표 열 "zkLogin 방식에서 본 서비스" 와 그 안내 문장을 대신한다. 실패 쪽 문장은 한 일과 본 것만 — "찾을 수 없다"·"알 수 없다" 고 단정하지 않는다
     admin_attack_visits_title: { ko: '발급 기록으로 본 사용자의 서비스 이용', en: 'Service use seen from the issuance record' },
-    admin_attack_visits_desc: { ko: 'zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다. zkLogin 방식의 세션 토큰은 aud 에 RP 를 그대로 싣고, "zkIdP 로 로그인" 의 발급 요청에는 가려진 값(arid_s)만 옵니다 — 그 값은 받은 자리에서 등록된 RP 들의 arid 와 견주고 남기지 않습니다. 메모리에만 있어(가장 최근 500줄) zkIdP 를 다시 시작하면 비워집니다.', en: 'A record built only from what the zkIdP operator saw in issuance requests. A zkLogin-style session token carries the RP in aud as is; a "Sign in with zkIdP" issuance request carries only a hidden value (arid_s) — it is compared with the arid of each registered RP when it arrives and is not kept. Kept in memory only (the latest 500 rows) and emptied when zkIdP restarts.' },
+    admin_attack_visits_desc: { ko: 'zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다. zkLogin 방식의 세션 토큰은 aud 에 RP 를 그대로 싣고, "zkIdP 로 로그인" 의 발급 요청에는 가려진 값(arid_s)만 옵니다 — 그 값은 받은 자리에서 승인된 RP 들의 arid 와 견주고, 이 기록에는 남기지 않습니다. 메모리에만 있어(가장 최근 500줄) zkIdP 를 다시 시작하면 비워집니다.', en: 'A record built only from what the zkIdP operator saw in issuance requests. A zkLogin-style session token carries the RP in aud as is; a "Sign in with zkIdP" issuance request carries only a hidden value (arid_s) — it is compared with the arid of each approved RP when it arrives and is not kept in this record. Kept in memory only (the latest 500 rows) and emptied when zkIdP restarts.' },
     admin_attack_visits_account: { ko: '계정', en: 'Account' },
     admin_attack_visits_all: { ko: '모든 계정', en: 'All accounts' },
     admin_attack_visits_empty: { ko: '(발급 기록 없음)', en: '(no issuance records)', ko_wr: '아직 발급 기록이 없습니다.', en_wr: 'No issuance records yet.' },
@@ -1687,8 +1687,8 @@ window.DemoStrings = {
     admin_attack_col_service: { ko: 'RP', en: 'RP' },
     admin_attack_kind_zkl: { ko: 'zkLogin 방식', en: 'zkLogin-style' },
     admin_attack_kind_zkid: { ko: 'zkIdP 로 로그인', en: 'Sign in with zkIdP' },
-    admin_attack_zkid_unknown: { ko: '알 수 없음 — 가려진 값을 등록된 RP {n}개와 견줬으나 같은 것이 없음', en: 'Unknown — the hidden value was compared with {n} registered RPs and none was the same' },
-    admin_attack_zkid_matched: { ko: '가려진 값이 등록된 RP {n}개 가운데 {m}개의 arid 와 같음', en: 'The hidden value was the same as the arid of {m} of {n} registered RPs' },
+    admin_attack_zkid_unknown: { ko: '알 수 없음 — 가려진 값을 승인된 RP {n}개와 견줬으나 같은 것이 없음', en: 'Unknown — the hidden value was compared with {n} approved RPs and none was the same' },
+    admin_attack_zkid_matched: { ko: '가려진 값이 승인된 RP {n}개 가운데 {m}개의 arid 와 같음', en: 'The hidden value was the same as the arid of {m} of {n} approved RPs' },
     admin_attack_whois_title: { ko: '서비스가 건넨 식별자로 사용자 찾기', en: 'Find a user from an identifier a service handed over' },
     admin_attack_whois_desc: { ko: 'RP 가 건넨 식별자(zkLogin 방식의 sub, PPID, auid_s 등)를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다(발급 기록에 auid_s 를 남기는 구성이면 그 기록과도). 10진·16진 표기는 같은 값으로 봅니다.', en: 'Compares an identifier an RP handed over (zkLogin-style sub, PPID, auid_s and so on) with the zkLogin-style sub, auid and uid of every account of this zkIdP (and with the issuance record of auid_s when this setup keeps one). Decimal and hex forms count as the same value.' },
     admin_attack_whois_label: { ko: '식별자', en: 'Identifier' },
