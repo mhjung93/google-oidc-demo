@@ -866,10 +866,10 @@ try {
     assert.equal(ss.ended, true, j(ss)); assert.equal(BigInt(ss.bound), BigInt(ss.c) + 1n); assert.ok(BigInt(ss.nonce) >= BigInt(ss.c));
     { const d = await idbDump(page); assert.ok(d.sessions?.[r_s], '끝낸 세션이 지갑에서 지워졌다(거래가 거절될 때까지 남아야 한다)'); assert.ok(d[`sk:${r_s}`], '끝낸 세션의 세션 키가 지워졌다');
       assert.equal(String(d.sessions[r_s].ended?.atNonce), String(ss.c), j(d.sessions[r_s].ended)); }
-    // 세션 상자: "끝냄 — 체인에 기록됨(nonce N)" 과 끝낸 거래의 링크, 끝내기 버튼은 없다
+    // 세션 상자: "끝냄 — 체인에 기록됨(c = N)"(2026-12-24 고치기 F11 — 그전 "(nonce N)") 과 끝낸 거래의 링크, 끝내기 버튼은 남는다
     await page.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions .session-ended')].some((e) => e.closest('div') && [...e.closest('div').querySelectorAll('dd code')].some((c) => c.title === pp)), s.PPID, { timeout: 15_000 });
     { const box = await sessionBox(page, s.PPID);
-      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(nonce ${ss.c})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, true, '끝낸 세션의 끝내기 버튼이 없다(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다. 누르면 계정이 SessionAlreadyEnded 로 거절한다)');
+      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(c = ${ss.c})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, true, '끝낸 세션의 끝내기 버튼이 없다(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다. 누르면 계정이 SessionAlreadyEnded 로 거절한다)');
       // 2026-12-11(D11): 유효 블록 줄이 없다 — "끝냄 — 체인에 기록됨" 은 사용자가 스스로 한 일의 기록이라 남는다
       assert.ok(!/블록 \d+까지|남음|유효 블록/.test(box.text), `끝낸 세션에 유효 블록 줄: ${box.text}`); }
     await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
@@ -1106,6 +1106,7 @@ try {
       { const st = await up.evaluate((sel) => { const p = document.querySelector(sel); return { text: p.innerText, radios: [...p.querySelectorAll('input.race-c')].map((r) => [r.value, r.checked]), send: [...p.querySelectorAll('button')].map((b) => b.textContent) }; }, P(r_s));
         assert.deepEqual(st.radios, [['next', true], ['now', false]], j(st)); assert.ok(st.send.includes('함께 보내기'), j(st));
         assert.ok(st.text.includes('c = n + 1 — 함께 보낸 거래까지 허용') && st.text.includes('c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)'), st.text);
+        { const d = await up.$eval(`${P(r_s)} .race-desc`, (e) => e.textContent.trim()); assert.ok(d.startsWith('이 세션 키로 거래 하나(nonce n)와'), `칸 설명(고치기 F10): ${d}`); }
         assert.ok(!/릴레이|\bRP\b/.test(st.text), `사용자 화면에 릴레이·RP: ${st.text}`); }
       // 형식이 틀린 주소·금액: 패스키·확인 창 없이 그 칸에 사유
       const h0 = { ...R.hits }, d0 = R.dialogs.length;
@@ -3624,7 +3625,7 @@ try {
         await p.waitForSelector('#secAttackVisits', { state: 'visible', timeout: 15_000 });
         return p;
       };
-      await t('zkLogin 방식 ⑫ 공격 ① zkIdP 관리자 "발급 기록으로 본 사용자의 서비스 이용": 그 계정을 고르면 그 줄만 — zkLogin 방식 줄은 RP 이름(zkONE·zkTWO), zkIdP 로 로그인 줄은 "알 수 없음 — 가려진 값을 승인된 RP n개와 견줬으나 같은 것이 없음"', async () => {
+      await t('zkLogin 방식 ⑫ 공격 ① zkIdP 관리자 "발급 기록으로 본 사용자의 RP 이용": 그 계정을 고르면 그 줄만 — zkLogin 방식 줄은 RP 이름(zkONE·zkTWO), zkIdP 로 로그인 줄은 "알 수 없음 — 가려진 값을 승인된 RP n개와 견줬으나 같은 것이 없음"', async () => {
         assert.ok(zkPPID2, '⑪ 이 먼저다');
         const p = await zkidpAdmin();
         await p.waitForFunction((uid) => [...document.querySelectorAll('#visitsAccount option')].some((o) => o.value === uid), uidZ, { timeout: 15_000 });
@@ -3638,6 +3639,7 @@ try {
         assert.ok(zk.length >= 3, `zkIdP 로 로그인 줄이 모자란다: ${j(rows)}`);
         for (const r of zk) assert.match(r.cells[3], /^알 수 없음 — 가려진 값을 승인된 RP [0-9]+개와 견줬으나 같은 것이 없음$/, j(r));
         { const d = (await text(p, '#secAttackVisits .desc')).trim(); assert.ok(d.includes('발급 요청에서 본 것'), d); }
+        assert.equal((await text(p, '#secAttackVisits h3')).trim(), '발급 기록으로 본 사용자의 RP 이용');   // 2026-12-24 고치기 F12: 관리자 화면은 "RP"
         await p.evaluate(() => document.getElementById('secAttackVisits').scrollIntoView()); await shot(p, 'attack1_visits');
         assert.ok(await p.evaluate(() => { const c = document.getElementById('secAttackVisits'); return c.scrollWidth <= c.clientWidth + 1; }), '표가 카드 밖으로 넘친다');
         await p.close();

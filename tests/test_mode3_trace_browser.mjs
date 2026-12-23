@@ -356,9 +356,9 @@ try {
     assert.equal(back.body.reason, undefined, j(back.body)); assert.ok(back.body.requests.every((q) => q.status === 'opened'), j(back.body));
   });
   // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px).
-  // 2026-12-23(스펙 attacks-counter-multinode §2.2): 계정 표의 "zkLogin 방식에서 본 서비스" 열은 걷었다 — 그 자리를 "발급 기록으로 본 사용자의 서비스 이용" 카드(공격 ①)가 대신한다.
+  // 2026-12-23(스펙 attacks-counter-multinode §2.2): 계정 표의 "zkLogin 방식에서 본 서비스" 열은 걷었다 — 그 자리를 "발급 기록으로 본 사용자의 RP 이용" 카드(공격 ①, 2026-12-24 전 제목은 "… 서비스 이용")가 대신한다.
   // 이 구성에서도 zkLogin 방식 줄은 서비스 이름이고, "zkIdP 로 로그인" 줄은 가려진 값을 견준 결과뿐이며, 사용자 찾기는 auid_s 와 견주지 않는다(남기지 않으므로)
-  await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "발급 기록으로 본 사용자의 서비스 이용" 카드에 서비스 이름·시각이 잘리지 않고 보인다(1280px) — 계정 표에 그 열이 없다', async () => {
+  await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "발급 기록으로 본 사용자의 RP 이용" 카드에 서비스 이름·시각이 잘리지 않고 보인다(1280px) — 계정 표에 그 열이 없다', async () => {
     const info = (await rp.get('/api/mode3/rp_info')).body;
     assert.deepEqual(info.zkl, { enabled: true }, j(info.zkl));   // 2026-12-21(T6): 세션 표시 없음
     google.setNextSub('google-user-T'); google.setNextClaims({ email: 'tee@example.com', email_verified: true });

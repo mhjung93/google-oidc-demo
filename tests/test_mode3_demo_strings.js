@@ -260,7 +260,8 @@ t('거래 거절 문구(§15.5): 사유 문장·결과 제목·상태 칸·승�
   for (const k of ['tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected', 'wallet_session_end_stays', 'wallet_session_ended_state']) for (const l of ['ko', 'en']) assert.ok(ui[k]?.[l], `${k}.${l}`);
   for (const k of ['tx_rejected_bounded_plain', 'tx_rejected_expired_plain']) assert.equal(/\{[nh]\}/.test(ui[k].ko + ui[k].en), false, k);
   assert.equal(ui.wallet_session_end_stays.ko, '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.');
-  assert.equal(ui.wallet_session_ended_state.ko, '끝냄 — 체인에 기록됨(nonce {n})');
+  assert.equal(ui.wallet_session_ended_state.ko, '끝냄 — 체인에 기록됨(c = {n})');   // 2026-12-24 고치기 F11: {n} 은 계정에 적힌 c 다
+  assert.equal(ui.wallet_session_ended_state.en, 'Ended — recorded on the chain (c = {n})');
   assert.equal(S.text(ui.tx_status_rejected, 'ko').replace('{why}', 'SessionBounded'), '거절됨(SessionBounded)');
   for (const k of ['relay_unknown_session']) { assert.equal(R[k]?.where, 'rp', k); assert.match(R[k].ko.cause, /그대로/, `${k}: 무엇이 그대로인지`); }
   // 2026-12-20(9부): 없앤 사유는 사전에도 없다 — 중계가 더는 내지 않는다
@@ -916,11 +917,15 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     for (const k of keys) for (const l of ['ko', 'en']) {
       const s = S.text(ui[k], l); assert.ok(s, `${k}.${l}`);
       if (l === 'en') assert.equal(/['’]/.test(s), false, `${k}.en 에 아포스트로피: ${s}`);
-      // 2026-12-24 고치기 F7(검토 m7): 두 관리자 화면 모두 "RP" — 서비스 관리자 화면의 카드(rp_attack_*)도 본다. 남은 예외는 발급 기록 카드 제목의 "서비스 이용" 하나
-      assert.equal(/서비스(?! 이용)/.test(l === 'ko' ? s : ''), false, `${k}: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
-      if (l === 'en' && k !== 'admin_attack_visits_title' && k !== 'rp_attack_err_bad_format') assert.equal(/\bservices?\b/i.test(s), false, `${k}.en: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
+      // 2026-12-24 고치기 F7(검토 m7)·F12: 두 관리자 화면 모두 "RP" — 서비스 관리자 화면의 카드(rp_attack_*)도 본다. 예외 없음(rp_attack_err_bad_format 의 service 는 JSON 칸 이름)
+      assert.equal(/서비스/.test(l === 'ko' ? s : ''), false, `${k}: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
+      if (l === 'en' && k !== 'rp_attack_err_bad_format') assert.equal(/\bservices?\b/i.test(s), false, `${k}.en: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
     }
-    assert.equal(S.text(ui.admin_attack_visits_title, 'ko'), '발급 기록으로 본 사용자의 서비스 이용');
+    assert.equal(S.text(ui.admin_attack_visits_title, 'ko'), '발급 기록으로 본 사용자의 RP 이용');
+    assert.equal(S.text(ui.admin_attack_visits_title, 'en'), 'RP use seen from the issuance record');
+    { const h = fs.readFileSync(new URL('../mode3/cia_admin.html', import.meta.url), 'utf8');
+      assert.ok(h.includes('<h3 data-i18n="admin_attack_visits_title">발급 기록으로 본 사용자의 RP 이용</h3>') && h.includes("'admin_attack_visits_title', '발급 기록으로 본 사용자의 RP 이용'"), 'cia_admin.html 의 발급 기록 카드 기본 글자');
+      assert.equal(h.includes('사용자의 서비스 이용'), false, 'cia_admin.html 에 옛 제목이 남았다'); }
     assert.equal(S.text(ui.admin_attack_whois_title, 'ko'), 'RP 가 건넨 식별자로 사용자 찾기');
     assert.equal(S.text(ui.rp_attack_title, 'ko'), '다른 RP 와 기록 합치기');
     assert.equal(S.text(ui.admin_attack_whois_title, 'en'), 'Find a user from an identifier an RP handed over');
@@ -1473,7 +1478,7 @@ t('6차 D4: 이 브라우저의 기록으로 멈춘 갈래(_local)의 사유는 
   } finally { Object.assign(S, keep); }
 });
 t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 함께 보내기" 의 문구가 ko·en 에 있고, 사용자 화면이라 RP·릴레이·아포스트로피가 없다; c 고르기는 스펙의 글자 그대로; 콘솔의 c 문장', () => {
-  const keys = ['wallet_race_open', 'wallet_race_desc', 'wallet_race_c_next', 'wallet_race_c_now', 'wallet_race_send', 'confirm_race_end', 'wallet_race_sending', 'wallet_race_failed', 'wallet_race_title',
+  const keys = ['wallet_race_open', 'wallet_race_both_desc', 'wallet_race_c_next', 'wallet_race_c_now', 'wallet_race_send', 'confirm_race_end', 'wallet_race_sending', 'wallet_race_failed', 'wallet_race_title',
     'wallet_race_line_c', 'wallet_race_line_first', 'wallet_race_first_unknown', 'wallet_race_tx_word', 'wallet_race_end_word', 'wallet_race_tx_ok_below', 'wallet_race_tx_ok_first', 'wallet_race_tx_ok',
     'wallet_race_tx_rejected', 'wallet_race_tx_bounded_first', 'wallet_race_tx_inner', 'wallet_race_tx_failed', 'wallet_race_end_ok', 'wallet_race_end_rejected', 'wallet_race_end_failed', 'wallet_race_lanes', 'wallet_race_lane_main',
     'wallet_race_tx_link', 'wallet_race_end_link', 'console_session_ended_open_note'];
@@ -1540,6 +1545,23 @@ t('고치기 F6: "에서 끝났"·"ended at nonce" 가 사전 어디에도 없�
   for (const k of ['console_session_ended_note', 'console_session_ended_open_note']) assert.ok(ui[k].en.startsWith('The ending of this session key is recorded in the account (c = {c}). The account accepts no transaction from this key from nonce {c} on.'), `${k}.en: ${ui[k].en}`);
   assert.equal(ui.wallet_race_first_unknown.en, 'It could not be confirmed that both transactions are on the chain, so which came first is unknown.');
   for (const k of ['tx_revert_SessionAlreadyEnded', 'tx_rejected_bounded', 'console_session_ended_note', 'console_session_ended_open_note', 'wallet_race_first_unknown']) assert.equal(/['’]/.test(ui[k].en), false, `${k}.en 에 아포스트로피`);
+});
+
+// 2026-12-24 고치기 F10: ui 절 안에 같은 키가 둘이면 뒤의 것이 이긴다 — 함께 보내기 칸의 설명(wallet_race_desc)이 옛 Race (2) 문장(RCL)에 덮였었다
+t('고치기 F10: strings.js 의 같은 절 안에 겹친 키가 없다; 함께 보내기 칸의 설명(wallet_race_both_desc)은 새 문장이고 RCL·폐기를 말하지 않는다', () => {
+  const lines = src.split('\n'); let section = null; const seen = new Map(), dup = [];
+  lines.forEach((l, i) => {
+    const sm = /^  ([A-Za-z_$][\w$]*): \{/.exec(l); if (sm) { section = sm[1]; seen.set(section, seen.get(section) ?? new Map()); return; }
+    const km = /^    ([A-Za-z_$][\w$]*): /.exec(l); if (!km || !section) return;
+    const m = seen.get(section); if (m.has(km[1])) dup.push(`${section}.${km[1]}(${m.get(km[1])}·${i + 1}줄)`); else m.set(km[1], i + 1);
+  });
+  assert.deepEqual(dup, [], `겹친 키: ${dup.join(', ')}`);
+  const d = S.ui.wallet_race_both_desc;
+  assert.ok(d?.ko && d?.en, 'wallet_race_both_desc 가 없다');
+  assert.ok(d.ko.startsWith('이 세션 키로 거래 하나(nonce n)와 세션 끝내기(c)에 함께 서명하고'), d.ko);
+  for (const s of [d.ko, d.en]) assert.equal(/RCL|폐기|revo/i.test(s), false, s);
+  const uiSrc = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
+  assert.ok(uiSrc.includes("q.desc.textContent = tt('wallet_race_both_desc')"), 'ui.js 의 함께 보내기 칸이 새 키를 쓰지 않는다');
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
