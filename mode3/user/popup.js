@@ -1106,7 +1106,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (xferFailed) { step('계정 안 송금 실패 — 창을 닫는다.'); if (WRAP) say('user_tx_transfer_failed', '거래는 블록에 실렸지만 계정 안 송금이 실패했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.'); }
         else { step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.'); }
         // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 선택 공개는 이 요청에 없다(사용자 페이지 쪽).
-        // 셀프 피드백 4차 O2(래퍼): 사유는 코어가 그 블록 상태에 안쪽 호출을 다시 걸어 읽은 것(rec.body.inner — 잔액보다 큰 금액이면 transfer_failed, 받는 쪽의 되돌림이면 그 글자)
+        // 셀프 피드백 4차 O2(래퍼): 사유는 코어가 영수증에서 계정이 남긴 까닭 이벤트로 읽은 것(rec.body.inner — 잔액보다 큰 금액이면 transfer_failed, 받는 쪽의 되돌림이면 그 글자)
         return reply({ ok: !xferFailed, ...(xferFailed ? { reason: WRAP ? rec.body.inner ?? 'inner_unread' : 'transfer_failed' } : {}), ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
       }
 

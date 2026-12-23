@@ -1439,7 +1439,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const hash = b.txHash;
     const detail = safeDetail(b);
     if (!okx) {
-      // 셀프 피드백 4차 O2(래퍼): 코어가 그 블록 상태에 안쪽 호출을 다시 걸어 읽은 까닭 — 사유 문장·거래 링크·탐색기 안내 한 줄(서비스 화면·표·관리자 목록과 같은 사유)
+      // 셀프 피드백 4차 O2(래퍼): 코어가 영수증에서 계정이 남긴 까닭 이벤트로 읽은 까닭 — 사유 문장·거래 링크·탐색기 안내 한 줄(서비스 화면·표·관리자 목록과 같은 사유)
       if (WRAP) { const reason = b.inner ?? 'inner_unread'; setVerdict($('txVerdict'), false, 'tx_failed', () => ({ reason, ...(reason === 'inner_reverted' && b.innerText ? { summary: innerWhy(reason, b.innerText) } : {}), ...txLinkOf(hash), note: tt('tx_inner_explorer_note'), detail })); return; }
       setVerdict($('txVerdict'), false, 'tx_failed', () => ({ summary: tt('wallet_tx_inner_failed', { hash: hash ?? '-' }) || '트랜잭션은 보냈지만 내부 호출이 실패했습니다.', detail }));
       return;

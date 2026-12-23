@@ -1921,7 +1921,7 @@
           }
           // 시연 Race (2)에서 세션 검사는 통과했는데 계정 안 송금만 실패한 경우(잔액 부족 등) — 통과한 사실을 함께 말한다(2026-11-15)
           const raceXfer = result.reason === 'transfer_failed' && result.raceRevoked === true;
-          // 셀프 피드백 4차 O2: 계정 안 호출의 실패(영수증 status 1) — 승인 창이 그 블록 상태에서 읽은 까닭과 탐색기 안내 한 줄(탐색기에서는 성공으로 보인다)
+          // 셀프 피드백 4차 O2: 계정 안 호출의 실패(영수증 status 1) — 승인 창이 영수증의 까닭 이벤트에서 읽은 까닭과 탐색기 안내 한 줄(탐색기에서는 성공으로 보인다)
           const inner = INNER_REASONS.has(result.reason);
           // O11: relay_gas 의 세 까닭을 서비스의 detail 로 가른 한 줄(승인 창이 detail 을 그대로 넘긴다)
           const gasSummary = WR && result.reason === 'relay_gas' ? { summary: Demo.relayGasSummary(result.detail) } : {};
