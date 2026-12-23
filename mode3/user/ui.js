@@ -1033,10 +1033,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (q) return q;
     const mk = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
     const box = mk('div', 'race-panel'); box.dataset.rs = r_s; box.hidden = true;
-    const desc = mk('p', 'muted race-desc'), dl = mk('dl', 'kv');
-    const toDt = mk('dt'), toEl = mk('input', 'race-to'), valDt = mk('dt'), valEl = mk('input', 'race-value');
+    // dl·dd 를 쓰지 않는다 — 세션 상자의 dl(세션 정보)·dd code(PPID)를 세는 곳(시험·화면)과 섞이지 않게
+    const desc = mk('p', 'muted race-desc'), dl = mk('div', 'race-fields');
+    const toDt = mk('span', 'race-label'), toEl = mk('input', 'race-to'), valDt = mk('span', 'race-label'), valEl = mk('input', 'race-value');
     toEl.size = 44; toEl.value = '0x000000000000000000000000000000000000dEaD'; valEl.size = 10; valEl.value = '0'; valEl.inputMode = 'decimal';
-    const ddTo = mk('dd'), ddVal = mk('dd'); ddTo.append(toEl); ddVal.append(valEl); dl.append(toDt, ddTo, valDt, ddVal);
+    const ddTo = mk('label'), ddVal = mk('label'); ddTo.append(toDt, ' ', toEl); ddVal.append(valDt, ' ', valEl); dl.append(ddTo, mk('br'), ddVal);
     const choice = mk('div', 'race-choice'), labels = {};
     for (const v of ['next', 'now']) {
       const lab = mk('label'), r = mk('input', 'race-c'), sp = mk('span');
