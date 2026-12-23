@@ -53,6 +53,7 @@ import { uidOf, regNonce, issueNonce, isRevokeNonce, REG_PREFIX, REVOKE_PREFIX, 
 import { WRAPPER_PREFIX, wrapperNonce, verifyDigest, issueDigest, revokeDigest, envelopeDigest, linkDigest, zklTokenDigest, accountDigest } from './lib/mode3_wrapper_auth.js';
 import { zklSub, ZKL_CLAIM } from './lib/mode3_zkl.js';
 import { isLinkKey, linkProofOk, linkProofSigner } from './lib/mode3_link_key.js';
+import './mode3/common/attack_link.js';   // 공격 ③ 의 값 정규화(2026-12-23) — 서비스 관리자 화면의 맞추는 식과 같은 파일(전역 AttackLink)
 import { isVaultCt, draftHash } from './lib/mode3_profile_vault.js';
 import { openFromParts, partFromJson, ptFromJson } from './lib/mode3_trace_record.js';
 import { traceRegistryAt, registryPk, listOpenRequests, traceCtx } from './lib/mode3_trace_chain.js';
@@ -1756,8 +1757,14 @@ async function issueWrapper(req, res) {
   }
   // 아이디 = Google 이 확인한 이메일(있을 때만 — 관리자 화면에 보이는 값). 저장은 finishIssue 의 persist 가 함께 한다.
   if (!acct.loginId && au.loginUid === uid && verifiedEmail(au.o)) acct.loginId = au.o.email;
-  return await finishIssue(res, { uid, acct, cupt, cspt, auidS: BigInt(auid_s), aridS: BigInt(arid_s), mh, chainStr, agent: BigInt(allowAgent),
+  const out = await finishIssue(res, { uid, acct, cupt, cspt, auidS: BigInt(auid_s), aridS: BigInt(arid_s), mh, chainStr, agent: BigInt(allowAgent),
     consume: () => consumeWrapperNonce(au.nonce), unconsume: () => releaseWrapperNonce(au.nonce), consumeFail: TOKEN_USED, wrapper: true, by: au.loginUid, vault: vault ?? null, extra: { uid, email: acct.loginId ?? null, logins: loginsPublic(uid) }, envelope: envelope ?? null });
+  // 공격 ①(2026-12-23): 발급이 받아들여졌을 때만 한 줄 — 가려진 값(arid_s)은 여기서 승인된 서비스들의 arid 와 견주고 남기지 않는다
+  if (res.statusCode === 200 && state.accounts[uid] === acct) {
+    const svc = approvedArids(), a = BigInt(arid_s).toString();
+    noteVisit({ at: new Date().toISOString(), uid, kind: 'zkid', candidates: svc.length, matched: svc.filter((x) => x === a).length });
+  }
+  return out;
 }
 /** 백업 봉투 추가·삭제(POST /cia/wrapper/envelope, 래퍼 방식만): { id_token, pk_e, sig, op:'add'|'remove', auid, envelope?, id? }. 본인 확인은 발급과 같다(요청 키에 묶인 Google 토큰 + envelopeDigest 서명).
  *  auid: 계정에 고정된 auid 와 같아야 한다. link_sig(2026-11-29): 패스키를 지금 갖고 있다는 증거 — 등록 때 고정한 연결 열쇠가 이 요청(무엇을·auid·이 요청 키)에 한 서명.
@@ -1872,9 +1879,23 @@ async function hasAccountWrapper(req, res) {
 // ---- zkLogin 방식의 세션 토큰(스펙 2026-12-13 zkl-style-login §5, 래퍼 방식만) ----
 // 비교용 변형: 흐름은 우리 것 그대로인데 토큰의 aud 를 가리지 않는다 — zkIdP 가 어느 서비스의 로그인인지 안다(그것이 비교의 요점이다). 발급(/cia/issue)을 거치지 않는다(D8):
 // 등록부·C_u·사본·봉투·세션 기록을 읽지도 바꾸지도 않고, 상태 파일에 새 칸을 두지 않는다. 바꾸는 상태는 Google 토큰의 1회 소비(wrapperNonces)뿐이다.
-// 기록(D12)은 계정마다 가장 최근 하나 { arid, name, at } — 메모리에만 둔다(재기동하면 사라진다). 이 경로만 "발급의 서비스 흔적을 남기지 않는다"(TRACE_ONLY)에서 물러난다(선례 lastOidc).
-const zklSeen = new Map();   // 신원(주인 계정)의 uid → { arid, name, at }
+// 기록: 아래 발급 기록(visits — 공격 ①)에 한 줄. 이 경로만 "발급의 서비스 흔적을 남기지 않는다"(TRACE_ONLY)에서 물러난다 — 토큰의 aud 가 그 서비스다.
 const ZKL_DEC = /^[0-9]{1,80}$/;
+// ---- 발급 기록(공격 ① — 스펙 2026-12-23 attacks-counter-multinode §2.2) ----
+// zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록 — 메모리에만, 가장 최근 VISITS_MAX 줄(재기동하면 비워진다). 한 줄:
+//   zkLogin 방식 { at, uid, kind: 'zkl', arid, name } · zkIdP 로 로그인 { at, uid, kind: 'zkid', candidates, matched }(요청의 arid_s 를 그 자리에서 승인된 서비스들의 arid 와 견준 결과).
+// arid_s·auid_s·max_height 는 이 기록에 남기지 않는다(추적 기록 전용 규칙 — 위 TRACE_ONLY 주석). 남는 것은 발급 시각이다(zkIdP 가 어차피 보는 값 — 스펙 §2.2 [정함]).
+const VISITS_MAX = (() => {
+  const raw = envStr('CIA_VISITS_MAX', '500');
+  if (!/^[1-9][0-9]{0,6}$/.test(raw)) { console.error(`[cia] CIA_VISITS_MAX(${raw}) 는 1 이상의 정수여야 한다`); process.exit(1); }
+  return Number(raw);
+})();
+const visits = [];
+function noteVisit(v) {
+  visits.push(v);
+  if (visits.length > VISITS_MAX) visits.splice(0, visits.length - VISITS_MAX);
+}
+const approvedArids = () => Object.entries(state.rps).filter(([, e]) => e.status === 'approved').map(([arid]) => arid);
 /** POST /cia/wrapper/zkl_token { id_token, pk_e, sig, auid, link_sig, arid, nonce } → { ok: true, id_token, sub }. 본인 확인은 발급과 같은 부품이다:
  *  Google 토큰 + 요청 키의 서명(zklTokenMessage — 목적 칸 'zkl' 이라 발급의 서명과 서로 바꿔 쓰지 못한다) + 연결 열쇠의 서명({ op: 'zkl', auid, key }).
  *  토큰은 검사를 다 지난 뒤 동기 구간에서 소비한다 — 거절된 요청의 토큰은 남는다(봉투·연결 경로와 같다).
@@ -1900,7 +1921,7 @@ async function zklTokenWrapper(req, res) {
   const sub = (await zklSub(acct.auid)).toString();
   const idToken = await signIdToken({ sub, aud: aridStr, claims: { nonce, [ZKL_CLAIM]: true } });
   // 위의 await 동안 관리자가 이 계정을 지웠으면(또는 같은 uid 로 새로 만들었으면) 기록하지 않는다 — 지운 계정의 기록이 되살아나지 않게(2026-12-15 미뤄 둔 Minor B2)
-  if (state.accounts[au.uid] === acct) zklSeen.set(au.uid, { arid: aridStr, name: typeof rp.name === 'string' ? rp.name : null, at: new Date().toISOString() });
+  if (state.accounts[au.uid] === acct) noteVisit({ at: new Date().toISOString(), uid: au.uid, kind: 'zkl', arid: aridStr, name: typeof rp.name === 'string' ? rp.name : null });
   return res.json({ ok: true, id_token: idToken, sub });
 }
 /** 보관 사본(POST /cia/wrapper/vault, 래퍼 방식만 — 스펙 2026-11-26 profile-vault, 2026-11-28 다시 씀): { op: 'get' | 'put' | 'clear' | 'retire', auid, ts, link_sig, ct(put·retire), prev(retire) }.
@@ -2645,7 +2666,7 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
     if (!state.accounts[uid]) return res.status(409).json({ error: 'account vanished during revocation', reason: 'unknown_account' });   // await 사이에 다른 삭제가 끼었다(다른 탭의 삭제가 먼저 끝났다)
     const loginId = acct.loginId ?? null;
     delete state.accounts[uid];
-    zklSeen.delete(uid);   // zkLogin 방식의 메모리 기록(2026-12-13) — 같은 uid 로 다시 만든 계정에 옛 기록이 보이지 않게
+    for (let i = visits.length - 1; i >= 0; i--) if (visits[i].uid === uid) visits.splice(i, 1);   // 발급 기록(메모리) — 같은 uid 로 다시 만든 계정에 옛 줄이 보이지 않게
     if (loginId && state.loginIds[loginIdKey(loginId)] === uid) delete state.loginIds[loginIdKey(loginId)];
     for (const [k, v] of Object.entries(state.codes)) if (v.uid === uid) delete state.codes[k];
     persist();
@@ -2655,8 +2676,32 @@ app.post('/cia/account/delete', requireAdmin, async (req, res) => {
 
 // 관리자 계정 목록(관리 페이지의 계정 목록용). activeCred 는 위의 기존 헬퍼(사용자당 활성 자격증명 하나).
 app.get('/cia/accounts', requireAdmin, (req, res) => res.json({
-  accounts: Object.entries(state.accounts).map(([uid, a]) => ({ uid, id: a.loginId ?? null, auid: a.auid ?? null, disabled: a.disabled, activeCf_u: activeCfU(a), slot: a.slot, tampered: Boolean(a.tampered), registryLeaf: state.registry.leaves[a.slot] ?? '0', provider: a.provider ?? 'demo', logins: (a.logins ?? []).map((l) => ({ uid: l.uid, email: l.email ?? null, at: l.at ?? null })), lastAuidS: a.lastAuidS ?? null, lastAridS: a.lastAridS ?? null, lastOidc: a.lastOidc ?? null, lastIssue: a.lastIssue ?? null, lastZkl: zklSeen.get(uid) ?? null })),   // lastAuidS: 최신 auid_s 하나(2026-11-12), lastAridS·lastOidc: zkIdP 가 본 서비스(2026-11-19), lastZkl: zkLogin 방식에서 본 서비스(2026-12-13, 메모리)
+  accounts: Object.entries(state.accounts).map(([uid, a]) => ({ uid, id: a.loginId ?? null, auid: a.auid ?? null, disabled: a.disabled, activeCf_u: activeCfU(a), slot: a.slot, tampered: Boolean(a.tampered), registryLeaf: state.registry.leaves[a.slot] ?? '0', provider: a.provider ?? 'demo', logins: (a.logins ?? []).map((l) => ({ uid: l.uid, email: l.email ?? null, at: l.at ?? null })), lastAuidS: a.lastAuidS ?? null, lastAridS: a.lastAridS ?? null, lastOidc: a.lastOidc ?? null, lastIssue: a.lastIssue ?? null })),   // lastAuidS: 최신 auid_s 하나(2026-11-12), lastAridS·lastOidc: zkIdP 가 본 서비스(2026-11-19). zkLogin 방식에서 본 서비스는 발급 기록(/cia/admin/attack/visits)에 있다(2026-12-23)
 }));
+// ---- 공격 ①·③(스펙 2026-12-23 attacks-counter-multinode §2.2·§2.4·§2.5) — 관리자 화면의 두 카드 ----
+// 발급 기록: 줄마다 그 계정의 이메일(아이디)을 붙인다. services = 승인된 서비스(이름·arid) — 화면이 "등록된 RP n개" 의 n 과 이름을 맞춰 본다.
+app.get('/cia/admin/attack/visits', requireAdmin, (req, res) => res.json({
+  visits: visits.map((v) => ({ ...v, email: state.accounts[v.uid]?.loginId ?? null })),
+  services: approvedArids().map((arid) => ({ arid, name: typeof state.rps[arid]?.name === 'string' ? state.rps[arid].name : null })),
+}));
+// 건네받은 식별자로 사용자 찾기: { value } — 계정마다 zkLogin 방식의 sub(zklSub(auid))·auid·uid(연결한 로그인 계정의 uid 포함)와 견준다. 값은 맞추는 식과 같은 규칙으로 정규화한다
+// (10진·0x16진·앞자리 0·대소문자). 발급 기록에 auid_s 를 남기는 구성(TRACE=0 — auidSLog·lastAuidS)이면 그 기록과도 견준다 — "남기는 zkIdP 라면 답할 수 있다"(스펙 §2.5)를 그 구성에서 그대로 보인다.
+// 답은 { found: true, matched, uid, email, visits } 또는 { found: false, accounts, compared } — 견준 것만 말한다.
+const WHOIS_ORDER = ['zkl_sub', 'auid', 'uid', 'auid_s'];
+app.post('/cia/admin/attack/whois', requireAdmin, async (req, res) => {
+  try {
+    const v = globalThis.AttackLink.norm(req.body?.value);
+    if (v === null) return res.status(400).json({ error: 'value must be a decimal or 0x-hex integer (at most 200 characters)', reason: 'whois_bad_value' });
+    const list = Object.entries(state.accounts);
+    for (const [uid, a] of list) {
+      const cands = { zkl_sub: [], auid: [], uid: [uid, ...(a.logins ?? []).map((l) => l.uid)], auid_s: TRACE_ONLY ? [] : [a.lastAuidS?.value, ...(a.auidSLog ?? []).map((r) => r.value)] };
+      if (a.auid) { cands.auid.push(a.auid); cands.zkl_sub.push((await zklSub(a.auid)).toString()); }
+      const matched = WHOIS_ORDER.find((k) => cands[k].some((x) => globalThis.AttackLink.norm(typeof x === 'string' ? x : null) === v));
+      if (matched) return res.json({ found: true, matched, uid, email: a.loginId ?? null, visits: visits.filter((x) => x.uid === uid).map((x) => ({ ...x, email: a.loginId ?? null })) });
+    }
+    res.json({ found: false, accounts: list.length, compared: TRACE_ONLY ? WHOIS_ORDER.slice(0, 3) : WHOIS_ORDER });
+  } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
+});
 
 // ---- V9 등록부 관리(설계 2026-10-01 §9) ----
 app.get('/cia/admin/registry', requireAdmin, (req, res) => {

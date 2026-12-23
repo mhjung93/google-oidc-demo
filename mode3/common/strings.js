@@ -978,36 +978,11 @@ window.DemoStrings = {
     rp_zklogin_server_sent_only: { ko: '토큰과 salt 를 증명 서버에 보냈습니다 — 서버가 잰 증명 {s}초(witness {w}초 + 증명 {p}초), 오간 시간 {rt}초. 서비스가 이 증명을 확인했습니다. 이 데모의 증명 서버는 같은 snarkjs(Node)입니다 — 논문의 증명 서버는 전용 증명기(rapidsnark)로 약 2.8초입니다(논문 §5.2).', en: 'Sent the token and the salt to the proving server — proof measured by the server {s} s (witness {w} s + proof {p} s), round trip {rt} s. The service verified this proof. This demo’s proving server is the same snarkjs (Node) — the paper’s proving server uses a dedicated prover (rapidsnark), about 2.8 s (paper §5.2).' },   // 2026-12-11 둘째 차례 m-4: 브라우저 증명이 없는 카드(증명 서버를 고른 길·브라우저 증명이 실패한 길) — 다른 증명이 없어 "도" 를 쓰지 않고, zk_addr 는 카드 맨 위에만
     rp_zklogin_server_failed: { ko: '증명 서버로 만들지 못했습니다', en: 'Could not make the proof on the proving server' },
     rp_zklogin_verify_again_btn: { ko: '서비스 확인 다시', en: 'Verify at the service again' },   // 2026-12-11 셋째 차례 M1: 서비스 확인에 닿지 못한 뒤 이미 만든 브라우저 증명을 그대로 다시 보낸다(새 증명을 만들지 않는다)
-    // zkLogin 방식(2026-12-13 스펙 zkl-style-login §8 — 래퍼 방식의 서비스 화면만): 선택 창의 둘째 갈래와 비교 카드. zkLogin 이 아니라 우리 프로토콜에서 aud 를 가리지 않고
-    // PPID = Poseidon(H(iss), aud, sub, salt) 로 둔 변형이다 — 카드의 첫 줄이 그렇게 말한다. 수치의 출처: 논문 §5.1(약 110만 제약), 이 데모의 재구현(스펙 2026-12-10 §11 의 측정 — 약 34초·약 5GB),
-    // Sui 문서의 Privacy 절(체인에 드러나는 값은 iss·aud·kid, sub 는 비공개 입력 — 스펙 2026-12-10 §11.6 에 원문). 왼쪽 열의 "약 1.2초" 는 같은 §11.4 표(pi_cred, 스레드 4개, witness 포함)
+    // zkLogin 방식(2026-12-13 스펙 zkl-style-login §8 — 래퍼 방식의 서비스 화면만): 선택 창의 둘째 갈래. zkLogin 이 아니라 우리 프로토콜에서 aud 를 가리지 않고 PPID = Poseidon(H(iss), aud, sub, salt) 로 둔 변형이다.
+    // 2026-12-23(스펙 attacks-counter-multinode §2.1): 로그인 뒤의 비교 카드와 그 문구를 걷었다 — 무엇이 드러나는지는 관리자 화면의 공격 시연(admin_attack_*·rp_attack_*)이 실제로 보인다
     rp_zkl_btn: { ko: 'zkLogin 방식으로 로그인', en: 'Sign in zkLogin-style' },
     rp_zkl_desc: { ko: '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.', en: 'For comparison — zkIdP learns this service, and the service receives an identifier (sub) that is the same at every service. No proof is made.' },
-    rp_zkl_title: { ko: 'zkLogin 방식 비교', en: 'zkLogin-style comparison' },
-    rp_zkl_first: { ko: '이것은 zkLogin 이 아닙니다 — "zkIdP 로 로그인" 에서 두 가지를 zkLogin 처럼 바꾼 변형입니다: 세션 토큰의 aud 를 가리지 않고, PPID 를 zkLogin 주소와 같은 네 재료(iss·aud·sub·salt)로 계산합니다(식은 줄였습니다 — 아래). 그래서 sub 는 로그인마다 바뀌지 않고 모든 서비스에서 같은 값입니다(PPID 가 sub 에 기댑니다). 토큰을 낸 곳은 Google 이 아니라 zkIdP 이고, 증명은 만들지 않았습니다.', en: 'This is not zkLogin — it is "Sign in with zkIdP" with two things changed to work like zkLogin: the session token’s aud is not hidden, and PPID is computed from the same four inputs as a zkLogin address (iss, aud, sub, salt), with a shortened formula (below). So sub does not change at each sign-in and is the same value at every service (PPID depends on sub). The token was issued by zkIdP, not Google, and no proof was made.' },   // 2026-12-13 셀프 피드백 M2·S1: 바꾼 것은 둘이고 sub 가 고정되는 것은 그 결과다; 긴 실제 식은 사실 문단(rp_zkl_fact_proof)에
     rp_zkl_login_ok: { ko: 'zkLogin 방식으로 로그인했습니다 — 계정은 서비스가 보관합니다.', en: 'Signed in zkLogin-style — the account is held by the service.' },
-    rp_zkl_col_zkidp: { ko: 'zkIdP 로 로그인', en: 'Sign in with zkIdP' },
-    rp_zkl_col_zkl: { ko: 'zkLogin 방식', en: 'zkLogin-style' },
-    rp_zkl_col_zkl_note: { ko: '이 탭에서 마지막으로 zkLogin 방식으로 받은 값', en: 'Values last received the zkLogin-style way in this tab' },   // 2026-12-13 셀프 피드백 S9: 오른쪽 열이 지금 로그인된 세션의 값이 아닐 때(로그아웃 뒤·zkIdP 로그인 뒤)
-    rp_zkl_close_btn: { ko: '닫기', en: 'Close' },
-    rp_zkl_r_aud: { ko: 'zkIdP 가 아는 서비스', en: 'Service zkIdP knows' },
-    rp_zkl_r_sub: { ko: '서비스가 받는 sub', en: 'sub the service receives' },
-    rp_zkl_r_ppid: { ko: 'PPID', en: 'PPID' },
-    rp_zkl_r_proof: { ko: '증명', en: 'Proof' },
-    rp_zkl_r_eth: { ko: 'ETH 계정', en: 'ETH account' },
-    rp_zkl_v_aud_zk: { ko: '세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다', en: 'Does not know from the session token — aud is a hidden value (arid_s)' },   // 2026-12-13 셀프 피드백 S2: 이 줄은 토큰의 aud 를 말한다
-    rp_zkl_v_aud_zkl: { ko: '압니다 — aud = {name}', en: 'Knows — aud = {name}' },
-    rp_zkl_v_sub_zk: { ko: '로그인마다 다른 값(auid_s)', en: 'A different value at every sign-in (auid_s)' },
-    rp_zkl_v_sub_zkl: { ko: '모든 서비스에서 같은 값', en: 'The same value at every service' },
-    rp_zkl_v_proof_zk: { ko: 'π_RP — {s}초(이 탭의 zkIdP 로그인 — 승인 창이 잰 값)', en: 'π_RP — {s} s (this tab’s zkIdP sign-in — measured by the approval window)' },
-    rp_zkl_v_proof_zk_typ: { ko: 'π_RP — 약 1.2초(이 데모를 만든 PC 의 브라우저에서 잰 값)', en: 'π_RP — about 1.2 s (measured in a browser on the PC this demo was built on)' },
-    rp_zkl_v_proof_zkl: { ko: '없음 — 서비스는 이 PPID 를 검증하지 못했습니다', en: 'None — the service could not verify this PPID' },
-    rp_zkl_v_eth_zk: { ko: 'PPID 스마트 계정', en: 'PPID smart account' },
-    rp_zkl_v_eth_zkl: { ko: '서비스가 보관하는 계정', en: 'Account held by the service' },
-    rp_zkl_fact_proof: { ko: '이 변형의 PPID 식 Poseidon(H(iss), aud, sub, salt) 는 실제 zkLogin 의 주소 식이 아니라, 같은 네 재료에 기대는 줄인 식입니다. Sui 의 문서에 따르면 실제 식은 addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)), zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed) 이고 kc 는 키 클레임(sub)입니다 — 전체 플로우의 zkLogin 그림은 이것을 "주소 = H(iss, H(sub, aud, H(salt)))" 로 줄여 그렸습니다. 실제 zkLogin 의 회로는 논문 §5.1 에 따르면 약 110만 제약이고, 이 데모의 zkLogin 재구현은 이 데모를 만든 PC 의 브라우저에서 증명에 약 34초·메모리 약 5GB 가 들었습니다.', en: 'This variant’s PPID formula Poseidon(H(iss), aud, sub, salt) is not the real zkLogin address formula but a shortened one that depends on the same four inputs. According to Sui’s documentation the real one is addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt)) and zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed), where kc is the key claim (sub) — the zkLogin figure on the whole-flow page draws it in short as "address = H(iss, H(sub, aud, H(salt)))". According to the paper §5.1 the real zkLogin circuit has about 1.1M constraints, and this demo’s zkLogin re-implementation took about 34 s and about 5 GB of memory to prove in a browser on the PC this demo was built on.' },   // 2026-12-13 셀프 피드백 M2: "실제 zkLogin 은 이 계산을 회로로 증명합니다" 를 뺐다 — 이 변형의 식은 실제 식이 아니다. 실제 식은 Sui 문서(concepts/cryptography/zklogin, 2026-12-13 확인) 그대로, 그림은 flow.html
-    rp_zkl_fact_sub: { ko: '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.', en: 'In this variant there is no proof, so the service’s server receives the session token as is and sees sub. According to Sui’s documentation, the values revealed on chain in real zkLogin are iss, aud and kid, and sub is a private input to the proof — the JWT itself is received by the app’s page and by the salt and proving services.' },   // 2026-12-13 최종 검토 I-2: "실제 zkLogin 보다 서비스에 드러나는 것이 많습니다" 를 뺐다 — 출처는 체인만 말하고, 실제 zkLogin 에서도 앱 화면은 JWT 를 받는다(전체 플로우의 zkLogin 그림 ③·④)
-    rp_zkl_jwt: { ko: 'zkLogin 방식으로 받은 세션 토큰(JWT) 본문 보기', en: 'Show the session token (JWT) payload received the zkLogin-style way' },   // 2026-12-13 최종 검토 m2: 아래 "zkIdP 가 이 서비스에 알려 준 것" 의 같은 이름 칸(zk 세션 토큰)과 가른다
-    rp_zkl_fact_admin: { ko: 'zkIdP 가 본 것은 zkIdP 관리자 화면의 "zkLogin 방식에서 본 서비스" 열에 있습니다 — 메모리에만 있어 zkIdP 를 다시 시작하면 사라집니다.', en: 'What zkIdP saw is in the column "Service seen via the zkLogin-style sign-in" on the zkIdP admin page — it is kept in memory only and disappears when zkIdP restarts.' },
     // OIDC 와 zk-Delegation 비교(2026-11-19 스펙 oidc-comparison): 일반 OIDC 버튼과 "알려 준 식별자" 칸
     rp_zkoidc_btn: { ko: 'zkIdP 로 로그인 (일반 OIDC · 비교용)', en: 'Log in with zkIdP (plain OIDC · for comparison)' },
     rp_seen_title: { ko: 'zkIdP 가 이 서비스에 알려 준 것 (ID 토큰의 iss·sub·aud)', en: 'What zkIdP told this service (iss, sub and aud of the ID token)', ko_wr: 'zkIdP 가 이 서비스에 알려 준 것 (세션 토큰의 iss·sub·aud)', en_wr: 'What zkIdP told this service (iss, sub, aud of the session token)' },
@@ -1015,6 +990,7 @@ window.DemoStrings = {
     rp_seen_iss_note_google: { ko: '토큰을 낸 곳(Google)', en: 'who issued the token (Google)' },
     rp_google_btn_oidc: { ko: 'Google 로 로그인 (일반 OIDC)', en: 'Log in with Google (plain OIDC)' },   // 2026-11-20: 리디렉션식 Google 이 켜져 있으면 그것이 이 데모의 "일반 OIDC" 다
     rp_seen_oidc: { ko: '일반 OIDC 로 로그인했습니다 — 서비스는 uid 를 그대로 받습니다.', en: 'Signed in with plain OIDC — the service receives the uid as is.' },
+    rp_seen_zkl: { ko: 'zkLogin 방식으로 로그인했습니다.', en: 'Signed in zkLogin-style.' },   // 2026-12-23(스펙 attacks-counter-multinode §2.1): 받은 토큰 칸의 머리 줄 — 견주는 문장 없이(비교 카드를 걷었다)
     rp_seen_zk: { ko: 'zk-Delegation 으로 로그인했습니다 — 서비스는 uid 를 받지 않습니다.', en: 'Signed in with zk-Delegation — the service never receives the uid.', ko_wr: '서비스는 uid(누구인지)를 받지 않습니다.', en_wr: 'The service does not receive your uid (who you are).' },
     rp_seen_uid_note: { ko: '모든 서비스에서 같은 값', en: 'the same value at every service' },
     rp_seen_auid_s_note: { ko: '로그인마다 다른 값', en: 'a different value at every login' },
@@ -1695,9 +1671,57 @@ window.DemoStrings = {
     admin_col_seen_oidc: { ko: '일반 OIDC 에서 본 서비스 (rid)', en: 'Service seen via plain OIDC (rid)' },
     admin_col_seen_zk: { ko: 'zk-Delegation 에서 본 서비스 (arid_s)', en: 'Service seen via zk-Delegation (arid_s)' },
     admin_seen_zk_note: { ko: '(어느 서비스인지 모름)', en: '(cannot tell which service)' },
-    // 2026-12-13(스펙 zkl-style-login D12): zkLogin 방식의 세션 토큰은 aud 를 가리지 않는다 — zkIdP 가 본 서비스(가장 최근 하나, 메모리). 추적 기록 전용 구성에서도 보인다
-    admin_col_seen_zkl: { ko: 'zkLogin 방식에서 본 서비스', en: 'Service seen via the zkLogin-style sign-in' },
-    admin_zkl_note: { ko: '"zkLogin 방식에서 본 서비스": 그 방식의 세션 토큰은 aud 에 서비스를 그대로 싣습니다 — zkIdP 가 어느 서비스인지 압니다. zkIdP 로 로그인하면 어느 서비스인지 남지 않습니다. 이 기록은 메모리에만 있어 zkIdP 를 다시 시작하면 사라집니다.', en: '"Service seen via the zkLogin-style sign-in": that kind of session token carries the service in aud as is — zkIdP knows which service it is. A sign-in with zkIdP leaves no record of the service. This record is kept in memory only and is gone when zkIdP restarts.' },
+    // 2026-12-23(스펙 attacks-counter-multinode §2.2·§2.4·§2.5): 공격 ①(발급 기록으로 본 사용자의 서비스 이용)·③(건네받은 식별자로 사용자 찾기) — zkIdP 관리자 화면(래퍼 방식에서만 보인다).
+    // 그전(2026-12-13 D12)의 계정 표 열 "zkLogin 방식에서 본 서비스" 와 그 안내 문장을 대신한다. 실패 쪽 문장은 한 일과 본 것만 — "찾을 수 없다"·"알 수 없다" 고 단정하지 않는다
+    admin_attack_visits_title: { ko: '발급 기록으로 본 사용자의 서비스 이용', en: 'Service use seen from the issuance record' },
+    admin_attack_visits_desc: { ko: 'zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다. zkLogin 방식의 세션 토큰은 aud 에 RP 를 그대로 싣고, "zkIdP 로 로그인" 의 발급 요청에는 가려진 값(arid_s)만 옵니다 — 그 값은 받은 자리에서 등록된 RP 들의 arid 와 견주고 남기지 않습니다. 메모리에만 있어(가장 최근 500줄) zkIdP 를 다시 시작하면 비워집니다.', en: 'A record built only from what the zkIdP operator saw in issuance requests. A zkLogin-style session token carries the RP in aud as is; a "Sign in with zkIdP" issuance request carries only a hidden value (arid_s) — it is compared with the arid of each registered RP when it arrives and is not kept. Kept in memory only (the latest 500 rows) and emptied when zkIdP restarts.' },
+    admin_attack_visits_account: { ko: '계정', en: 'Account' },
+    admin_attack_visits_all: { ko: '모든 계정', en: 'All accounts' },
+    admin_attack_visits_empty: { ko: '(발급 기록 없음)', en: '(no issuance records)', ko_wr: '아직 발급 기록이 없습니다.', en_wr: 'No issuance records yet.' },
+    admin_attack_col_time: { ko: '시각', en: 'Time' },
+    admin_attack_col_account: { ko: '계정', en: 'Account' },
+    admin_attack_col_kind: { ko: '방식', en: 'Method' },
+    admin_attack_col_service: { ko: 'RP', en: 'RP' },
+    admin_attack_kind_zkl: { ko: 'zkLogin 방식', en: 'zkLogin-style' },
+    admin_attack_kind_zkid: { ko: 'zkIdP 로 로그인', en: 'Sign in with zkIdP' },
+    admin_attack_zkid_unknown: { ko: '알 수 없음 — 가려진 값을 등록된 RP {n}개와 견줬으나 같은 것이 없음', en: 'Unknown — the hidden value was compared with {n} registered RPs and none was the same' },
+    admin_attack_zkid_matched: { ko: '가려진 값이 등록된 RP {n}개 가운데 {m}개의 arid 와 같음', en: 'The hidden value was the same as the arid of {m} of {n} registered RPs' },
+    admin_attack_whois_title: { ko: '서비스가 건넨 식별자로 사용자 찾기', en: 'Find a user from an identifier a service handed over' },
+    admin_attack_whois_desc: { ko: 'RP 가 건넨 식별자(zkLogin 방식의 sub, PPID, auid_s 등)를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다(발급 기록에 auid_s 를 남기는 구성이면 그 기록과도). 10진·16진 표기는 같은 값으로 봅니다.', en: 'Compares an identifier an RP handed over (zkLogin-style sub, PPID, auid_s and so on) with the zkLogin-style sub, auid and uid of every account of this zkIdP (and with the issuance record of auid_s when this setup keeps one). Decimal and hex forms count as the same value.' },
+    admin_attack_whois_label: { ko: '식별자', en: 'Identifier' },
+    admin_attack_whois_btn: { ko: '찾기', en: 'Find' },
+    admin_attack_whois_found: { ko: '{email} — 같은 값: {what} (uid {uid})', en: '{email} — same value: {what} (uid {uid})' },
+    admin_attack_whois_none: { ko: '이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 {n}개의 {what}', en: 'Not in the records of this zkIdP — compared with: {what} of {n} accounts' },
+    admin_attack_whois_visits: { ko: '이 계정의 발급 기록', en: 'Issuance record of this account' },
+    admin_attack_whois_failed: { ko: '찾기를 하지 못했습니다', en: 'Could not run the lookup' },
+    admin_attack_match_zkl_sub: { ko: 'zkLogin 방식의 sub', en: 'zkLogin-style sub' },
+    admin_attack_match_auid: { ko: 'auid', en: 'auid' },
+    admin_attack_match_uid: { ko: 'uid', en: 'uid' },
+    admin_attack_match_auid_s: { ko: '발급 기록의 auid_s', en: 'auid_s in the issuance record' },
+    // 2026-12-23(스펙 attacks-counter-multinode §2.3): 공격 ② — 서비스 관리자 화면의 "다른 서비스와 기록 합치기". 맞추는 식은 /common/attack_link.js(화면에서 한다 — RP 끼리 묻는 길은 없다)
+    rp_attack_title: { ko: '다른 서비스와 기록 합치기', en: 'Combine records with another service' },
+    rp_attack_desc: { ko: '이 RP 가 로그인에서 받았거나 정한 식별자를 모두 내보내고, 다른 RP 가 내보낸 기록과 견줘 같은 값이 나온 로그인의 쌍을 찾습니다. 두 운영자가 글을 주고받는 것과 같습니다 — RP 끼리 직접 묻는 길은 없습니다. 이름이 달라도 값이 같으면 잡고, 10진·16진 표기는 같은 값으로 봅니다.', en: 'Exports every identifier this RP received or set at sign-in and compares it with the record another RP exported, to find pairs of sign-ins with the same value. It is the same as two operators handing text to each other — RPs have no way to ask each other directly. Values are caught even under different names, and decimal and hex forms count as the same value.' },
+    rp_attack_export_btn: { ko: '내 기록 내보내기', en: 'Export my record' },
+    rp_attack_copy_title: { ko: '값 복사', en: 'Copy value' },
+    rp_attack_export_copy_title: { ko: '내보낸 기록 복사', en: 'Copy the exported record' },
+    rp_attack_paste_label: { ko: '다른 RP 가 내보낸 기록', en: 'Record exported by another RP' },
+    rp_attack_link_btn: { ko: '맞춰 보기', en: 'Match' },
+    rp_attack_export_failed: { ko: '기록을 내보내지 못했습니다', en: 'Could not export the record' },
+    rp_attack_failed: { ko: '맞춰 보지 못했습니다', en: 'Could not match' },
+    rp_attack_done: { ko: '맞춰 봤습니다', en: 'Matched' },
+    rp_attack_paste_empty: { ko: '붙여 넣은 글이 없습니다 — 다른 RP 의 "내 기록 내보내기" 글을 그대로 붙여 넣으세요.', en: 'Nothing was pasted — paste the text from "Export my record" of the other RP as is.' },
+    rp_attack_err_bad_json: { ko: '붙여 넣은 글이 JSON 이 아닙니다 — 내보낸 글 전체를 그대로 붙여 넣으세요.', en: 'The pasted text is not JSON — paste the whole exported text as is.' },
+    rp_attack_err_bad_format: { ko: '붙여 넣은 글이 내보낸 기록의 모양이 아닙니다(service·exportedAt·records 가 없거나 줄의 모양이 다릅니다).', en: 'The pasted text is not in the shape of an exported record (service, exportedAt or records is missing, or a row has another shape).' },
+    rp_attack_err_same_service: { ko: '붙여 넣은 기록이 이 RP 의 것입니다(같은 arid) — 다른 RP 의 기록을 붙여 넣으세요.', en: 'The pasted record belongs to this RP (same arid) — paste the record of another RP.' },
+    rp_attack_err_mine_bad: { ko: '이 RP 의 기록을 읽었지만 모양이 맞지 않아 견주지 않았습니다.', en: 'The record of this RP was read but its shape did not match, so nothing was compared.' },
+    rp_attack_unavailable: { ko: '맞추는 식(/common/attack_link.js)을 읽지 못해 견주지 않았습니다 — 화면을 새로 고치세요.', en: 'The matching code (/common/attack_link.js) did not load, so nothing was compared — reload the page.' },
+    rp_attack_with: { ko: '상대: {name} (arid {arid})', en: 'Other side: {name} (arid {arid})' },
+    rp_attack_sum_zkl: { ko: 'zkLogin 방식 기록 {a} × {b} 쌍 가운데 {k}쌍이 이어짐', en: 'zkLogin-style records: {k} of {a} × {b} pairs are linked' },
+    rp_attack_sum_zkid: { ko: 'zkIdP 로 로그인 기록 {c} × {d} 쌍 가운데 {k}쌍 — 견준 값: {names}', en: 'Sign in with zkIdP records: {k} of {c} × {d} pairs — values compared: {names}' },
+    rp_attack_col_mine: { ko: '이 RP 의 로그인', en: 'Sign-in at this RP' },
+    rp_attack_col_theirs: { ko: '상대 RP 의 로그인', en: 'Sign-in at the other RP' },
+    rp_attack_col_same: { ko: '같은 값', en: 'Same value' },
+    rp_attack_pairs_none: { ko: '같은 값이 나온 쌍이 없습니다.', en: 'No pair had the same value.' },
     admin_auidmap_title: { ko: 'uid ↔ auid(스냅 가명) 대응', en: 'uid ↔ auid (snap pseudonym) map', ko_wr: 'uid ↔ auid(패스키 가명) 대응', en_wr: 'uid ↔ auid (passkey pseudonym) map' },
     admin_auidmap_desc: { ko: 'auid = Poseidon(T_AUID2, s_u) — 스냅(salt)의 가명입니다. 한 스냅은 계정 하나에만 등록되고(auid_taken), 폐기된 계정도 그 스냅을 쥡니다 — 관리자가 계정을 지우면 풀립니다. "최신 auid_s" 는 가장 최근 발급의 세션 가명 하나입니다.', en: 'auid = Poseidon(T_AUID2, s_u) — the pseudonym of the Snap (salt). One Snap registers to one account only (auid_taken); a revoked account still holds its Snap until the administrator deletes the account. "Latest auid_s" is the session pseudonym of the most recent issuance.', ko_wr: 'auid = Poseidon(T_AUID2, salt) — 패스키(salt)의 가명입니다. 한 패스키는 계정 하나에만 등록되고(auid_taken), 폐기된 계정도 그 패스키를 쥡니다 — 관리자가 계정을 지우면 풀립니다. "최신 auid_s" 는 가장 최근 발급의 세션 가명 하나입니다.', en_wr: 'auid = Poseidon(T_AUID2, salt) — the pseudonym of the passkey (salt). One passkey registers to one account only (auid_taken); a revoked account still holds its passkey until the administrator deletes the account. "Latest auid_s" is the session pseudonym of the most recent issuance.' },
     admin_auidmap_desc_trace: { ko: 'auid = Poseidon(T_AUID2, salt) — 패스키(salt)의 가명입니다. 한 패스키는 계정 하나에만 등록되고(auid_taken), 폐기된 계정도 그 패스키를 쥡니다 — 관리자가 계정을 지우면 풀립니다. 추적 기록을 쓰는 구성이라 zkIdP 는 로그인의 가명(auid_s·arid_s)을 남기지 않습니다 — 그 칸은 없습니다.', en: 'auid = Poseidon(T_AUID2, salt) — the pseudonym of the passkey (salt). One passkey registers to one account only (auid_taken); a revoked account still holds its passkey until the administrator deletes the account. With trace records on, zkIdP keeps no login pseudonyms (auid_s, arid_s) — those columns are absent.' },
@@ -2675,6 +2699,8 @@ window.DemoStrings = {
     wrapper_nonce_mismatch: { where: 'aa', ko: { title: 'Google 토큰이 이 요청의 것이 아닙니다', cause: '토큰의 nonce 가 요청에 실린 1회용 키와 맞지 않습니다 — 다른 로그인에서 받은 토큰입니다.', action: '서비스 페이지에서 다시 로그인하세요.' }, en: { title: 'The Google token does not belong to this request', cause: 'The token nonce does not match the one-time key in the request — it was issued for another sign-in.', action: 'Sign in again from the service page.' } },
     wrapper_bad_signature: { where: 'aa', ko: { title: '요청의 서명이 맞지 않습니다', cause: '요청 본문이 1회용 키로 서명한 것과 다릅니다(중간에 바뀌었거나 다른 키의 서명입니다).', action: '서비스 페이지에서 다시 로그인하세요.' }, en: { title: 'The request signature does not verify', cause: 'The request body differs from what the one-time key signed (changed in transit, or signed by another key).', action: 'Sign in again from the service page.' } },
     // zkLogin 방식의 세션 토큰(2026-12-13 스펙 zkl-style-login §5 — POST /cia/wrapper/zkl_token)
+    // 2026-12-23(스펙 attacks-counter-multinode §2.4): zkIdP 관리자 화면의 "서비스가 건넨 식별자로 사용자 찾기" — 견줄 수 있는 값이 아니어서 아무것과도 견주지 않았다
+    whois_bad_value: { where: 'aa', ko: { title: '견줄 수 있는 식별자가 아닙니다', cause: '찾기는 10진 또는 0x 로 시작하는 16진 정수(200자 이하)만 견줍니다 — 칸이 비었거나 다른 글자가 섞여, 아무것과도 견주지 않았습니다.', action: 'RP 관리자 화면에서 값 옆 ⧉ 로 복사해 그대로 붙여 넣으세요.' }, en: { title: 'Not an identifier that can be compared', cause: 'The lookup compares only decimal integers or hex integers starting with 0x (at most 200 characters) — the field was empty or had other characters, so nothing was compared.', action: 'Copy the value with ⧉ on the RP admin page and paste it as is.' } },
     zkl_no_account: { where: 'wallet', ko: { title: 'zkIdP 계정이 없습니다', cause: 'zkLogin 방식은 이미 있는 zkIdP 계정으로만 로그인합니다 — 이 브라우저에 zkIdP 계정이 없거나, 이 Google 계정의 zkIdP 계정이 없습니다. 계정은 "zkIdP 로 로그인" 에서만 만들어집니다.', action: '먼저 서비스에서 "zkIdP 로 로그인" 으로 한 번 로그인한 뒤 다시 누르세요.' }, en: { title: 'No zkIdP account', cause: 'The zkLogin-style sign-in only uses an existing zkIdP account — this browser has no zkIdP account, or this Google account has none. Accounts are created only by "Sign in with zkIdP".', action: 'Sign in once with "Sign in with zkIdP" on the service, then try again.' } },
     zkl_bad_request: { where: 'wallet', ko: { title: 'zkLogin 방식 요청의 형식이 잘못됐습니다', cause: '서비스 페이지가 승인 창에 보낸 요청, 또는 승인 창이 zkIdP 에 보낸 세션 토큰 요청에 형식이 맞지 않는 값(서비스 주소·서비스 식별자(arid)·1회용 값(r_s)·인증서·Google 토큰·요청 키·계정 식별자)이 있습니다. 세션 토큰을 받지 않았고 서비스에 넘기지 않았습니다.', action: '서비스 페이지를 새로고침하고 다시 누르세요. 되풀이되면 관리자에게 알리세요.' }, en: { title: 'The zkLogin-style request is malformed', cause: 'The request the service page sent to the approval window, or the session-token request the approval window sent to zkIdP, has a malformed value (service address, service identifier (arid), one-time value (r_s), certificate, Google token, request key or account identifier). No session token was received, so none was passed to the service.', action: 'Reload the service page and try again. If it repeats, tell the administrator.' } },   // 2026-12-15(미뤄 둔 Minor B3): zkIdP 의 POST /cia/wrapper/zkl_token 도 형식 오류에 이 사유를 낸다 — 그 길은 Google 을 다녀온 뒤라 "Google 로 가지 않았습니다" 를 뺐다
     zkl_token_mismatch: { where: 'wallet', ko: { title: '받은 세션 토큰이 이 요청의 것이 아닙니다', cause: '승인 창이 zkIdP 에서 받은 zkLogin 방식의 세션 토큰을 확인했는데, 대상(aud)·nonce·발급자(iss)·sub·zkLogin 방식 표시 가운데 하나가 요청과 달랐습니다. 서비스로 보내지 않았습니다.', action: '서비스 페이지에서 다시 누르세요. 되풀이되면 관리자에게 알리세요.' }, en: { title: 'The session token received is not for this request', cause: 'The approval window checked the zkLogin-style session token from zkIdP, and its audience (aud), nonce, issuer (iss), sub or zkLogin-style mark differed from the request. It was not sent to the service.', action: 'Try again from the service page. If it repeats, tell the administrator.' } },

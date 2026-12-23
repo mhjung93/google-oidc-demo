@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/common/rp.css" />
   <script src="/common/strings.js"></script>
   <script src="/common/demo.js"></script>
+  <script src="/common/attack_link.js"></script>
 </head>
 <body data-page="rp_admin" class="admin-locked">
   <header id="demoBar"></header>
@@ -48,6 +49,20 @@
         <h3 data-i18n="rp_auids_title">auid_s ↔ PPID 대응</h3>
         <p class="desc" data-i18n="rp_auids_desc">zkIdP 로그인마다 증명에 실려 온 세션 가명 auid_s 와 PPID 입니다. auid_s 는 로그인마다 달라 서로 이어 볼 수 없고, zkIdP 의 auid 는 RP 에 오지 않습니다.</p>
         <div id="auids"></div>
+      </div>
+    </section>
+
+    <!-- 2026-12-23(스펙 attacks-counter-multinode §2.3): 공격 ② — 이 RP 가 가진 식별자를 내보내고, 다른 RP 가 내보낸 기록과 맞춰 본다. 사람이 두 화면 사이에서 글을 옮긴다(RP 끼리 묻는 길은 없다).
+         맞추는 식은 /common/attack_link.js(단위 시험과 같은 파일). 버튼은 늘 켜져 있고, 할 수 없을 때는 결과 칸에 사유 문장. -->
+    <section class="card compliance-panel" id="attackCard">
+      <div class="compliance-block">
+        <h3 data-i18n="rp_attack_title">다른 서비스와 기록 합치기</h3>
+        <p class="desc" data-i18n="rp_attack_desc">이 RP 가 로그인에서 받았거나 정한 식별자를 모두 내보내고, 다른 RP 가 내보낸 기록과 견줘 같은 값이 나온 로그인의 쌍을 찾습니다.</p>
+        <p><button id="attackExportBtn" class="btn-ghost" data-i18n="rp_attack_export_btn">내 기록 내보내기</button> <button type="button" id="attackExportCopy" class="copy-btn" hidden>⧉</button></p>
+        <pre id="attackExport" class="attack-export"></pre>
+        <p><label><span data-i18n="rp_attack_paste_label">다른 RP 가 내보낸 기록</span><textarea id="attackPaste" class="attack-paste" rows="4" spellcheck="false" autocomplete="off"></textarea></label></p>
+        <p><button id="attackLinkBtn" data-i18n="rp_attack_link_btn">맞춰 보기</button></p>
+        <div id="attackResult"></div>
       </div>
     </section>
 
@@ -190,6 +205,7 @@
         code.textContent = l.account || l.PPID ? shortAddr(l.account ?? l.PPID) : '-';
         code.title = l.account ? `${l.account}\nPPID ${l.PPID}` : l.PPID;
         addr.appendChild(code);
+        if (l.account || l.PPID) addr.append(' ', copyBtn(String(l.account ?? l.PPID)));   // 2026-12-23: 식별자 값의 ⧉(공격 ②·③ 의 시연)
         const rs = row.insertCell(); rs.className = 'expert'; rs.textContent = l.r_s ?? '';
         const root = row.insertCell(); root.className = 'expert'; root.textContent = l.regRoot ? `${l.regRoot.slice(0, 18)}…` : ''; root.title = l.regRoot ?? '';   // 2026-12-07: 로그인 기록의 root 는 등록부 root(regRoot) 하나다
         row.insertCell().textContent = discSummary(l.disclosure);
@@ -213,7 +229,8 @@
       const head = table.createTHead().insertRow();
       for (const k of ['rp_col_time', 'rp_col_auid_s', 'rp_col_ppid', 'rp_admin_ppid_label']) { const th = document.createElement('th'); tte(th, k); head.appendChild(th); }
       const body = table.createTBody();
-      const full = (v) => { const c = document.createElement('code'); c.textContent = v === null || v === undefined ? '-' : Demo.short(v); c.title = v ?? ''; return c; };   // 다른 표와 같은 방식으로 줄인다(전체는 마우스를 올리면 — 77자리 값을 두 줄로 그대로 보였다)
+      // 다른 표와 같은 방식으로 줄인다(전체는 마우스를 올리면 — 77자리 값을 두 줄로 그대로 보였다). 값이 있으면 ⧉(2026-12-23 공격 ③ — 시연자가 PPID·auid_s 를 zkIdP 화면으로 옮긴다)
+      const full = (v) => { const f = document.createDocumentFragment(), c = document.createElement('code'); c.textContent = v === null || v === undefined ? '-' : Demo.short(v); c.title = v ?? ''; f.append(c); if (v !== null && v !== undefined && v !== '') f.append(' ', copyBtn(String(v))); return f; };
       for (const l of rows) {
         const row = body.insertRow();
         const at = row.insertCell(); at.textContent = fmtAt(l.at); at.title = l.at;
@@ -242,9 +259,90 @@
       renderLogins();
       renderAuids();
     }
+    // ---- 다른 RP 와 기록 합치기(2026-12-23 스펙 attacks-counter-multinode §2.3 — 공격 ②) ----
+    // "내 기록 내보내기" 는 GET /api/mode3/admin/attack/export 의 글 그대로(복사해 상대 운영자에게 건넨다). "맞춰 보기" 는 그때 이 RP 의 기록을 다시 읽어 붙여 넣은 글과 맞춘다(AttackLink.link).
+    let lastAttack = null;   // { kind: 'ok', r, theirs } | { kind: 'fail', title, summary, reason } — 언어를 바꾸면 다시 그린다
+    async function fetchExport() {
+      const r = await fetch('/api/mode3/admin/attack/export', { headers: adminHeaders(), signal: limit(RP_ADMIN_READ_MS) });
+      const b = await r.json().catch(() => null);
+      if (!r.ok || !Array.isArray(b?.records)) throw Object.assign(new Error(`HTTP ${r.status}`), { reason: b?.reason ?? (r.status === 401 ? 'admin_unauthorized' : 'internal') });
+      return b;
+    }
+    const attackFail = (title, summary, reason = null) => { lastAttack = { kind: 'fail', title, summary, reason }; renderAttack(); };
+    const exportFailReason = (e) => e?.reason ?? null;   // 사유가 없으면(서버에 닿지 못함·상한 초과) "RP 서버에 닿지 못했습니다"
+    function recordCell(rec) {
+      const f = document.createDocumentFragment();
+      f.append(`${tt(`rp_via_${rec.via}`) || rec.via} · ${fmtAt(rec.at)}`);
+      const main = rec.ids?.custodyAddress ?? rec.ids?.account ?? null;
+      if (main) { const c = document.createElement('code'); c.textContent = shortAddr(main); c.title = main; f.append(' ', c); }
+      return f;
+    }
+    function renderAttack() {
+      const host = $('attackResult'); host.replaceChildren();
+      if (!lastAttack) return;
+      if (lastAttack.kind === 'fail') {
+        const v = document.createElement('div'); host.append(v);
+        setVerdict(v, false, lastAttack.title, () => ({ summary: lastAttack.summary ? tt(lastAttack.summary) : undefined, reason: lastAttack.reason ?? undefined }));
+        return;
+      }
+      const { r, theirs } = lastAttack, s = r.summary;
+      const with_ = document.createElement('p'); with_.className = 'muted'; with_.textContent = tt('rp_attack_with', { name: theirs.service?.name ?? '-', arid: Demo.short(String(theirs.service?.arid ?? '-')) }); with_.title = String(theirs.service?.arid ?? '');
+      const sum = (key, vars, which) => { const p = document.createElement('p'); p.className = 'attack-sum'; p.dataset.sum = which; p.textContent = tt(key, vars); return p; };
+      host.append(with_, sum('rp_attack_sum_zkl', { a: s.zkl.mine, b: s.zkl.theirs, k: s.zkl.linked }, 'zkl'), sum('rp_attack_sum_zkid', { c: s.zkid.mine, d: s.zkid.theirs, k: s.zkid.linked, names: s.zkid.compared.join('·') || '-' }, 'zkid'));
+      if (!r.pairs.length) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'rp_attack_pairs_none'); host.append(p); return; }
+      const table = document.createElement('table'); table.className = 'list'; table.id = 'attackPairs';
+      const head = table.createTHead().insertRow();
+      for (const k of ['rp_attack_col_mine', 'rp_attack_col_theirs', 'rp_attack_col_same']) { const th = document.createElement('th'); tte(th, k); head.appendChild(th); }
+      const body = table.createTBody();
+      for (const p of r.pairs) {
+        const row = body.insertRow();
+        row.insertCell().append(recordCell(p.mine)); row.insertCell().append(recordCell(p.theirs));
+        const c = row.insertCell();
+        for (const x of p.same) {
+          const line = document.createElement('div');
+          const code = document.createElement('code'); code.textContent = Demo.short(x.value); code.title = x.value; code.dataset.value = x.value;
+          line.append(x.nameMine === x.nameTheirs ? `${x.nameMine} ` : `${x.nameMine} = ${x.nameTheirs} `, code, ' ', copyBtn(x.value));
+          c.append(line);
+        }
+      }
+      host.append(table);
+    }
+    $('attackExportBtn').addEventListener('click', async () => {
+      const btn = $('attackExportBtn'); if (btn.dataset.busy === '1') return;
+      btn.dataset.busy = '1';
+      try {
+        const b = await fetchExport();
+        const text = JSON.stringify(b, null, 2);
+        $('attackExport').textContent = text;
+        const cp = $('attackExportCopy'); cp.hidden = false; cp.title = tt('rp_attack_export_copy_title') || '내보낸 기록 복사'; cp.setAttribute('aria-label', cp.title);
+        cp.onclick = () => copyText($('attackExport').textContent, cp);
+      } catch (e) { attackFail('rp_attack_export_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); }
+      finally { delete btn.dataset.busy; }
+    });
+    $('attackLinkBtn').addEventListener('click', async () => {
+      const btn = $('attackLinkBtn'); if (btn.dataset.busy === '1') return;
+      const pasted = $('attackPaste').value.trim();
+      if (!pasted) { attackFail('rp_attack_failed', 'rp_attack_paste_empty'); return; }
+      if (!window.AttackLink) { attackFail('rp_attack_failed', 'rp_attack_unavailable'); return; }
+      btn.dataset.busy = '1';
+      try {
+        let mine;
+        try { mine = await fetchExport(); } catch (e) { attackFail('rp_attack_export_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); return; }
+        const r = window.AttackLink.link(mine, pasted);
+        if (r.error) { attackFail('rp_attack_failed', `rp_attack_err_${r.error}`); return; }
+        lastAttack = { kind: 'ok', r, theirs: JSON.parse(pasted) }; renderAttack();
+      } finally { delete btn.dataset.busy; }
+    });
     // ---- 트랜잭션 기록(2026-10-21) ----
     // 클립보드 API 는 보안 컨텍스트(https·localhost)에서만 있다 — VM 분리 데모처럼 http LAN 주소면 선택 복사로 대신한다(rp.html 과 같다).
     const copyText = (text, btn) => Demo.copyText(text, btn);   // 공용(demo.js) — 화면마다 따로 있던 같은 함수
+    /** 값 하나의 ⧉(2026-12-23): 누르면 그 값 전체를 복사한다. */
+    function copyBtn(value) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'copy-btn'; b.textContent = '⧉';
+      b.title = tt('rp_attack_copy_title') || '값 복사'; b.setAttribute('aria-label', b.title);
+      b.addEventListener('click', () => copyText(value, b));
+      return b;
+    }
     let lastTxs = null;          // null = 이 RP 서버가 기록을 모른다(옛 서버 — 404)
     let lastTxsKey = '';
     const shortAddr = (a) => (a === null || a === undefined || a === '' ? '-' : Demo.short(a));   // 공용(demo.js) 규칙
@@ -493,7 +591,7 @@
     }
     // ?ppid= 로 열렸으면(고객 페이지 로그인 기록 → 개봉) 칸을 채운다. 요청은 운영자가 버튼으로 낸다.
     const pre = new URLSearchParams(location.search).get('ppid'); if (pre && /^[0-9]+$/.test(pre)) $('openPpid').value = pre;
-    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderLogins(); renderAuids(); renderTxs(); renderRefusals(); renderTraceReqs(); }; }
+    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderLogins(); renderAuids(); renderTxs(); renderRefusals(); renderTraceReqs(); renderAttack(); }; }
     Demo.init({ page: 'rp_admin' });   // 체험 모드 스위치·?tour=1 도 고객 페이지와 같게 동작한다(2026-10-16)
     Demo.tour?.onToggle(renderGuide);
     renderBrand();
@@ -503,7 +601,7 @@
       // 체인을 읽지 않는 관리자 경로로 확인한다(2026-12-19 점검 A#10 — 그전의 로그인 기록은 체인이 끊기면 500 이라 관리자 화면에 들어갈 수 없었다)
       verify: async (pwd) => { const r = await fetch('/api/mode3/txs', { headers: { 'X-RP-Admin-Secret': pwd }, signal: limit(RP_ADMIN_READ_MS) }); return r.status === 200 ? true : r.status === 401 ? 'admin_gate_bad' : 'admin_gate_unavailable'; },
       onUnlock: (pwd) => { adminSecret = pwd; refreshLogins(); refreshTxs({ force: true }); refreshRefusals({ force: true }); refreshTraceReqs({ force: true }); },
-      onLock: () => { adminSecret = ''; traceReqs = null; traceReqsReason = null; traceReqsKey = ''; traceReqsWaiting = false; renderTraceReqs(); },   // 잠그면 받아 온 결과(사용자 이메일)를 화면에서 지운다
+      onLock: () => { adminSecret = ''; traceReqs = null; traceReqsReason = null; traceReqsKey = ''; traceReqsWaiting = false; renderTraceReqs(); lastAttack = null; renderAttack(); $('attackExport').textContent = ''; $('attackExportCopy').hidden = true; },   // 잠그면 받아 온 결과(사용자 이메일·내보낸 기록)를 화면에서 지운다
     });
     $('gateLogoutBtn').addEventListener('click', () => gate.lock());
   </script>

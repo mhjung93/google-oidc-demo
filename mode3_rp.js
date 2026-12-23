@@ -621,8 +621,8 @@ const ZKOIDC = {
  *  일반 OIDC: uid(= sub)·rid(= aud = 이 서비스의 arid). zk-Delegation: 그 세션의 auid_s(= sub)·arid_s(= aud)와 PPID. 둘 다 받은 토큰의 머리·본문(jwt)을 함께 준다 —
  *  zk 쪽은 지갑이 토큰을 넘겼을 때만(없으면 null, 값은 증명의 공개 신호에서). 그 밖(Google·네이버)은 null. */
 function seenOf(req, account) {
-  // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): 로그인 때 확인한 토큰의 iss·sub·aud 와 지갑이 보낸 ppid — 쿠키 세션에 둔 것(계정의 칸과 같은 sub 일 때만)
-  if (req.session?.via === 'zkl') { const z = req.session.zklSeen; return z && accountStore.get(account)?.zkl?.sub === z.sub ? z : null; }
+  // zkLogin 방식(2026-12-13 스펙 zkl-style-login §7): 로그인 때 확인한 토큰의 sub·aud·본문 — 쿠키 세션에 둔 것(계정의 칸과 같은 sub 일 때만). 2026-12-23: 화면이 쓰는 만큼만(ppid·iss 칸 없음)
+  if (req.session?.via === 'zkl') { const z = req.session.zklReceived; return z && accountStore.get(account)?.zkl?.sub === z.sub ? z : null; }
   if (req.session?.via === 'zkoidc') { const sub = accountStore.get(account)?.zkoidc?.sub; return sub ? { protocol: 'oidc', issuer: 'zkidp', uid: sub, rid: ZKOIDC.clientId(), jwt: req.session.zkoidcJwt ?? null } : null; }
   // Google(실제 OIDC, 2026-11-19 시나리오 3·4): 서비스는 Google 의 sub(uid)를 그대로 받고, aud 는 이 서비스의 클라이언트 ID(rid — Google 이 아는 서비스 식별자)다.
   if (req.session?.via === 'google') { const sub = accountStore.get(account)?.google?.sub; return sub ? { protocol: 'oidc', issuer: 'google', uid: sub, rid: SOCIAL.google.clientId, jwt: req.session.googleJwt ?? null } : null; }
@@ -1601,6 +1601,27 @@ app.get('/api/mode3/logins', requireRpAdmin, async (req, res) => {
   // 2026-12-19(이상행동 점검 A#10): 계정 주소 계산(체인)이 실패한 줄은 주소만 비운다 — 그전에는 하나라도 실패하면 목록 전체가 500 이라 화면이 "로그인 기록이 없습니다" 가 됐다
   try { res.json({ logins: await Promise.all(logins.map(async (l) => ({ ...l, account: l.PPID ? await accountOfCached(l.PPID).catch(() => null) : null }))) }); }
   catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
+});
+// 공격 ②(스펙 2026-12-23 attacks-counter-multinode §2.3): 다른 서비스의 운영자에게 건넬 "내 기록" — 로그인마다 이 서비스가 받았거나 정한 식별자 가운데 실제로 가진 것 전부(줄이지 않은 값).
+// zkLogin 방식: sub(토큰)·ppid(지갑이 보낸 값 — 계정의 칸)·보관 계정 주소(이 서비스가 정한 것). zkIdP 로 로그인: ppid·계정 주소(팩토리 computeAddress)·세션 키 pk_i·auid_s·arid_s·r_s(로그인 기록 파일).
+// 로그인 기록 파일에서 만든다(재기동해도 남는다). 계정이 지워졌거나 없는 zkLogin 방식 줄은 빼고, 다른 수단(Google 등)의 줄은 싣지 않는다. 맞춰 보기는 관리자 화면이 한다(/common/attack_link.js)
+app.get('/api/mode3/admin/attack/export', requireRpAdmin, async (req, res) => {
+  try {
+    const records = [];
+    const str = (v) => (typeof v === 'string' && v ? v : null);
+    for (const l of readLoginLog()) {
+      const via = l.via ?? 'zkid';
+      if (via === 'zkl') {
+        const z = typeof l.rpAccount === 'string' ? accountStore.get(l.rpAccount)?.zkl : null;
+        if (!z) continue;
+        records.push({ via, at: l.at, ids: { sub: z.sub, ppid: z.ppid, custodyAddress: custody.addressOf(l.rpAccount) } });
+      } else if (via === 'zkid' && str(l.PPID)) {
+        const ids = { ppid: l.PPID, account: await accountOfCached(l.PPID).catch(() => null), pk_i: str(l.pk_i), auid_s: str(l.auid_s), arid_s: str(l.arid_s), r_s: str(l.r_s) };
+        records.push({ via, at: l.at, ids: Object.fromEntries(Object.entries(ids).filter(([, v]) => v !== null)) });
+      }
+    }
+    res.json({ service: { name: RP_NAME, arid: reg?.arid ? String(reg.arid) : null, origin: reg?.origin ?? PUBLIC_ORIGIN }, exportedAt: new Date().toISOString(), records });
+  } catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 app.get('/api/mode3/txs', requireRpAdmin, (req, res) => res.json({ txs: relayedTxs }));   // 관리자 페이지가 읽는다(2026-11-05 비밀번호 필요)
 app.get('/api/mode3/refusals', requireRpAdmin, (req, res) => res.json({ refusals }));   // 거절한 요청(셀프 피드백 4차 O10) — 관리자 페이지가 읽는다

@@ -124,6 +124,22 @@
       <!-- 2026-11-19(데모 시나리오 6): 위 표의 "그림" 을 누르면 그 계정의 가장 최근 로그인(발급)에서 zkIdP 가 받은 것·검증한 것·알 수 없는 것을 그린다 -->
       <div id="issueFigure" hidden><h4 id="issueFigureTitle"></h4><div id="issueFigureBody"></div></div>
     </section>
+
+    <!-- 2026-12-23(스펙 attacks-counter-multinode §2.2): 공격 ① — zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록(GET /cia/admin/attack/visits, 메모리). 래퍼 방식에서만 보인다(아래 health). -->
+    <section class="card span2" id="secAttackVisits" hidden style="display:none">
+      <h3 data-i18n="admin_attack_visits_title">발급 기록으로 본 사용자의 서비스 이용</h3>
+      <p class="desc" data-i18n="admin_attack_visits_desc">zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다.</p>
+      <p><label><span data-i18n="admin_attack_visits_account">계정</span> <select id="visitsAccount"><option value="" data-i18n="admin_attack_visits_all">모든 계정</option></select></label> <button id="visitsBtn" type="button" class="btn-ghost" data-i18n="admin_list_btn">목록 불러오기</button></p>
+      <p class="muted" id="visitsNote" hidden></p>
+      <div id="visits"><p class="muted" data-i18n="admin_need_secret">관리자 시크릿을 넣으면 목록과 대기 건수를 불러옵니다.</p></div>
+    </section>
+    <!-- 2026-12-23(스펙 §2.4·§2.5): 공격 ③ — RP 가 건넨 식별자를 이 zkIdP 의 계정과 견준다(POST /cia/admin/attack/whois). 못 찾으면 견준 것까지만 말한다 -->
+    <section class="card span2" id="secAttackWhois" hidden style="display:none">
+      <h3 data-i18n="admin_attack_whois_title">서비스가 건넨 식별자로 사용자 찾기</h3>
+      <p class="desc" data-i18n="admin_attack_whois_desc">RP 가 건넨 식별자를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다.</p>
+      <p><label><span data-i18n="admin_attack_whois_label">식별자</span> <input id="whoisValue" size="60" autocomplete="off" spellcheck="false" autocapitalize="off" /></label> <button id="whoisBtn" type="button" data-i18n="admin_attack_whois_btn">찾기</button></p>
+      <div id="whoisResult"></div>
+    </section>
   </main>
 
   <script>
@@ -341,7 +357,7 @@
     // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 표는 여기서 다시 그린다.
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
-      Demo[k] = (v) => { orig(v); renderBadges(); renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); };
+      Demo[k] = (v) => { orig(v); renderBadges(); renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); renderVisits(); };
     }
 
     // ---- 계정 ----
@@ -819,17 +835,9 @@
       if (!accounts.length) { placeholder(host, 'admin_auidmap_empty'); return; }
       // 추적 기록 구성(2026-11-29 점검 M6): 서버가 남기지 않는 세 칸(최신 auid_s·본 서비스 둘)은 그리지 않고, 설명도 그렇게 말한다 — 늘 빈 칸을 값이 있는 듯 두지 않는다
       { const d = document.querySelector('[data-i18n^="admin_auidmap_desc"]'); if (d && traceOnly) { d.dataset.i18n = 'admin_auidmap_desc_trace'; d.textContent = Demo.t('admin_auidmap_desc_trace') || d.textContent; } }
-      // zkLogin 방식에서 본 서비스(2026-12-13 스펙 zkl-style-login D12): 래퍼 방식의 열 — 추적 기록 전용이어도 그린다(그 방식의 토큰은 aud 를 가리지 않는다). 값은 메모리 기록이다
-      const zkl = document.documentElement.dataset.wrapper === '1' || accounts.some((a) => a.lastZkl);
-      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ...(zkl ? [['admin_col_seen_zkl']] : []), ['admin_col_slot']]);
+      // 2026-12-23: zkLogin 방식에서 본 서비스의 열(2026-12-13 D12)은 걷었다 — 아래 "발급 기록으로 본 사용자의 서비스 이용" 카드(공격 ①)가 대신한다
+      const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ['admin_col_slot']]);
       const body = t.tBodies[0];
-      const zklCell = (row, a) => {
-        const c = cell(row, '', 'cell-lines'); c.dataset.seen = 'zkl';
-        if (!a.lastZkl) { c.className = 'muted'; c.textContent = '-'; return; }
-        // 이름이 없을 때의 arid 는 서비스 화면의 카드와 같은 규칙(Demo.short — 2026-12-13 셀프 피드백 S6)
-        const v = document.createElement('code'); v.textContent = a.lastZkl.name ?? `arid ${Demo.short(String(a.lastZkl.arid))}`; v.title = `arid ${a.lastZkl.arid}`; c.append(v);
-        const when = document.createElement('small'); when.className = 'muted'; when.textContent = new Date(a.lastZkl.at).toLocaleString(); c.append(when);
-      };
       for (const a of accounts) {
         const row = body.insertRow();
         cell(row, uidShown(a.uid));
@@ -837,7 +845,7 @@
         // 2026-11-13: 같은 auid 가 두 줄에 보일 수 있다(2026-11-21 부터는 폐기된 계정도 스냅을 쥐어 새로 생기지 않지만, 그 전 상태 파일에는 있을 수 있다) — 어느 쪽이 폐기인지 여기서 가린다.
         cell(row, badge(a.disabled ? 'admin_state_disabled' : 'admin_state_active', a.disabled ? 'bad' : 'ok'));
         if (a.auid) cell(row, midVal(a.auid)); else { const c = cell(row, ''); c.className = 'muted'; tte(c, 'admin_auid_none'); }
-        if (traceOnly) { if (zkl) zklCell(row, a); cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot)); continue; }
+        if (traceOnly) { cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot)); continue; }
         // 2026-11-12(사용자 결정): zkIdP 가 계정마다 덮어써 두는 가장 최신 auid_s 하나와 그 발급 시각 — 기록은 없다.
         if (a.lastAuidS?.value) {
           // 2026-11-19(화면 셀프 리뷰): 값과 시각을 한 줄에 두면 표가 카드 밖으로 넘친다 — 시각은 아랫줄(.cell-lines)
@@ -858,13 +866,70 @@
         seenCell('oidc', a.lastOidc ? `${a.lastOidc.name} · rid ${ridShort}` : null, a.lastOidc?.rid ?? '', a.lastOidc?.at, null);
         seenCell('zk', a.lastAridS?.value ? `arid_s ${String(a.lastAridS.value).slice(0, 10)}…${String(a.lastAridS.value).slice(-8)}` : null, a.lastAridS?.value ?? '', a.lastAridS?.at, 'admin_seen_zk_note');
         if (a.lastIssue) { const c = row.cells[row.cells.length - 1], b = document.createElement('button'); b.type = 'button'; b.className = 'btn-ghost'; b.dataset.figureUid = a.uid; b.textContent = Demo.t('flow_idp_btn'); b.addEventListener('click', () => renderIssueFigure(a)); c.append(b); }   // 로그인(발급)한 적 없는 계정에는 그릴 것이 없다
-        if (zkl) zklCell(row, a);
         cell(row, a.slot === null || a.slot === undefined ? '-' : String(a.slot));
       }
-      if (!zkl) { host.replaceChildren(t); return; }
-      const note = document.createElement('p'); note.className = 'muted'; note.dataset.i18n = 'admin_zkl_note'; tte(note, 'admin_zkl_note');
-      host.replaceChildren(t, note);
+      host.replaceChildren(t);
     }
+
+    // ---- 공격 ①·③(2026-12-23 스펙 attacks-counter-multinode §2.2·§2.4·§2.5) ----
+    let visits = null, visitsReason = null;   // GET /cia/admin/attack/visits 의 마지막 답(visits) · 읽지 못한 사유
+    const option = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; return o; };
+    /** 발급 기록의 표(최근 것이 위). zkLogin 방식 줄 = RP 이름(arid 전체는 title), zkIdP 로 로그인 줄 = 그 자리에서 한 대조의 결과(가려진 값은 남기지 않는다). */
+    function visitsTable(rows) {
+      const t = table([['admin_attack_col_time'], ['admin_attack_col_account'], ['admin_attack_col_kind'], ['admin_attack_col_service']]);
+      for (const v of [...rows].reverse()) {
+        const row = t.tBodies[0].insertRow(); row.dataset.kind = v.kind;
+        cell(row, fmtAt(v.at)).title = v.at;
+        cell(row, v.email ?? '-').title = `uid ${v.uid}`;
+        cell(row, Demo.t(v.kind === 'zkl' ? 'admin_attack_kind_zkl' : 'admin_attack_kind_zkid'));
+        if (v.kind === 'zkl') { const c = document.createElement('code'); c.textContent = v.name ?? `arid ${Demo.short(String(v.arid))}`; c.title = `arid ${v.arid}`; cell(row, c); }
+        else cell(row, Demo.t(v.matched ? 'admin_attack_zkid_matched' : 'admin_attack_zkid_unknown', { n: v.candidates, m: v.matched }));
+      }
+      return t;
+    }
+    function renderVisits() {
+      const note = $('visitsNote'); note.hidden = !visitsReason; note.textContent = visitsReason ? (Demo.reason(visitsReason)?.title ?? visitsReason) : '';
+      const host = $('visits'), sel = $('visitsAccount');
+      if (visits === null) { if (!visitsReason) placeholder(host, 'admin_need_secret'); return; }
+      // 계정 고르기: 기록에 나온 계정(이메일 — 없으면 uid 앞자리). 고른 계정이 기록에서 사라졌으면 "모든 계정"
+      const keep = sel.value, seen = new Map(visits.map((v) => [v.uid, v.email]));
+      sel.replaceChildren(option('', Demo.t('admin_attack_visits_all')), ...[...seen].map(([u, e]) => option(u, e ?? `uid ${Demo.short(u)}`)));
+      sel.value = seen.has(keep) ? keep : '';
+      const rows = visits.filter((v) => !sel.value || v.uid === sel.value);
+      if (!rows.length) { placeholder(host, 'admin_attack_visits_empty'); return; }
+      host.replaceChildren(visitsTable(rows));
+    }
+    async function loadVisits() {
+      if (!hasSecret()) { visits = null; visitsReason = null; renderVisits(); return; }
+      try { const r = await adminJson('GET', '/cia/admin/attack/visits'); if (r.status === 200 && Array.isArray(r.body?.visits)) { visits = r.body.visits; visitsReason = null; } else visitsReason = reasonFor(r); }
+      catch { visitsReason = 'cia_unavailable'; }   // 읽지 못하면 보이던 목록은 그대로 두고 그 사유를 위 한 줄에
+      renderVisits();
+    }
+    $('visitsAccount').addEventListener('change', renderVisits);
+    $('visitsBtn').addEventListener('click', loadVisits);
+    // 사용자 찾기 — 결과는 이 카드 안에(맨 위 "최근 결과" 는 화면 밖이다). 찾으면 이메일·무엇과 같았는지·그 계정의 발급 기록, 못 찾으면 견준 것까지만
+    const matchLabel = (k) => Demo.t(`admin_attack_match_${k}`);
+    $('whoisBtn').addEventListener('click', async () => {
+      const btn = $('whoisBtn'); if (busyBtn(btn)) return;
+      const out = $('whoisResult'), say = (ok, title, extra) => { const v = document.createElement('div'); out.replaceChildren(v); setVerdict(v, ok, title, extra); return v; };
+      if (!hasSecret()) { say(false, 'admin_attack_whois_failed', { summary: Demo.t('admin_need_secret') }); return; }
+      btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true');
+      try {
+        const r = await call('POST', '/cia/admin/attack/whois', { value: $('whoisValue').value });
+        if (r.status === 200 && r.body?.found === true) {
+          const p = document.createElement('p'); p.textContent = Demo.t('admin_attack_whois_found', { email: r.body.email ?? '-', what: matchLabel(r.body.matched), uid: Demo.short(String(r.body.uid)) }); p.title = `uid ${r.body.uid}`;
+          const h = document.createElement('h4'); h.textContent = Demo.t('admin_attack_whois_visits');
+          const list = Array.isArray(r.body.visits) && r.body.visits.length ? visitsTable(r.body.visits) : (() => { const e = document.createElement('p'); e.className = 'muted'; tte(e, 'admin_attack_visits_empty'); return e; })();
+          out.replaceChildren(p, h, list);
+        } else if (r.status === 200 && r.body?.found === false) {
+          const p = document.createElement('p'); p.className = 'muted';
+          p.textContent = Demo.t('admin_attack_whois_none', { n: r.body.accounts, what: (r.body.compared ?? []).map(matchLabel).join('·') });
+          out.replaceChildren(p);
+        } else say(false, 'admin_attack_whois_failed', { reason: reasonFor(r) });
+      } catch (e) { say(false, 'admin_attack_whois_failed', { reason: 'cia_unavailable', detail: e.message }); }
+      finally { delete btn.dataset.busy; btn.removeAttribute('aria-busy'); }
+    });
+    $('whoisValue').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('whoisBtn').click(); } });
 
     /** "상태 보기" 버튼과 게시·폐기·복구·tamper 뒤 자동 갱신이 함께 부른다(U1) — 자격증명 표를 늘 최신으로 둔다(2026-12-07: 폐기된 세션 표는 없어졌다). */
     async function loadCredViews() { await loadCreds(); }
@@ -914,16 +979,17 @@
     // 2026-11-15: 탭으로 돌아오면 상태를 다시 읽는다 — 다른 탭(사용자 페이지)에서 계정을 폐기한 뒤 이 탭으로 와도
     // 게시 대기 칸 수가 그대로여서, 무엇을 게시하는지 보이지 않았다.
     // 다른 탭에서 한 일(운영자의 인증서 요청·서비스의 개봉 요청·로그인)이 이 탭으로 돌아오면 보이게 — 목록·대기 배지도 다시 읽는다(2026-11-29: 상태·계정만 읽어 "목록 불러오기" 를 눌러야 했다)
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && hasSecret()) { loadState(); loadAccounts(); loadRps(); loadOpenings(); refreshBadges(); } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && hasSecret()) { loadState(); loadAccounts(); loadRps(); loadOpenings(); loadVisits(); refreshBadges(); } });
 
     // ---- 기동 ----
     function reloadAll() {
       if (!hasSecret()) {
         accounts = rps = openings = ciaState = creds = regDb = null;
-        renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); refreshBadges();
+        visits = null; visitsReason = null; $('whoisResult').replaceChildren();   // 잠그면 받아 온 기록(이메일)을 지운다
+        renderAccounts(); renderRps(); renderOpenings(); renderState(); renderCreds(); renderRegDb(); renderAuidMap(); renderVisits(); refreshBadges();
         return;
       }
-      loadAccounts(); loadRps(); loadOpenings(); loadState(); refreshBadges();
+      loadAccounts(); loadRps(); loadOpenings(); loadState(); loadVisits(); refreshBadges();
     }
     $('reloadBtn').addEventListener('click', reloadAll);
     // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정을 폐기하는 자리가 이 카드다(세션 폐기는 2026-12-07 에 없어졌다 — 사용자가 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
@@ -931,11 +997,16 @@
     fetch('/mode3/health', { signal: limit(CIA_READ_MS) }).then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;
       const sec = $('secAccounts'); sec.hidden = false; sec.style.display = '';
+      // 공격 ①·③ 의 카드(2026-12-23) — zkLogin 방식 로그인이 있는 래퍼 방식에서만. 절 메뉴에도 링크
+      for (const id of ['secAttackVisits', 'secAttackWhois']) { const s = $(id); s.hidden = false; s.style.display = ''; }
       $('auditorLinkLine').hidden = false;   // 감사자 화면은 래퍼 방식의 zkIdP 서버에만 있다(2026-12-18) — 카드(#traceBox)는 등록부가 켜져 있을 때만 보인다
       // 목록을 다시 읽는 버튼은 보조 동작이다(채운 버튼 = 주 동작 규칙, 2026-12-01) — 목록은 로그인·탭 복귀 때 스스로 읽는다
       for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
+      for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 서비스 이용'], ['#secAttackWhois', 'admin_attack_whois_title', '서비스가 건넨 식별자로 사용자 찾기']]) {
+        if (menu && !menu.querySelector(`a[href="${href}"]`)) { const a = document.createElement('a'); a.href = href; a.dataset.i18n = key; a.textContent = Demo.t(key) || fb; menu.querySelector('a.menu-tool') ? menu.insertBefore(a, menu.querySelector('a.menu-tool')) : menu.append(a); }
+      }
       // 체인 콘솔(2026-12-04): 터미널을 띄우지 않고 브라우저에서 — 새 탭으로 연다(/common/console.html). 절 메뉴의 오른쪽 끝에 둔다(절로 가는 링크가 아니라 도구다)
       if (menu && !menu.querySelector('a.menu-tool')) {
         const c = document.createElement('a'); c.href = '/common/console.html'; c.target = '_blank'; c.rel = 'noopener'; c.className = 'menu-tool'; c.id = 'consoleLink'; c.dataset.i18n = 'console_admin_link';
