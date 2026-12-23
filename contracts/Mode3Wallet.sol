@@ -42,30 +42,37 @@ contract Mode3Wallet {
     error InvalidProof();
     error BadDisclosure();
 
-    /// @notice 세션 키별 counter(2026-12-07 스펙 no-rcl §3.1). 0 = 끝난 적 없음. 0 이 아니면 저장값 = c + 1, c = 끝낸 순간의 계정 nonce —
-    ///   nonce < c 인 거래까지만 그 세션의 것이다.
+    /// @notice 세션 키별 counter(2026-12-07 스펙 no-rcl §3.1 → 2026-12-23 스펙 attacks-counter-multinode §3.1). 0 = 끝난 적 없음. 0 이 아니면 저장값 = c + 1,
+    ///   c = 세션 키가 서명한 값 — nonce < c 인 거래까지만 그 세션의 것이다.
     mapping(uint256 => uint256) public sessionBound;
-    event SessionEnded(uint256 indexed pk_i, uint256 atNonce);
+    event SessionEnded(uint256 indexed pk_i, uint256 c);
     error SessionBounded(uint256 pk_i, uint256 bound);
     error SessionAlreadyEnded(uint256 pk_i);
+    error CounterTooLarge();
 
-    bytes32 public constant SESSION_END_DOMAIN = keccak256("MODE3_SESSION_END_V1");
+    bytes32 public constant SESSION_END_DOMAIN = keccak256("MODE3_SESSION_END_V2");
 
-    /// @notice 세션 키가 자기 세션을 끝낸다. c 는 체인이 정한다(이 거래가 실행되는 순간의 nonce) — 앞서 채굴된 거래는 모두 유효하고
-    ///   뒤의 거래는 모두 막힌다. 누구나 부를 수 있다(가스는 부른 쪽이 낸다) — 권한은 서명이다. 서명은 체인·계정 주소·세션 키에 묶인다
-    ///   (lib/mode3_onchain.js sessionEndDigest). 증명은 요구하지 않는다 — 이 계정에서 거래한 적 없는 세션 키도 끝낼 수 있다.
-    ///   되돌리는 함수는 없고 nonce 는 늘기만 하므로 한 번 적힌 세션 키는 다시 살아나지 않는다.
-    function endSession(uint256 pk_i, bytes calldata sig) external {
-        bytes32 digest = keccak256(abi.encode(SESSION_END_DOMAIN, block.chainid, address(this), pk_i));
+    /// c = 이 세션 키에 허용하는 거래 번호의 끝 — nonce < c 인 거래까지만 이 세션의 것이다. 세션 키가 c 까지 서명한다.
+    /// @notice 끝내기가 언제 채굴되든 nonce < c 인 거래는 통과하고 nonce >= c 인 거래는 SessionBounded 다 — 순서에 달리지 않는다(2026-12-23 스펙 §3.1).
+    ///   누구나 부를 수 있다(가스는 부른 쪽이 낸다) — 권한은 서명이다. 서명은 체인·계정 주소·세션 키·c 에 묶인다(lib/mode3_onchain.js sessionEndDigest).
+    ///   증명은 요구하지 않는다 — 이 계정에서 거래한 적 없는 세션 키도 끝낼 수 있다. 낮추기만 받는다(같거나 높은 c 는 SessionAlreadyEnded) — 다시 살아나는 길은 없다.
+    function endSession(uint256 pk_i, uint256 c, bytes calldata sig) external {
+        if (c == type(uint256).max) revert CounterTooLarge();
+        bytes32 digest = keccak256(abi.encode(SESSION_END_DOMAIN, block.chainid, address(this), pk_i, c));
         address signer = _recover(digest, sig);
         if (signer == address(0) || signer != address(uint160(pk_i))) revert BadSignature();
-        if (sessionBound[pk_i] != 0) revert SessionAlreadyEnded(pk_i);
-        sessionBound[pk_i] = nonce + 1;
-        emit SessionEnded(pk_i, nonce);
+        uint256 b = sessionBound[pk_i];
+        if (b != 0 && c + 1 >= b) revert SessionAlreadyEnded(pk_i);   // 낮추기만
+        sessionBound[pk_i] = c + 1;
+        emit SessionEnded(pk_i, c);
     }
 
     /// @dev 내부 호출의 성공 여부는 영수증에 남지 않으므로 이벤트로 낸다(PPIDWallet 과 같은 이유).
     event Executed(uint256 indexed nonceUsed, address indexed to, uint256 value, bool success);
+    /// @dev 안쪽 호출이 실패한 까닭(2026-12-23 스펙 §5) — 영수증 status 1 이라 익스플로러에 "성공" 으로 보이는 거래의 Logs 에 남긴다.
+    ///   호출 전 잔액보다 보낸 금액이 크면 앞의 것, 아니면 뒤의 것. reason 은 되돌림 값이 Error(string) 이면 그 글자, 아니면 빈 글자.
+    event InnerCallInsufficientBalance(uint256 indexed nonceUsed, uint256 balance, uint256 value);
+    event InnerCallReverted(uint256 indexed nonceUsed, string reason, bytes returnData);
     /// @dev 이 실행을 인가한 세션(임시 공개키·만료·에이전트 허용)을 남긴다. 2026-11-19(스펙 trace-without-tag T4): 트레이스 태그는 없다 — 개봉은 거래 calldata 의 공개 입력 auid_s(pub[24])로 한다.
     event Mode3Auth(uint256 indexed nonceUsed, uint256 pk_i, uint256 maxHeight, uint256 allowAgent);
     /// @notice 공개한 속성 구간(2026-09-22 선택 공개 §5.1) + V7 집합 소속(2026-09-23 §4.2, V9 속성 6슬롯). 대상 컨트랙트가 읽은 값과 같은 것을 이벤트로 남긴다.
@@ -145,13 +152,46 @@ contract Mode3Wallet {
         bytes memory data = (payload.data.length == 0 && pub[9] == 0 && pub[22] == 0)
             ? payload.data
             : abi.encodePacked(payload.data, pub[9], pub[10], pub[11], pub[12], pub[13], pub[14], pub[15], pub[16], pub[17], pub[18], pub[19], pub[20], pub[21], pub[22], pub[23]);
-        (ok, ) = payload.to.call{value: payload.value}(data);
+        ok = _innerCall(payload.to, payload.value, data, payload.nonce);
         // 이벤트는 내부 호출 뒤에 낸다 — 호출 앞으로 옮기지 말 것(JS 는 발신 주소로도 거르지만 순서도 지킨다).
         emit Executed(payload.nonce, payload.to, payload.value, ok);
         emit Mode3Auth(payload.nonce, pub[2], pub[3], pub[5]);
         if (pub[9] != 0 || pub[22] != 0) {
             emit Disclosure(payload.nonce, pub[9], [pub[10], pub[11], pub[12], pub[13], pub[14], pub[15]], [pub[16], pub[17], pub[18], pub[19], pub[20], pub[21]], pub[22], pub[23]);
         }
+    }
+
+    /// @dev 안쪽 호출 하나(2026-12-23 스펙 §5). 호출 전 잔액을 재고, 실패하면 까닭 이벤트 둘 가운데 하나를 낸다 — 성공이면 아무것도 내지 않는다.
+    ///   execute 의 지역 변수가 많아(stack too deep) 따로 둔다. 되돌리지 않는다.
+    function _innerCall(address to, uint256 value, bytes memory data, uint256 nonceUsed) internal returns (bool ok) {
+        uint256 balanceBefore = address(this).balance;
+        bytes memory ret;
+        (ok, ret) = to.call{value: value}(data);
+        if (!ok) {
+            if (value > balanceBefore) emit InnerCallInsufficientBalance(nonceUsed, balanceBefore, value);
+            else emit InnerCallReverted(nonceUsed, _errorText(ret), ret);
+        }
+    }
+
+    /// @dev 되돌림 값이 Error(string)(선택자 0x08c379a0 + abi.encode(string)) 이면 그 글자, 아니면 빈 글자. 형식이 어긋나도 되돌리지 않는다 —
+    ///   이 함수가 되돌리면 execute 전체가 되돌려져 nonce 가 오르지 않는다(실패한 payload 의 재생을 막는 규칙이 깨진다).
+    function _errorText(bytes memory ret) internal pure returns (string memory) {
+        if (ret.length < 68) return "";
+        uint256 head;
+        uint256 off;
+        assembly ("memory-safe") {
+            head := mload(add(ret, 32))
+            off := mload(add(ret, 36))
+        }
+        if (head >> 224 != 0x08c379a0 || off > ret.length) return "";
+        uint256 start = 4 + off + 32;   // 글자 길이 칸 다음
+        if (start > ret.length) return "";
+        uint256 len;
+        assembly ("memory-safe") { len := mload(add(add(ret, 36), off)) }
+        if (len > ret.length - start) return "";
+        bytes memory s = new bytes(len);
+        for (uint256 i = 0; i < len; i++) s[i] = ret[start + i];
+        return string(s);
     }
 
     /// @dev 성명의 공개 입력을 이 지갑의 고정값·체인 상태와 대조한다. 순서는 설계 §5.3 의 3~8(V9: regRoot 추가, 2026-10-01-mode3-v9-registry-design.md §6).
