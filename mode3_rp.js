@@ -34,6 +34,7 @@ import { loadZkLogin, mountZkLogin } from './lib/mode3_rp_zklogin.js';
 import { mountRpZkl, createZklTokenVerifier, tokenKind } from './lib/mode3_rp_zkl.js';
 import { MODE3_ROOTS_ABI } from './lib/mode3_log.js';
 import { readInnerFailure, revertTextOf } from './lib/mode3_inner_call.js';
+import { waitReceipt, waitMined } from './lib/mode3_receipt.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MODE3_RP_PORT) || 3100;
@@ -869,7 +870,8 @@ async function withAcctLock(id, fn) {
 async function sendAndWait(send) {
   let tx;
   try { tx = await send(); } catch (e) { return { tx: null, rc: null, state: 'none', error: e }; }
-  try { const rc = await tx.wait(1, TX_WAIT_MS); return { tx, rc, state: rc?.status === 1 ? 'success' : 'failed' }; }
+  // 영수증은 직접 묻는다(2026-12-23 스펙 attacks-counter-multinode §4.3 — tx.wait(1, 상한) 과 같은 모양: status 0 은 CALL_EXCEPTION, 상한은 TIMEOUT)
+  try { const rc = await waitMined(provider, tx.hash, { timeoutMs: TX_WAIT_MS }); return { tx, rc, state: rc?.status === 1 ? 'success' : 'failed' }; }
   catch (e) { return { tx, rc: e?.receipt ?? null, state: e?.code === 'CALL_EXCEPTION' ? 'failed' : 'unknown', error: e }; }
 }
 const LEDGER_CMD = /^(deposit|buy|withdraw):/;
@@ -1337,7 +1339,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
     // 로그인한 적 없는 키가 미배포 계정에(위 머리말): 증명이 틀리면 거절될 거래가 분명하다 — 배포하지 않고 끝낸다(남의 한도를 깎지 않게 자리를 돌려준다)
     if (!known && !(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
     // 배포 대기에 상한(판정 S11): 블록이 실리지 않으면 TX_WAIT_MS 뒤 ethers 의 TIMEOUT — relayOnce 가 그 해시를 실은 503 으로 끝내고, 겹친 요청의 자리(relayInflight)가 풀린다
-    const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await dtx.wait(1, TX_WAIT_MS); deployTxHash = dtx.hash;
+    const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash;
   }
   let gas, rejected = null;
   try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
@@ -1382,27 +1384,23 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   // 경합 시연(race): 채굴을 기다려 블록·블록 안 순번·길을 싣는다 — 이름도 영수증을 따른 뒤의 것(settle). 상한 안에 채굴되지 않으면 그 칸은 null 이고 기록은 영수증이 오는 대로 채운다
   if (race) {
     const rc = await receiptWithin(txHash, RACE_WAIT_MS);
-    if (rc) await settle(rc); else provider.waitForTransaction(txHash).then(settle, () => { rec.status = 'failed'; });
+    if (rc) await settle(rc); else settleWhenMined(txHash, settle, rec);
     const named = rc ? rec.rejected : rejected;
     return out(200, { ok: true, txHash, ...(named ? { rejected: named } : {}), deployed: Boolean(deployTxHash), deployTxHash, blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null, lane: lane.name });
   }
-  provider.waitForTransaction(txHash).then(settle, () => { rec.status = 'failed'; });
+  settleWhenMined(txHash, settle, rec);
   return out(200, { ok: true, txHash, ...(rejected ? { rejected } : {}), deployed: Boolean(deployTxHash), deployTxHash });
 }
 /** 경합 시연(race: true)의 길(2026-12-23 스펙 attacks-counter-multinode §3.3·§4.4) — 길을 고르는 곳은 여기 한 곳이다. 이 작업에서는 늘 평소 길:
  *  이름 'main', 서비스의 중계 계정(RELAYER_INDEX). 서로 다른 노드로 가르는 설정은 뒤 작업이 이 함수에 넣는다(그때도 영수증은 평소 provider 에서 읽는다). */
 async function laneFor(race) { void race; return { name: 'main', signer: await provider.getSigner(RELAYER_INDEX) }; }
 const RACE_WAIT_MS = 30_000;
-/** 영수증을 ms 안에서 직접 묻는다(300ms 간격) — 상한 안에 없으면 null. 읽기가 던지면 그대로 던진다(부른 쪽의 chain_unavailable). */
-async function receiptWithin(txHash, ms) {
-  const deadline = Date.now() + ms;
-  for (let left = ms; left > 0; left = deadline - Date.now()) {
-    let rc;
-    try { rc = await bounded(provider.getTransactionReceipt(txHash), left); } catch (e) { if (e?.message === 'timeout' && e.code === undefined) return null; throw e; }
-    if (rc) return rc;
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  return null;
+/** 영수증을 ms 안에서 직접 묻는다(300ms 간격, lib/mode3_receipt.js) — 상한 안에 없으면 null. 읽기가 던지면 그대로 던진다(부른 쪽의 chain_unavailable). */
+const receiptWithin = (txHash, ms) => waitReceipt(provider, txHash, { timeoutMs: ms, pollMs: 300 });
+/** 응답 뒤에 영수증이 오는 대로 관리자 목록의 기록을 채운다(그전의 provider.waitForTransaction 자리 — 2026-12-23 스펙 §4.3: 블록 이벤트를 기다리지 않고 직접 묻는다).
+ *  읽기 실패는 다시 묻고, 10분 안에 오지 않으면 "대기" 그대로다(recordSentTx 와 같은 상한). settle 이 던지면 그 기록은 failed. */
+function settleWhenMined(txHash, settle, rec) {
+  waitReceipt(provider, txHash, { timeoutMs: 600_000, pollMs: 1000, retryErrors: true }).then((rc) => (rc ? settle(rc) : undefined)).catch(() => { rec.status = 'failed'; });
 }
 app.get('/api/mode3/relay/:txHash', relayCors, async (req, res) => {
   try {
@@ -1462,7 +1460,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   /** 경합 시연(race)의 응답 칸 — 그 끝내기 거래의 블록·블록 안 순번·낸 길. */
   const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name } : {});
   let deployTxHash = null;
-  if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); sent.deployTxHash = dtx.hash; await dtx.wait(1, TX_WAIT_MS); deployTxHash = dtx.hash; }   // 상한(판정 S11)
+  if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash; }   // 상한(판정 S11)
   const data = walletInterface.encodeFunctionData('endSession', [BigInt(pk_i), BigInt(c), sig]);
   let gas, rejected = null;
   try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to: account, data }); }
@@ -1487,18 +1485,13 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
     else if (r && !rec.rejected) rec.rejected = await bounded(revertNameAtBlock(relayerAddr, account, data, r.blockNumber, gasLimit), 3000).catch(() => 'unknown');
     rec.blockNumber = r?.blockNumber ?? null; rec.status = r?.status === 1 ? 'success' : 'failed';
   };
-  const settleLater = () => provider.waitForTransaction(txHash).then(settleNamed).catch(() => { rec.status = 'failed'; });
+  const settleLater = () => settleWhenMined(txHash, settleNamed, rec);
   // 영수증(최대 30초). 못 읽으면(RPC 불통) 거래가 들어갔는지 모른다 — 503 chain_unavailable 에 그 해시를 싣는다. 시간 초과는 504 이고 목록의 상태는 영수증이 오는 대로 채운다
   let rc = null;
-  try {
-    // 영수증 읽기 하나가 답 없이 멈춰도 상한 안에서 끝난다(2026-12-20 9부 검토 판정 N2 — 그전의 tx.wait(1, 상한) 과 같다): 남은 시간을 넘기면 아래 504 갈래.
-    // 영수증 뒤의 읽기 둘(이름 다시 읽기·endedAt)은 3초씩이다(2차 판정 Q5)
-    const deadline = Date.now() + SESSION_END_WAIT_MS;
-    for (let left = SESSION_END_WAIT_MS; !rc && left > 0; left = deadline - Date.now()) {
-      try { rc = await bounded(provider.getTransactionReceipt(txHash), left); } catch (e) { if (e?.message === 'timeout' && e.code === undefined) break; throw e; }
-      if (!rc) await new Promise((r) => setTimeout(r, 300));
-    }
-  } catch { settleLater(); return out(503, { ok: false, reason: 'chain_unavailable', txHash }); }
+  // 영수증 읽기 하나가 답 없이 멈춰도 상한 안에서 끝난다(2026-12-20 9부 검토 판정 N2 — 그전의 tx.wait(1, 상한) 과 같다): 남은 시간을 넘기면 아래 504 갈래(receiptWithin — 중계의 race 와 같은 도우미).
+  // 영수증 뒤의 읽기 둘(이름 다시 읽기·endedAt)은 3초씩이다(2차 판정 Q5)
+  try { rc = await receiptWithin(txHash, SESSION_END_WAIT_MS); }
+  catch { settleLater(); return out(503, { ok: false, reason: 'chain_unavailable', txHash }); }
   if (!rc) { settleLater(); return out(504, { ok: false, reason: 'session_end_timeout', detail: txHash }); }
   await settleNamed(rc);
   if (rc.status !== 1) {

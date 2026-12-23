@@ -25,12 +25,16 @@ async function main() {
   }
   // 2026-12-07(스펙 no-rcl §5): 로그·거울은 빈 등록부 root 하나로 시작한다(폐기 root 는 없다).
   const { createRegistryTree } = await import("../lib/mode3_registry.js");
+  // 영수증은 직접 묻는다(2026-12-23 스펙 attacks-counter-multinode §4.3): 응용 체인 노드 셋(블록 주기 0)에서 .wait()·waitForDeployment 는 다음 블록을 기다리다 멈춘다.
+  // hardhat 의 ethers 래퍼도 provider.getTransactionReceipt 를 그대로 낸다
+  const { waitMined, waitDeployed } = await import("../lib/mode3_receipt.js");
+  const provider = hre.ethers.provider;
   const emptyReg = hre.ethers.zeroPadValue(hre.ethers.toBeHex((await createRegistryTree()).root()), 32);
   // IdP 는 게시·거울 중계 tx 를 자기 키로 보낸다 — hardhat 기본 계정에서 가스비를 채워 준다(이 네트워크 몫).
   const [funder] = await hre.ethers.getSigners();
   const bal = await hre.ethers.provider.getBalance(cia);
   if (bal < hre.ethers.parseEther("0.5")) {
-    await (await funder.sendTransaction({ to: cia, value: hre.ethers.parseEther("1") })).wait();
+    await waitMined(provider, (await funder.sendTransaction({ to: cia, value: hre.ethers.parseEther("1") })).hash);
     console.log(`funded ${cia} with 1 ETH`);
   }
   const chainId = (await hre.ethers.provider.getNetwork()).chainId;
@@ -44,14 +48,14 @@ async function main() {
   } else {
     const F = await hre.ethers.getContractFactory("Mode3Log");
     const log = await F.deploy(cia, emptyReg);
-    await log.waitForDeployment();
+    await waitDeployed(log, { provider });
     logAddress = await log.getAddress();
     canonicalChainId = chainId;
     console.log(`Mode3Log: ${logAddress}  (chainId=${chainId})`);
   }
   const M = await hre.ethers.getContractFactory("Mode3Mirror");
   const mirror = await M.deploy(cia, canonicalChainId, logAddress, emptyReg);
-  await mirror.waitForDeployment();
+  await waitDeployed(mirror, { provider });
   const mirrorAddress = await mirror.getAddress();
   console.log(`Mode3Mirror: ${mirrorAddress}  (chainId=${chainId}, canonicalChainId=${canonicalChainId})`);
   console.log(`  cia=${cia}  emptyReg=${emptyReg}`);

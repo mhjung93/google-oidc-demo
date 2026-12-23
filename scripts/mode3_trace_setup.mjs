@@ -9,6 +9,7 @@ import path from 'node:path';
 import { ethers } from 'ethers';
 import { readArtifact } from '../lib/mode3_onchain.js';
 import { dealAuditorKey, ptToJson } from '../lib/mode3_trace_record.js';
+import { waitDeployed } from '../lib/mode3_receipt.js';
 
 const RPC = process.env.RPC || 'http://127.0.0.1:8547';
 const DIR = process.env.MODE3_AUDITOR_DIR || '.local/auditors';
@@ -35,7 +36,8 @@ const provider = new ethers.JsonRpcProvider(RPC);
 const deployer = await provider.getSigner(Number(process.env.DEPLOYER_INDEX ?? 15));
 const auditors = [];
 for (const n of SIGNERS) auditors.push(await (await provider.getSigner(n)).getAddress());
-const deploy = async (name, args) => { const a = readArtifact(name); const c = await new ethers.ContractFactory(a.abi, a.bytecode, deployer).deploy(...args); await c.waitForDeployment(); return c.getAddress(); };
+// 배포 대기는 영수증을 직접 묻는다(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 노드 셋에서 waitForDeployment 는 다음 블록을 기다리다 멈춘다)
+const deploy = async (name, args) => { const a = readArtifact(name); const c = await new ethers.ContractFactory(a.abi, a.bytecode, deployer).deploy(...args); await waitDeployed(c, { provider }); return c.getAddress(); };
 const verifier = await deploy('TraceVerifier', []);
 const registry = await deploy('TraceRegistry', [verifier, BigInt(pub.pk.x), BigInt(pub.pk.y), auditors]);
 console.log(`chainId ${(await provider.getNetwork()).chainId} · 감사자 주소 ${auditors.join(' ')}`);

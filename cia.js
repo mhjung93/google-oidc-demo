@@ -60,6 +60,7 @@ import { traceRegistryAt, registryPk, listOpenRequests, traceCtx } from './lib/m
 import { isEnvelope, auidCheckOf, BACKUP_LIMIT, DEVICE_LIMIT } from './lib/mode3_salt_envelope.js';
 import { mountUserApp, userAppCsp, adminPageCsp, userDistReady } from './lib/mode3_user_app_routes.js';
 import { listenMaybeTls } from './lib/mode3_tls.js';
+import { waitMined } from './lib/mode3_receipt.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.CIA_PORT) || 4100;
@@ -2444,13 +2445,14 @@ async function publishNow({ heartbeat = false, wait = false } = {}) {
     persist();
     const sig = await signPublicationV3(ethWallet, { ...(await canonicalParams()), regRoot, epoch, slotIdx, slotLeaves });
     const tx = await log.publish(regRoot, epoch, slotIdx, slotLeaves, sig);
-    try { await tx.wait(1, PUBLISH_TX_WAIT_MS); }   // 상한(zkIdP): 넘기면 TIMEOUT 으로 던져 잠금을 푼다 — 위 PUBLISH_TX_WAIT_MS
+    // 영수증은 직접 묻는다(2026-12-23 스펙 attacks-counter-multinode §4.3 — tx.wait(1, 상한) 과 같은 모양). PUBLISH_TX_WAIT_MS 0(다른 방식)은 tx.wait 처럼 상한 없음
+    try { await waitMined(ethWallet.provider, tx.hash, { timeoutMs: PUBLISH_TX_WAIT_MS || Infinity }); }   // 상한(zkIdP): 넘기면 TIMEOUT 으로 던져 잠금을 푼다 — 위 PUBLISH_TX_WAIT_MS
     catch (e) {
       // 2026-12-15(후속 검토 I-1): 상한을 넘긴 거래는 아직 풀에 있어 나중에 실릴 수 있다 — 해시·nonce·epoch 를 붙여, 호출자가 "실리지 않았다" 로 보고 되돌리지 않게 한다
       if (e?.code === 'TIMEOUT') {
         // 재검토 M-c: 그 거래가 나중에 실리면 그때 거울을 따라오게 건다(behindOnly 중계 — 다음 게시가 대조로 epoch 를 따라잡고 백로그를 실어 옮긴다). 그러지 않으면 주기 틱(50블록)까지
         // 거울이 뒤처져 서비스가 모든 입금·구매를 기다린 뒤 registry_mirror_lag 로 거절했다. 잠금 밖에서·10분 상한·실패는 무시(버려졌으면 다음 게시가 싣는다)
-        tx.wait(1, 10 * 60_000).then(() => scheduleRelayAfterPublish(), () => {});
+        waitMined(ethWallet.provider, tx.hash, { timeoutMs: 10 * 60_000, pollMs: 1000, retryErrors: true }).then(() => scheduleRelayAfterPublish(), () => {});
         throw Object.assign(e, { pendingTx: tx.hash, pendingNonce: tx.nonce, pendingEpoch: epoch });
       }
       throw e;
@@ -2529,7 +2531,7 @@ function isEpochNotIncreasing(m, e) {
 async function sendMirrorTx(m, lp) {
   const send = async () => {
     const tx = await m.contract.publish(lp.regRoot, lp.epoch, lp.hIdx, lp.hSlots, lp.sig);
-    await tx.wait(1, PUBLISH_TX_WAIT_MS);   // 게시와 같은 상한(zkIdP) — 같은 체인이면 게시 잠금 안이다
+    await waitMined(m.provider, tx.hash, { timeoutMs: PUBLISH_TX_WAIT_MS || Infinity });   // 게시와 같은 상한(zkIdP) — 같은 체인이면 게시 잠금 안이다. 영수증은 직접 묻는다(§4.3)
     return tx.hash;
   };
   if (!m.sameChain) return send();
