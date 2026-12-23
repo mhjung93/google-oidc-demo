@@ -82,6 +82,8 @@ UNIT=(
   tests/test_mode3_tx_relay.mjs
   # 계정 안 호출 실패의 까닭을 영수증의 이벤트에서 읽는다(2026-12-23 스펙 attacks-counter-multinode §5) — 대역 provider
   tests/test_mode3_inner_call.mjs
+  # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
+  tests/test_mode3_receipt.mjs
   tests/test_mode3_prover_client.mjs
   # 탭 사이 저장소 읽고-고쳐-쓰기(2026-12-19 L1) — kv.update 와 두 코어가 같은 칸을 동시에 고치는 경우(대역 provider·fetch)
   tests/test_mode3_kv_update.mjs
