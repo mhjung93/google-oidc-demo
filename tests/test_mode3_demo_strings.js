@@ -922,8 +922,15 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     assert.equal(S.text(ui.admin_attack_whois_title, 'ko'), '서비스가 건넨 식별자로 사용자 찾기');
     assert.equal(S.text(ui.rp_attack_title, 'ko'), '다른 서비스와 기록 합치기');
     // zkIdP 줄: 한 일과 본 것 — matched 가 0 일 때만 "알 수 없음", 아니면 그 수를 그대로
-    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }), '알 수 없음 — 가려진 값을 등록된 RP 2개와 견줬으나 같은 것이 없음');
+    // 2026-12-24 고치기 F2(검토 I2): 견주는 대상은 승인된 RP 다(cia.js approvedArids — status approved) — "등록된" 이 아니다; 등록부 없는 구성의 zkIdP 는 계정에 arid_s 를 남기므로 "이 기록에는" 남기지 않는다고만 말한다
+    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }), '알 수 없음 — 가려진 값을 승인된 RP 2개와 견줬으나 같은 것이 없음');
     assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('1') && !Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('알 수 없음'));
+    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('승인된 RP 2개'), Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }));
+    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }, 'en'), 'Unknown — the hidden value was compared with 2 approved RPs and none was the same');
+    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }, 'en').includes('of 2 approved RPs'), Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }, 'en'));
+    { const dk = S.text(ui.admin_attack_visits_desc, 'ko'), de = S.text(ui.admin_attack_visits_desc, 'en');
+      assert.ok(dk.includes('승인된 RP 들의 arid 와 견주고, 이 기록에는 남기지 않습니다'), dk); assert.ok(de.includes('approved RP') && de.includes('not kept in this record'), de);
+      for (const k of ['admin_attack_visits_desc', 'admin_attack_zkid_unknown', 'admin_attack_zkid_matched']) for (const l of ['ko', 'en']) assert.equal(/등록된|registered/.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
     // 사용자 찾기의 못 찾음: "기록에 없습니다 — 견준 것" 까지만, 단정하지 않는다
     const none = Demo_t(ui.admin_attack_whois_none, { n: 3 });
     assert.ok(none.startsWith('이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 3개의 '), none);
@@ -940,7 +947,7 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
   assert.ok(rpAdminHtml.includes('<script src="/common/attack_link.js"></script>'), 'rp_admin.html 이 맞추는 식을 읽지 않는다');
 });
 /** Demo.t 의 자리 채우기와 같은 식(사전의 ko 를 래퍼 변형까지 거쳐). */
-function Demo_t(entry, vars) { let s = S.text(entry, 'ko'); for (const [n, v] of Object.entries(vars)) s = s.split(`{${n}}`).join(String(v)); return s; }
+function Demo_t(entry, vars, lang = 'ko') { let s = S.text(entry, lang); for (const [n, v] of Object.entries(vars)) s = s.split(`{${n}}`).join(String(v)); return s; }
 
 // 2026-12-11 셋째 차례(셀프 피드백 2 — self-feedback2-rulings.md): 실패의 갈래 한 곳(rp.html ZK_FAIL_KIND)과 그 길에서 참인 문구
 t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그대로·모든 사유가 한 번만 갈리고, 숨긴 버튼을 할 일이 가리키지 않는다 · H2 새 사유 · M2·M6·M7·M8 · 영어(L11)·버튼 부르는 꼴(L10)', () => {

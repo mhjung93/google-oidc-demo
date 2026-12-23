@@ -1057,6 +1057,10 @@ try {
     // 상태 파일: 이 격리 서버는 등록부 없는 구성(TRACE=0)이라 2026-11-19 의 발급 기록(auidSLog 등)이 auid_s 를 원래 남긴다 — 이 기록이 상태 파일에 새로 남기는 것이 없다는 것만 본다
     const { auid_s, arid_s } = iss.req.body;
     for (const [k, val] of [['arid_s', arid_s], ['auid_s', auid_s]]) assert.equal(j(visits).includes(String(val)), false, `${k} 가 기록에 남았다`);
+    // 2026-12-24 고치기 F2(검토 I2): 이 구성의 zkIdP 는 계정에 최신 arid_s(lastAridS)를 남긴다 — 카드 설명은 "이 기록에는 남기지 않습니다" 까지만 말한다(계정의 그 값도 visits 줄에는 없다)
+    const za = (await accounts()).find((a) => String(a.uid) === zoe.uid.toString());
+    assert.equal(za?.lastAridS?.value, BigInt(arid_s).toString(), `TRACE=0 의 계정에 최신 arid_s 가 남는다: ${j(za?.lastAridS ?? null)}`);
+    assert.equal(j(visits).includes(za.lastAridS.value), false, '계정의 lastAridS 값이 visits 줄에 있다');
     const saved = fs.readFileSync(path.join(cia.dir, 'cia_state.json'), 'utf8');
     for (const k of ['"visits"', '"candidates"', '"matched"']) assert.equal(saved.includes(k), false, `상태 파일에 ${k}`);
     // 거절된 발급은 줄을 남기지 않는다

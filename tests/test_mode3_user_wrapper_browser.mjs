@@ -3607,7 +3607,7 @@ try {
         await p.waitForSelector('#secAttackVisits', { state: 'visible', timeout: 15_000 });
         return p;
       };
-      await t('zkLogin 방식 ⑫ 공격 ① zkIdP 관리자 "발급 기록으로 본 사용자의 서비스 이용": 그 계정을 고르면 그 줄만 — zkLogin 방식 줄은 RP 이름(zkONE·zkTWO), zkIdP 로 로그인 줄은 "알 수 없음 — 가려진 값을 등록된 RP n개와 견줬으나 같은 것이 없음"', async () => {
+      await t('zkLogin 방식 ⑫ 공격 ① zkIdP 관리자 "발급 기록으로 본 사용자의 서비스 이용": 그 계정을 고르면 그 줄만 — zkLogin 방식 줄은 RP 이름(zkONE·zkTWO), zkIdP 로 로그인 줄은 "알 수 없음 — 가려진 값을 승인된 RP n개와 견줬으나 같은 것이 없음"', async () => {
         assert.ok(zkPPID2, '⑪ 이 먼저다');
         const p = await zkidpAdmin();
         await p.waitForFunction((uid) => [...document.querySelectorAll('#visitsAccount option')].some((o) => o.value === uid), uidZ, { timeout: 15_000 });
@@ -3619,7 +3619,7 @@ try {
         for (const name of [info1.name, info2.name]) assert.ok(zl.some((r) => r.cells[3] === name), `zkLogin 방식 줄에 ${name} 가 없다: ${j(zl)}`);
         assert.ok(zl.every((r) => r.cells[2] === 'zkLogin 방식') && zk.every((r) => r.cells[2] === 'zkIdP 로 로그인'), j(rows));
         assert.ok(zk.length >= 3, `zkIdP 로 로그인 줄이 모자란다: ${j(rows)}`);
-        for (const r of zk) assert.match(r.cells[3], /^알 수 없음 — 가려진 값을 등록된 RP [0-9]+개와 견줬으나 같은 것이 없음$/, j(r));
+        for (const r of zk) assert.match(r.cells[3], /^알 수 없음 — 가려진 값을 승인된 RP [0-9]+개와 견줬으나 같은 것이 없음$/, j(r));
         { const d = (await text(p, '#secAttackVisits .desc')).trim(); assert.ok(d.includes('발급 요청에서 본 것'), d); }
         await p.evaluate(() => document.getElementById('secAttackVisits').scrollIntoView()); await shot(p, 'attack1_visits');
         assert.ok(await p.evaluate(() => { const c = document.getElementById('secAttackVisits'); return c.scrollWidth <= c.clientWidth + 1; }), '표가 카드 밖으로 넘친다');
