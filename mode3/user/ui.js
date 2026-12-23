@@ -6,6 +6,7 @@ import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
+import { raceTxOkLine } from './race_result.js';
 import { allowedPredicates } from '../../lib/mode3_attr_schema.js';
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
@@ -1070,7 +1071,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { fail({ reason: 'bad_address' }); return; }
     if (!/^[0-9]+$/.test(wei) || BigInt(wei) >= 2n ** 256n) { fail({ reason: 'bad_amount' }); return; }
     const cMode = q.box.querySelector('input.race-c:checked')?.value === 'now' ? 'now' : 'next';
-    if (!window.confirm(tt('confirm_race_end', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
+    if (!window.confirm(tt(c.ended ? 'confirm_race_end_prior' : 'confirm_race_end', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;   // 끝난 세션은 다른 문장(고치기 F14)
     if (q.busy) return;
     try {
       q.busy = true; q.last = null; q.send.dataset.busy = '1'; q.send.setAttribute('aria-busy', 'true');
@@ -1089,11 +1090,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const word = (k) => tt(k === 'tx' ? 'wallet_race_tx_word' : 'wallet_race_end_word');
     const why = (r) => Demo.reason(r)?.title ?? r ?? '';
     const txLine = () => {
-      if (tx.ok === true) {
-        if (end.ok === true && BigInt(b.n) < BigInt(b.c)) return tt('wallet_race_tx_ok_below', { n: b.n, c: b.c });
-        if (end.ok === true && b.first === 'tx') return tt('wallet_race_tx_ok_first');
-        return tt('wallet_race_tx_ok');
-      }
+      if (tx.ok === true) { const { key, vars } = raceTxOkLine(b, end); return tt(key, vars); }   // 끝난 세션에서 누른 경우까지(2026-12-24 고치기 F13 — race_result.js)
       if (tx.status === 0) {
         const name = tx.rejected ?? tx.rejectedUnconfirmed ?? 'unknown', base = tt('wallet_race_tx_rejected', { name });
         return tx.rejected === 'SessionBounded' && b.first === 'end' && end.ok === true ? `${base} ${tt('wallet_race_tx_bounded_first', { c: b.c, n: b.n })}` : base;

@@ -2276,6 +2276,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       });
       if (p.status !== 200) return p;
       const b = p.body;
+      // 누르기 전에 이 세션 키가 이미 끝나 있었는가(2026-12-24 고치기 F13): false = counter 0, 글자열 = 계정에 적힌 c, null = 못 읽음(3초 상한 — 막지 않는다). 화면이 거래 줄의 까닭을 고른다
+      const boundBefore = await chain.sessionBound(account, s.pk_i);
+      const endedBefore = boundBefore === null ? null : boundBefore === 0n ? false : (boundBefore - 1n).toString();
       step('chain');
       const receiptPos = async (txHash) => {
         if (!txHash) return { blockNumber: null, txIndex: null };
@@ -2313,7 +2316,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const [tx, end] = await Promise.all([txSide(), endSide()]);
       const mined = (y) => Number.isInteger(y.blockNumber) && Number.isInteger(y.txIndex);
       const first = mined(tx) && mined(end) ? (tx.blockNumber < end.blockNumber || (tx.blockNumber === end.blockNumber && tx.txIndex < end.txIndex) ? 'tx' : 'end') : null;
-      return R(200, { n: n.toString(), c: c.toString(), cMode, tx, end, first });
+      return R(200, { n: n.toString(), c: c.toString(), cMode, tx, end, first, endedBefore });
     },
     /** 래퍼 방식의 계정 자기 폐기(2026-11-24 스펙 home-and-account-recovery 2부): Google 을 다녀오는 왕복 — 1회용 요청 키에 묶인 Google 토큰 + "계정 폐기" 에 대한
      *  서명으로 /cia/account/self_revoke 를 부른다. 패스키는 쓰지 않는다(A2 — 기기를 잃었을 때 쓰는 기능이다). 토큰의 계정이 이 브라우저의 등록 계정과 다르면

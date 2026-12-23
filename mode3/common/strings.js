@@ -1115,6 +1115,8 @@ window.DemoStrings = {
     wallet_race_c_now: { ko: 'c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)', en: 'c = n — the nonce as it is now (the transaction sent with it is not counted)' },
     wallet_race_send: { ko: '함께 보내기', en: 'Send together' },
     confirm_race_end: { ko: '{svc} 세션을 끝내고 거래 하나를 함께 보냅니다. 끝내기는 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.', en: 'This ends the {svc} session and sends one transaction with it. The ending cannot be undone — to use it again, log in anew.' },
+    // 2026-12-24 고치기 F14: 이미 끝난 세션에서 누를 때의 확인 창 — 끝내기는 더 낮은 c 일 때만 적힌다
+    confirm_race_end_prior: { ko: '{svc} 세션은 이미 끝나 있습니다. 거래 하나와 끝내기를 함께 보냅니다 — 끝내기는 고른 c 가 계정에 적힌 c 보다 낮을 때만 적히고, 적히면 되돌릴 수 없습니다.', en: 'The {svc} session has already ended. This sends one transaction and an ending together — the ending is recorded only if the chosen c is lower than the c recorded in the account, and once recorded it cannot be undone.' },
     wallet_race_sending: { ko: '두 요청을 보내고 체인에 실리기를 기다리는 중…', en: 'Sending both requests and waiting for them on the chain…' },
     wallet_race_failed: { ko: '거래와 끝내기를 보내지 못했습니다', en: 'Could not send the transaction and the ending' },
     wallet_race_title: { ko: '{svc}: 거래와 끝내기의 결과', en: '{svc}: result of the transaction and the ending' },
@@ -1125,6 +1127,8 @@ window.DemoStrings = {
     wallet_race_end_word: { ko: '끝내기', en: 'the ending' },
     wallet_race_tx_ok_below: { ko: '거래: 계정이 받았습니다 — nonce {n} 은 c = {c} 보다 작아 끝내기가 먼저 실려도 이 세션의 거래입니다.', en: 'Transaction: accepted by the account — nonce {n} is below c = {c}, so it belongs to this session even if the ending is mined first.' },
     wallet_race_tx_ok_first: { ko: '거래: 계정이 받았습니다 — 끝내기보다 먼저 채굴돼 그때는 세션이 끝나 있지 않았습니다.', en: 'Transaction: accepted by the account — it was mined before the ending, when the session had not ended yet.' },
+    // 2026-12-24 고치기 F13: 누르기 전에 이미 끝나 있던 세션(endedBefore = 적힌 c0) — c 는 낮추기만 되므로 통과한 거래는 늘 n < c0
+    wallet_race_tx_ok_prior: { ko: '거래: 계정이 받았습니다 — 이 세션 키의 끝내기가 이미 계정에 적혀 있었지만(c = {c0}), nonce {n} 은 그 c 보다 작아 이 세션의 거래입니다.', en: 'Transaction: accepted by the account — the ending of this session key was already recorded in the account (c = {c0}), but nonce {n} is below that c, so it belongs to this session.' },
     wallet_race_tx_ok: { ko: '거래: 계정이 받았습니다.', en: 'Transaction: accepted by the account.' },
     wallet_race_tx_rejected: { ko: '거래: 체인에서 거절됨 — {name}', en: 'Transaction: rejected on the chain — {name}' },
     wallet_race_tx_bounded_first: { ko: '끝내기(c = {c})가 먼저 채굴돼 nonce {n} 의 거래를 받지 않았습니다.', en: 'The ending (c = {c}) was mined first, so the account did not accept nonce {n}.' },
