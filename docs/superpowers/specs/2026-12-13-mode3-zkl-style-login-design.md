@@ -34,6 +34,7 @@
 - **D10. 토큰의 구분.** 새 토큰은 클레임 `zkl_style: true` 를 싣는다. zk 로그인의 `verifyIdToken` 은 이 표시가 있으면 거절하고, 새 검증은 표시가 없거나 `zkid_plain` 이 있으면 거절한다.
 - **D11. salt 는 s_u 를 그대로 쓰지 않는다.** `salt = Poseidon(T_ZKL_SALT, s_u)` — 본래 식(PPID = Poseidon(s_u, arid, chainid))과 입력을 가른다.
 - **D12. zkIdP 는 이 발급을 기록한다(메모리, 재시작하면 사라짐).** 계정마다 가장 최근 하나 `{ arid, name, at }`. 관리자 화면에 "zkLogin 방식에서 본 서비스" 열로 보인다 — 추적 기록 전용(TRACE_ONLY)이어도 보인다. 이 경로만 "발급의 서비스 흔적을 남기지 않는다" 는 규칙에서 물러난다(그것이 비교의 요점이다; 선례 `lastOidc`).
+  > **2026-12-23 뒤집힘 — 비교 카드와 '본 서비스' 열을 걷고 공격 시연으로(스펙 2026-12-23 §2)**: `lastZkl`·관리자 화면의 "zkLogin 방식에서 본 서비스" 열·`/cia/accounts` 의 `lastZkl` 은 없다. zkIdP 는 발급마다 한 줄을 메모리에 쌓고(가장 최근 500줄 — zkLogin 방식은 `{ at, uid, kind: 'zkl', arid, name }`, "zkIdP 로 로그인" 은 `{ at, uid, kind: 'zkid', candidates, matched }` — 가려진 값은 남기지 않는다) 관리자 화면의 "발급 기록으로 본 사용자의 서비스 이용" 카드가 보인다(`GET /cia/admin/attack/visits`).
 - **D13. 지갑에는 이 로그인의 세션이 없다.** `/user` 의 "연결된 서비스" 에 나오지 않고, zkIdP 로 로그인한 세션·등록·사본을 건드리지 않는다. 서비스에서는 다른 계정이다(같은 사람이라도 zkIdP 로그인의 계정과 잔액이 따로다).
 
 ## 4. 식(한 곳: `lib/mode3_zkl.js`)
@@ -52,11 +53,11 @@
   - `arid` 는 승인되어 활성인 서비스여야 한다(아니면 `400` — 기존에 맞는 사유가 있으면 그것, 없으면 `zkl_unknown_service`).
   - `nonce` 는 10진 글자열(≤ 80자).
 - 답: `{ ok: true, id_token, sub }`. 토큰: ES256(기존 키), `iss = PUBLIC_URL`, `sub = zklSub(auid)`, `aud = arid`(10진), `nonce`, `iat`, `exp = iat + 600`, `zkl_style: true`.
-- 기록(D12): `lastZkl = { arid, name, at }`(메모리). `/cia/accounts` 가 `lastZkl` 을 낸다.
+- 기록(D12): `lastZkl = { arid, name, at }`(메모리). `/cia/accounts` 가 `lastZkl` 을 낸다. — 2026-12-23 걷음(D12 의 뒤집힘 — 발급 기록 `GET /cia/admin/attack/visits` 가 대신한다).
 - 2026-12-15(미뤄 둔 Minor 정리): 형식 오류(Google 토큰·요청 키가 없거나 auid·arid·nonce 가 10진 ≤ 80자가 아님)는 `400 zkl_bad_request`(지갑이 Google 가기 전에 내는 것과 같은 사유 — 문장은 두 자리 모두에 참이게 넓혔다. 그전에는 발급·폐기 요청의 문장인 `wrapper_bad_request`), 토큰을 쓰지 않는다. 기록은 서명·소비 뒤의 await 를 지나 쓰므로, 그 사이 관리자가 계정을 지웠으면(같은 uid 로 새로 만든 경우 포함) 남기지 않는다.
 - 등록부·C_u·사본·봉투·세션 기록을 읽거나 바꾸지 않는다.
 
-관리자 화면(`mode3/cia_admin.html`): 계정 표에 "zkLogin 방식에서 본 서비스"(이름 · 시각) 열 — TRACE_ONLY 에서도.
+관리자 화면(`mode3/cia_admin.html`): 계정 표에 "zkLogin 방식에서 본 서비스"(이름 · 시각) 열 — TRACE_ONLY 에서도. — 2026-12-23 걷음(D12 의 뒤집힘 — "발급 기록으로 본 사용자의 서비스 이용" 카드가 대신한다).
 
 ## 6. 지갑(`mode3/user/core/user_core.js`, `mode3/user/popup.js`)
 
@@ -82,6 +83,8 @@
 - 이 세션에는 `revalidate_required`·만료·끝내기가 없다(쿠키 전용 — 로그아웃·서비스 재시작으로 끝난다). zk 세션의 검사는 바꾸지 않는다.
 
 ## 8. 서비스 화면(`mode3/rp.html`)
+
+> **2026-12-23 뒤집힘 — 비교 카드와 '본 서비스' 열을 걷고 공격 시연으로(스펙 2026-12-23 §2)**: 아래의 비교 카드(`#zklCard`)·그 문구·"닫기"·탭 저장 값(`rp.zklSeen`·`rp.zkidLast`)은 없다. zkLogin 방식으로 로그인한 화면은 다른 로그인과 같은 틀의 받은 토큰 칸(iss·sub·aud·본문)만 보이고, 로그인 답은 `{ ok: true }`, `/api/rp/me` 의 seen 은 `{ protocol, issuer, sub, aud, jwt }` 다. 선택 창의 설명 한 줄과 승인 창의 요약 한 줄은 남았다.
 
 - 선택 창: "zkIdP 로 로그인" · "zkLogin 방식으로 로그인"(설명 한 줄: zkIdP 가 서비스를 알고, 서비스는 고정 식별자를 받는다 — 비교용). 무거운 증명 버튼은 `rp_info.zklogin.enabled` 일 때만 셋째로 보인다. 래퍼 화면의 Google 귀환 특례(대기 표시 없는 귀환 → zkLogin 실패 카드)는 그 버튼이 켜져 있을 때만.
 - 누르면: 챌린지 → 승인 창 `mode3-zkl` → `POST /api/rp/zkl/login` → 세션이면 로그인된 화면(보관 계정 보기, 배지 "zkLogin 방식") + 비교 카드, 조건 서비스면 비교 카드와 "이 서비스는 조건 증명이 필요해 zkLogin 방식으로는 세션을 만들지 않습니다" 만.
