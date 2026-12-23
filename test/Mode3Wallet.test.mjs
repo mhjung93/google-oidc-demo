@@ -575,12 +575,16 @@ describe('Mode3Wallet', function () {
     }
   });
 
-  // ── 2026-12-07 스펙 no-rcl §3.1: 세션 키별 counter(endSession) ──────────────────────────────────────
-  // 세션 키가 자기 끝내기에 서명하면, 그 거래가 실행되는 순간의 nonce c 가 적히고(저장값 c + 1) nonce ≥ c 인 그 세션의 거래는 막힌다.
-  const endSig = async (session, wallet, { pk_i = BigInt(session.address), chainId: cid, walletAddr } = {}) =>
-    signSessionEnd(session, { chainId: cid ?? await chainId(), wallet: walletAddr ?? wallet.target, pk_i });
+  // ── 2026-12-07 스펙 no-rcl §3.1 → 2026-12-23 스펙 attacks-counter-multinode §3.1: 세션 키별 counter(endSession) ──────────
+  // 세션 키가 c 까지 서명한다(저장값 c + 1) — 끝내기가 언제 채굴되든 nonce < c 인 그 세션의 거래는 통과하고 nonce ≥ c 는 막힌다. c 를 주지 않으면 지금 nonce.
+  const endSig = async (session, wallet, { pk_i = BigInt(session.address), chainId: cid, walletAddr, c } = {}) =>
+    signSessionEnd(session, { chainId: cid ?? await chainId(), wallet: walletAddr ?? wallet.target, pk_i, c: c ?? await wallet.nonce() });
+  /** 끝내기를 c 로 보낸다(서명 = 그 세션 키). */
+  const endWith = async (wallet, session, c, opts = {}) => wallet.endSession(BigInt(session.address), c, await endSig(session, wallet, { c, ...opts }));
+  const eventsOf = (wallet, rc, name) => rc.logs.filter((l) => l.address.toLowerCase() === wallet.target.toLowerCase())
+    .map((l) => { try { return wallet.interface.parseLog(l); } catch { return null; } }).filter((l) => l?.name === name);
 
-  it('endSession: 맞는 서명이면 sessionBound = nonce + 1, SessionEnded(pk_i, nonce) — 누가 불러도 된다; 끝내기 전의 거래는 성공으로 남고 nonce 는 그만큼', async () => {
+  it('endSession: 맞는 서명이면 sessionBound = c + 1, SessionEnded(pk_i, c) — 누가 불러도 된다; 끝내기 전의 거래는 성공으로 남고 nonce 는 그만큼', async () => {
     const st = withInput(await statement());
     const { wallet } = await deployStack(st);
     const receipts = [];
@@ -590,10 +594,10 @@ describe('Mode3Wallet', function () {
     }
     const pk = BigInt(st.session.address);
     const [, , stranger] = await ethers.getSigners();
-    const rc = await (await wallet.connect(stranger).endSession(pk, await endSig(st.session, wallet))).wait();
+    const rc = await (await wallet.connect(stranger).endSession(pk, 2n, await endSig(st.session, wallet, { c: 2n }))).wait();
     const ended = rc.logs.map((l) => { try { return wallet.interface.parseLog(l); } catch { return null; } }).find((l) => l?.name === 'SessionEnded');
     expect(ended?.args.pk_i).to.equal(pk);
-    expect(ended?.args.atNonce).to.equal(2n);
+    expect(ended?.args.c).to.equal(2n);
     expect(await wallet.sessionBound(pk)).to.equal(3n);
     expect(await wallet.SESSION_END_DOMAIN()).to.equal(SESSION_END_DOMAIN);
     console.log(`      endSession() gas: ${rc.gasUsed}`);
@@ -606,23 +610,168 @@ describe('Mode3Wallet', function () {
     const { wallet } = await deployStack(ST);
     const pk = BigInt(ST.session.address);
     const other = ethers.Wallet.createRandom();
-    await expect(wallet.endSession(pk, await endSig(other, wallet, { pk_i: pk }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
-    await expect(wallet.endSession(pk, await endSig(ST.session, wallet, { walletAddr: ethers.Wallet.createRandom().address }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
-    await expect(wallet.endSession(pk, await endSig(ST.session, wallet, { chainId: (await chainId()) + 1n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(pk, 0n, await endSig(other, wallet, { pk_i: pk, c: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(pk, 0n, await endSig(ST.session, wallet, { walletAddr: ethers.Wallet.createRandom().address, c: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(pk, 0n, await endSig(ST.session, wallet, { chainId: (await chainId()) + 1n, c: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
     // pk_i 0: 어떤 키의 서명도 주소 0 과 같지 않고, ecrecover 가 0 을 돌려주는 엉터리 서명(r = s = 0)도 통과시키지 않는다
-    await expect(wallet.endSession(0n, await endSig(ST.session, wallet, { pk_i: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
-    await expect(wallet.endSession(0n, '0x' + '00'.repeat(64) + '1b')).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(0n, 0n, await endSig(ST.session, wallet, { pk_i: 0n, c: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(0n, 0n, '0x' + '00'.repeat(64) + '1b')).to.be.revertedWithCustomError(wallet, 'BadSignature');
     expect(await wallet.sessionBound(pk)).to.equal(0n);
     expect(await wallet.sessionBound(0n)).to.equal(0n);
+  });
+
+  it('endSession: 서명이 c 를 덮는다 — c 만 바꾸면 BadSignature, 옛 도메인(V1·c 없음)의 서명도 BadSignature, c = 2^256 − 1 은 CounterTooLarge', async () => {
+    const { wallet } = await deployStack(ST);
+    const pk = BigInt(ST.session.address);
+    const sig5 = await endSig(ST.session, wallet, { c: 5n });
+    await expect(wallet.endSession(pk, 4n, sig5)).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    await expect(wallet.endSession(pk, 6n, sig5)).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    // 옛 도메인 V1 의 다이제스트(SESSION_END_DOMAIN_V1, chainid, wallet, pk_i) — 2026-12-07 판의 서명은 새 함수에서 쓰이지 않는다
+    const v1 = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(['bytes32', 'uint256', 'address', 'uint256'],
+      [ethers.keccak256(ethers.toUtf8Bytes('MODE3_SESSION_END_V1')), await chainId(), wallet.target, pk]));
+    const v1sig = ethers.Signature.from(ST.session.signingKey.sign(v1)).serialized;
+    for (const c of [0n, 1n]) await expect(wallet.endSession(pk, c, v1sig)).to.be.revertedWithCustomError(wallet, 'BadSignature');
+    expect(SESSION_END_DOMAIN).to.equal(ethers.keccak256(ethers.toUtf8Bytes('MODE3_SESSION_END_V2')));
+    expect(await wallet.SESSION_END_DOMAIN()).to.equal(SESSION_END_DOMAIN);
+    // 위쪽 끝: c + 1 이 넘치는 값은 서명이 맞아도 CounterTooLarge(서명보다 먼저 본다)
+    const MAX = ethers.MaxUint256;
+    await expect(endWith(wallet, ST.session, MAX)).to.be.revertedWithCustomError(wallet, 'CounterTooLarge');
+    await expect(wallet.endSession(pk, MAX, '0x' + '00'.repeat(65))).to.be.revertedWithCustomError(wallet, 'CounterTooLarge');
+    // MAX − 1 은 된다(저장값 MAX) — 위쪽 한도는 두지 않는다([정함] §3.1)
+    await (await endWith(wallet, ST.session, MAX - 1n)).wait();
+    expect(await wallet.sessionBound(pk)).to.equal(MAX);
   });
 
   it('endSession: 두 번 부르면 SessionAlreadyEnded — 같은 서명을 다시 내도, 값은 처음 그대로', async () => {
     const { wallet } = await deployStack(ST);
     const pk = BigInt(ST.session.address);
-    const sig = await endSig(ST.session, wallet);
-    await (await wallet.endSession(pk, sig)).wait();
-    await expect(wallet.endSession(pk, sig)).to.be.revertedWithCustomError(wallet, 'SessionAlreadyEnded').withArgs(pk);
+    const sig = await endSig(ST.session, wallet, { c: 0n });
+    await (await wallet.endSession(pk, 0n, sig)).wait();
+    await expect(wallet.endSession(pk, 0n, sig)).to.be.revertedWithCustomError(wallet, 'SessionAlreadyEnded').withArgs(pk);
     expect(await wallet.sessionBound(pk)).to.equal(1n);
+  });
+
+  it('endSession: 낮추기만 — 더 낮은 c 는 되고(SessionEnded 다시), 같거나 높은 c 는 SessionAlreadyEnded', async () => {
+    const { wallet } = await deployStack(ST);
+    const pk = BigInt(ST.session.address);
+    await (await endWith(wallet, ST.session, 7n)).wait();
+    expect(await wallet.sessionBound(pk)).to.equal(8n);
+    for (const c of [7n, 8n, 100n]) await expect(endWith(wallet, ST.session, c)).to.be.revertedWithCustomError(wallet, 'SessionAlreadyEnded').withArgs(pk);
+    const rc = await (await endWith(wallet, ST.session, 3n)).wait();
+    expect(eventsOf(wallet, rc, 'SessionEnded').map((e) => [e.args.pk_i, e.args.c])).to.deep.equal([[pk, 3n]]);
+    expect(await wallet.sessionBound(pk)).to.equal(4n);
+    await expect(endWith(wallet, ST.session, 3n)).to.be.revertedWithCustomError(wallet, 'SessionAlreadyEnded');
+    await expect(endWith(wallet, ST.session, 0n)).to.emit(wallet, 'SessionEnded').withArgs(pk, 0n);
+    expect(await wallet.sessionBound(pk)).to.equal(1n);
+    await expect(endWith(wallet, ST.session, 0n)).to.be.revertedWithCustomError(wallet, 'SessionAlreadyEnded');
+  });
+
+  // 스펙 §3.1·§3.3: c = n + 1 이면 끝내기와 nonce n 거래의 순서와 무관하게 거래가 통과하고 nonce n + 1 은 SessionBounded; c = n 이면 끝내기가 먼저일 때만 nonce n 이 막힌다
+  it('경합: c = n + 1 — 끝내기 먼저 → nonce n 통과 → nonce n + 1 SessionBounded; 거래 먼저 → 끝내기 → 같은 끝 상태', async () => {
+    const st = withInput(await statement());
+    for (const order of ['end-first', 'tx-first']) {
+      const { wallet } = await deployStack(st);
+      const pk = BigInt(st.session.address);
+      let p = await signedPayload(st, wallet);
+      await (await wallet.execute(p.payload, p.sig, st.a, st.b, st.c, st.pub)).wait();   // nonce 0 → 1, n = 1
+      const n = await wallet.nonce();
+      const tx = await signedPayload(st, wallet);                                           // nonce n 에 서명
+      const endS = await endSig(st.session, wallet, { c: n + 1n });
+      if (order === 'end-first') {
+        await (await wallet.endSession(pk, n + 1n, endS)).wait();
+        const rc = await (await wallet.execute(tx.payload, tx.sig, st.a, st.b, st.c, st.pub)).wait();
+        expect(parseExecuteReceipt(rc, wallet.target).executed.success, order).to.equal(true);
+      } else {
+        const rc = await (await wallet.execute(tx.payload, tx.sig, st.a, st.b, st.c, st.pub)).wait();
+        expect(parseExecuteReceipt(rc, wallet.target).executed.success, order).to.equal(true);
+        await (await wallet.endSession(pk, n + 1n, endS)).wait();
+      }
+      expect(await wallet.nonce(), order).to.equal(n + 1n);
+      expect(await wallet.sessionBound(pk), order).to.equal(n + 2n);
+      p = await signedPayload(st, wallet);                                                  // nonce n + 1
+      await expect(wallet.execute(p.payload, p.sig, st.a, st.b, st.c, st.pub), order).to.be.revertedWithCustomError(wallet, 'SessionBounded').withArgs(pk, n + 1n);
+    }
+  });
+
+  it('경합: c = n — 끝내기 먼저면 nonce n 거래가 SessionBounded, 거래 먼저면 통과(그 뒤 끝내기도 된다)', async () => {
+    const st = withInput(await statement());
+    for (const order of ['end-first', 'tx-first']) {
+      const { wallet } = await deployStack(st);
+      const pk = BigInt(st.session.address);
+      const n = await wallet.nonce();
+      const tx = await signedPayload(st, wallet);
+      const endS = await endSig(st.session, wallet, { c: n });
+      if (order === 'end-first') {
+        await (await wallet.endSession(pk, n, endS)).wait();
+        await expect(wallet.execute(tx.payload, tx.sig, st.a, st.b, st.c, st.pub)).to.be.revertedWithCustomError(wallet, 'SessionBounded').withArgs(pk, n);
+        expect(await wallet.nonce()).to.equal(n);
+      } else {
+        const rc = await (await wallet.execute(tx.payload, tx.sig, st.a, st.b, st.c, st.pub)).wait();
+        expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(true);
+        await expect(wallet.endSession(pk, n, endS)).to.emit(wallet, 'SessionEnded').withArgs(pk, n);
+        expect(await wallet.nonce()).to.equal(n + 1n);
+      }
+      expect(await wallet.sessionBound(pk), order).to.equal(n + 1n);
+    }
+  });
+
+  it('endSession: 다른 세션 키는 영향이 없다 — 한 키를 끝내도 다른 키의 sessionBound 는 0 이고 그 키의 거래는 통과한다', async () => {
+    const s1 = ethers.Wallet.createRandom(), s2 = ethers.Wallet.createRandom();
+    const A = withInput(await statement({ session: s1 }));
+    const B = withInput(await statement({ session: s2 }));
+    const { wallet } = await deployStack(A);
+    await (await endWith(wallet, s1, 0n)).wait();
+    expect(await wallet.sessionBound(BigInt(s2.address))).to.equal(0n);
+    const p = await signedPayload(B, wallet);
+    const rc = await (await wallet.execute(p.payload, p.sig, B.a, B.b, B.c, B.pub)).wait();
+    expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(true);
+    // s1 의 서명은 s2 를 끝내지 못한다(다른 계정에 묶인 서명도 — 위 BadSignature 사례)
+    await expect(wallet.endSession(BigInt(s2.address), 0n, await endSig(s1, wallet, { pk_i: BigInt(s2.address), c: 0n }))).to.be.revertedWithCustomError(wallet, 'BadSignature');
+  });
+
+  // ── 2026-12-23 스펙 attacks-counter-multinode §5: 안쪽 호출 실패의 까닭(익스플로러의 Logs 탭) ──────────────────────
+  it('안쪽 호출: 잔액 초과 → InnerCallInsufficientBalance(nonce, 잔액, 금액) + Executed(false), InnerCallReverted 없음, nonce 오름', async () => {
+    const S = withInput(await statement());   // 스위트 뒤쪽이라 공유 ST 의 maxHeight 가 지났을 수 있다
+    const { wallet } = await deployStack(S);
+    const bal = await ethers.provider.getBalance(wallet.target);
+    const value = ethers.parseEther('1000');
+    const { payload, sig } = await signedPayload(S, wallet, { value });
+    const rc = await (await wallet.execute(payload, sig, S.a, S.b, S.c, S.pub)).wait();
+    expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(false);
+    expect(eventsOf(wallet, rc, 'InnerCallInsufficientBalance').map((e) => [e.args.nonceUsed, e.args.balance, e.args.value])).to.deep.equal([[0n, bal, value]]);
+    expect(eventsOf(wallet, rc, 'InnerCallReverted')).to.have.length(0);
+    expect(await wallet.nonce()).to.equal(1n);
+  });
+
+  it('안쪽 호출: Error(string) 으로 되돌리는 대상 → InnerCallReverted(nonce, 그 글자, 되돌림 값); 글자 없는 되돌림 → reason 빈 글자; 성공이면 두 이벤트 모두 없음', async () => {
+    const S = withInput(await statement());
+    const { wallet, factory } = await deployStack(S);
+    const Gate = await ethers.getContractFactory('AttrGate');
+    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([410n]), 19n);
+    // (가) AttrGate.claim — 이 성명은 mask 0 이라 "need slot0"
+    let p = await signedPayload(S, wallet, { to: await gate.getAddress(), data: gate.interface.encodeFunctionData('claim') });
+    let rc = await (await wallet.execute(p.payload, p.sig, S.a, S.b, S.c, S.pub)).wait();
+    expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(false);
+    let ev = eventsOf(wallet, rc, 'InnerCallReverted');
+    expect(ev).to.have.length(1);
+    expect(ev[0].args.nonceUsed).to.equal(0n);
+    expect(ev[0].args.reason).to.equal('need slot0');
+    expect(ev[0].args.returnData).to.equal('0x08c379a0' + ethers.AbiCoder.defaultAbiCoder().encode(['string'], ['need slot0']).slice(2));
+    expect(eventsOf(wallet, rc, 'InnerCallInsufficientBalance')).to.have.length(0);
+    // (나) receive() 만 있는 다른 계정에 data 를 실으면 글자 없이 되돌린다 → reason 빈 글자, returnData 0x
+    const otherPpid = BigInt(S.input().PPID) + 1n;
+    await (await factory.deploy(otherPpid)).wait();
+    p = await signedPayload(S, wallet, { to: await factory.computeAddress(otherPpid), data: '0x01' });
+    rc = await (await wallet.execute(p.payload, p.sig, S.a, S.b, S.c, S.pub)).wait();
+    ev = eventsOf(wallet, rc, 'InnerCallReverted');
+    expect(ev.map((e) => [e.args.nonceUsed, e.args.reason, e.args.returnData])).to.deep.equal([[1n, '', '0x']]);
+    // (다) 성공 — 두 이벤트 모두 없음
+    p = await signedPayload(S, wallet, { value: ethers.parseEther('0.01') });
+    rc = await (await wallet.execute(p.payload, p.sig, S.a, S.b, S.c, S.pub)).wait();
+    expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(true);
+    expect(eventsOf(wallet, rc, 'InnerCallReverted')).to.have.length(0);
+    expect(eventsOf(wallet, rc, 'InnerCallInsufficientBalance')).to.have.length(0);
+    expect(await wallet.nonce()).to.equal(3n);
   });
 
   it('endSession 뒤 그 세션 키의 execute 는 SessionBounded(pk_i, c); 같은 계정의 다른 세션 키는 계속 실행된다', async () => {
@@ -633,7 +782,7 @@ describe('Mode3Wallet', function () {
     let p = await signedPayload(A, wallet);
     await (await wallet.execute(p.payload, p.sig, A.a, A.b, A.c, A.pub)).wait();   // nonce 0 → 1
     const pk1 = BigInt(s1.address);
-    await (await wallet.endSession(pk1, await endSig(s1, wallet))).wait();          // c = 1
+    await (await wallet.endSession(pk1, 1n, await endSig(s1, wallet, { c: 1n }))).wait();   // c = 1
     p = await signedPayload(A, wallet);
     await expect(wallet.execute(p.payload, p.sig, A.a, A.b, A.c, A.pub)).to.be.revertedWithCustomError(wallet, 'SessionBounded').withArgs(pk1, 1n);
     p = await signedPayload(B, wallet);
@@ -649,7 +798,7 @@ describe('Mode3Wallet', function () {
     const { wallet } = await deployStack(st);
     const fresh = ethers.Wallet.createRandom();
     const pk = BigInt(fresh.address);
-    await expect(wallet.endSession(pk, await endSig(fresh, wallet))).to.emit(wallet, 'SessionEnded').withArgs(pk, 0n);
+    await expect(wallet.endSession(pk, 0n, await endSig(fresh, wallet, { c: 0n }))).to.emit(wallet, 'SessionEnded').withArgs(pk, 0n);
     expect(await wallet.sessionBound(pk)).to.equal(1n);
     expect(await wallet.sessionBound(BigInt(st.session.address))).to.equal(0n, '다른 세션의 칸은 그대로');
     const p = await signedPayload(st, wallet);
