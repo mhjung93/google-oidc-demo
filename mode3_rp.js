@@ -1252,7 +1252,10 @@ function joinInflight(map, key, run) {
 /** 가스 추정·호출의 되돌림 이름(계정 ABI 의 오류) — 이름을 모르는 되돌림(빈 0x·모르는 선택자)은 'unknown'. 되돌림이 아닌 실패는 null:
  *  ethers 는 eth_estimateGas·eth_call 의 어떤 RPC 오류든 CALL_EXCEPTION 으로 싸므로(되돌림 데이터 없음 — data null) 데이터가 있는 것만 되돌림으로 본다(지갑 chain.revertNameAt 과 같은 판단). */
 const rejectNameOf = (e) => {
-  if (e?.code !== 'CALL_EXCEPTION' || typeof e.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(e.data)) return null;
+  if (e?.code !== 'CALL_EXCEPTION') return null;
+  // geth(응용 체인 노드 셋, 2026-12-23)는 데이터 없는 되돌림을 data 없는 RPC 오류 "execution reverted" 로 낸다(hardhat 은 data '0x') — ethers 가 그것을 data null 로 싼다. 이름 없는 되돌림이다
+  if (e.data == null && /^execution reverted$/i.test(String(e.info?.error?.message ?? ''))) return 'unknown';
+  if (typeof e.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(e.data)) return null;
   if (e.data.length < 10) return 'unknown';
   try { return walletInterface.parseError(e.data)?.name ?? 'unknown'; } catch { return 'unknown'; }
 };
