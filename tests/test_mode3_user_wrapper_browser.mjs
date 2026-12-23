@@ -444,8 +444,8 @@ try {
     assert.equal((await chainRead.getTransaction(sent.hash)).from, await signer.getAddress());
     // 2026-12-07(스펙 no-rcl §9): session(x) — 그 거래의 계정 nonce 와 세션 키의 counter. 끝내지 않았으면 counter 0
     const ss = await H.session(x);
-    assert.deepEqual(Object.keys(ss).sort(), ['account', 'bound', 'ended', 'endedAtNonce', 'nonce', 'pk_i']);
-    assert.equal(ss.account, x.account); assert.equal(ss.pk_i, x.pub[PUB_INDEX.PK_I]); assert.equal(ss.bound, '0'); assert.equal(ss.ended, false); assert.equal(ss.endedAtNonce, null);
+    assert.deepEqual(Object.keys(ss).sort(), ['account', 'bound', 'c', 'ended', 'nonce', 'pk_i']);   // 2026-12-23: endedAtNonce → c(세션 키가 서명한 값)
+    assert.equal(ss.account, x.account); assert.equal(ss.pk_i, x.pub[PUB_INDEX.PK_I]); assert.equal(ss.bound, '0'); assert.equal(ss.ended, false); assert.equal(ss.c, null);
     assert.ok(BigInt(ss.nonce) > BigInt(x.payload.nonce), `계정 nonce 가 그 거래 뒤로 오르지 않았다: ${ss.nonce}`);
     assert.deepEqual(await H.session({ account: x.account, pk_i: x.pub[PUB_INDEX.PK_I] }), ss, '{ account, pk_i } 로도 같은 값');
   });
@@ -863,13 +863,13 @@ try {
     // 체인: 그 세션 키의 counter 가 적혔다(콘솔 도우미 session 이 읽는 값). 지갑: 세션·세션 키가 남고 ended 에 끝낸 nonce
     const account = s.account ?? (await accountAddr(info2.factoryAddress, s.PPID));
     const ss = await consoleH.session({ account, pk_i: s.pk_i });
-    assert.equal(ss.ended, true, j(ss)); assert.equal(BigInt(ss.bound), BigInt(ss.endedAtNonce) + 1n); assert.ok(BigInt(ss.nonce) >= BigInt(ss.endedAtNonce));
+    assert.equal(ss.ended, true, j(ss)); assert.equal(BigInt(ss.bound), BigInt(ss.c) + 1n); assert.ok(BigInt(ss.nonce) >= BigInt(ss.c));
     { const d = await idbDump(page); assert.ok(d.sessions?.[r_s], '끝낸 세션이 지갑에서 지워졌다(거래가 거절될 때까지 남아야 한다)'); assert.ok(d[`sk:${r_s}`], '끝낸 세션의 세션 키가 지워졌다');
-      assert.equal(String(d.sessions[r_s].ended?.atNonce), String(ss.endedAtNonce), j(d.sessions[r_s].ended)); }
+      assert.equal(String(d.sessions[r_s].ended?.atNonce), String(ss.c), j(d.sessions[r_s].ended)); }
     // 세션 상자: "끝냄 — 체인에 기록됨(nonce N)" 과 끝낸 거래의 링크, 끝내기 버튼은 없다
     await page.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions .session-ended')].some((e) => e.closest('div') && [...e.closest('div').querySelectorAll('dd code')].some((c) => c.title === pp)), s.PPID, { timeout: 15_000 });
     { const box = await sessionBox(page, s.PPID);
-      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(nonce ${ss.endedAtNonce})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, true, '끝낸 세션의 끝내기 버튼이 없다(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다. 누르면 계정이 SessionAlreadyEnded 로 거절한다)');
+      assert.ok(box.ended?.startsWith(`끝냄 — 체인에 기록됨(nonce ${ss.c})`), j(box)); assert.equal(box.endedHref, `${EXPLORER}/tx/${link.title}`, j(box)); assert.equal(box.endBtn, true, '끝낸 세션의 끝내기 버튼이 없다(2026-12-20 9부 M6 — 버튼을 미리 막지 않는다. 누르면 계정이 SessionAlreadyEnded 로 거절한다)');
       // 2026-12-11(D11): 유효 블록 줄이 없다 — "끝냄 — 체인에 기록됨" 은 사용자가 스스로 한 일의 기록이라 남는다
       assert.ok(!/블록 \d+까지|남음|유효 블록/.test(box.text), `끝낸 세션에 유효 블록 줄: ${box.text}`); }
     await page.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 15_000 }); await shot(page, 'user_session_ended');
@@ -880,7 +880,7 @@ try {
     // 출금 → 계정이 SessionBounded 로 거절(체인에 실패한 거래가 남는다) → 출금 칸의 거절 문장·거래 링크, 화면은 로그인 그대로(2026-12-18)
     const rj = await withdrawRejected(p2, A.ctx);
     await shot(p2, 'rp_tx_rejected_bounded');
-    assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.endedAtNonce} 에서 끝났습니다.`), rj.text);
+    assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.c} 에서 끝났습니다.`), rj.text);
     assert.ok(rj.text.includes('잔액은 그대로입니다'), rj.text); assert.ok(rj.text.includes('"로그아웃" 을 누른 뒤 다시 로그인하세요'), `할 일("로그아웃" → 다시 로그인)이 없다: ${rj.text}`);
     assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
     assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
@@ -889,7 +889,7 @@ try {
     // 다시 누르면 같은 거절 — 2026-12-20(9부 M3) 부터 중계가 새 거래로 보내 계정이 다시 거절한다(그전에는 처음 거래의 해시로 repeat), 화면은 그대로
     let rj2Hash = null;
     { const rj2 = await withdrawRejected(p2, A.ctx); assert.match(rj2.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj2)); assert.notEqual(rj2.link.title, rj.link.title, `다시 누른 거절이 처음 거래를 보였다: ${j(rj2.link)}`); rj2Hash = rj2.link.title;
-      assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assert.ok(rj2.text.includes(`nonce ${ss.endedAtNonce} 에서 끝났습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
+      assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assert.ok(rj2.text.includes(`nonce ${ss.c} 에서 끝났습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
     await reloadStaysLoggedIn(p2, '끝낸 세션의 출금이 거절된 뒤');
     // 지갑·서비스에 그 세션이 남고, "보낸 트랜잭션" 에 사유가 붙는다(한 번만). 다른 서비스(zkONE)의 세션은 그대로
     await page.bringToFront();
@@ -909,7 +909,7 @@ try {
       await cp.fill('#cmd', `await session({ account: '${account}', pk_i: '${s.pk_i}' })`); await cp.press('#cmd', 'Enter');
       await cp.waitForFunction(() => !document.querySelector('#cmd').disabled && !document.querySelector('.con-wait'), null, { timeout: 60_000 });
       const out = await cp.$eval('.con-entry:last-child', (e) => e.innerText);
-      assert.ok(out.includes('끝남') && out.includes(`계정 nonce ${ss.endedAtNonce} 에서 끝났습니다`), out);
+      assert.ok(out.includes('끝남') && out.includes(`계정 nonce ${ss.c} 에서 끝났습니다`), out);
       await shot(cp, 'console_session_ended'); await cp.close(); }
     await page.close(); await p2.close(); await rpPage.close();
   });
@@ -1077,6 +1077,87 @@ try {
       } finally { await W.ctx.unroute('**/api/mode3/relay'); }
       await rpPage.close(); await up.close();
     } finally { await W.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidW }).catch(() => {}); }
+  });
+  // 2026-12-23(스펙 attacks-counter-multinode §3.3): /user 세션 상자의 "거래와 끝내기를 함께 보내기" — 끝내기가 서명된 c 를 싣는다. c = n + 1 이면 함께 보낸 거래(nonce n)는
+  // 어느 순서로 채굴돼도 통과하고 그 뒤 거래는 SessionBounded, c = n 이면 끝내기가 먼저 채굴된 때만 거래가 SessionBounded(한 노드라 순서는 닿은 순서 — 결과 문장이 실제 순서와 맞는지 본다)
+  await t('거래와 끝내기를 함께 보내기: 버튼 → 칸 → 틀린 주소·금액은 그 칸의 사유(패스키 없음) → 확인 창 → 패스키 한 번 → 결과(c = n + 1: 거래 통과·끝냄·먼저 채굴된 것·두 거래 링크·낸 길) → 그 세션의 다음 거래는 체인에서 SessionBounded; c = n 의 결과 문장이 실제 순서와 맞는다', async () => {
+    const R = await newBrowserWith('9f'.repeat(32)), uidR = uidOf(google.provider, 'google-user-RC');
+    const asR = () => { google.setNextSub('google-user-RC'); google.setNextClaims({ email: 'race@example.com', email_verified: true }); };
+    try {
+      asR(); const { rpPage } = await startLogin(R.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const up = await openUser(await R.ctx.newPage());
+      const sessionOf = async () => { const d = await idbDump(up); return Object.entries(d.sessions ?? {}).find(([, v]) => String(v.arid) === String(info1.arid)) ?? []; };
+      const nonceOf = async (addr) => ((await chainRead.getCode(addr)) === '0x' ? 0n : BigInt(await chainRead.call({ to: addr, data: walletInterface.encodeFunctionData('nonce', []) })));
+      const P = (rs) => `.race-panel[data-rs="${rs}"]`;
+      /** 그 세션 상자의 "거래와 끝내기를 함께 보내기" 를 눌러 칸을 연다(이미 열려 있으면 그대로). */
+      const openPanel = async (pp, rs) => {
+        await up.waitForFunction((x) => [...document.querySelectorAll('#sessionActions dd code')].some((e) => e.title === x), pp, { timeout: 15_000 });
+        if (!(await up.evaluate((sel) => document.querySelector(sel)?.checkVisibility() === true, P(rs)))) {
+          await up.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); [...box.querySelectorAll('button')].find((b) => b.textContent === '거래와 끝내기를 함께 보내기').click(); }, pp);
+        }
+        await up.waitForSelector(`${P(rs)}`, { state: 'visible', timeout: 10_000 });
+      };
+      const settled = (rs) => up.waitForFunction((sel) => { const v = document.querySelector(`${sel} .race-result`); return v && (v.classList.contains('ok') || v.classList.contains('bad')); }, P(rs), { timeout: 120_000 });
+      const clearResult = (rs) => up.evaluate((sel) => { const v = document.querySelector(`${sel} .race-result`); v.__verdictArgs = null; v.className = 'race-result'; v.textContent = ''; }, P(rs));
+      let [r_s, s] = await sessionOf(); assert.ok(r_s, '시험 전제: zkONE 세션');
+      const account = await accountAddr(s.factoryAddress, s.PPID);
+      await openPanel(s.PPID, r_s);
+      // 칸: 받는 주소·금액(ETH)·c 고르기 둘(기본 n + 1)·"함께 보내기"
+      { const st = await up.evaluate((sel) => { const p = document.querySelector(sel); return { text: p.innerText, radios: [...p.querySelectorAll('input.race-c')].map((r) => [r.value, r.checked]), send: [...p.querySelectorAll('button')].map((b) => b.textContent) }; }, P(r_s));
+        assert.deepEqual(st.radios, [['next', true], ['now', false]], j(st)); assert.ok(st.send.includes('함께 보내기'), j(st));
+        assert.ok(st.text.includes('c = n + 1 — 함께 보낸 거래까지 허용') && st.text.includes('c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)'), st.text);
+        assert.ok(!/릴레이|\bRP\b/.test(st.text), `사용자 화면에 릴레이·RP: ${st.text}`); }
+      // 형식이 틀린 주소·금액: 패스키·확인 창 없이 그 칸에 사유
+      const h0 = { ...R.hits }, d0 = R.dialogs.length;
+      for (const [field, val, reason] of [['.race-to', '0x1234', 'bad_address'], ['.race-value', 'abc', 'bad_amount']]) {
+        await up.fill(`${P(r_s)} .race-to`, '0x000000000000000000000000000000000000dEaD'); await up.fill(`${P(r_s)} .race-value`, '0');
+        await up.fill(`${P(r_s)} ${field}`, val); await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
+        const want = await up.evaluate((k) => Demo.reason(k).title, reason);
+        await waitText(up, `${P(r_s)} .race-result`, want, 5_000);
+      }
+      assert.deepEqual(R.hits, h0, '형식 오류에 패스키를 물었다'); assert.equal(R.dialogs.length, d0, '형식 오류에 확인 창이 떴다');
+      // c = n + 1
+      await up.fill(`${P(r_s)} .race-to`, '0x000000000000000000000000000000000000dEaD'); await up.fill(`${P(r_s)} .race-value`, '0');
+      const n = await nonceOf(account), g0 = R.hits.get;
+      await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
+      assert.ok(R.dialogs.at(-1)?.includes('zkONE') && R.dialogs.at(-1)?.includes('되돌릴 수 없습니다'), `확인 창: ${R.dialogs.at(-1)}`);
+      assert.ok(R.hits.get - g0 <= 1, `패스키는 많아야 한 번(열린 /user 가 salt 를 들고 있으면 묻지 않는다): ${R.hits.get - g0}`);
+      { const v = await text(up, `${P(r_s)} .race-result`), first = await up.$eval(`${P(r_s)} .race-result`, (e) => e.dataset.first ?? '');
+        const links = await up.$$eval(`${P(r_s)} .race-result a`, (as) => as.map((a) => ({ href: a.href, title: a.title })));
+        assert.ok(v.includes(`끝내기의 c = ${n + 1n}, 함께 보낸 거래의 nonce = ${n}`), v);
+        assert.ok(v.includes(`거래: 계정이 받았습니다 — nonce ${n} 은 c = ${n + 1n} 보다 작아 끝내기가 먼저 실려도 이 세션의 거래입니다.`), v);
+        assert.ok(v.includes(`끝내기: 계정에 적혔습니다(c = ${n + 1n}) — 이 세션 키의 거래는 nonce ${n + 1n} 부터 받지 않습니다.`), v);
+        assert.ok(['tx', 'end'].includes(first), `먼저 채굴된 것: ${first} — ${v}`); assert.ok(v.includes('먼저 채굴된 것:') && v.includes('낸 길 — 거래: 평소 길 · 끝내기: 평소 길'), v);
+        assert.equal(links.length, 2, j(links));
+        for (const l of links) { assert.equal(l.href, `${EXPLORER}/tx/${l.title}`, j(l)); assert.equal((await chainRead.getTransactionReceipt(l.title))?.status, 1, j(l)); }
+        assert.ok(!/릴레이|\bRP\b/.test(v), v); }
+      assert.equal(await nonceOf(account), n + 1n); assert.equal((await consoleH.session({ account, pk_i: s.pk_i })).c, (n + 1n).toString());
+      await up.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions .session-ended')].some((e) => [...e.closest('div').querySelectorAll('dd code')].some((c) => c.title === pp)), s.PPID, { timeout: 15_000 });
+      await shot(up, 'user_race_next');
+      // 이어서 그 세션의 거래(nonce n + 1)는 체인에서 SessionBounded — 사용자 페이지의 "트랜잭션 보내기"
+      await up.waitForFunction((x) => [...document.querySelectorAll('#txSession option')].some((o) => o.value === x), r_s, { timeout: 15_000 });
+      await up.selectOption('#txSession', r_s); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', TX_AMT); await up.fill('#txData', '0x');
+      await up.click('#txBtn'); await waitText(up, '#txVerdict', '거래가 거절됐습니다', 120_000);
+      { const tv = await text(up, '#txVerdict'), a = await up.$eval('#txVerdict a', (x) => x.title);
+        assert.ok(tv.includes(`이 세션은 nonce ${n + 1n} 에서 끝났습니다`), tv); assert.equal(await revertNameOf(a), 'SessionBounded'); }
+      // c = n: 새로 로그인한 세션 — 결과 문장이 실제로 먼저 채굴된 쪽과 맞는다
+      await logoutThenLogin(rpPage, asR);
+      await up.waitForFunction((old) => { const t = document.querySelector('#sessionActions')?.innerText ?? ''; return t.length > 0 && !document.querySelector(`.race-panel[data-rs="${old}"]`); }, r_s, { timeout: 30_000 }).catch(() => null);
+      [r_s, s] = await sessionOf(); assert.ok(r_s, '시험 전제: 새 zkONE 세션');
+      await openPanel(s.PPID, r_s);
+      await up.check(`${P(r_s)} input.race-c[value="now"]`);
+      const m = await nonceOf(account);
+      await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
+      { const v = await text(up, `${P(r_s)} .race-result`), first = await up.$eval(`${P(r_s)} .race-result`, (e) => e.dataset.first ?? '');
+        const txHash = await up.$eval(`${P(r_s)} .race-result a.race-tx-link`, (a) => a.title);
+        const ok = (await chainRead.getTransactionReceipt(txHash))?.status === 1;
+        assert.ok(v.includes(`끝내기의 c = ${m}, 함께 보낸 거래의 nonce = ${m}`), v);
+        if (first === 'end') { assert.equal(ok, false, '끝내기가 먼저인데 거래가 통과했다'); assert.ok(v.includes('거래: 체인에서 거절됨 — SessionBounded') && v.includes(`끝내기(c = ${m})가 먼저 채굴돼 nonce ${m} 의 거래를 받지 않았습니다.`), v); }
+        else { assert.equal(first, 'tx', v); assert.equal(ok, true, '거래가 먼저인데 거절됐다'); assert.ok(v.includes('거래: 계정이 받았습니다 — 끝내기보다 먼저 채굴돼 그때는 세션이 끝나 있지 않았습니다.'), v); }
+        console.log(`      c = n 의 실제 순서: ${first === 'end' ? '끝내기 먼저' : '거래 먼저'}`); }
+      await shot(up, 'user_race_now');
+      await rpPage.close(); await up.close();
+    } finally { await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidR }).catch(() => {}); }
   });
   // 2026-11-24(스펙 home-and-account-recovery T1, §6 Q1): 누구에게 로그인하는지 밝히는 이름 — "Google 로 로그인" 처럼
   await t('Google 계정 고르기 화면을 요청하지 않는다: 등록된 브라우저의 로그인은 아는 계정을 login_hint 로 넘기고 prompt 가 없다(prompt=none 도 아니다)', async () => {
@@ -2764,7 +2845,7 @@ try {
       const ss = await consoleH.session({ account, pk_i: s.pk_i }); assert.equal(ss.ended, true, j(ss));
       const rj = await withdrawRejected(one, E.ctx);
       await shot(one, 'rp_tx_rejected_bounded_old_session');
-      assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.endedAtNonce} 에서 끝났습니다.`), rj.text);
+      assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.c} 에서 끝났습니다.`), rj.text);
       assert.ok(rj.text.includes('잔액은 그대로입니다'), rj.text);
       assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
       const rc = await chainRead.getTransactionReceipt(rj.link.title);

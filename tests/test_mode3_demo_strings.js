@@ -1441,5 +1441,21 @@ t('6차 D4: 이 브라우저의 기록으로 멈춘 갈래(_local)의 사유는 
     for (const l of ['ko', 'en']) { const a = S.reasonText(S.reasons.wrapper_account_mismatch, l).action; assert.equal(/새로 고치|reload/i.test(a), false, `wrapper_account_mismatch.${l}: ${a}`); }
   } finally { Object.assign(S, keep); }
 });
+t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 함께 보내기" 의 문구가 ko·en 에 있고, 사용자 화면이라 RP·릴레이·아포스트로피가 없다; c 고르기는 스펙의 글자 그대로; 콘솔의 c 문장', () => {
+  const keys = ['wallet_race_open', 'wallet_race_desc', 'wallet_race_c_next', 'wallet_race_c_now', 'wallet_race_send', 'confirm_race_end', 'wallet_race_sending', 'wallet_race_failed', 'wallet_race_title',
+    'wallet_race_ended', 'wallet_race_line_c', 'wallet_race_line_first', 'wallet_race_first_unknown', 'wallet_race_tx_word', 'wallet_race_end_word', 'wallet_race_tx_ok_below', 'wallet_race_tx_ok_first', 'wallet_race_tx_ok',
+    'wallet_race_tx_rejected', 'wallet_race_tx_bounded_first', 'wallet_race_tx_inner', 'wallet_race_tx_failed', 'wallet_race_end_ok', 'wallet_race_end_rejected', 'wallet_race_end_failed', 'wallet_race_lanes', 'wallet_race_lane_main',
+    'wallet_race_tx_link', 'wallet_race_end_link', 'console_session_ended_open_note'];
+  for (const k of keys) {
+    assert.ok(S.ui[k]?.ko && S.ui[k]?.en, `문구 ${k} 가 없다`);
+    assert.equal(/['’]/.test(S.ui[k].en), false, `${k}.en 에 아포스트로피`);
+    assert.equal(/\bRP\b|릴레이|relay/i.test(`${S.ui[k].ko} ${S.ui[k].en}`), false, `${k}: 사용자 화면에 RP·릴레이`);
+  }
+  assert.equal(S.ui.wallet_race_open.ko, '거래와 끝내기를 함께 보내기'); assert.equal(S.ui.wallet_race_open.en, 'Send a transaction and end the session together');
+  assert.equal(S.ui.wallet_race_c_next.ko, 'c = n + 1 — 함께 보낸 거래까지 허용'); assert.equal(S.ui.wallet_race_c_now.ko, 'c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)');
+  assert.equal(S.ui.wallet_race_send.ko, '함께 보내기');
+  assert.ok(S.ui.confirm_race_end.ko.includes('{svc}') && S.ui.confirm_race_end.ko.includes('되돌릴 수 없습니다'), S.ui.confirm_race_end.ko);
+  assert.equal(S.ui.console_session_at.ko, '끝내기의 c');
+});
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
