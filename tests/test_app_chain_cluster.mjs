@@ -143,6 +143,10 @@ async function caseService() {
     // 계정을 먼저 배포해 둔다(평소 길) — 배포 전 계정에 두 요청이 동시에 오면 둘 다 배포를 내 하나가 되돌려진다(노드 수와 무관한 지금의 동작)
     const x0 = await tx(); const r0 = await relay({ to: x0.walletAddr, data: x0.calldata });
     assert.equal(r0.status, 200, j(r0.body)); assert.equal((await waitReceipt(provider, r0.body.txHash, { timeoutMs: 30_000 }))?.status, 1);
+    // 받는 주소가 이 서비스의 계정이 아닌 컨트랙트(팩토리)면 거래 없이 relay_bad_target(hardhat 과 같게) — geth 는 데이터 없는 되돌림을 data 없는 오류("execution reverted")로 낸다(hardhat 은 0x).
+    // 호환 확인에서 test_mode3_rp_relay 의 같은 사례가 503 chain_unavailable 로 끝났다(t3b2_compat_test_mode3_rp_relay.log)
+    const rb = await relay({ to: info.factoryAddress, data: x0.calldata });
+    assert.equal(rb.status, 400, j(rb.body)); assert.equal(rb.body.reason, 'relay_bad_target', j(rb.body));
     const laneP = providers([URLS[1], URLS[2]]);
     const [a13, a14] = await Promise.all(laneP.map(async (p) => ethers.getAddress((await p.send('eth_accounts', []))[0])));
     for (const p of laneP) p.destroy();
