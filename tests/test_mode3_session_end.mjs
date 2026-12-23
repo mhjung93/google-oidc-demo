@@ -221,8 +221,8 @@ try {
     assert.equal(await alive(A.r_s), true, '거절된 끝내기가 세션을 지우면 안 된다');
   });
 
-  // 2026-12-23(스펙 attacks-counter-multinode §3.1·§3.2): c 는 세션 키가 서명한 값 — 계정은 낮추기만 받는다. 서비스는 미리 자르지 않는다(이미 끝났으면 거래로 나가 계정이 거절한다)
-  await t('c 규칙: 서명한 c 로 끝낸다(atNonce = c) — 같거나 높은 c 는 SessionAlreadyEnded(atNonce 는 체인의 값), 더 낮은 c 는 다시 끝난다; race: true 면 blockNumber·txIndex·lane(main)이 영수증과 같다; 콘솔 session(x) 가 c 를 보인다', async () => {
+  // (c 규칙 사례는 아래 "체인을 읽지 못할 때" 앞으로 옮겼다 — 같은 사용자의 새 로그인이 앞 사례들의 세션 A 를 바꾸지 않게)
+  const cRuleCase = async () => {
     const G = await loginAtService(stack, u, { provider }); assert.equal(G.r.body.ok, true, j(G.r.body));
     const r1 = await end({ ...(await endBody(PPID, G.session, { c: 5n })), race: true });
     assert.equal(r1.status, 200, j(r1.body)); assert.equal(r1.body.ok, true); assert.equal(r1.body.atNonce, '5'); assert.equal(r1.body.lane, 'main');
@@ -241,7 +241,7 @@ try {
     assert.equal(ss.ended, true, j(ss)); assert.equal(ss.c, '2', j(ss)); assert.equal(ss.bound, '3'); assert.equal('endedAtNonce' in ss, false, j(ss));
     const live = await createConsoleHelpers({ provider }).session({ account, pk_i: createSessionKey().pk_i.toString() });
     assert.equal(live.ended, false); assert.equal(live.c, null);
-  });
+  };
 
   await t('끝난 세션의 거래: 중계가 미리 거르지 않고 보낸다 — 200 rejected SessionBounded, 영수증 status 0(실패한 거래가 체인에 남는다), 계정 nonce 그대로, 관리자 목록에 rejected', async () => {
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: A.proof, publicSignals: A.publicSignals, session: A.session });
@@ -496,7 +496,7 @@ try {
     assert.deepEqual(r.body, { ok: false, reason: 'revoked_session' }, j(r.body));
     assert.equal(await alive(B.r_s), true, '거절한 재검증이 서비스 세션을 잊었다');
     const n0 = await sentByRelayer();
-    const e = await end({ PPID, pk_i: B.session.pk_i.toString(), sig });
+    const e = await end(eb);
     await endRejected(e, 'SessionAlreadyEnded'); assert.equal(e.body.atNonce, '1', j(e.body));
     assert.equal(await sentByRelayer(), n0 + 1);
   });
@@ -784,6 +784,9 @@ try {
       assert.equal(tx.gasLimit, std > floor ? std : floor, `끝내기 거절 거래의 한도가 실행 가스 + 기본 가스가 아니다: ${tx.gasLimit}`);
     } finally { await stack.restartRp({ MODE3_RELAY_REJECT_GAS: '' }); }
   });
+
+  // 2026-12-23(스펙 attacks-counter-multinode §3.1·§3.2): c 는 세션 키가 서명한 값 — 계정은 낮추기만 받는다. 서비스는 미리 자르지 않는다(이미 끝났으면 거래로 나가 계정이 거절한다)
+  await t('c 규칙: 서명한 c 로 끝낸다(atNonce = c) — 같거나 높은 c 는 SessionAlreadyEnded(atNonce 는 체인의 값), 더 낮은 c 는 다시 끝난다; race: true 면 blockNumber·txIndex·lane(main)이 영수증과 같다; 콘솔 session(x) 가 c 를 보인다', cRuleCase);
 
   // ---- 체인을 읽지 못할 때(2026-12-07 RCL 제거 뒤 남긴 지적): 서비스를 RPC 중계 뒤로 다시 띄워(한도는 기본값으로 되돌린다 — 재기동이 메모리의 한도 창도 비운다)
   // 메서드 단위로 끊는다. eth_getCode 는 sessionEnded 만 쓴다(검증기의 root 읽기는 eth_blockNumber·eth_call) — 그것만 끊으면 sessionEnded 가 null 인 자리를 본다.
