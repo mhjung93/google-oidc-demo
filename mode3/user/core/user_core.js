@@ -2124,18 +2124,20 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 세 이름(SessionBounded·Expired·StaleRegistryRoot)은 아래의 지금 판정이 사유를 가린다 — 읽은 이름이 그 밖이면 그 이름, 읽지 못했거나(체인) 이름이 없으면 아래 판정 뒤 'unknown'.
         // InvalidProof 를 끝난 세션으로 가리지 않는다(계정은 nonce·counter·서명·성명·증명 차례로 본다 — 지금 상태의 counter 만 보면 틀린 증명의 거래도 SessionBounded 로 보인다)
         let named = null, stale = null;
+        // 그 거래가 끝난 세션의 것인가 — 계정의 식(execute: bound != 0 && payload.nonce + 1 >= bound) 그대로(2026-12-24 고치기 F5 — c = n + 1 로 끝낸 뒤 nonce n 은 이 세션의 거래다)
+        const boundsNonce = (bound) => bound !== 0n && BigInt(dec.payload.nonce) + 1n >= bound;
         if (WRAP && tx && receipt.blockNumber != null) { try { named = await chain.revertNameAt(tx, Number(receipt.blockNumber)); } catch { named = null; } }
         if (WRAP && named && !CHAIN_SESSION_REJECTS.has(named)) rejection = { rejected: named };
         // 읽은 이름이 세 이름 가운데 하나면 그 이름의 판정만 본다(9부 검토 판정 N8) — 지금 상태의 다른 사유로 바꿔 보이지 않는다(예: Expired 로 되돌려진 뒤 세션을 끝내도 SessionBounded 가 아니다).
         // 상태가 그 이름을 받쳐 주지 않거나 counter 를 못 읽으면 null(아래와 같은 규칙)
         // 셀프 피드백 4차 O4: 받쳐 주지 못해도 읽은 이름은 버리지 않는다 — rejectedUnconfirmed(화면은 "이름은 … 이지만 체인 상태로 확인하지 못했다")
-        else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && bound !== 0n ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null, rejectedUnconfirmed: named }; }
+        else if (WRAP && named === 'SessionBounded') { const bound = await chain.sessionBound(walletAddr, s.pk_i); rejection = bound !== null && boundsNonce(bound) ? { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() } : { rejected: null, rejectedUnconfirmed: named }; }
         else if (WRAP && named === 'Expired') rejection = receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height) ? { rejected: 'Expired', maxHeight: String(s.credential.max_height) } : { rejected: null, rejectedUnconfirmed: named };
         else if (WRAP && named === 'StaleRegistryRoot') rejection = (receipt.blockNumber != null ? staleVerdict(await staleRejection(tx, receipt, s)) : null) ?? { rejected: null, rejectedUnconfirmed: named };
         else {
           const bound = await chain.sessionBound(walletAddr, s.pk_i);
           if (bound === null) rejection = { rejected: null };
-          else if (bound !== 0n) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };
+          else if (boundsNonce(bound)) rejection = { rejected: 'SessionBounded', atNonce: (bound - 1n).toString() };
           else if (receipt.blockNumber != null && BigInt(receipt.blockNumber) > BigInt(s.credential.max_height)) rejection = { rejected: 'Expired', maxHeight: String(s.credential.max_height) };
           else if (WRAP && tx && receipt.blockNumber != null && (stale = staleVerdict(await staleRejection(tx, receipt, s)))) rejection = stale;   // 래퍼 방식만(검토 M-1)
           // 래퍼: 체인은 읽었고(status 0) 이름을 못 읽었으며(이름 없는 되돌림·다시 걸기 실패) 세 사유로도 가리지 못했다 — 'unknown'. 세 이름 가운데 하나를 읽었는데 세션의 상태가 그 사유를
@@ -2286,7 +2288,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         try { ({ res, body } = await postJson(`${s.origin}${config?.relayPath ?? '/api/mode3/relay'}`, { to: b.walletAddr, data: b.calldata, race: true, ...(b.expectReject ? { expectReject: b.expectReject } : {}) })); }
         catch (e) { return { ok: false, reason: 'rp_unreachable', detail: e?.message ?? null, ...none }; }
         const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
-        if (body?.ok !== true || !txHash) return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none };
+        // 서비스가 거래를 보낸 뒤 영수증을 읽지 못한 답(503 chain_unavailable + txHash — 2026-12-24 고치기 F3)은 "나가지 않았다" 가 아니다: 그 해시를 아래처럼 체인에서 읽는다
+        const sentUnread = body?.ok !== true && body?.reason === 'chain_unavailable' && Boolean(txHash);
+        if ((body?.ok !== true && !sentUnread) || !txHash) return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none };
         const lane = typeof body.lane === 'string' ? body.lane : null;
         await ops.noteSentTx({ r_s: rsKey, txHash, wallet: b.walletAddr, to, value: String(value) });
         // 결과는 지갑이 체인에서 읽는다(recordTx — 영수증이 아직 없으면 202). 서비스의 rejected 는 쓰지 않는다

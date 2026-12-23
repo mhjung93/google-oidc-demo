@@ -87,7 +87,7 @@ export function createChain({ provider, canonProvider = provider, logAddress, mi
       const k = `${factoryAddress}:${PPID}`; if (acct.has(k)) return acct.get(k);
       try { const a = await bounded(factoryAt(factoryAddress, provider).computeAddress(BigInt(PPID)), POINT_READ_MS); acct.set(k, a); return a; } catch { return null; }
     },
-    /** 계정의 세션 키별 counter(스펙 no-rcl §3.1): 0 = 끝난 적 없음, 아니면 c + 1(c = 끝낸 순간의 계정 nonce). 계정이 아직 배포되지 않았으면(코드 없음) 0n,
+    /** 계정의 세션 키별 counter(스펙 no-rcl §3.1): 0 = 끝난 적 없음, 아니면 c + 1(c = 끝내기 요청에 실은 값 — 세션 키가 서명한다, 2026-12-23 스펙 attacks-counter-multinode §3). 계정이 아직 배포되지 않았으면(코드 없음) 0n,
      *  읽지 못하면 null — 호출자가 chain_unavailable 로 다룬다. 3초 안에 답이 없어도 못 읽은 것과 같다(로그인·재검증·거래·끝내기 확인이 모두 이 읽기를 거친다 —
      *  RPC 가 멈추면 화면이 끝없이 기다리지 않게. 다른 체인 읽기의 1.2초보다 넉넉히 두어 정상 응답을 놓치지 않는다). */
     async sessionBound(account, pk_i) {
