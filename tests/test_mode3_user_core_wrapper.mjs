@@ -2097,10 +2097,10 @@ try {
   };
   /** 지갑의 저장소 전체(요청 키 wrapperKey 만 빼고 — zklLogin 은 그것만 지운다). */
   const kvZ = async (b) => { const all = {}; for (const k of await b.kv.keys()) if (!String(k).startsWith(WK)) all[k] = await b.kv.get(k); return j(all); };
-  /** zkIdP 쪽: 등록부(root·epoch·슬롯·게시 대기)·자격증명 수, 이 계정의 줄(lastZkl 만 빼고), 보관 사본·임시 사본(연결 열쇠로 읽는다). */
+  /** zkIdP 쪽: 등록부(root·epoch·슬롯·게시 대기)·자격증명 수, 이 계정의 줄, 보관 사본·임시 사본(연결 열쇠로 읽는다). */
   const ciaZ = async (b, uid) => {
     const { epoch, credCount, regRoot, registrySlots, pendingSlots } = (await cia.get('/cia/state')).body;
-    const { lastZkl, ...acct } = (await accounts()).find((a) => a.uid === uid);
+    const acct = (await accounts()).find((a) => a.uid === uid);
     const link = await linkWalletFromMat((await b.keys2()).copyMat), auid = (await auidOf({ s_u: BigInt(b.salt) })).toString(), ts = String(Date.now()).padStart(13, '0');
     const v = await cia.post('/cia/wrapper/vault', { op: 'get', auid, ts, link_sig: await link.signMessage(linkProofMessage({ op: 'vault-get', auid, ts }, AUD_Z)) });
     assert.equal(v.status, 200, j(v.body));
@@ -2218,7 +2218,9 @@ try {
     assert.equal(await kvZ(ZA), kv0, '지갑의 저장소가 바뀌었다');
     assert.equal(await ciaZ(ZA, UID_ZA), cia0, 'zkIdP 의 등록부·계정·사본이 바뀌었다');
     assert.equal(await reqKeyOf(ZA), undefined);
-    const z = (await accounts()).find((a) => a.uid === UID_ZA).lastZkl; assert.equal(z?.arid, BigInt(info.arid).toString(), 'zkIdP 는 이 서비스를 안다(D12)');
+    // 2026-12-23(스펙 attacks-counter-multinode §2.2): zkIdP 는 이 서비스를 안다 — 관리자 API 의 발급 기록(공격 ①)에 그 서비스의 줄이 생긴다(그전에는 계정 줄의 lastZkl)
+    const z = (await cia.adminGet('/cia/admin/attack/visits')).body.visits.filter((v) => v.uid === UID_ZA && v.kind === 'zkl').at(-1);
+    assert.equal(z?.arid, BigInt(info.arid).toString(), 'zkIdP 는 이 서비스를 안다');
   });
   await t('zklLogin ⑤: 같은 서비스에 zkIdP 로 로그인한 세션이 있는 채로 불러도 그 세션·세션 키가 남고(서비스 하나에 세션 하나 규칙을 쓰지 않는다) 그 세션의 출금이 성공한다', async () => {
     assert.ok(zkA, '시험 전제: ①');

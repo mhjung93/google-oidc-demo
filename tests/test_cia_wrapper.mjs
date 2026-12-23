@@ -1029,12 +1029,68 @@ try {
     const p2 = (await jwtVerify(y.r.body.id_token, createLocalJWKSet((await cia.get('/.well-known/jwks.json')).body), { issuer: AUD, audience: S2.arid })).payload;
     assert.equal(p2.sub, sub); assert.equal(p2.aud, BigInt(S2.arid).toString());
   });
-  await t('zkl_token: /cia/accounts 의 lastZkl = 가장 최근 하나 { arid, name, at } — 받은 적 없는 계정은 null', async () => {
+  // ---- 공격 시연(스펙 2026-12-23 attacks-counter-multinode §2.2·§2.4): zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록과, 건네받은 식별자로 사용자 찾기 ----
+  const visitsOf = async () => { const r = await cia.adminGet('/cia/admin/attack/visits'); assert.equal(r.status, 200, j(r.body)); return r.body; };
+  const whois = (value) => cia.adminPost('/cia/admin/attack/whois', { value });
+  await t('공격 ①: zkl_token 이 낼 때마다 발급 기록에 { at, uid, email, kind:"zkl", arid, name } 한 줄 — /cia/accounts 에는 lastZkl 이 없다', async () => {
+    const n0 = (await visitsOf()).visits.length;
     const x = await zklCall(zoe, S1); assert.equal(x.r.status, 200, j(x.r.body));
-    const a = await acctOf(zoe.uid);
-    assert.equal(a.lastZkl.name, 's1'); assert.equal(a.lastZkl.arid, BigInt(S1.arid).toString()); assert.ok(Math.abs(Date.parse(a.lastZkl.at) - Date.now()) < 60_000, a.lastZkl.at);
-    assert.deepEqual(Object.keys(a.lastZkl).sort(), ['arid', 'at', 'name']);
-    assert.equal((await acctOf(alice.uid)).lastZkl, null);
+    const y = await zklCall(zoe, S2); assert.equal(y.r.status, 200, j(y.r.body));
+    const { visits, services } = await visitsOf();
+    assert.equal(visits.length, n0 + 2, j(visits.slice(-3)));
+    const [v1, v2] = visits.slice(-2);
+    assert.deepEqual(Object.keys(v1).sort(), ['arid', 'at', 'email', 'kind', 'name', 'uid']);
+    assert.deepEqual([v1.kind, v1.uid, v1.email, v1.arid, v1.name], ['zkl', zoe.uid.toString(), `${zoe.sub}@example.com`, BigInt(S1.arid).toString(), 's1']);
+    assert.deepEqual([v2.kind, v2.arid, v2.name], ['zkl', BigInt(S2.arid).toString(), 's2']);
+    assert.ok(Math.abs(Date.parse(v1.at) - Date.now()) < 60_000, v1.at);
+    // services: 등록되어 승인된 서비스(이름·arid) — 화면이 zkIdP 줄의 "등록된 서비스 n개" 를 그 수로 말한다
+    for (const s of [S1, S2]) assert.ok(services.some((e) => e.arid === BigInt(s.arid).toString() && typeof e.name === 'string'), j(services));
+    for (const a of await accounts()) assert.equal('lastZkl' in a, false, j(Object.keys(a)));
+  });
+  await t('공격 ①: zkIdP 로 로그인의 발급(/cia/issue)마다 { at, uid, email, kind:"zkid", candidates, matched:0 } — 가려진 값(arid_s)·auid_s·max_height 는 답과 상태 파일 어디에도 없다', async () => {
+    const iss = await wrapIssue(zoe, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
+    const { visits, services } = await visitsOf(), v = visits.at(-1);
+    assert.deepEqual(Object.keys(v).sort(), ['at', 'candidates', 'email', 'kind', 'matched', 'uid']);
+    assert.deepEqual([v.kind, v.uid, v.email, v.matched, v.candidates], ['zkid', zoe.uid.toString(), `${zoe.sub}@example.com`, 0, services.length]);
+    assert.ok(v.candidates >= 2, j(v));
+    // max_height 는 작은 수라 글자 찾기로 보지 않는다 — 줄의 칸 이름이 위와 정확히 같다는 것으로 본다.
+    // 상태 파일: 이 격리 서버는 등록부 없는 구성(TRACE=0)이라 2026-11-19 의 발급 기록(auidSLog 등)이 auid_s 를 원래 남긴다 — 이 기록이 상태 파일에 새로 남기는 것이 없다는 것만 본다
+    const { auid_s, arid_s } = iss.req.body;
+    for (const [k, val] of [['arid_s', arid_s], ['auid_s', auid_s]]) assert.equal(j(visits).includes(String(val)), false, `${k} 가 기록에 남았다`);
+    const saved = fs.readFileSync(path.join(cia.dir, 'cia_state.json'), 'utf8');
+    for (const k of ['"visits"', '"candidates"', '"matched"']) assert.equal(saved.includes(k), false, `상태 파일에 ${k}`);
+    // 거절된 발급은 줄을 남기지 않는다
+    const n = visits.length;
+    assert.equal((await wrapIssue(zoe, S1, { noLink: true })).r.status, 409);
+    assert.equal((await visitsOf()).visits.length, n, '거절된 발급이 기록에 남았다');
+  });
+  await t('공격 ①·③: 관리자 인증이 없거나 틀리면 401 — 기록도 찾기도 답하지 않는다', async () => {
+    for (const r of [await cia.get('/cia/admin/attack/visits'), await cia.post('/cia/admin/attack/whois', { value: '1' }),
+      { status: (await fetch(`${cia.base}/cia/admin/attack/visits`, { headers: { 'X-CIA-Admin-Secret': 'wrong' } })).status, body: {} }]) assert.equal(r.status, 401, j(r.body));
+  });
+  await t('공격 ③: 서비스가 건넨 zkLogin 방식의 sub 로 찾는다 — { found:true, matched:"zkl_sub", uid, email, visits(그 계정의 줄만) }; 16진·앞자리 0 으로 적어도 같다, auid·uid 로도 찾는다', async () => {
+    const sub = (await zklSub(zoe.auid)).toString();
+    for (const value of [sub, ` ${sub} `, `0x${BigInt(sub).toString(16).toUpperCase()}`, `00${sub}`]) {
+      const r = await whois(value); assert.equal(r.status, 200, j(r.body));
+      assert.deepEqual([r.body.found, r.body.matched, r.body.uid, r.body.email], [true, 'zkl_sub', zoe.uid.toString(), `${zoe.sub}@example.com`], value);
+      assert.ok(r.body.visits.length >= 3 && r.body.visits.every((v) => v.uid === zoe.uid.toString()), j(r.body.visits.slice(0, 2)));
+    }
+    assert.equal((await whois(zoe.auid.toString())).body.matched, 'auid');
+    assert.equal((await whois(zoe.uid.toString())).body.matched, 'uid');
+  });
+  // 2026-12-23(정한 것 — 스펙 §2.5 "남기는 zkIdP 라면 답할 수 있다"): 이 격리 서버는 등록부 없는 구성(TRACE=0)이라 발급 기록(auidSLog)에 auid_s 를 남긴다 — 그 기록과도 견준다.
+  // 그래서 auid_s 로는 찾고(matched:"auid_s"), PPID 로는 찾지 못한다. 추적 기록 전용(라이브 기본)에서는 그 기록이 없어 compared 에 auid_s 가 없다(tests/test_mode3_trace_flow.mjs 가 아니라 이 파일의 TRACE=0 구성만 본다)
+  await t('공격 ③: zkIdP 로 로그인의 PPID 로는 { found:false, accounts, compared } — 견준 것만 말한다; 발급 기록을 남기는 구성(TRACE=0)에서는 auid_s 로 찾는다(matched:"auid_s"); 형식이 틀리면 400 whois_bad_value', async () => {
+    const iss = await wrapIssue(zoe, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
+    const out = await proveV11(iss, { arid: S1.arid, pk_CIA, provider, logAddress: cia.logAddress });
+    const PPID = out.publicSignals[PUB_INDEX.PPID], auid_s = iss.req.body.auid_s;
+    const r = await whois(String(PPID)); assert.equal(r.status, 200, j(r.body));
+    assert.deepEqual(r.body, { found: false, accounts: (await cia.adminGet('/cia/accounts')).body.accounts.length, compared: ['zkl_sub', 'auid', 'uid', 'auid_s'] });
+    const s = await whois(String(auid_s)); assert.equal(s.status, 200, j(s.body));
+    assert.deepEqual([s.body.found, s.body.matched, s.body.uid], [true, 'auid_s', zoe.uid.toString()], j(s.body));
+    for (const value of [undefined, '', 'abc', 'g-zoe@example.com', '1'.repeat(201), 12, null]) {
+      const r = await whois(value); assert.deepEqual([r.status, r.body.reason], [400, 'whois_bad_value'], j(value));
+    }
   });
   await t('zkl_token: 등록부 root·epoch·그 계정의 자격증명·슬롯·최근 발급·사본이 호출 앞뒤로 같다(D8)', async () => {
     const before = await zklSnap(zoe);
@@ -1102,12 +1158,22 @@ try {
     { const bad = await zklCall(zoe, S1, { mutate: (b) => { b.nonce = 'abc'; } }); zklRefuse(bad, 400, 'zkl_bad_request');
       assert.equal((await zklCall(zoe, S1, { key: bad.k, token: bad.id_token })).r.status, 200, '형식 오류가 토큰을 썼다'); }
   });
-  await t('zkl_token: 기록은 메모리에만 — 재기동하면 lastZkl 이 사라지고(상태 파일에 없다), 계정·등록부는 그대로다', async () => {
-    assert.ok((await acctOf(zoe.uid)).lastZkl, '전제: 기록이 있다');
+  await t('공격 ①: 발급 기록은 메모리에만 — 재기동하면 비고(상태 파일에 없다), 계정·등록부는 그대로다; 계정을 지우면 그 계정의 줄도 지운다', async () => {
+    assert.ok((await visitsOf()).visits.some((v) => v.uid === zoe.uid.toString()), '전제: 기록이 있다');
     const before = await zklSnap(zoe);
     await cia.restart();
-    assert.equal((await acctOf(zoe.uid)).lastZkl, null);
+    assert.deepEqual((await visitsOf()).visits, []);
     assert.deepEqual(await zklSnap(zoe), before);
+    const gone = await person('g-zkl-gone'); assert.equal((await wrapIssue(gone, S1)).r.status, 200); assert.equal((await zklCall(gone, S1)).r.status, 200);
+    assert.ok((await visitsOf()).visits.some((v) => v.uid === gone.uid.toString()));
+    assert.equal((await cia.adminPost('/cia/account/delete', { uid: gone.uid.toString() })).status, 200);
+    assert.equal((await visitsOf()).visits.some((v) => v.uid === gone.uid.toString()), false, '지운 계정의 줄이 남았다');
+  });
+  await t('공격 ①: 기록은 가장 최근 CIA_VISITS_MAX 줄(기본 500)만 — 넘으면 오래된 것부터 버린다', async () => {
+    await cia.restart({ CIA_VISITS_MAX: '3' });
+    for (const svc of [S1, S2, S1, S2]) assert.equal((await zklCall(zoe, svc)).r.status, 200);
+    const { visits } = await visitsOf();
+    assert.deepEqual(visits.map((v) => v.name), ['s2', 's1', 's2'], j(visits));
   });
   await t('래퍼 방식에서 막힌 경로: 가입·비밀번호 로그인·등록·슬롯·증명 로그인·일반 OIDC 는 403 wrapper_mode', async () => {
     for (const [m, p, body] of [['post', '/cia/signup', { id: 'abc', pwd: 'password123' }], ['post', '/cia/user/login', { id: 'abc', pwd: 'x' }], ['post', '/cia/register', { uid: '1', pwd: 'x', auid: '1' }], ['post', '/cia/slot', { uid: '1', nonce: '1' }], ['post', '/cia/signup/reserve', {}], ['post', '/cia/user/login_challenge', {}], ['get', '/oidc/authorize?client_id=x', undefined]]) {
@@ -1148,7 +1214,7 @@ await t('래퍼가 아닌 서버에는 /cia/wrapper/envelope·link·zkl_token·/
     assert.equal((await plain.post('/cia/wrapper/has_account', {})).status, 404, '계정이 있는지 묻는 경로');   // 2026-12-19
     assert.equal((await plain.get('/cia/auditor/requests')).status, 404, '감사자 API');   // 2026-12-18 — 감사자 페이지는 래퍼 방식에만 있다
     assert.equal((await fetch(`${plain.base}/cia/auditor/respond/0/1`, { method: 'POST', headers: { 'X-CIA-Auditor-Secret': 'x' } })).status, 404, '감사자 응답 API');
-    assert.equal(((await plain.adminGet('/cia/accounts')).body.accounts ?? []).some((a) => 'lastZkl' in a && a.lastZkl !== null), false);
+    assert.equal(((await plain.adminGet('/cia/accounts')).body.accounts ?? []).some((a) => 'lastZkl' in a), false);
   } finally { await plain.stop(); }
 });
 // 기동 검사: 래퍼의 Google 클라이언트 ID 가 서비스의 것과 같으면 뜨지 않는다(스펙 §10 C2)

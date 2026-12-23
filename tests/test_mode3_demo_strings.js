@@ -861,53 +861,28 @@ t('zkLogin 비교 문구: 래퍼 변형에서도 "임시 키" 그대로·"세션
   try { S.wrapper = true; assert.equal(S.wrapperText('임시 키', 'ko'), '세션 키'); } finally { S.wrapper = save.w; }
 });
 
-// 2026-12-13(스펙 zkl-style-login §8·§11): "zkLogin 방식" 의 선택 창 갈래와 비교 카드 — ko·en 이 다 있고, 래퍼 변형에서도 낱말이 바뀌지 않으며(같은 글),
-// 카드가 말해야 하는 한계(zkLogin 이 아니다·증명 없음·PPID 를 검증하지 못한다·조건 서비스는 세션 없음·기록은 재시작하면 사라진다)와 출처(논문 §5.1·Sui 의 문서)를 싣는다
-t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 — ko·en, 래퍼 변형에서도 그대로, 한계와 출처', () => {
+// 2026-12-13(스펙 zkl-style-login §8·§11): "zkLogin 방식" 의 선택 창 갈래. 2026-12-23(스펙 attacks-counter-multinode §2.1 — 사용자 지시 "사용자 창에 저렇게 띄우지 말고"):
+// 서비스 화면의 비교 카드와 그 문구를 걷었다 — 남는 것은 버튼·설명 한 줄·로그인 성공 문장과, 받은 토큰의 본문 칸("zkIdP 가 이 서비스에 알려 준 것")의 머리 줄
+t('zkLogin 방식 문구: 버튼·설명·로그인 성공·토큰 칸의 머리 줄만 — ko·en, 래퍼 변형에서도 그대로; 비교 카드의 문구는 사전에 없다', () => {
   const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
   const keys = Object.keys(ui).filter((k) => k.startsWith('rp_zkl_'));
-  assert.ok(keys.length >= 25, keys.join(','));
+  assert.deepEqual(keys.sort(), ['rp_zkl_btn', 'rp_zkl_desc', 'rp_zkl_login_ok']);
   try {
     S.wrapper = true; S.noSnap = true; S.page = 'rp';
-    for (const k of keys) for (const l of ['ko', 'en']) { assert.ok(typeof ui[k][l] === 'string' && ui[k][l], `${k}.${l}`); assert.equal(S.text(ui[k], l), ui[k][l], `${k}.${l}: 래퍼 변형에서 바뀌었다`); }
+    for (const k of [...keys, 'rp_seen_zkl']) for (const l of ['ko', 'en']) { assert.ok(typeof ui[k][l] === 'string' && ui[k][l], `${k}.${l}`); assert.equal(S.text(ui[k], l), ui[k][l], `${k}.${l}: 래퍼 변형에서 바뀌었다`); }
     assert.equal(S.text(ui.rp_zkl_btn, 'ko'), 'zkLogin 방식으로 로그인');
     assert.equal(S.text(ui.rp_zkl_desc, 'ko'), '비교용 — zkIdP 가 이 서비스를 알고, 서비스는 모든 서비스에서 같은 식별자(sub)를 받습니다. 증명은 만들지 않습니다.');
-    assert.equal(S.text(ui.rp_zkl_title, 'ko'), 'zkLogin 방식 비교');
-    assert.match(ui.rp_zkl_first.ko, /^이것은 zkLogin 이 아닙니다 — /); assert.match(ui.rp_zkl_first.ko, /증명은 만들지 않았습니다\.$/); assert.match(ui.rp_zkl_first.en, /^This is not zkLogin — /);
-    assert.equal(ui.rp_zkl_v_proof_zkl.ko, '없음 — 서비스는 이 PPID 를 검증하지 못했습니다');
-    assert.equal(ui.rp_zkl_v_eth_zkl.ko, '서비스가 보관하는 계정');
-    assert.match(ui.rp_zkl_fact_proof.ko, /회로는 논문 §5\.1 에 따르면 약 110만 제약/); assert.match(ui.rp_zkl_fact_proof.ko, /약 34초·메모리 약 5GB/);
-    // 최종 검토 I-2(조정자 결정): 두 사실만 — 두 방식의 노출을 견주지 않는다
-    assert.equal(ui.rp_zkl_fact_sub.ko, '이 변형에서는 증명이 없어 서비스 서버가 세션 토큰을 그대로 받아 sub 를 봅니다. Sui 의 문서에 따르면 실제 zkLogin 에서 체인에 드러나는 값은 iss·aud·kid 이고 sub 는 증명의 비공개 입력입니다 — JWT 는 앱 화면과 salt·증명 서비스가 받습니다.');
-    assert.equal(/보다 서비스에 드러나는|more is revealed/.test(ui.rp_zkl_fact_sub.ko + ui.rp_zkl_fact_sub.en), false);
+    assert.equal(S.text(ui.rp_seen_zkl, 'ko'), 'zkLogin 방식으로 로그인했습니다.');
     // 최종 검토 I-1: 홈 머리말은 수단을 밝힌다
     assert.match(S.text(ui.home_desc, 'ko'), /^"zkIdP 로 로그인" 하면 /); assert.match(S.text(ui.home_desc, 'en'), /^With "Sign in with zkIdP", /);
-    assert.equal(S.text(ui.rp_zkl_jwt, 'ko'), 'zkLogin 방식으로 받은 세션 토큰(JWT) 본문 보기');
-    assert.match(ui.rp_zkl_fact_admin.ko, /"zkLogin 방식에서 본 서비스"/); assert.equal(ui.rp_zkl_fact_admin.ko.includes(`"${ui.admin_col_seen_zkl.ko}"`), true, '관리자 화면의 열 이름과 다르다');
-    assert.match(ui.rp_zkl_fact_admin.ko, /다시 시작하면 사라집니다/);
-    assert.equal(ui.rp_zkl_fact_admin.en.includes(`"${ui.admin_col_seen_zkl.en}"`), true, '관리자 화면의 열 이름(en)과 다르다');
     // 무거운 zkLogin 과 이름이 섞이지 않는다
     assert.notEqual(S.text(ui.rp_zkl_btn, 'ko'), S.text(ui.rp_zklogin_btn, 'ko')); assert.notEqual(S.text(ui.rp_zkl_btn, 'en'), S.text(ui.rp_zklogin_btn, 'en'));
-    // 2026-12-13 셀프 피드백 M2·S1: 첫 줄은 바꾼 둘 + 그래서 sub 가 고정된다, 식은 "같은 네 재료의 줄인 식" — 실제 식은 사실 문단에(전체 플로우 그림과 같은 꼴)
-    assert.ok(ui.rp_zkl_first.ko.includes('같은 네 재료(iss·aud·sub·salt)') && ui.rp_zkl_first.ko.includes('그래서 sub 는'), ui.rp_zkl_first.ko);
-    assert.ok(ui.rp_zkl_first.en.includes('same four inputs') && ui.rp_zkl_first.en.includes('So sub'), ui.rp_zkl_first.en);
-    assert.equal(/두 가지만|only two things|Poseidon\(H\(iss\)/.test(ui.rp_zkl_first.ko + ui.rp_zkl_first.en), false, '첫 줄에 옛 주장·긴 식이 남았다');
-    const flowHtml = fs.readFileSync(new URL('../mode3/common/flow.html', import.meta.url), 'utf8');
-    for (const l of ['ko', 'en']) {
-      const f = ui.rp_zkl_fact_proof[l];
-      for (const s of ['addr_seed = Poseidon_BN254(kc_name_F, kc_value_F, aud_F, Poseidon_BN254(user_salt))', 'zk_login_address = Blake2b_256(zk_login_flag, iss_L, iss, addr_seed)', 'H(iss, H(sub, aud, H(salt)))', 'Poseidon(H(iss), aud, sub, salt)']) assert.ok(f.includes(s), `${l}: ${s} 없음 — ${f}`);
-      assert.equal(/이 계산을|proves this computation/.test(f), false, `${l}: 실제 zkLogin 이 이 변형의 식을 증명한다고 읽힌다`);
-    }
-    assert.ok(flowHtml.includes('주소 = H(iss, H(sub, aud, H(salt)))'), '전체 플로우 그림의 식이 카드와 다르다');
-    // S2: 왼쪽 aud 칸은 토큰에 대한 말로 좁힌다
-    assert.equal(ui.rp_zkl_v_aud_zk.ko, '세션 토큰으로는 모릅니다 — aud 는 가려진 값(arid_s)입니다');
-    // 2026-12-21(사용자 결정 T6 — 스펙 D3 뒤집힘): 조건 서비스도 zkLogin 방식으로 세션을 만든다 — 세션 없는 갈래의 문구(버튼·설명·카드의 문장·ETH 칸·실패 머리말·승인 창의 비교 제목)가 사전에 없다
-    for (const k of ['rp_zkl_btn_nosession', 'rp_zkl_desc_nosession', 'rp_zkl_no_session', 'rp_zkl_v_eth_zkl_none', 'user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) assert.equal(k in ui, false, `세션 없는 갈래의 문구가 남았다: ${k}`);
+    // 걷은 키(카드·열·안내) — 사전에 없다. 세션 없는 갈래(2026-12-21 T6)의 키도 그대로 없다
+    for (const k of ['rp_zkl_title', 'rp_zkl_first', 'rp_zkl_col_zkidp', 'rp_zkl_col_zkl', 'rp_zkl_col_zkl_note', 'rp_zkl_close_btn', 'rp_zkl_r_aud', 'rp_zkl_r_sub', 'rp_zkl_r_ppid', 'rp_zkl_r_proof', 'rp_zkl_r_eth',
+      'rp_zkl_v_aud_zk', 'rp_zkl_v_aud_zkl', 'rp_zkl_v_sub_zk', 'rp_zkl_v_sub_zkl', 'rp_zkl_v_proof_zk', 'rp_zkl_v_proof_zk_typ', 'rp_zkl_v_proof_zkl', 'rp_zkl_v_eth_zk', 'rp_zkl_v_eth_zkl', 'rp_zkl_fact_proof', 'rp_zkl_fact_sub', 'rp_zkl_jwt', 'rp_zkl_fact_admin',
+      'admin_col_seen_zkl', 'admin_zkl_note',
+      'rp_zkl_btn_nosession', 'rp_zkl_desc_nosession', 'rp_zkl_no_session', 'rp_zkl_v_eth_zkl_none', 'user_auth_zkl_cmp_title', 'user_auth_zkl_cmp_label', 'user_auth_zkl_cmp_line', 'user_zkl_cmp_to_google', 'user_zkl_cmp_passkey_cancelled']) assert.equal(k in ui, false, `걷은 문구가 남았다: ${k}`);
     assert.equal('zkl_cmp_failed' in S.verdicts, false, '세션 없는 갈래의 실패 머리말이 남았다: zkl_cmp_failed');
-    for (const k of keys.filter((x) => x in ui)) for (const l of ['ko', 'en']) assert.equal(/세션을 만들지 않|creates? no session|비교 보기|Show the zkLogin-style comparison/.test(ui[k][l]), false, `${k}.${l}: ${ui[k][l]}`);
-    S.page = 'rp';
-    // S9: 오른쪽 열의 출처, 카드 닫기
-    assert.equal(ui.rp_zkl_col_zkl_note.ko, '이 탭에서 마지막으로 zkLogin 방식으로 받은 값'); assert.equal(ui.rp_zkl_close_btn.ko, '닫기');
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   // M1: 계정 폐기의 문장은 "zkIdP 로 로그인" 한 세션으로 좁히고, zkLogin 방식의 세션(서비스의 쿠키)에는 닿지 않는다고 말한다
   try {
@@ -922,10 +897,50 @@ t('zkLogin 방식 문구: 버튼·설명·카드 첫 줄·표·사실 문장 —
     assert.equal(/\|\| '모든 서비스의 로그인/.test(uiJs), false, 'ui.js 의 기본 글자에 범위 없는 문장이 남았다');
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
   const rpHtml = fs.readFileSync(new URL('../mode3/rp.html', import.meta.url), 'utf8');
-  for (const id of ['zklBtn', 'zklDesc', 'zklCard']) assert.ok(rpHtml.includes(`id="${id}"`), id);
+  for (const id of ['zklBtn', 'zklDesc']) assert.ok(rpHtml.includes(`id="${id}"`), id);
+  for (const name of ['zklCard', 'renderZklCard', 'zklTable', 'rp.zklSeen', 'rp.zkidLast', 'closeZklCard']) assert.equal(rpHtml.includes(name), false, `rp.html 에 걷은 이름 ${name} 가 남았다`);
+  assert.equal(fs.readFileSync(new URL('../mode3/common/rp.css', import.meta.url), 'utf8').includes('zkl-panel'), false, '카드만을 위한 CSS 가 남았다');
   assert.ok(/id="zkloginBtn" class="social-btn zk-choice" hidden/.test(rpHtml), '무거운 zkLogin 버튼이 처음부터 숨어 있지 않다(D7)');
   for (const k of new Set([...rpHtml.matchAll(/tt\('(rp_zkl_[a-z_]+)'/g)].map((m) => m[1]))) assert.ok(ui[k], `rp.html 이 없는 문구 ${k} 를 쓴다`);
 });
+
+// 2026-12-23(스펙 attacks-counter-multinode §2.2~§2.5): 공격 셋의 관리자 화면 문구 — ko·en, 관리자 화면의 낱말("RP"), 실패 쪽 문장은 한 일과 본 것만, 영어에 아포스트로피 없음
+t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서비스 관리자(기록 합치기) — 문장이 참인 범위', () => {
+  const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  const keys = Object.keys(ui).filter((k) => k.startsWith('admin_attack_') || k.startsWith('rp_attack_'));
+  for (const k of ['admin_attack_visits_title', 'admin_attack_visits_desc', 'admin_attack_visits_all', 'admin_attack_visits_empty', 'admin_attack_zkid_unknown', 'admin_attack_zkid_matched',
+    'admin_attack_whois_title', 'admin_attack_whois_desc', 'admin_attack_whois_btn', 'admin_attack_whois_found', 'admin_attack_whois_none', 'admin_attack_whois_failed',
+    'rp_attack_title', 'rp_attack_desc', 'rp_attack_export_btn', 'rp_attack_link_btn', 'rp_attack_sum_zkl', 'rp_attack_sum_zkid', 'rp_attack_paste_empty', 'rp_attack_err_bad_json', 'rp_attack_err_bad_format', 'rp_attack_err_same_service', 'rp_attack_err_mine_bad', 'rp_attack_pairs_none']) assert.ok(keys.includes(k), k);
+  try {
+    S.wrapper = true; S.noSnap = true; S.page = 'admin';
+    for (const k of keys) for (const l of ['ko', 'en']) {
+      const s = S.text(ui[k], l); assert.ok(s, `${k}.${l}`);
+      if (l === 'en') assert.equal(/['’]/.test(s), false, `${k}.en 에 아포스트로피: ${s}`);
+      assert.equal(/서비스(?!가 건넨|와 기록| 이용)/.test(l === 'ko' && k.startsWith('admin_') ? s : ''), false, `${k}: zkIdP 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
+    }
+    assert.equal(S.text(ui.admin_attack_visits_title, 'ko'), '발급 기록으로 본 사용자의 서비스 이용');
+    assert.equal(S.text(ui.admin_attack_whois_title, 'ko'), '서비스가 건넨 식별자로 사용자 찾기');
+    assert.equal(S.text(ui.rp_attack_title, 'ko'), '다른 서비스와 기록 합치기');
+    // zkIdP 줄: 한 일과 본 것 — matched 가 0 일 때만 "알 수 없음", 아니면 그 수를 그대로
+    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }), '알 수 없음 — 가려진 값을 등록된 RP 2개와 견줬으나 같은 것이 없음');
+    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('1') && !Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('알 수 없음'));
+    // 사용자 찾기의 못 찾음: "기록에 없습니다 — 견준 것" 까지만, 단정하지 않는다
+    const none = Demo_t(ui.admin_attack_whois_none, { n: 3 });
+    assert.ok(none.startsWith('이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 3개의 '), none);
+    for (const k of keys) assert.equal(/찾을 수 없|알 수 없다|cannot be found|impossible/.test(S.text(ui[k], 'ko') + S.text(ui[k], 'en')), false, `${k}: 단정하는 문장`);
+    // 맞춰 보기의 요약(스펙 §2.3 의 꼴)
+    assert.equal(Demo_t(ui.rp_attack_sum_zkl, { a: 2, b: 3, k: 6 }), 'zkLogin 방식 기록 2 × 3 쌍 가운데 6쌍이 이어짐');
+    assert.equal(Demo_t(ui.rp_attack_sum_zkid, { c: 1, d: 2, k: 0, names: 'ppid·r_s' }), 'zkIdP 로 로그인 기록 1 × 2 쌍 가운데 0쌍 — 견준 값: ppid·r_s');
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  for (const c of ['whois_bad_value']) { const r = S.reasons[c]; assert.ok(r && r.where === 'aa', c); for (const l of S.langs) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${c}.${l}.${f}`); assert.equal(/['’]/.test(r.en.title + r.en.cause + r.en.action), false); }
+  const adminHtml = fs.readFileSync(new URL('../mode3/cia_admin.html', import.meta.url), 'utf8'), rpAdminHtml = fs.readFileSync(new URL('../mode3/rp_admin.html', import.meta.url), 'utf8');
+  for (const id of ['secAttackVisits', 'visitsAccount', 'visits', 'secAttackWhois', 'whoisValue', 'whoisBtn', 'whoisResult']) assert.ok(adminHtml.includes(`id="${id}"`), id);
+  for (const name of ['lastZkl', 'admin_col_seen_zkl', 'admin_zkl_note']) assert.equal(adminHtml.includes(name), false, `cia_admin.html 에 걷은 이름 ${name}`);
+  for (const id of ['attackCard', 'attackExportBtn', 'attackExport', 'attackExportCopy', 'attackPaste', 'attackLinkBtn', 'attackResult']) assert.ok(rpAdminHtml.includes(`id="${id}"`), id);
+  assert.ok(rpAdminHtml.includes('<script src="/common/attack_link.js"></script>'), 'rp_admin.html 이 맞추는 식을 읽지 않는다');
+});
+/** Demo.t 의 자리 채우기와 같은 식(사전의 ko 를 래퍼 변형까지 거쳐). */
+function Demo_t(entry, vars) { let s = S.text(entry, 'ko'); for (const [n, v] of Object.entries(vars)) s = s.split(`{${n}}`).join(String(v)); return s; }
 
 // 2026-12-11 셋째 차례(셀프 피드백 2 — self-feedback2-rulings.md): 실패의 갈래 한 곳(rp.html ZK_FAIL_KIND)과 그 길에서 참인 문구
 t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그대로·모든 사유가 한 번만 갈리고, 숨긴 버튼을 할 일이 가리키지 않는다 · H2 새 사유 · M2·M6·M7·M8 · 영어(L11)·버튼 부르는 꼴(L10)', () => {

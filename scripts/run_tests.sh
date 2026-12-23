@@ -97,6 +97,8 @@ UNIT=(
   tests/test_mode3_zklogin_lib.mjs
   # zkLogin 방식 비교 로그인의 식(2026-12-13) — sub·salt·PPID = Poseidon(H(iss), aud, sub, salt)
   tests/test_mode3_zkl_lib.mjs
+  # 공격 시연의 맞추는 식(2026-12-23) — 서비스끼리 기록 합치기·건네받은 식별자의 값 정규화(mode3/common/attack_link.js)
+  tests/test_mode3_attack_link.mjs
   # 시험 도우미가 띄운 서버가 시험 프로세스와 함께 끝나는가(2026-12-15) — stop() 을 건너뛴 끝(오류·process.exit·SIGKILL)에도 정적 서버가 남지 않는다. 체인 없이 돈다
   tests/test_helpers_spawn_tied.mjs
 )
