@@ -1335,7 +1335,9 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return out(409, { ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
   if (!takeRelaySlot(expected)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   const known = knownSessionKey(ppid.toString(), dec.pub[PUB_INDEX.PK_I]);
-  const lane = await laneFor(race, 'tx');
+  // 길의 노드에 닿지 못하면 거래를 내지 않았다 — 잡은 자리를 돌려준다(2026-12-24 고치기 F4)
+  let lane;
+  try { lane = await laneFor(race, 'tx'); } catch (e) { giveBackRelaySlot(expected); throw e; }
   const relayer = lane.signer;
   let deployTxHash = null;
   if (!foreign && (await provider.getCode(to)) === '0x') {
@@ -1365,6 +1367,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   let txHash;
   try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
+  sent.txHash = txHash;   // 이 뒤에 체인 실패로 끝나도 응답(chainDown)에 낸 해시가 간다(2026-12-24 고치기 F3)
   const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
   // 남의 계정으로 보낸 거래(결정 ③): 기록의 계정·PPID 는 보낸 쪽이고, 실제로 거래를 보낸 계정은 sentTo 에 둔다
   const rec = { at: new Date().toISOString(), txHash, account: expected, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
@@ -1378,7 +1381,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
     let executed = null;
     try { executed = rc?.status === 1 ? parseExecuteReceipt(rc, to).executed?.success ?? null : null; } catch { executed = null; }
     if (rc?.status === 1) rec.rejected = null;
-    else if (rc && !rec.rejected) rec.rejected = await revertNameAtBlock(relayerAddr, to, data, rc.blockNumber, gasLimit);
+    else if (rc && !rec.rejected) rec.rejected = await bounded(revertNameAtBlock(relayerAddr, to, data, rc.blockNumber, gasLimit), 3000).catch(() => 'unknown');   // 끝내기와 같은 3초 상한(고치기 F3)
     // 블록에 실렸지만 계정 안 호출만 실패(셀프 피드백 4차 O2): 계정이 낸 까닭 이벤트를 읽는다(2026-12-23 스펙 §5 — 익스플로러의 Logs 와 같은 사실, 못 읽으면 inner_unread)
     if (rc?.status === 1 && executed === false) { const inner = await readInnerFailure(provider, { account: to, receipt: rc }); rec.inner = inner.reason; rec.innerText = inner.text; }
     rec.blockNumber = rc?.blockNumber ?? null;
@@ -1386,7 +1389,10 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   };
   // 경합 시연(race): 채굴을 기다려 블록·블록 안 순번·길을 싣는다 — 이름도 영수증을 따른 뒤의 것(settle). 상한 안에 채굴되지 않으면 그 칸은 null 이고 기록은 영수증이 오는 대로 채운다
   if (race) {
-    const rc = await receiptWithin(txHash, RACE_WAIT_MS);
+    // 영수증을 못 읽으면(RPC 불통) 거래가 들어갔는지 모른다 — 끝내기 길처럼 503 chain_unavailable 에 낸 해시·길을 싣고, 기록은 영수증이 오는 대로 채운다(2026-12-24 고치기 F3)
+    let rc;
+    try { rc = await receiptWithin(txHash, RACE_WAIT_MS); }
+    catch { settleWhenMined(txHash, settle, rec); return out(503, { ok: false, reason: 'chain_unavailable', txHash, lane: lane.name }); }
     if (rc) await settle(rc); else settleWhenMined(txHash, settle, rec);
     const named = rc ? rec.rejected : rejected;
     return out(200, { ok: true, txHash, ...(named ? { rejected: named } : {}), deployed: Boolean(deployTxHash), deployTxHash, blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null, lane: lane.name });
@@ -1475,10 +1481,11 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   if (!knownSessionKey(PPID, pk_i)) return out(409, { ok: false, reason: 'session_end_unknown' });
   const account = await accountOfCached(PPID);   // 주소는 PPID 로 정해진다(팩토리가 바뀌면 캐시 키도 바뀐다)
   const boundOf = () => walletAt(account, provider).sessionBound(BigInt(pk_i));
-  /** 그 세션 키가 끝나 있으면 계정에 적힌 c(= sessionBound − 1, 10진 문자열), 아니면·못 읽으면 null — 거절 응답에 싣는다(지갑이 "nonce c 에서 끝났습니다" 를 말한다). */
+  /** 그 세션 키가 끝나 있으면 계정에 적힌 c(= sessionBound − 1, 10진 문자열), 아니면·못 읽으면 null — 거절 응답에 싣는다(지갑이 "계정에 적혀 있습니다(c = …)" 를 말한다). */
   const endedAt = async () => { try { const b = await boundOf(); return b !== 0n ? (b - 1n).toString() : null; } catch { return null; } };
   if (!takeRelaySlot(account)) return out(429, { ok: false, reason: 'relay_rate_limited' });
-  const lane = await laneFor(race, 'end');
+  let lane;
+  try { lane = await laneFor(race, 'end'); } catch (e) { giveBackRelaySlot(account); throw e; }   // 거래를 내지 않았다 — 자리를 돌려준다(고치기 F4)
   const relayer = lane.signer;
   /** 경합 시연(race)의 응답 칸 — 그 끝내기 거래의 블록·블록 안 순번·낸 길. */
   const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name } : {});
