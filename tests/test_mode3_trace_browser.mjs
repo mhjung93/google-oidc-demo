@@ -148,7 +148,8 @@ try {
     promptText = '   '; await p.click('#traceOpenBtn'); await p.waitForTimeout(800);
     assert.equal(Number(await registry.requestCount()), 0, '사유 없이 요청이 나갔다');
     // 로그인 기록 줄의 "개봉 요청" 버튼도 체인의 요청으로 간다. 2026-12-19(점검 A#11): 결과를 기다리는 사이 다시 눌러도 요청은 하나다(처리 중 재클릭 무시)
-    promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child button'); await p.click('#logins tbody tr:first-child button');
+    // 줄의 마지막 칸("작업")의 버튼 — 2026-12-23 부터 계정 주소 칸에도 값 복사 버튼(⧉)이 있다
+    promptText = '테스트 사유'; await p.fill('#openPpid', ''); await p.click('#logins tbody tr:first-child td:last-child button'); await p.click('#logins tbody tr:first-child td:last-child button');
     await waitText(p, '#openVerdict', '요청 #0'); await shot(p, 'trace-2-rp-admin');
     const q0 = await registry.requestOf(0); assert.equal(q0.account, acctA, '요청은 계정 주소로 나간다'); assert.equal(q0.reasonHash, ethers.id('테스트 사유'));
     await p.waitForTimeout(1500); assert.equal(Number(await registry.requestCount()), 1, '두 번 누른 개봉 요청이 체인에 둘 나갔다(A#11)');
@@ -389,7 +390,7 @@ try {
     assert.ok(st.map.sw <= st.map.cw + 1 && st.card.sw <= st.card.cw + 1 && st.doc.sw <= st.doc.cw, `표가 카드 밖으로 넘치거나 옆으로 밀린다: ${j(st)}`);
     console.log(`     (참고) 그 줄: ${st.row.join(' | ')} · 표 ${st.map.sw}/${st.map.cw}px`);
     // 추적 기록 전용: 사용자 찾기는 발급 기록의 auid_s 와 견주지 않는다(남기지 않는다) — 견준 것 셋
-    const w = await cia.adminPost('/cia/admin/attack/whois', { value: '12345' });
+    const w = await cia.adminPost('/cia/admin/attack/whois', { value: `9${'0'.repeat(40)}7` });   // 어느 계정의 값도 아닌 수(데모 계정의 uid 는 짧은 수다 — 12345 는 testuser)
     assert.deepEqual([w.status, w.body.found, w.body.compared], [200, false, ['zkl_sub', 'auid', 'uid']], j(w.body));
     // 이 화면은 전체 캡처가 카드 중간에서 끊겨 보여(위에 붙는 절 메뉴) 그 카드만 찍는다
     if (process.env.MODE3_SHOT_DIR) await p.locator('#secAttackVisits').screenshot({ path: `${process.env.MODE3_SHOT_DIR}/attack1_visits_trace_only.png` });
