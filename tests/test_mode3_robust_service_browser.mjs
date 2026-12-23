@@ -319,7 +319,7 @@ try {
     const p2 = await clickTx(A, page, '0.0002', '0x00000000000000000000000000000000000000b2');
     await page.waitForFunction((h) => { const a = document.querySelector('#txVerdict a'); return a && a.title !== h && /^0x[0-9a-f]{64}$/.test(a.title); }, h1, { timeout: 120_000 });
     const v = await flat(page, '#txVerdict');
-    assert.ok(v.includes('이 세션은 nonce') && !v.includes('다시 보내지 않았') && !v.includes('처음 거절된 거래'), v);
+    assert.ok(v.includes('이 세션 키의 끝내기가 계정에 적혀 있습니다(c = ') && !v.includes('다시 보내지 않았') && !v.includes('처음 거절된 거래'), v);
     const h2 = await page.$eval('#txVerdict a', (a) => a.title);
     for (const h of [h1, h2]) assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, `${h} 가 체인에서 거절된 거래가 아니다`);
     assert.equal(await loggedIn(page), true, '거절 뒤 로그아웃됐다');
@@ -378,7 +378,7 @@ try {
     assert.equal(swapped, 1, '중계 본문을 바꾸지 못했다');
     const v = await flat(page, '#txVerdict');
     assert.ok(v.includes('거래에 실린 영지식 증명이 검증되지 않았습니다.') && v.includes('잔액은 그대로입니다'), v);
-    assert.ok(!v.includes('세션은 끝났') && !v.includes('이 세션은 nonce') && !v.includes('유효 블록'), `틀린 증명을 끝난 세션으로 가렸다: ${v}`);
+    assert.ok(!v.includes('세션은 끝났') && !v.includes('이 세션은 nonce') && !v.includes('끝내기가 계정에 적혀') && !v.includes('유효 블록'), `틀린 증명을 끝난 세션으로 가렸다: ${v}`);
     const h = await page.$eval('#txVerdict a', (a) => a.title); assert.match(h, /^0x[0-9a-f]{64}$/);
     assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
     assert.equal(await chainRevertName(h), 'InvalidProof', '체인의 되돌림 이름이 InvalidProof 가 아니다(판정 N17)');
