@@ -1180,6 +1180,61 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   async function noteEndTry(rsKey, { reason, rejected = null, txHash = null }) {
     await updateSessions((all) => { if (all[rsKey]) all[rsKey].lastEndTry = { at: new Date(now()).toISOString(), reason, ...(rejected ? { rejected } : {}), txHash }; });
   }
+  /** 계정이 아직 없으면 0, 있으면 그 nonce(2026-12-23 — 끝내기의 c 기본값). */
+  async function accountNonce(addr) { return (await provider.getCode(addr)) === '0x' ? 0n : await walletAt(addr, provider).nonce(); }
+  /** POST JSON(60초 상한) → { res, body(JSON 이 아니면 null) }. 닿지 못했거나 상한을 넘기면 던진다(부르는 쪽의 rp_unreachable). */
+  async function postJson(url, payload, ms = 60_000) {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctl?.signal });
+      return { res, body: await res.json().catch(() => null) };
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  /** 끝내기 응답의 뒤처리(endSession·sendWithEnd 가 같이 쓴다 — 2026-12-23 에 endSession 에서 옮겼다): 체인에서 확인한 뒤에만 세션에 ended 를 적고, 확인한 거래 해시만 싣는다.
+   *  규칙은 endSession 의 머리말 그대로다. */
+  async function settleEndAnswer(rsKey, s, account, res, body) {
+      const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
+      if (res.status !== 200 || body?.ok !== true) {
+        const reason = typeof body?.reason === 'string' ? body.reason : 'session_end_failed';
+        // 실패 응답의 거래 해시도 성공과 같이 확인한 것만 넘긴다(2026-12-09 검토 — B4 와 같은 규칙). 보낸 뒤 체인을 못 읽은 503 은 진짜 해시를 싣는다.
+        const shownFail = await sessionEndTxOf(txHash, account, s.pk_i);
+        // 셀프 피드백 4차 O14(래퍼): 거래가 나간 실패는 새로 고친 뒤에도 세션 상자에 남긴다(마지막 한 번 — 시각·사유·확인한 해시)
+        if (WRAP && shownFail) await noteEndTry(rsKey, { reason, txHash: shownFail });
+        return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(shownFail ? { txHash: shownFail } : {}) });
+      }
+      // 체인이 거절한 끝내기(2026-12-20 9부 M6): 서비스가 보낸 거래를 계정이 되돌렸다(BadSignature·SessionAlreadyEnded …). 그 거래가 이 계정으로 가서 되돌려졌는지 체인에서 확인한 뒤
+      // 409 session_end_rejected { rejected, txHash } — 확인하지 못하면 거래 해시를 보이지 않는다. 그 세션 키가 체인에서 이미 끝나 있으면(SessionAlreadyEnded — 다른 탭·기기·콘솔이 끝냈다)
+      // 이 브라우저의 세션 기록에도 ended 를 적고(이미 적혀 있으면 그대로) atNonce 를 싣는다
+      if (typeof body.rejected === 'string') {
+        let rejected = /^[A-Za-z0-9_]{1,64}$/.test(body.rejected) ? body.rejected : 'unknown';
+        const shown = await rejectedTxOf(txHash, account, s.pk_i);
+        // 이름도 서비스의 말을 옮기지 않는다(9부 2차 판정 Q8 — recordTx 와 같다): 이 세션 키의 끝내기로 확인한 거래면 그 블록 상태에 같은 호출을 같은 한도로 다시 걸어 읽은 이름.
+        // 읽지 못했거나(던짐) 다시 건 호출이 되돌려지지 않으면(null) 서비스가 댄 이름을 그대로 둔다. 래퍼만(recordTx 의 다시 읽기처럼) — 다른 방식은 그대로다
+        if (WRAP && shown) { try { const named = await chain.revertNameAt(shown.tx, Number(shown.receipt.blockNumber)); if (named) rejected = named; } catch { /* 못 읽음 — 서비스의 이름 */ } }
+        const bound = await chain.sessionBound(account, s.pk_i);
+        const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
+        if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
+        // O14(래퍼): 체인이 거절한 끝내기를 새로 고친 뒤에도 세션 상자에 남긴다 — 이름과(확인한 것만) 그 거래
+        if (WRAP) await noteEndTry(rsKey, { reason: 'session_end_rejected', rejected, txHash: shown ? shown.txHash : null });
+        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown.txHash } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
+      }
+      // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
+      // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 끝내기 거래가 나가(이미 끝났으면 계정이 SessionAlreadyEnded 로 거절한다) 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
+      const bound = await chain.sessionBound(account, s.pk_i);
+      if (bound === null) return R(503, { reason: 'chain_unavailable' });
+      if (bound === 0n) return R(502, { reason: 'session_end_failed', detail: 'unconfirmed' });
+      // 거래 해시도 서비스의 말을 그대로 옮기지 않는다(2026-12-08 남긴 지적 B4): 그 거래의 영수증에 이 계정이 낸 이 세션 키의 SessionEnded 가 있을 때만 보인다 —
+      // 못 읽거나 맞지 않으면 null(끝난 것은 위에서 sessionBound 로 확인했으므로 성공은 그대로). 2026-12-20(9부 M6) 부터 서비스는 이미 끝난 세션에 거래 없이 답하지 않는다(위의 rejected 갈래) —
+      // already 는 그전 서비스(거래 없이 already: true)의 답일 때만 참이다
+      const already = body.already === true;
+      const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
+      const atNonce = (bound - 1n).toString();
+      // 이미 ended 기록이 있으면 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게. 거절 갈래와 같다)
+      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; if (all[rsKey]) delete all[rsKey].lastEndTry; });
+      // rpNotified: 이 요청이 서비스에 닿아 서비스가 체인에 기록했다(서비스는 그 세션을 잊지 않는다 — 스펙 §15.4).
+      return R(200, { ended: true, txHash: shown, atNonce, already, rpNotified: true });
+  }
   async function settleSentTxs() {
     // 셀프 피드백 4차 O4(래퍼): 되돌려졌는데(status 0) 이름을 가리지 못한 줄도 다음 상태 읽기에서 다시 가린다 — 한 줄에 다섯 번까지(가릴 수 없는 줄을 끝없이 다시 읽지 않게)
     const again = (x) => WRAP && x.status === 0 && !x.rejected && (x.settleTries ?? 0) < 5;
@@ -1197,7 +1252,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 계정 안 호출만 실패했으면 그 까닭(O2). 못 읽으면 지금처럼 비운다
       let named = null, inner = null;
       if (WRAP && rc.status === 0 && rc.blockNumber != null) { try { const tx = await bounded(provider.getTransaction(x.txHash), 3000); named = tx ? await chain.revertNameAt(tx, Number(rc.blockNumber)) : null; } catch { named = null; } }
-      if (WRAP && rc.status === 1 && res?.ok === false && wallet) { const tx = await bounded(provider.getTransaction(x.txHash), 3000).catch(() => null); if (tx) inner = await readInnerFailure(provider, { account: wallet, txData: tx.data, blockTag: Number(rc.blockNumber), gasLimit: tx.gasLimit }); }
+      if (WRAP && rc.status === 1 && res?.ok === false && wallet) inner = await readInnerFailure(provider, { account: wallet, receipt: rc });   // 계정이 낸 까닭 이벤트(2026-12-23 스펙 §5)
       await updateTxs((txs) => {
         const e = txs.find((y) => y.txHash === x.txHash && y.pending === true);
         if (!e) return;
@@ -2085,8 +2140,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
           else if (WRAP && named === null) rejection = { rejected: 'unknown' };
         }
       }
-      // 계정 안 호출만 실패한 거래(셀프 피드백 4차 O2, 래퍼): 영수증 status 1·Executed(success=false) — 그 블록 상태에 안쪽 호출을 다시 걸어 까닭을 읽는다(3초, 못 읽으면 inner_unread)
-      const inner = WRAP && receipt.status === 1 && result.ok === false && tx ? await readInnerFailure(provider, { account: walletAddr, txData: tx.data, blockTag: Number(receipt.blockNumber), gasLimit: tx.gasLimit }) : null;
+      // 계정 안 호출만 실패한 거래(셀프 피드백 4차 O2, 래퍼): 영수증 status 1·Executed(success=false) — 계정이 낸 까닭 이벤트를 읽는다(2026-12-23 스펙 §5 — 익스플로러의 Logs 와 같은 사실, 없으면 inner_unread)
+      const inner = WRAP && receipt.status === 1 && result.ok === false ? await readInnerFailure(provider, { account: walletAddr, receipt }) : null;
       const innerFields = inner ? { inner: inner.reason, innerText: inner.text } : {};
       const disclosed = Boolean(disclosure) && (disclosure.mask !== 0n || (disclosure.sel ?? 0n) !== 0n);
       // to·value 는 execute 호출 데이터에서 되돌린다(2026-10-16, 목록 표기용) — 디코드가 안 되면 null.
@@ -2138,7 +2193,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     },
     /** 세션 끝내기(2026-12-07 스펙 no-rcl §8 — 옛 revokeSession(π_IdP 로 zkIdP 에)·wrapperRevokeSession(Google 을 다녀와 zkIdP 에)을 대신한다):
      *  그 세션의 키로 "이 계정에서 이 세션 키를 끝낸다"(SESSION_END_DOMAIN 다이제스트)에 서명해 그 서비스의 /api/mode3/session/end 로 보낸다 — 서비스가 계정의
-     *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 c + 1 을 적는다(c = 끝낸 순간의 계정 nonce). zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
+     *  endSession 을 중계하고, 계정이 그 키의 sessionBound 에 c + 1 을 적는다(c = 세션 키가 서명한 값 — 2026-12-23 스펙 attacks-counter-multinode §3; 주지 않으면 계정의 지금 nonce).
+     *  zkIdP 로는 아무것도 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
      *  서비스가 200 으로 답하고(이미 끝나 있던 경우 already: true 포함) **체인의 sessionBound 가 적혀 있을 때만** 세션 레코드에 ended = { atNonce, txHash, at } 를 적는다 — 지갑은 서비스가 아니라
      *  체인을 믿는다: 200 인데 체인에 없으면 502 session_end_failed(detail unconfirmed), 체인을 못 읽으면 503 chain_unavailable. 닿지 못했거나 응답을 잃었으면 502 rp_unreachable,
      *  서비스가 거절하면 그 상태·사유 그대로 — 어느 쪽이든 ended 를 적지 않는다(다시 하면 된다 — 서비스가 이미 끝냈으면 래퍼는 다음 끝내기 거래가 SessionAlreadyEnded 로 거절돼
@@ -2151,8 +2207,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
      *  서비스 주소가 없는 세션은 패스키를 묻기 전에 409 session_no_origin(끝낼 곳이 없다 — 계정 폐기로 막는다), 계정 주소도 팩토리 주소도 없는 세션은 409 session_no_account.
      *  돌려주는 txHash 는 영수증에서 이 계정·이 세션 키의 SessionEnded 를 확인한 것만이다(sessionEndTxOf — 아니면 null).
      *  onStep(선택): 화면의 진행 줄 — 'passkey'(래퍼: 세션 키를 꺼내려고 패스키를 묻기 직전), 'chain'(서비스에 보내 체인 기록을 기다리기 직전). 던져도 동작은 계속한다. */
-    async endSession({ r_s, onStep = null } = {}) {
+    async endSession({ r_s, c = null, onStep = null } = {}) {
       if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
+      // c(2026-12-23 스펙 attacks-counter-multinode §3.2): 세션 키가 서명하는 값 — 주지 않으면 계정의 지금 nonce(읽은 값, 미배포면 0)
+      if (c !== null && c !== undefined && !(isDec(String(c)) && BigInt(c) < 2n ** 256n)) return R(400, { error: 'c(10진, uint256) 필요' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey];
       if (!s) return R(404, { reason: 'no_session' });
@@ -2168,58 +2226,87 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!priv) return R(404, { reason: 'no_session' });
       const account = s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
       if (!account) return R(503, { reason: 'chain_unavailable', detail: '계정 주소를 읽지 못했다' });   // 팩토리는 있다(위에서 걸렀다) — 체인 읽기 실패
+      let cc;
+      try { cc = c !== null && c !== undefined ? BigInt(c) : await bounded(accountNonce(account), CHAIN_READ_MS); }
+      catch { return R(503, { reason: 'chain_unavailable', detail: '계정 nonce 를 읽지 못했다' }); }
       // 체인 id 는 이 세션의 자격증명이 묶인 체인(발급 때 chain.chainId() 로 정했다) — 계정이 있는 체인이다.
-      const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i) });
+      const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i), c: cc });
       step('chain');
       // 서비스는 거래 영수증을 기다린 뒤 답한다(최대 30초, 계정 배포가 함께면 더) — 넉넉히 기다리고, 넘기면 닿지 못한 것과 같이 둔다(다시 하면 끝내기 거래가 나가 이미 끝났으면 SessionAlreadyEnded 로 거절된다).
-      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-      const timer = ctl ? setTimeout(() => ctl.abort(), 60_000) : null;
       let res, body;
-      try {
-        res = await fetch(`${s.origin}/api/mode3/session/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ PPID: String(s.PPID), pk_i: String(s.pk_i), sig }), signal: ctl?.signal });
-        body = await res.json().catch(() => null);
-      } catch (e) { return R(502, { reason: 'rp_unreachable', detail: e?.message ?? null }); }
-      finally { if (timer) clearTimeout(timer); }
-      const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
-      if (res.status !== 200 || body?.ok !== true) {
-        const reason = typeof body?.reason === 'string' ? body.reason : 'session_end_failed';
-        // 실패 응답의 거래 해시도 성공과 같이 확인한 것만 넘긴다(2026-12-09 검토 — B4 와 같은 규칙). 보낸 뒤 체인을 못 읽은 503 은 진짜 해시를 싣는다.
-        const shownFail = await sessionEndTxOf(txHash, account, s.pk_i);
-        // 셀프 피드백 4차 O14(래퍼): 거래가 나간 실패는 새로 고친 뒤에도 세션 상자에 남긴다(마지막 한 번 — 시각·사유·확인한 해시)
-        if (WRAP && shownFail) await noteEndTry(rsKey, { reason, txHash: shownFail });
-        return R(res.status === 200 ? 502 : res.status, { reason, ...(body?.detail !== undefined ? { detail: body.detail } : {}), ...(shownFail ? { txHash: shownFail } : {}) });
-      }
-      // 체인이 거절한 끝내기(2026-12-20 9부 M6): 서비스가 보낸 거래를 계정이 되돌렸다(BadSignature·SessionAlreadyEnded …). 그 거래가 이 계정으로 가서 되돌려졌는지 체인에서 확인한 뒤
-      // 409 session_end_rejected { rejected, txHash } — 확인하지 못하면 거래 해시를 보이지 않는다. 그 세션 키가 체인에서 이미 끝나 있으면(SessionAlreadyEnded — 다른 탭·기기·콘솔이 끝냈다)
-      // 이 브라우저의 세션 기록에도 ended 를 적고(이미 적혀 있으면 그대로) atNonce 를 싣는다
-      if (typeof body.rejected === 'string') {
-        let rejected = /^[A-Za-z0-9_]{1,64}$/.test(body.rejected) ? body.rejected : 'unknown';
-        const shown = await rejectedTxOf(txHash, account, s.pk_i);
-        // 이름도 서비스의 말을 옮기지 않는다(9부 2차 판정 Q8 — recordTx 와 같다): 이 세션 키의 끝내기로 확인한 거래면 그 블록 상태에 같은 호출을 같은 한도로 다시 걸어 읽은 이름.
-        // 읽지 못했거나(던짐) 다시 건 호출이 되돌려지지 않으면(null) 서비스가 댄 이름을 그대로 둔다. 래퍼만(recordTx 의 다시 읽기처럼) — 다른 방식은 그대로다
-        if (WRAP && shown) { try { const named = await chain.revertNameAt(shown.tx, Number(shown.receipt.blockNumber)); if (named) rejected = named; } catch { /* 못 읽음 — 서비스의 이름 */ } }
-        const bound = await chain.sessionBound(account, s.pk_i);
-        const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
-        if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
-        // O14(래퍼): 체인이 거절한 끝내기를 새로 고친 뒤에도 세션 상자에 남긴다 — 이름과(확인한 것만) 그 거래
-        if (WRAP) await noteEndTry(rsKey, { reason: 'session_end_rejected', rejected, txHash: shown ? shown.txHash : null });
-        return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown.txHash } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
-      }
-      // 체인에서 확인한다(2026-12-07 검토 결정): 서비스의 200 만으로는 지우지 않는다 — 거짓이거나 틀린 답이면 세션을 잃은 채 그 키가 계속 살아 있게 된다.
-      // 못 읽거나 아직 0 이면 지우지 않는다 — 다시 하면 끝내기 거래가 나가(이미 끝났으면 계정이 SessionAlreadyEnded 로 거절한다) 그때 확인된다. atNonce 는 체인의 값(bound − 1)이다.
-      const bound = await chain.sessionBound(account, s.pk_i);
-      if (bound === null) return R(503, { reason: 'chain_unavailable' });
-      if (bound === 0n) return R(502, { reason: 'session_end_failed', detail: 'unconfirmed' });
-      // 거래 해시도 서비스의 말을 그대로 옮기지 않는다(2026-12-08 남긴 지적 B4): 그 거래의 영수증에 이 계정이 낸 이 세션 키의 SessionEnded 가 있을 때만 보인다 —
-      // 못 읽거나 맞지 않으면 null(끝난 것은 위에서 sessionBound 로 확인했으므로 성공은 그대로). 2026-12-20(9부 M6) 부터 서비스는 이미 끝난 세션에 거래 없이 답하지 않는다(위의 rejected 갈래) —
-      // already 는 그전 서비스(거래 없이 already: true)의 답일 때만 참이다
-      const already = body.already === true;
-      const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
-      const atNonce = (bound - 1n).toString();
-      // 이미 ended 기록이 있으면 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게. 거절 갈래와 같다)
-      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; if (all[rsKey]) delete all[rsKey].lastEndTry; });
-      // rpNotified: 이 요청이 서비스에 닿아 서비스가 체인에 기록했다(서비스는 그 세션을 잊지 않는다 — 스펙 §15.4).
-      return R(200, { ended: true, txHash: shown, atNonce, already, rpNotified: true });
+      try { ({ res, body } = await postJson(`${s.origin}/api/mode3/session/end`, { PPID: String(s.PPID), pk_i: String(s.pk_i), c: cc.toString(), sig })); }
+      catch (e) { return R(502, { reason: 'rp_unreachable', detail: e?.message ?? null }); }
+      return settleEndAnswer(rsKey, s, account, res, body);
+    },
+    /** 거래와 끝내기를 함께 보내기(2026-12-23 스펙 attacks-counter-multinode §3.3, 래퍼만): 계정의 nonce n 을 읽고 거래(nonce n — prepareTx 그대로)와
+     *  끝내기(c = n + 1 'next' 또는 n 'now')에 한 번의 패스키로 서명해 **두 요청을 동시에** 그 서비스에 보낸다(둘 다 race: true). 둘이 끝나면
+     *  { n, c, cMode, tx, end, first } — tx·end = { ok, txHash, blockNumber, txIndex, lane, rejected, … }(블록·순번은 지갑이 체인의 영수증에서 읽은 값), first = 먼저 채굴된 쪽('tx' | 'end',
+     *  둘 다 채굴된 것을 확인하지 못했으면 null). 거래 쪽의 기록은 recordTx 그대로(거절이면 체인에서 읽은 오류 이름), 끝내기 쪽의 뒤처리는 endSession 과 같다(settleEndAnswer).
+     *  한쪽이 서비스에 닿지 못하거나 시간 안에 채굴되지 않으면 그쪽은 ok false/null + reason(rp_unreachable·relay_unavailable·tx_pending …), 닿은 쪽은 그대로 — 거짓 성공 없음.
+     *  거래 준비가 실패하면(아무것도 보내지 않았다) prepareTx 의 답 그대로. */
+    async sendWithEnd({ r_s, to, value = '0', cMode = 'next', onStep = null } = {}) {
+      if (!WRAP) return R(409, { reason: 'wrapper_only' });
+      if (!isDec(r_s)) return R(400, { error: 'r_s 필요' });
+      if (cMode !== 'next' && cMode !== 'now') return R(400, { reason: 'bad_c_mode' });
+      if (!isAddr(to)) return R(400, { reason: 'bad_address' });
+      if (!isDec(String(value)) || BigInt(value) >= 2n ** 256n) return R(400, { reason: 'bad_amount' });
+      const rsKey = BigInt(r_s).toString();
+      const s = (await getSessions())[rsKey];
+      if (!s) return R(404, { reason: 'no_session' });
+      if (typeof s.origin !== 'string' || !/^https?:\/\//.test(s.origin)) return R(409, { reason: 'session_no_origin' });
+      if (!s.account && !s.factoryAddress) return R(409, { reason: 'session_no_account' });
+      const step = (k) => { try { if (typeof onStep === 'function') onStep(k); } catch { /* 화면의 표시일 뿐이다 */ } };
+      step('passkey');
+      // 한 번의 패스키(withSalt 범위): 거래 준비(증명·세션 키 서명)와 끝내기 서명이 같은 세션 키를 쓴다
+      let p = null, sig = null, account = null, n = null, c = null;
+      await core.withSalt(async () => {
+        p = await ops.prepareTx({ r_s: rsKey, to, value: String(value), data: '0x' });
+        if (p.status !== 200) return;
+        const priv = await sessionKeyOf(rsKey);
+        if (!priv) { p = R(404, { reason: 'no_session' }); return; }
+        account = p.body.walletAddr;
+        n = BigInt(p.body.nonce);
+        c = cMode === 'next' ? n + 1n : n;
+        sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i), c });
+      });
+      if (p.status !== 200) return p;
+      const b = p.body;
+      step('chain');
+      const receiptPos = async (txHash) => {
+        if (!txHash) return { blockNumber: null, txIndex: null };
+        const rc = await bounded(provider.getTransactionReceipt(txHash), CHAIN_READ_MS).catch(() => null);
+        return { blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null };
+      };
+      const txSide = async () => {
+        const none = { txHash: null, blockNumber: null, txIndex: null, lane: null, rejected: null };
+        let res, body;
+        try { ({ res, body } = await postJson(`${s.origin}${config?.relayPath ?? '/api/mode3/relay'}`, { to: b.walletAddr, data: b.calldata, race: true, ...(b.expectReject ? { expectReject: b.expectReject } : {}) })); }
+        catch (e) { return { ok: false, reason: 'rp_unreachable', detail: e?.message ?? null, ...none }; }
+        const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
+        if (body?.ok !== true || !txHash) return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none };
+        const lane = typeof body.lane === 'string' ? body.lane : null;
+        await ops.noteSentTx({ r_s: rsKey, txHash, wallet: b.walletAddr, to, value: String(value) });
+        // 결과는 지갑이 체인에서 읽는다(recordTx — 영수증이 아직 없으면 202). 서비스의 rejected 는 쓰지 않는다
+        let rec = { status: 202 };
+        for (let i = 0; i < 40 && rec.status === 202; i++) { rec = await ops.recordTx({ r_s: rsKey, txHash }); if (rec.status === 202) await new Promise((ok) => setTimeout(ok, 500)); }
+        if (rec.status !== 200) return { ok: null, reason: rec.status === 202 ? 'tx_pending' : 'tx_record_failed', txHash, blockNumber: null, txIndex: null, lane, rejected: null };
+        const x = rec.body;
+        return { ok: x.status !== 0 && x.ok === true, status: x.status ?? null, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null,
+          ...(x.atNonce !== undefined ? { atNonce: x.atNonce } : {}), ...(x.rejectedUnconfirmed ? { rejectedUnconfirmed: x.rejectedUnconfirmed } : {}), ...(x.staleRaced ? { staleRaced: true } : {}), ...(x.inner ? { inner: x.inner, innerText: x.innerText ?? null } : {}) };
+      };
+      const endSide = async () => {
+        let res, body;
+        try { ({ res, body } = await postJson(`${s.origin}/api/mode3/session/end`, { PPID: String(s.PPID), pk_i: String(s.pk_i), c: c.toString(), sig, race: true })); }
+        catch (e) { return { ok: false, reason: 'rp_unreachable', detail: e?.message ?? null, txHash: null, blockNumber: null, txIndex: null, lane: null, rejected: null }; }
+        const r = await settleEndAnswer(rsKey, s, account, res, body);
+        const x = r.body ?? {};
+        const txHash = typeof x.txHash === 'string' ? x.txHash : null;   // settleEndAnswer 가 체인에서 확인한 것만 싣는다
+        return { ok: r.status === 200, status: r.status, ...x, txHash, ...(await receiptPos(txHash)), lane: typeof body?.lane === 'string' ? body.lane : null, rejected: x.rejected ?? null };
+      };
+      const [tx, end] = await Promise.all([txSide(), endSide()]);
+      const mined = (y) => Number.isInteger(y.blockNumber) && Number.isInteger(y.txIndex);
+      const first = mined(tx) && mined(end) ? (tx.blockNumber < end.blockNumber || (tx.blockNumber === end.blockNumber && tx.txIndex < end.txIndex) ? 'tx' : 'end') : null;
+      return R(200, { n: n.toString(), c: c.toString(), cMode, tx, end, first });
     },
     /** 래퍼 방식의 계정 자기 폐기(2026-11-24 스펙 home-and-account-recovery 2부): Google 을 다녀오는 왕복 — 1회용 요청 키에 묶인 Google 토큰 + "계정 폐기" 에 대한
      *  서명으로 /cia/account/self_revoke 를 부른다. 패스키는 쓰지 않는다(A2 — 기기를 잃었을 때 쓰는 기능이다). 토큰의 계정이 이 브라우저의 등록 계정과 다르면

@@ -2148,21 +2148,23 @@ window.DemoStrings = {
     console_trace_locked: { ko: '감사자 키로 잠긴 값입니다 — 이것만으로는 누구의 계정인지 알 수 없습니다.', en: 'These values are locked to the auditors. They do not say whose account this is.' },
     console_treq_note: { ko: '요청 번호 {id} — 그 사용자의 사용자 페이지 "개봉 알림" 에 뜹니다.', en: 'Request {id}: it appears under "Opening alerts" on that user page.' },
     console_treqs_none: { ko: '개봉 요청이 없습니다.', en: 'There are no opening requests.' },
-    // 2026-12-07(스펙 no-rcl §9): 세션 키의 counter — 세션을 끝내면 계정이 sessionBound 에 c + 1 을 적는다(c = 끝낸 순간의 nonce — 0 은 "끝난 적 없음" 이라 1 을 더한다).
-    // 그 뒤 그 세션 키로는 nonce < c 인 거래만 통과한다.
+    // 2026-12-07(스펙 no-rcl §9): 세션 키의 counter — 세션을 끝내면 계정이 sessionBound 에 c + 1 을 적는다(0 은 "끝난 적 없음" 이라 1 을 더한다).
+    // 그 뒤 그 세션 키로는 nonce < c 인 거래만 통과한다. 2026-12-23(스펙 attacks-counter-multinode §3.1): c 는 세션 키가 끝내기에 서명한 값이다(끝낸 순간의 nonce 가 아니다).
     console_session_group: { ko: '세션 끝내기 보기', en: 'Seeing a session end' },
-    console_session_group_desc: { ko: '계정이 세션 키마다 적어 두는 counter 입니다. 사용자 페이지에서 그 세션을 끝낸 뒤 다시 부르면 끝낸 nonce 가 적혀 있습니다.', en: 'The counter the account keeps for each session key. Call it again after ending that session on the user page and the ending nonce is there.' },
+    console_session_group_desc: { ko: '계정이 세션 키마다 적어 두는 counter 입니다. 사용자 페이지에서 그 세션을 끝낸 뒤 다시 부르면 끝내기의 c 가 적혀 있습니다.', en: 'The counter the account keeps for each session key. Call it again after ending that session on the user page and the c of that ending is there.' },
     console_step_session_title: { ko: '세션 키의 counter 보기', en: 'Read the session key counter' },
     console_step_session_desc: { ko: '그 거래의 계정 nonce 와 세션 키의 counter(sessionBound)를 나란히 봅니다.', en: 'Shows the account nonce of that transaction next to the session key counter (sessionBound).' },
     console_session_title: { ko: '세션 키의 counter', en: 'Session key counter' },
     console_session_pki: { ko: '세션 키(pk_i)', en: 'Session key (pk_i)' },
     console_session_nonce: { ko: '계정 nonce(지금)', en: 'Account nonce (now)' },
     console_session_bound: { ko: 'counter(sessionBound)', en: 'Counter (sessionBound)' },
-    console_session_at: { ko: '끝낸 nonce', en: 'Ended at nonce' },
+    console_session_at: { ko: '끝내기의 c', en: 'c of the ending' },
     console_session_live: { ko: '살아 있음', en: 'Live' },
     console_session_ended: { ko: '끝남', en: 'Ended' },
-    console_session_live_note: { ko: '이 세션 키는 끝나지 않았습니다(counter 0). 사용자 페이지에서 이 세션을 끝낸 뒤 다시 부르면 끝낸 nonce 가 적혀 있습니다.', en: 'This session key has not ended (counter 0). End this session on the user page and call this again to see the ending nonce.' },
+    console_session_live_note: { ko: '이 세션 키는 끝나지 않았습니다(counter 0). 사용자 페이지에서 이 세션을 끝낸 뒤 다시 부르면 끝내기의 c 가 적혀 있습니다.', en: 'This session key has not ended (counter 0). End this session on the user page and call this again to see the c of that ending.' },
     console_session_ended_note: { ko: '이 세션 키는 계정 nonce {c} 에서 끝났습니다 — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로는 더 보낼 수 없습니다.', en: 'This session key ended at account nonce {c}. The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can send nothing more.' },
+    // 2026-12-23: c 는 세션 키가 서명한 값이라 지금 nonce 가 c 보다 작을 수 있다(거래와 끝내기를 함께 보내기의 c = n + 1) — 그 사이의 거래는 아직 받는다
+    console_session_ended_open_note: { ko: '이 세션 키는 계정 nonce {c} 에서 끝났습니다 — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다. 지금 계정 nonce 는 {n} 이라 이 키로 nonce {c} 보다 작은 거래는 아직 보낼 수 있습니다.', en: 'This session key ended at account nonce {c}. The account accepts no transaction from this key from nonce {c} on. The account nonce is now {n}, so this key can still send a transaction with a nonce below {c}.' },
     console_help_title: { ko: '쓸 수 있는 명령', en: 'Commands' },
     console_help_tx: { ko: '거래 해시로 출금 거래를 꺼낸다 — 영수증의 상태(성공·되돌려짐·계정 안 호출 실패)도 함께', en: 'Pull a withdrawal by its hash, with its receipt status (success, reverted, call inside the account failed)' },
     console_help_why: { ko: '지난 거래가 왜 실패했는지 — 그 블록 상태에 다시 걸어 되돌림 이름(계정 안 호출이면 그 까닭)을 읽는다', en: 'Why a past transaction failed: run it again on the state of its block and read the revert name (or the cause of the failed call inside the account)' },   // O24

@@ -53,7 +53,7 @@ const pubName = (i) => { let hit = null; for (const [start, name] of PUB_STARTS)
 // ---- 값 그리기 ----
 const isTx = (v) => Boolean(v) && typeof v === 'object' && Array.isArray(v.pub) && Array.isArray(v.a) && v.payload && typeof v.account === 'string';
 const isRoots = (v) => Boolean(v) && typeof v === 'object' && 'regRootNow' in v && 'regRootInProof' in v;
-const isSession = (v) => Boolean(v) && typeof v === 'object' && 'pk_i' in v && 'bound' in v && 'endedAtNonce' in v;   // session(x) 의 결과
+const isSession = (v) => Boolean(v) && typeof v === 'object' && 'pk_i' in v && 'bound' in v && 'ended' in v && 'c' in v;   // session(x) 의 결과
 const isSent = (v) => Boolean(v) && typeof v === 'object' && typeof v.hash === 'string' && typeof v.status === 'string';
 const isTraceRecord = (v) => Boolean(v) && typeof v === 'object' && 'c1x' in v && 'c2' in v && 'ppid' in v;   // 2026-12-04: 기록의 키는 계정 주소(account)이고 PPID 는 그 안의 값
 const json = (v) => JSON.stringify(v, (k, x) => (typeof x === 'bigint' ? x.toString() : x), 2);
@@ -130,7 +130,8 @@ function rootsTable(r) {
   }
   return t;
 }
-/** session(x) 의 결과 — 계정 nonce 와 그 세션 키의 counter 를 나란히(2026-12-07). 끝났으면 끝낸 nonce 와 그 뜻을 한 줄로. */
+/** session(x) 의 결과 — 계정 nonce 와 그 세션 키의 counter 를 나란히(2026-12-07). 끝났으면 끝내기의 c 와 그 뜻을 한 줄로(2026-12-23 — c 는 세션 키가 서명한 값이라
+ *  지금 nonce 가 c 보다 작으면 그 사이의 거래는 아직 받는다). */
 function sessionCard(v) {
   const card = el('div', 'con-card'), h = el('h4', '', T('console_session_title') || '세션 키의 counter');
   h.append(el('span', `con-tag ${v.ended ? 'diff' : 'same'}`, v.ended ? (T('console_session_ended') || '끝남') : (T('console_session_live') || '살아 있음')));
@@ -139,9 +140,10 @@ function sessionCard(v) {
     [T('console_session_pki') || '세션 키(pk_i)', val(v.pk_i, { copy: true })],
     [T('console_session_nonce') || '계정 nonce(지금)', document.createTextNode(String(v.nonce))],
     [T('console_session_bound') || 'counter(sessionBound)', document.createTextNode(String(v.bound)), 'key'],
-    [T('console_session_at') || '끝낸 nonce', document.createTextNode(v.endedAtNonce === null || v.endedAtNonce === undefined ? '-' : String(v.endedAtNonce))],
+    [T('console_session_at') || '끝내기의 c', document.createTextNode(v.c === null || v.c === undefined ? '-' : String(v.c))],
   ]));
-  const note = v.ended ? T('console_session_ended_note', { c: v.endedAtNonce, n: v.nonce }) : T('console_session_live_note');
+  const open = v.ended && BigInt(v.nonce) < BigInt(v.c);
+  const note = !v.ended ? T('console_session_live_note') : T(open ? 'console_session_ended_open_note' : 'console_session_ended_note', { c: v.c, n: v.nonce });
   return [card, el('p', 'con-note', note)];
 }
 function sentCard(v, ctx) {

@@ -38,7 +38,7 @@ const HELP = `체인 ${RPC} (chainId ${net.chainId}) · 보내는 계정 ${await
   y = withRoot(x, (await roots(x)).regRootNow)   증명은 그대로, root 만 바꾼 사본 (먼저 다른 사용자가 가입하거나 속성을 저장해 root 를 바꾼다)
   await verify(y)                   → false (증명이 root 에 묶여 있다)
   await send(x)                     실제 거래로 다시 보낸다 → reverted, NonceMismatch (이미 쓴 nonce)
-  await session(x)                  그 거래의 계정 nonce 와 세션 키의 counter(sessionBound) — 세션을 끝낸 뒤 다시 부르면 끝낸 nonce 가 적혀 있다
+  await session(x)                  그 거래의 계정 nonce 와 세션 키의 counter(sessionBound) — 세션을 끝낸 뒤 다시 부르면 끝내기의 c 가 적혀 있다
   help()                            이 안내${isAddr(TRACE) ? `
  추적 기록(등록부 ${TRACE})
   r = await traceRecord(x)          그 거래의 PPID 가 남긴 추적 기록 — 체인에 있는 것은 감사자 키로 잠근 값(c1·c2)뿐이다 (PPID 를 직접 줘도 된다)
