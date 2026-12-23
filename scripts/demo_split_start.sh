@@ -49,6 +49,9 @@
 #                                                          # 세 ID(ZKWRAPPER_·RP1_·RP2_GOOGLE_CLIENT_ID)는 .env 에 같은 이름으로 적어 두면 셸에 주지 않아도 된다(2026-12-21, 셸의 값이 먼저).
 #        ZKLOGIN_PROOF=1 ZKLOGIN_PROVER_PORT=5400 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-13 스펙 zkl-style-login D7: 무거운 zkLogin 증명은 ZKLOGIN_PROOF=1 일 때만 — 기본은 꺼져 증명 서버를 띄우지 않고 서비스의 버튼도 숨는다. 2026-12-10 zkLogin 비교 로그인) build/zklogin/ 에 증명 키·wasm·검증 키가 모두 있으면 증명 서버(mode3_zklogin_prover.js, 127.0.0.1:포트)를 띄운다(하나라도 없으면 그 이름을 대고 건너뜀). stop 이 내린다
 #        (zkLogin) 증명 키를 다시 만들었으면(groth16 setup) SYNC=1 로 다시 띄운다 — 아니면 서비스 VM 이 옛 검증 키를 써서 모든 zkLogin 이 zklogin_bad_proof 로 끝난다
+#        APP_NODES=1 WALLET_MODE=zkwrapper bash scripts/demo_split_start.sh  # (2026-12-23 스펙 attacks-counter-multinode §4) 응용 체인(:8547)을 hardhat 노드 하나로(그전 구성). 래퍼 방식의 기본은 3 —
+#                                                          # geth 노드 셋(scripts/app_chain_nodes.sh: 서명 n1 :8547 · 일반 n2 :8557 · n3 :8567, 도커와 이 PC 의 ethereum/client-go:stable 이 필요). 다른 방식은 늘 1
+#                                                          # 노드 셋은 127.0.0.1·SPLIT_HOST_IP·도커 다리·이 PC 의 Tailscale 주소에만 묶는다(0.0.0.0 아님). APPCHAIN_TAILNET=0 이면 Tailscale 주소를 뺀다
 # 주소는 SPLIT_HOST_IP·SPLIT_IDP_IP·SPLIT_RP1_IP·SPLIT_RP2_IP·SPLIT_SSH_USER 로 바꿀 수 있다. 로그는 DEMO_LOG_DIR(기본 /tmp/mode3-split).
 # 새 체인은 Ethernal 플러그인을 싣지 않는 최소 hardhat 설정으로 띄운다 — 프로젝트 설정은 노드 기동 때 .env 의 Ethernal 워크스페이스를 초기화한다.
 # 사용자 페이지는 이 VM 의 .env 를 읽지 않는다(DOTENV_CONFIG_PATH) — 라이브 IdP 의 고정 공개키 같은 값이 섞이지 않게.
@@ -61,6 +64,10 @@ IDP="${SPLIT_IDP_IP:-192.168.226.10}"; RP1="${SPLIT_RP1_IP:-192.168.226.11}"; RP
 WALLET_MODE="${WALLET_MODE:-web}"
 # zkwrapper(2026-11-20 스펙 zkwrapper): 화면·인증서·hosts 규칙은 passkey-web 과 같다 — 모드는 passkey-web 으로 두고 ZW=1 표시로 다른 점만 가른다(지갑 서버 = 발급 서버, IdP VM 없음).
 ZW=0; [ "$WALLET_MODE" = zkwrapper ] && { ZW=1; WALLET_MODE=passkey-web; }
+# 응용 체인의 노드 수(2026-12-23 스펙 attacks-counter-multinode §4.6): 래퍼 방식은 기본 3(geth 노드 셋), APP_NODES=1 이면 hardhat 하나. 다른 방식은 늘 1. 등록부 체인(:8548)은 늘 hardhat
+APP_NODES="${APP_NODES:-$([ "$ZW" = 1 ] && echo 3 || echo 1)}"
+case "$APP_NODES" in 1|3) ;; *) echo "APP_NODES 는 1 또는 3: $APP_NODES"; exit 1 ;; esac
+[ "$ZW" = 1 ] || { [ "$APP_NODES" = 3 ] && echo "경고: APP_NODES=3 은 zkIdP 방식(WALLET_MODE=zkwrapper)에서만 쓴다 — 이 방식은 응용 체인을 hardhat 노드 하나로 띄운다"; APP_NODES=1; }
 ZW_DIR=".local/zkwrapper"   # zkWrapper 의 상태·열쇠 — 저장소 루트의 cia_keys.json(한 머신 데모 IdP)과 섞이지 않게 따로 둔다(.local 은 git 무시)
 # 2026-12-21(사용자 요청 — 매번 입력하지 않게): zkwrapper 의 Google 클라이언트 ID 셋(래퍼 전용 ZKWRAPPER_GOOGLE_CLIENT_ID · 서비스 RP1·RP2_GOOGLE_CLIENT_ID)은 셸에 없으면
 # 이 폴더 .env 의 같은 이름 줄에서 읽는다 — 셸의 값이 먼저이고 값은 출력하지 않는다. 그전에는 셸 변수로만 받아, 서비스 둘을 빼고 띄우면 말없이 .env 의 공유 ID 로 떨어졌다.
@@ -88,7 +95,7 @@ PLAIN_OIDC="${PLAIN_OIDC:-$([ "$WALLET_MODE" = passkey-web ] && [ "$GOOGLE_ID_SE
 SCHEME=http; ZKD_CA_DIR="${ZKD_CA_DIR:-.local/zkd-ca}"; CACERT=()
 PEER_HOST=$([ "$WALLET_MODE" = passkey ] && echo 127.0.0.1 || echo localhost)
 if [ "$WALLET_MODE" = "snap" ]; then [ -d snap-mode3/node_modules ] && [ -f snap-mode3/dist/bundle.js ] || { echo "BLOCKED: snap-mode3/node_modules 또는 dist/bundle.js 가 없다 — cd snap-mode3 && npm install && npm run build"; exit 1; }; fi
-APP_PORT=8547 APP_CHAIN=31339 REV_PORT=8548 REV_CHAIN=31340 IDP_PORT=4100 RP1_PORT=3100 RP2_PORT=3101 SNAP_PORT=8082
+APP_PORT=8547 APP_CHAIN=31339 APP_N2_PORT=8557 APP_N3_PORT=8567 REV_PORT=8548 REV_CHAIN=31340 IDP_PORT=4100 RP1_PORT=3100 RP2_PORT=3101 SNAP_PORT=8082
 LOGS="${DEMO_LOG_DIR:-/tmp/mode3-split}"; mkdir -p "$LOGS"
 # 로컬 Blockscout(2026-11-18 스펙 blockscout-auto-verify): 화면에 보이는 스택의 compose 프로젝트 이름과, 자동 검증 감시자의 pid 파일.
 BS_PROJECT="${BLOCKSCOUT_PROJECT:-zkid-blockscout}"
@@ -126,6 +133,49 @@ stop_verify_watch() {
   rm -f "$BS_VERIFY_PID"
 }
 stop_verify_watch_rcl() { BS_VERIFY_PID="$BS_VERIFY_RCL_PID" stop_verify_watch; }   # 등록부 체인의 감시자(2026-11-25) — pid 파일만 다르다
+# 응용 체인 노드 셋(APP_NODES=3, 2026-12-23 스펙 attacks-counter-multinode §4) — scripts/app_chain_nodes.sh 를 부른다. 컨테이너·네트워크 이름은 그 스크립트의 기본(zkid-appchain-n1..3·-net)
+APPCHAIN_IMG="ethereum/client-go:stable"   # scripts/app_chain_nodes.sh 의 IMG 와 같다(시험이 대조한다) — 내려받지 않는다
+APP_BIND=""
+# 사전 검사: 도커·이미지·묶을 주소. 풀린 계정이 있는 노드라 0.0.0.0 이 아니라 믿는 망의 주소에만 묶는다(스펙 §4.1) — APP_BIND 에 남긴다:
+#   127.0.0.1(이 PC 의 zkIdP·감사자·감시자·배포·브라우저) · $HOST(서비스 VM 이 이 PC 를 부르는 주소) · 도커 기본 다리의 이 PC 쪽 주소(탐색기 컨테이너의 host.docker.internal)
+#   · 이 PC 의 Tailscale 주소(노트북 시연 — scripts/demo_tailnet_forward.mjs 는 :8547 을 잇지 않는다. APPCHAIN_TAILNET=0 이면 뺀다)
+appchain_precheck() {
+  local addrs br ts
+  command -v docker >/dev/null 2>&1 || { echo "BLOCKED: 응용 체인 노드 셋(APP_NODES=3)에 docker 가 필요한데 없다 — hardhat 노드 하나로 띄우려면 APP_NODES=1"; return 1; }
+  docker image inspect "$APPCHAIN_IMG" >/dev/null 2>&1 || { echo "BLOCKED: 응용 체인 노드 셋(APP_NODES=3)의 이미지 $APPCHAIN_IMG 가 이 PC 에 없다(내려받지 않는다) — hardhat 노드 하나로 띄우려면 APP_NODES=1"; return 1; }
+  addrs=$(ip -4 -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }')
+  printf '%s\n' "$addrs" | grep -qxF -- "$HOST" || { echo "BLOCKED: SPLIT_HOST_IP($HOST)가 이 PC 의 주소(ip -4 addr)에 없다 — 응용 체인 노드 셋(APP_NODES=3)은 서비스 VM 이 부르는 그 주소에 묶는다. 주소를 맞추거나 APP_NODES=1"; return 1; }
+  APP_BIND="127.0.0.1,$HOST"
+  br=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null)
+  if [[ "$br" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then APP_BIND="$APP_BIND,$br"
+  else echo "  경고: 도커 기본 다리(bridge)의 주소를 읽지 못했다 — 응용 체인을 그 주소에 묶지 않는다. 탐색기(:4000)가 응용 체인을 색인하지 못한다(데모는 계속)"; fi
+  if [ "${APPCHAIN_TAILNET:-1}" != 0 ] && command -v tailscale >/dev/null 2>&1; then
+    ts=$(timeout 5 tailscale ip -4 2>/dev/null | head -n1)
+    # 100.64.0.0/10(Tailscale 주소대, scripts/demo_tailnet_forward.mjs 와 같은 검사)이고 지금 이 PC 에 있는 주소일 때만
+    [[ "$ts" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]] && printf '%s\n' "$addrs" | grep -qxF -- "$ts" && APP_BIND="$APP_BIND,$ts"
+  fi
+  APP_BIND=$(printf '%s\n' ${APP_BIND//,/ } | awk '!seen[$0]++' | paste -sd, -)
+}
+# 띄우기: 새 체인 — 데이터 폴더($LOGS/appchain)를 비우고 띄운다(전체 재기동마다 새 체인, hardhat 과 같다). CORS 는 브라우저가 체인을 직접 읽는 화면의 오리진 — zkIdP 서버(사용자 페이지·승인 창·체인 콘솔)
+# 하나다(서비스 화면은 체인을 직접 읽지 않는다). vhosts 는 그 스크립트의 기본(localhost,host.docker.internal — IP 로 부르는 쪽은 vhosts 와 무관하게 받는다). 확인 줄 둘(OK …·up: …)이 로그에 있어야 한다
+appchain_up() {
+  local dir="$LOGS/appchain" log="$LOGS/appchain_up.log" rc
+  rm -rf -- "$dir" && mkdir -p -m 700 "$dir" || { echo "chain app(노드 셋): 데이터 폴더를 비우지 못했다 — $dir"; exit 1; }
+  APPCHAIN_DIR="$dir" APPCHAIN_ID="$APP_CHAIN" APPCHAIN_PORTS="$APP_PORT,$APP_N2_PORT,$APP_N3_PORT" APPCHAIN_BIND="$APP_BIND" APPCHAIN_CORS="$WALLET_ORIGIN" \
+    timeout 180 bash scripts/app_chain_nodes.sh up > "$log" 2>&1; rc=$?
+  if [ "$rc" != 0 ] || ! grep -q "^OK chainId $APP_CHAIN " "$log" || ! grep -q '^up: ' "$log"; then
+    echo "chain app(노드 셋) :$APP_PORT 실패(끝 값 $rc) $(grep -m1 -E '^(BLOCKED|FAIL):' "$log") — $log. hardhat 노드 하나로 띄우려면 APP_NODES=1"
+    exit 1
+  fi
+  echo "chain app :$APP_PORT up (chainId $APP_CHAIN, geth 노드 셋 — 서명 n1 :$APP_PORT · 일반 n2 :$APP_N2_PORT · n3 :$APP_N3_PORT, 바인딩 $APP_BIND, CORS $WALLET_ORIGIN)"
+}
+# 내리기: 노드 셋(<이름>-n1..3·-net)만 — 남의 컨테이너는 건드리지 않는다. 도커가 없으면 할 일이 없다. 데이터 폴더는 다음 띄우기가 비운다
+appchain_down() {
+  command -v docker >/dev/null 2>&1 || return 0
+  local had; had=$(docker ps -aq --filter "name=^${APPCHAIN_NAME:-zkid-appchain}-n[123]\$" 2>/dev/null | grep -c .)
+  bash scripts/app_chain_nodes.sh down || { echo "WARN 응용 체인 노드 셋(${APPCHAIN_NAME:-zkid-appchain}-n*)이 남았다 — docker ps -a 로 확인"; return 0; }
+  [ "$had" = 0 ] || echo "stop 응용 체인 노드 셋 (${APPCHAIN_NAME:-zkid-appchain}-n1..3)"
+}
 # 이 VM 쪽은 포트 주인 중 명령줄이 우리 것과 맞는 것만 내린다(라이브 데모와 명령줄이 같은 사용자 페이지는 포트로 가른다).
 stop_local() {
   # passkey-web 의 정적 서버(:5100)는 그 모드일 때만 찾는다 — 다른 모드로 부르면 한 머신 데모의 :5100 정적 서버를 건드리지 않는다.
@@ -145,6 +195,8 @@ stop_local() {
     tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "mode3_zklogin_prover.js" && kill "$pid" && echo "stop :${ZKLOGIN_PROVER_PORT:-5400} (pid $pid)"
   done
   stop_verify_watch; stop_verify_watch_rcl
+  # 응용 체인 노드 셋(2026-12-23) — APP_NODES 와 무관하게 늘: 앞 실행이 어느 구성이었든 :8547 이 비어야 한다(hardhat 은 위 포트 목록이 내린다)
+  appchain_down
 }
 # VM 쪽 패턴의 [z] 는 pkill 이 자기를 부른 원격 셸을 잡지 않게 하는 것이다.
 # 원격 기동은 `{ 명령 & }` 로 감싼다 — `a && b &` 로 쓰면 목록 전체가 백그라운드 서브셸이 되어 ssh 출력을 쥔 채 남고, ssh 가 끝나지 않는다.
@@ -190,6 +242,8 @@ if [ "$WALLET_MODE" = passkey-web ]; then
   # zkLogin 비교 로그인의 서비스 화면 번들(mode3/common/dist/zklogin.js, 2026-12-10) — zkwrapper 이고 빌드 스크립트가 있을 때만
   { node scripts/build_user_app.mjs && node scripts/build_attr_tool.mjs && { [ "$ZW" != 1 ] || [ ! -f scripts/build_zklogin_app.mjs ] || node scripts/build_zklogin_app.mjs; }; } > "$LOGS/build_bundles.log" 2>&1 || { echo "BLOCKED: 번들 빌드 실패 — $LOGS/build_bundles.log"; exit 1; }
 fi
+# 사전 검사(APP_NODES=3, 2026-12-23): 도커·geth 이미지·묶을 주소 — 없으면 아무것도 내리기 전에 멈춘다(조용히 hardhat 으로 떨어지지 않는다 — 사용자가 APP_NODES=1 을 준다)
+[ "$APP_NODES" = 3 ] && { appchain_precheck || exit 1; }
 # 컨트랙트 컴파일은 1단계 VM 동기화보다 먼저(2026-12-08 최종 검토 I-1). artifacts/ 는 git 이 무시해서, 전에는 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보내
 # 서비스가 옛 검증기·팩토리를 배포했다(첫 컴파일이 5단계 배포 때였다). 출력(dotenv 줄 포함)은 로그 파일로만 — 화면에는 실패 한 줄만.
 npx hardhat compile > "$LOGS/hardhat_compile.log" 2>&1 || { echo "BLOCKED: 컨트랙트 컴파일 실패 — $LOGS/hardhat_compile.log"; exit 1; }
@@ -197,7 +251,7 @@ echo "SPLIT_START $(date '+%H:%M:%S')  (logs: $LOGS)"
 
 # 0. 내림
 stop_remote; stop_local; sleep 2
-for p in $APP_PORT $REV_PORT $USER_PORT; do ss -ltn | grep -q ":$p " && { echo "ABORT :$p 를 다른 프로세스가 쓰고 있다"; exit 1; }; done
+for p in $APP_PORT $REV_PORT $USER_PORT $([ "$APP_NODES" = 3 ] && echo "$APP_N2_PORT $APP_N3_PORT"); do ss -ltn | grep -q ":$p " && { echo "ABORT :$p 를 다른 프로세스가 쓰고 있다"; exit 1; }; done
 if [ "$SPLIT_IDP_TUNNEL" != 0 ] && ss -ltn | grep -q ":$IDP_PORT "; then echo "ABORT :$IDP_PORT 를 다른 프로세스(한 머신 데모 IdP?)가 쓰고 있다 — IdP 터널을 열 수 없다(SPLIT_IDP_TUNNEL=0 이면 터널 없이)"; exit 1; fi
 if [ "$SPLIT_RP_TUNNEL" != 0 ]; then for p in $RP1_PORT $RP2_PORT; do ss -ltn | grep -q ":$p " && { echo "ABORT :$p 를 다른 프로세스(한 머신 데모 RP?)가 쓰고 있다 — RP 터널을 열 수 없다(SPLIT_RP_TUNNEL=0 이면 터널 없이)"; exit 1; }; done; fi
 
@@ -265,7 +319,7 @@ if [ "$AGENT_MODE" = 1 ]; then for f in mode3_wallet_state.json mode3_wallet_rcl
 #     도구·스냅 팝업이 그 값이 바뀐 것을 보고 이전 데모의 기록(uid·salt)을 비운다. mode3/attr/dist 는 ignore 된 번들 폴더(에이전트가 /attr/ 로 서빙).
 # 속성 도구는 이 파일의 walletKind 로 화면 모드를 다시 정한다 — zkwrapper 는 이 스크립트 안에서 WALLET_MODE=passkey-web 이라 따로 적는다(2026-11-25, 전에는 래퍼에서도 passkey-web 문구가 나왔다).
 if [ "$AGENT_MODE" = 1 ] || [ "$WALLET_MODE" = passkey-web ]; then mkdir -p mode3/attr/dist && printf '{"epoch":"%s","walletKind":"%s"}\n' "$TS" "$([ "$ZW" = 1 ] && echo zkwrapper || echo "$WALLET_MODE")" > mode3/attr/dist/reset.json && echo "attr 도구 리셋 표시: $TS"; fi
-# 3. 체인 두 개(Ethernal 없는 최소 설정, NAT 망에 연다)
+# 3. 체인 두 개(Ethernal 없는 최소 설정, NAT 망에 연다). 응용 체인은 APP_NODES=3 이면 geth 노드 셋(appchain_up — 위 사전 검사의 주소에만 묶는다)
 cat > "$LOGS/chain.config.cjs" <<'EOF'
 // 분리 데모 체인 전용 최소 설정(demo_split_start.sh 가 만든다) — Ethernal 플러그인·dotenv 를 싣지 않는다.
 module.exports = { networks: { hardhat: { chainId: Number(process.env.HARDHAT_CHAIN_ID || 31337) } } };
@@ -277,7 +331,7 @@ start_chain() { # $1 포트 $2 chainId $3 이름
   [ "$got" = "$2" ] && echo "chain $3 :$1 up (chainId $got)" || { echo "chain $3 :$1 chainId 불일치(${got:-응답 없음})"; exit 1; }
 }
 start_chain $REV_PORT $REV_CHAIN rev
-start_chain $APP_PORT $APP_CHAIN app
+if [ "$APP_NODES" = 3 ]; then appchain_up; else start_chain $APP_PORT $APP_CHAIN app; fi
 
 # 3b. Blockscout 초기화(2026-11-17 사용자 요청): 로컬 Blockscout(.local/blockscout, :4000)는 응용 체인(:$APP_PORT)을 색인한다. 체인을 새로 만들면
 #     DB 에 옛 체인의 블록이 남아 새 블록 번호(≤ 옛 최고 높이)를 이미 색인한 것으로 보고 갱신하지 않는다 — 색인 볼륨을 지우고 다시 띄운다.
@@ -461,10 +515,12 @@ RW_LINE=""; [ "$ZW" = 1 ] && RW_LINE="MODE3_ROOT_WINDOW=${ROOT_WINDOW:-0}"
 REV_LINE=""; [ "$ZW" = 1 ] && REV_LINE="MODE3_REV_CHAIN_RPC=http://$HOST:$REV_PORT"
 # 2026-12-13(스펙 zkl-style-login D7): 서비스의 무거운 zkLogin 버튼은 이 표시가 있을 때만 보인다 — ZKLOGIN_PROOF=1 일 때만 준다
 ZKLOGIN_PROOF_LINE=""; [ "$ZW" = 1 ] && [ "${ZKLOGIN_PROOF:-0}" = 1 ] && ZKLOGIN_PROOF_LINE="MODE3_RP_ZKLOGIN_PROOF=1"
+# 경합 시연의 두 길(2026-12-23 스펙 attacks-counter-multinode §4.4): 노드 셋일 때만 두 서비스에 일반 노드 n2·n3 의 주소를 알린다(읽는 코드는 서비스 쪽 뒤 작업 — 지금은 줄만)
+RACE_A_LINE=""; RACE_B_LINE=""; [ "$APP_NODES" = 3 ] && { RACE_A_LINE="MODE3_RACE_RPC_A=http://$HOST:$APP_N2_PORT"; RACE_B_LINE="MODE3_RACE_RPC_B=http://$HOST:$APP_N3_PORT"; }
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP1_PORT" "MODE3_RP_NAME=zkONE" "MODE3_RP_PUBLIC_ORIGIN=$RP1_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=0" "MODE3_EXPLORER_URL=$BS_EXPLORER" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${RACE_A_LINE:+"$RACE_A_LINE"} ${RACE_B_LINE:+"$RACE_B_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP1:+"$TLS_RP1"}; rp_google_lines "${RP1_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP1_UI"; } | put_env "$RP1"
 { printf '%s\n' "$COMMON" "MODE3_RP_PORT=$RP2_PORT" "MODE3_RP_NAME=zkTWO" "MODE3_RP_PUBLIC_ORIGIN=$RP2_UI" "MODE3_CIA_URL=$CIA_SRV" \
-  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
+  "CIA_RPC_URL=http://$HOST:$APP_PORT" "MODE3_RELAYER_INDEX=1" "MODE3_EXPLORER_URL=$BS_EXPLORER" "MODE3_ALLOWED_COUNTRIES=410,392" "MODE3_MIN_AGE=19" "MODE3_REQUIRE_DISCLOSURE=1" ${RW_LINE:+"$RW_LINE"} ${REV_LINE:+"$REV_LINE"} ${RACE_A_LINE:+"$RACE_A_LINE"} ${RACE_B_LINE:+"$RACE_B_LINE"} ${ZKLOGIN_SHARED_LINE:+"$ZKLOGIN_SHARED_LINE"} ${ZKLOGIN_PROOF_LINE:+"$ZKLOGIN_PROOF_LINE"} ${TLS_RP2:+"$TLS_RP2"}; rp_google_lines "${RP2_GOOGLE_CLIENT_ID:-}"; rp_naver_lines "$RP2_UI"; } | put_env "$RP2"
 unset NAVER_ID NAVER_SECRET
 start_remote() { # $1 호스트 $2 스크립트 $3 포트
   on "$1" "cd ~/zkd-demo && set -a && . ./role.env && set +a && { setsid nohup \$HOME/zkd-demo/bin/node $2 > logs/${2%.js}.log 2>&1 < /dev/null & }"
@@ -550,6 +606,11 @@ fi
 # 8. 요약
 for u in $([ "$ZW" = 1 ] || echo "$IDP:$IDP_PORT") "127.0.0.1:$USER_PORT" "$RP1:$RP1_PORT" "$RP2:$RP2_PORT"; do printf -- "--- %s " "$u"; curl -s -m 10 "${CACERT[@]}" "$SCHEME://$u/mode3/health" | python3 -c "import sys,json;d=json.load(sys.stdin);print({k:d.get(k) for k in ('role','ok','status','secrets','registered','accounts','pendingRps','active') if d.get(k) is not None})"; done
 printf -- "--- 체인 구성: "; curl -s -m 5 "${CACERT[@]}" "$CIA_SRV/cia/public_keys" | python3 -c "import sys,json;d=json.load(sys.stdin);print('캐노니컬 chainId', d.get('canonicalChainId'), '· 거울', [m.get('chainId') for m in d.get('mirrors',[])])"
+if [ "$APP_NODES" = 3 ]; then
+  echo "--- 응용 체인: geth 노드 셋(chainId $APP_CHAIN) — 서명 n1 :$APP_PORT(평소 흐름·읽기) · 일반 n2 :$APP_N2_PORT · n3 :$APP_N3_PORT(경합 시연의 두 길), 바인딩 $APP_BIND. 들어가기: docker exec -it ${APPCHAIN_NAME:-zkid-appchain}-n1 geth attach --datadir /data /data/geth.ipc (n2·n3 은 이름만 바꾼다). hardhat 하나로 되돌리려면 APP_NODES=1 로 다시 띄운다"
+else
+  echo "--- 응용 체인: hardhat 노드 하나 :$APP_PORT (chainId $APP_CHAIN)"
+fi
 echo "SPLIT_DONE $(date '+%H:%M:%S')"
 [ "$ZW" = 1 ] || echo "페이지: IdP 사용자 $IDP_PAGE/user  IdP RP 운영자 $IDP_PAGE/rp  지갑 $WALLET_ORIGIN/  zkONE $RP1_UI/ (관리자 /admin)  zkTWO $RP2_UI/  IdP 관리자 $IDP_PAGE/admin"
 echo "새 RP: $IDP_PAGE/rp 에서 운영자 가입 → '새 RP 만들기' → 받은 키로 bash scripts/new_rp.sh <name> <port> <key> --host <RP VM IP>"
