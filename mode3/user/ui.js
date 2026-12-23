@@ -739,6 +739,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 상태를 못 읽었으면(B#10) "세션이 없다" 고 하지 않는다 — 읽지 못했다고 말한다
       tte(p, WRAP && !s && statusError ? 'user_status_unread' : WRAP && lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'wallet_no_sessions');   // 폐기된 계정에 "서비스에서 로그인하세요" 를 권하지 않는다(2026-12-01)
       acts.appendChild(p);
+      racePanels.clear();
       return;
     }
     for (const [r_s, c] of entries) {
@@ -801,9 +802,19 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         if (hash) { const a = document.createElement(cfg.explorerUrl ? 'a' : 'code'); a.textContent = Demo.short(hash); a.title = hash; if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; } p.append(` · ${tt('wallet_session_end_tx') || '거래:'} `, a); }
         tryLine = p;
       }
-      box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn);
+      // 2026-12-23(스펙 attacks-counter-multinode §3.3, 래퍼만): "거래와 끝내기를 함께 보내기" — 칸은 세션마다 한 벌을 들고 있다(2초마다 다시 그려도 입력·결과가 남게)
+      const race = WRAP ? racePanelOf(r_s) : null;
+      if (race) {
+        race.c = c; race.box.hidden = !race.open; renderRaceTexts(race);
+        if (race.last && race.drawnLang !== Demo.lang) renderRaceResult(race);
+        const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'btn-ghost race-open';
+        rb.textContent = tt('wallet_race_open') || '거래와 끝내기를 함께 보내기';
+        rb.addEventListener('click', () => { race.open = !race.open; race.box.hidden = !race.open; });
+        box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn, ' ', rb, race.box);
+      } else box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn);
       acts.appendChild(box);
     }
+    for (const k of [...racePanels.keys()]) if (!lastSessions[k]) racePanels.delete(k);
   }
   /** 마지막 트랜잭션의 증명 시간(전문가 줄). */
   function renderProofInfo() {
@@ -1010,6 +1021,108 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   function serviceNameOf(c) {
     if (c?.serviceName) return String(c.serviceName);
     try { return new URL(c.origin).host; } catch { return ''; }
+  }
+
+  // ---- 거래와 끝내기를 함께 보내기(2026-12-23 스펙 attacks-counter-multinode §3.3, 래퍼만) ----
+  // 세션 상자 안의 칸: 받는 주소 · 금액(ETH) · c 고르기(c = n + 1 기본 / c = n) · "함께 보내기". 누르면 확인 창(끝내기는 되돌릴 수 없다) → 패스키 → 코어 sendWithEnd(두 요청을 동시에) →
+  // 결과 칸: c 와 거래의 nonce · 먼저 채굴된 것(블록·순번) · 거래의 결과 · 끝내기의 결과 · 낸 길 · 두 거래의 탐색기 링크. 버튼은 늘 켜져 있다 — 할 수 없으면 그 칸에 사유.
+  // 칸은 세션(r_s)마다 한 벌을 들고 있다 — 세션 목록은 2초마다 다시 그려진다(끝내기의 endingSessions 와 같은 까닭).
+  const racePanels = new Map();
+  function racePanelOf(r_s) {
+    let q = racePanels.get(r_s);
+    if (q) return q;
+    const mk = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+    const box = mk('div', 'race-panel'); box.dataset.rs = r_s; box.hidden = true;
+    const desc = mk('p', 'muted race-desc'), dl = mk('dl', 'kv');
+    const toDt = mk('dt'), toEl = mk('input', 'race-to'), valDt = mk('dt'), valEl = mk('input', 'race-value');
+    toEl.size = 44; toEl.value = '0x000000000000000000000000000000000000dEaD'; valEl.size = 10; valEl.value = '0'; valEl.inputMode = 'decimal';
+    const ddTo = mk('dd'), ddVal = mk('dd'); ddTo.append(toEl); ddVal.append(valEl); dl.append(toDt, ddTo, valDt, ddVal);
+    const choice = mk('div', 'race-choice'), labels = {};
+    for (const v of ['next', 'now']) {
+      const lab = mk('label'), r = mk('input', 'race-c'), sp = mk('span');
+      r.type = 'radio'; r.name = `race-c-${r_s}`; r.value = v; r.checked = v === 'next';
+      lab.append(r, ' ', sp); labels[v] = sp; choice.append(lab, mk('br'));
+    }
+    const send = mk('button', 'race-send'); send.type = 'button';
+    const res = mk('div', 'race-result');
+    box.append(desc, dl, choice, send, res);
+    q = { r_s, box, desc, toDt, valDt, toEl, valEl, labels, send, res, open: false, busy: false, c: null, last: null, drawnLang: null };
+    send.addEventListener('click', () => sendRace(q));
+    for (const e of [toEl, valEl]) e.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); send.click(); } });
+    racePanels.set(r_s, q);
+    return q;
+  }
+  function renderRaceTexts(q) {
+    q.desc.textContent = tt('wallet_race_desc'); q.toDt.textContent = tt('wallet_tx_to') || '받는 주소'; q.valDt.textContent = tt('wallet_tx_value') || '보낼 금액(ETH)';
+    q.labels.next.textContent = tt('wallet_race_c_next'); q.labels.now.textContent = tt('wallet_race_c_now'); q.send.textContent = tt('wallet_race_send') || '함께 보내기';
+  }
+  async function sendRace(q) {
+    const el = q.res, c = q.c, r_s = q.r_s;
+    if (q.busy) { busyNote(el); return; }
+    const fail = (extra) => { q.last = null; setVerdict(el, false, 'wallet_race_failed', extra); };
+    const svc = serviceNameOf(c);
+    // 할 수 없을 때는 확인 창·패스키 전에 그 칸에 사유(끝내기 버튼과 같은 사유 이름)
+    if (!svc || typeof c?.origin !== 'string' || !/^https?:\/\//.test(c.origin)) { fail({ reason: 'session_no_origin' }); return; }
+    if (!c?.account && !c?.factoryAddress) { fail({ reason: 'session_no_account' }); return; }
+    if (c.ended) { fail(() => ({ summary: tt('wallet_race_ended') })); return; }
+    const to = q.toEl.value.trim(), wei = ethToWei(q.valEl.value.trim() || '0');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { fail({ reason: 'bad_address' }); return; }
+    if (!/^[0-9]+$/.test(wei) || BigInt(wei) >= 2n ** 256n) { fail({ reason: 'bad_amount' }); return; }
+    const cMode = q.box.querySelector('input.race-c:checked')?.value === 'now' ? 'now' : 'next';
+    if (!window.confirm(tt('confirm_race_end', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
+    if (q.busy) return;
+    try {
+      q.busy = true; q.last = null; q.send.dataset.busy = '1'; q.send.setAttribute('aria-busy', 'true');
+      pendingVerdict(el, 'wallet_session_end_passkey');
+      const { status, body: b } = await withUnlock(() => core.sendWithEnd({ r_s, to, value: wei, cMode, onStep: (k) => pendingVerdict(el, k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_race_sending') }));
+      if (status !== 200) { fail({ reason: b?.reason ?? `HTTP ${status}`, detail: safeDetail(b ?? {}) }); return; }
+      $('sessionLog').textContent = `거래와 끝내기 (r_s=${r_s.slice(0, 12)}…): n=${b.n} c=${b.c} first=${b.first ?? '-'} tx=${b.tx.txHash ?? '-'}(${b.tx.rejected ?? b.tx.ok}) end=${b.end.txHash ?? '-'}(${b.end.rejected ?? b.end.ok})`;
+      q.last = { b, svc };
+      renderRaceResult(q);
+    } catch (e) { fail({ reason: 'internal', detail: e.message }); }
+    finally { q.busy = false; delete q.send.dataset.busy; q.send.removeAttribute('aria-busy'); refresh(); }
+  }
+  /** 결과 칸(링크가 둘이라 결과 카드 틀을 직접 그린다 — 언어가 바뀌면 renderSessions 가 다시 부른다). 문장은 갈래마다 따로 — 어느 갈래에서도 글자 그대로 참. */
+  function renderRaceResult(q) {
+    const el = q.res, { b, svc } = q.last, { tx, end } = b;
+    const word = (k) => tt(k === 'tx' ? 'wallet_race_tx_word' : 'wallet_race_end_word');
+    const why = (r) => Demo.reason(r)?.title ?? r ?? '';
+    const txLine = () => {
+      if (tx.ok === true) {
+        if (end.ok === true && BigInt(b.n) < BigInt(b.c)) return tt('wallet_race_tx_ok_below', { n: b.n, c: b.c });
+        if (end.ok === true && b.first === 'tx') return tt('wallet_race_tx_ok_first');
+        return tt('wallet_race_tx_ok');
+      }
+      if (tx.status === 0) {
+        const name = tx.rejected ?? tx.rejectedUnconfirmed ?? 'unknown', base = tt('wallet_race_tx_rejected', { name });
+        return tx.rejected === 'SessionBounded' && b.first === 'end' && end.ok === true ? `${base} ${tt('wallet_race_tx_bounded_first', { c: b.c, n: b.n })}` : base;
+      }
+      if (tx.status === 1) return tt('wallet_race_tx_inner', { why: innerWhy(tx.inner ?? 'inner_unread', tx.innerText) });
+      return tt('wallet_race_tx_failed', { why: why(tx.reason) });
+    };
+    const endLine = () => (end.ok === true ? tt('wallet_race_end_ok', { c: end.atNonce ?? b.c }) : end.rejected ? tt('wallet_race_end_rejected', { name: end.rejected }) : tt('wallet_race_end_failed', { why: why(end.reason) }));
+    const firstLine = () => {
+      if (!b.first) return tt('wallet_race_first_unknown');
+      const [x, y] = b.first === 'tx' ? [tx, end] : [end, tx];
+      return tt('wallet_race_line_first', { first: word(b.first), b1: x.blockNumber, i1: x.txIndex, second: word(b.first === 'tx' ? 'end' : 'tx'), b2: y.blockNumber, i2: y.txIndex });
+    };
+    const lane = (l) => (l === 'main' ? tt('wallet_race_lane_main') : l ?? '-');
+    el.__verdictArgs = null; el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending');
+    const good = tx.ok === true && end.ok === true; el.classList.add(good ? 'ok' : 'bad'); el.dataset.first = b.first ?? '';
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = good ? '✓' : '✕';
+    const h = document.createElement('strong'); h.textContent = tt('wallet_race_title', { svc });
+    el.append(badge, h);
+    const lines = [tt('wallet_race_line_c', { c: b.c, n: b.n }), firstLine(), txLine(), endLine(), ...(tx.lane || end.lane ? [tt('wallet_race_lanes', { tx: lane(tx.lane), end: lane(end.lane) })] : [])];
+    for (const s of lines) { const p = document.createElement('p'); p.className = 'summary'; p.textContent = s; el.appendChild(p); }
+    for (const [x, label, cls] of [[tx, 'wallet_race_tx_link', 'race-tx-link'], [end, 'wallet_race_end_link', 'race-end-link']]) {
+      const hash = /^0x[0-9a-fA-F]{64}$/.test(x.txHash ?? '') ? x.txHash : null;
+      if (!hash) continue;
+      const p = document.createElement('p'); p.className = 'summary verdict-link'; p.append(`${tt(label)} `);
+      const a = document.createElement(cfg.explorerUrl ? 'a' : 'code'); a.className = cls; a.textContent = Demo.short(hash); a.title = hash;
+      if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; }
+      p.append(a); el.appendChild(p);
+    }
+    q.drawnLang = Demo.lang;
   }
   // ---- /user 에서 Google 을 다녀오는 동작(래퍼 방식) — 한 벌(2026-11-28: 동작마다 따로 있던 출발·결과 표시를 합쳤다) ----
   // 규칙 1: 계정 폐기는 Google 만(패스키를 잃어도 끊을 수 있어야 한다), 세션 끝내기는 패스키(세션 키의 서명 — Google 에 가지 않는다, 위 endSession, 2026-12-07 스펙 no-rcl),
