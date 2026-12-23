@@ -1472,5 +1472,13 @@ t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 �
   assert.ok(S.ui.confirm_race_end.ko.includes('{svc}') && S.ui.confirm_race_end.ko.includes('되돌릴 수 없습니다'), S.ui.confirm_race_end.ko);
   assert.equal(S.ui.console_session_at.ko, '끝내기의 c');
 });
+t('2026-12-23(스펙 attacks-counter-multinode §4.4): 결과 칸의 "낸 길" — n2 → 노드 2, n3 → 노드 3(ko·en), main 은 평소 길 그대로; 화면(ui.js)이 그 키를 쓰고 모르는 이름은 그대로 보인다', () => {
+  assert.equal(S.ui.wallet_race_lane_n2?.ko, '노드 2'); assert.equal(S.ui.wallet_race_lane_n2?.en, 'node 2');
+  assert.equal(S.ui.wallet_race_lane_n3?.ko, '노드 3'); assert.equal(S.ui.wallet_race_lane_n3?.en, 'node 3');
+  assert.equal(S.ui.wallet_race_lane_main.ko, '평소 길');
+  const ui = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
+  const line = ui.split('\n').find((l) => /const lane = \(l\) =>/.test(l)) ?? '';
+  assert.match(line, /wallet_race_lane_main/, line); assert.match(line, /'n2'/, line); assert.match(line, /'n3'/, line); assert.match(line, /: l \?\? '-'/, `모르는 이름은 그대로: ${line}`);
+});
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

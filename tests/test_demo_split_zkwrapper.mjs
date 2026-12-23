@@ -546,17 +546,22 @@ t('사전 검사(APP_NODES=3): 도커·이미지·$HOST 가 이 PC 의 주소인
   assert.equal(img, fs.readFileSync(new URL('../scripts/app_chain_nodes.sh', import.meta.url), 'utf8').match(/^IMG="([^"]+)"/m)?.[1], 'scripts/app_chain_nodes.sh 의 IMG 와 다르다');
   const fn = fnSrc('appchain_precheck');
   for (const l of fn.split('\n').filter((x) => /BLOCKED/.test(x))) { assert.match(l, /APP_NODES=1/, l.trim()); assert.match(l, /return 1/, l.trim()); }
+  // 2026-12-23(작업 3b-2 P5): geth 버전도 사전 검사에서 — 그전에는 라이브를 내린 뒤 up 안에서야 봤다. 버전 글자는 scripts/app_chain_nodes.sh 의 WANT_VER 와 같다, 내려받지 않는다(--pull never)
+  const ver = src.match(/^APPCHAIN_GETH_VER="([^"]+)"/m)?.[1]; assert.ok(ver, 'APPCHAIN_GETH_VER 없음');
+  assert.equal(ver, fs.readFileSync(new URL('../scripts/app_chain_nodes.sh', import.meta.url), 'utf8').match(/WANT_VER="([^"]+)"/)?.[1], 'scripts/app_chain_nodes.sh 의 WANT_VER 와 다르다');
+  assert.match(fn, /docker run --rm --pull never "\$APPCHAIN_IMG" version/, '사전 검사가 이미지의 geth 버전을 보지 않는다(내려받지 않게 --pull never)');
 });
 t('사전 검사(APP_NODES=3)의 바인딩: 127.0.0.1·$HOST·도커 다리(실행 때 도커에 묻는다)·Tailscale(있으면, APPCHAIN_TAILNET=0 이면 뺀다) — 0.0.0.0 은 없다, 다리를 못 구하면 경고하고 계속', () => {
   const fn = fnSrc('appchain_precheck');
   const IPOUT = '1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever\n2: ens33    inet 10.0.0.5/24 brd 10.0.0.255 scope global ens33\n9: tailscale0    inet 100.75.1.2/32 scope global tailscale0';
   const { d, bin } = fakeDir({
-    docker: 'case "$1 $2" in "image inspect") exit "${IMG_RC:-0}";; "network inspect") [ "$3 $4" = "bridge -f" ] && printf "%s\\n" "${BR-172.17.0.1}"; exit 0;; esac; exit 0',
+    docker: 'case "$1 $2" in "image inspect") exit "${IMG_RC:-0}";; "network inspect") [ "$3 $4" = "bridge -f" ] && printf "%s\\n" "${BR-172.17.0.1}"; exit 0;; "run --rm") [ "$3 $4 $6" = "--pull never version" ] && printf "Geth\\nVersion: %s\\n" "${GVER-1.10.21-stable}"; exit 0;; esac; exit 0',
     ip: `[ "$*" = "-4 -o addr show" ] && printf '%b\\n' "\${IPOUT}"`,
     tailscale: '[ "$*" = "ip -4" ] && printf "%s\\n" "${TS-100.75.1.2}"',
   });
   try {
-    const run = (env, PATH = `${bin}:${process.env.PATH}`) => { const r = spawnSync('bash', ['-c', `set -u\nAPPCHAIN_IMG=img:x\n${fn}\nappchain_precheck; echo "@@rc=$? BIND=$APP_BIND"`], { encoding: 'utf8', env: { PATH, IPOUT, HOST: '10.0.0.5', APP_BIND: '', ...env } }); return r.stdout.trim(); };
+    const gethVer = src.match(/^APPCHAIN_GETH_VER="([^"]+)"/m)?.[1] ?? '';
+    const run = (env, PATH = `${bin}:${process.env.PATH}`) => { const r = spawnSync('bash', ['-c', `set -u\nAPPCHAIN_IMG=img:x\nAPPCHAIN_GETH_VER=${gethVer}\n${fn}\nappchain_precheck; echo "@@rc=$? BIND=$APP_BIND"`], { encoding: 'utf8', env: { PATH, IPOUT, HOST: '10.0.0.5', APP_BIND: '', ...env } }); return r.stdout.trim(); };
     assert.equal(run({}), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1,100.75.1.2');
     assert.equal(run({ APPCHAIN_TAILNET: '0' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1');
     assert.equal(run({ TS: '192.168.1.9' }), '@@rc=0 BIND=127.0.0.1,10.0.0.5,172.17.0.1', 'Tailscale 주소대가 아니면 넣지 않는다');
@@ -564,7 +569,9 @@ t('사전 검사(APP_NODES=3)의 바인딩: 127.0.0.1·$HOST·도커 다리(실�
     assert.equal(run({ HOST: '127.0.0.1' }), '@@rc=0 BIND=127.0.0.1,172.17.0.1,100.75.1.2', '겹친 주소는 한 번만');
     let out = run({ BR: '' }); assert.match(out, /^경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
     out = run({ BR: '<no value>' }); assert.match(out, /경고: 도커 기본 다리[^\n]*\n@@rc=0 BIND=127\.0\.0\.1,10\.0\.0\.5,100\.75\.1\.2$/, out);
-    for (const [env, why] of [[{ HOST: '10.9.9.9' }, /SPLIT_HOST_IP\(10\.9\.9\.9\)/], [{ HOST: '0.0.0.0' }, /SPLIT_HOST_IP\(0\.0\.0\.0\)/], [{ IMG_RC: '1' }, /이미지 img:x/]]) {
+    // geth 버전(작업 3b-2 P5): 기대한 1.10.21 이 아니거나 읽지 못하면 BLOCKED(라이브를 내리기 전)
+    for (const [env, why] of [[{ HOST: '10.9.9.9' }, /SPLIT_HOST_IP\(10\.9\.9\.9\)/], [{ HOST: '0.0.0.0' }, /SPLIT_HOST_IP\(0\.0\.0\.0\)/], [{ IMG_RC: '1' }, /이미지 img:x/],
+      [{ GVER: '1.13.0-stable' }, /geth 가 1\.13\.0-stable 이다\(기대 1\.10\.21\)/], [{ GVER: '' }, /geth 가 알 수 없음 이다\(기대 1\.10\.21\)/]]) {
       out = run(env); assert.match(out, /^BLOCKED: [^\n]*APP_NODES=1[^\n]*\n@@rc=1 BIND=/, out); assert.match(out, why, out);
     }
     const nod = fakeDir({ ip: `printf '%b\\n' "\${IPOUT}"` }, { only: BASIC });

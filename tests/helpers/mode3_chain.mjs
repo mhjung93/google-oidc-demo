@@ -13,6 +13,8 @@ import { createRegistryTree } from '../../lib/mode3_registry.js';
 // digest·bytes32 변환은 lib/mode3_log.js 하나다 — 여기는 이름만 다시 내보낸다(이 파일 안에서도 쓴다).
 import { DOMAIN_ROOT, rootToBytes32, signRootPublication, signPublicationV3, entryHashes } from '../../lib/mode3_log.js';
 export { DOMAIN_ROOT as DOMAIN, rootToBytes32, signRootPublication };
+// 영수증은 직접 묻는다(2026-12-23 — 격리 스택을 응용 체인 노드 셋(블록 주기 0)의 n1 에 띄우는 cluster 시험이 이 도우미를 쓴다. .wait()·waitForDeployment 는 거기서 다음 블록을 기다리다 멈춘다)
+import { waitMined, waitDeployed } from '../../lib/mode3_receipt.js';
 
 const ROOT_DIR = fileURLToPath(new URL('../..', import.meta.url));
 const RPC_URL = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
@@ -45,7 +47,7 @@ export async function getFunder(provider = getProvider()) { return provider.getS
 
 export async function fundAddress(addr, eth = '1', provider = getProvider()) {
   const funder = await getFunder(provider);
-  await (await funder.sendTransaction({ to: addr, value: ethers.parseEther(eth) })).wait();
+  await waitMined(provider, (await funder.sendTransaction({ to: addr, value: ethers.parseEther(eth) })).hash);
 }
 
 export async function deployRevocationLog(ciaAddress, provider = getProvider()) {
@@ -63,7 +65,7 @@ export async function deployMode3Log(ciaAddress, provider = getProvider()) {
   const emptyReg = rootToBytes32((await createRegistryTree()).root());
   const factory = new ethers.ContractFactory(abi, bytecode, await getFunder(provider));
   const contract = await factory.deploy(ciaAddress, emptyReg);
-  await contract.waitForDeployment();
+  await waitDeployed(contract);
   return { address: await contract.getAddress(), contract };
 }
 
@@ -84,7 +86,7 @@ export async function deployMode3Mirror(ciaAddress, canonicalLogAddress, provide
   const emptyReg = rootToBytes32((await createRegistryTree()).root());
   const factory = new ethers.ContractFactory(abi, bytecode, await getFunder(provider));
   const contract = await factory.deploy(ciaAddress, canonicalChainId ?? (await provider.getNetwork()).chainId, canonicalLogAddress, emptyReg);
-  await contract.waitForDeployment();
+  await waitDeployed(contract);
   return { address: await contract.getAddress(), contract };
 }
 
@@ -94,14 +96,14 @@ export async function publishV3(log, ciaWallet, { regRoot, epoch, slotIdx = [], 
   const b = rootToBytes32;
   const p = { regRoot: b(regRoot), epoch, slotIdx, slotLeaves: slotLeaves.map(b) };
   const sig = await signPublicationV3(ciaWallet, { ...(await canonOf(log, ciaWallet.provider)), ...p });
-  await (await log.connect(ciaWallet).publish(p.regRoot, epoch, slotIdx, p.slotLeaves, sig)).wait();
+  await waitMined(ciaWallet.provider, (await log.connect(ciaWallet).publish(p.regRoot, epoch, slotIdx, p.slotLeaves, sig)).hash);
   return { sig, p };
 }
 
 /** V10: 캐노니컬에 이미 올라간 게시(p, sig)를 거울에 중계한다 — 같은 서명이 거울에도 그대로 유효하다. */
 export async function relayToMirror(mirror, signer, { p, sig }) {
   const h = entryHashes(p);
-  await (await mirror.connect(signer).publish(p.regRoot, p.epoch, h.hIdx, h.hSlots, sig)).wait();
+  await waitMined(signer.provider, (await mirror.connect(signer).publish(p.regRoot, p.epoch, h.hIdx, h.hSlots, sig)).hash);
 }
 
 // ---- 등록부 체인 노드(2026-10-03, 두 체인 각본 — 2026-12-07 RCL 제거 전에는 폐기 체인) ----

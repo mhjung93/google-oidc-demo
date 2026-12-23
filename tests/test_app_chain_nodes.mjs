@@ -1,7 +1,7 @@
 // 응용 체인 노드 셋(scripts/app_chain_nodes.sh — 스펙 2026-12-23 attacks-counter-multinode §4) 시험. 도커와 이미지 ethereum/client-go:stable(geth 1.10.21)이 필요하다.
 // 시험용 이름·포트(zkid-appchain-test, 127.0.0.1:18547·18557·18567, chainId 31339)로 up → 사례들 → down(실패해도 내린다). :8545·운영 이름·운영 포트를 쓰지 않는다.
 //   node tests/test_app_chain_nodes.mjs
-// 아직 scripts/run_tests.sh 에 넣지 않았다(뒤 작업이 cluster 그룹으로 넣는다).
+// scripts/run_tests.sh 의 cluster 그룹(2026-12-23 작업 3b-2 — tests/test_app_chain_cluster.mjs 와 같은 이름·포트라 차례로 돈다).
 import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';

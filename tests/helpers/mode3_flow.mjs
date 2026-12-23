@@ -63,7 +63,8 @@ export async function loginAtService(stack, user, { provider, session = createSe
   const keys = (await cia.get('/cia/public_keys')).body;
   const pk_CIA = { x: BigInt(keys.pk_CIA.x), y: BigInt(keys.pk_CIA.y) };
   const ch = (await rp.post('/api/mode3/challenge')).body;
-  const iss = await issueV11(cia, user, { arid: info.arid, provider, r_s: BigInt(ch.r_s), r_rp: BigInt(ch.r_rp), blind_u: user.blind_u, session, ...(maxHeight !== undefined ? { max_height: BigInt(maxHeight) } : {}) });
+  // chainid 는 그 체인의 값(2026-12-23 — cluster 시험이 chainId 31339 노드 셋에 띄운다; hardhat :8545 면 그대로 31337)
+  const iss = await issueV11(cia, user, { arid: info.arid, provider, chainid: (await provider.getNetwork()).chainId, r_s: BigInt(ch.r_s), r_rp: BigInt(ch.r_rp), blind_u: user.blind_u, session, ...(maxHeight !== undefined ? { max_height: BigInt(maxHeight) } : {}) });
   if (iss.r.status !== 200) throw new Error(`발급 실패(${iss.r.status}): ${JSON.stringify(iss.r.body)}`);
   await stack.relayIfBehind();   // 서비스와 계정은 거울을 읽는다 — 캐노니컬 최신으로 증명하므로 거울을 먼저 맞춘다
   const { proof, publicSignals } = await proveV11(iss, { arid: info.arid, pk_CIA, provider, logAddress: cia.logAddress });

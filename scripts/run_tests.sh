@@ -18,6 +18,7 @@
 #   bash scripts/run_tests.sh snap       # snap-mode3/node_modules 필요(cd snap-mode3 && npm install)
 #   bash scripts/run_tests.sh zklogin    # build/zklogin/ 산출물 필요(bash scripts/build_zklogin_circuit.sh compile·setup — 약 100만 제약, 수 분·수 GB; 증명 테스트는 사용 가능 메모리 10GB)
 #                                        # wrapper_routes·browser 는 hardhat :8545, browser 는 build/mode3 와 Chrome 도 필요(all 에 넣지 않는다)
+#   bash scripts/run_tests.sh cluster    # 도커 + 이미지 ethereum/client-go:stable(geth 1.10.21) 필요 — 응용 체인 노드 셋을 시험용 포트에 스스로 띄운다(all 에 넣지 않는다)
 #   bash scripts/run_tests.sh live       # 데모 스택(:3000/:4000/:5001) + 관리자 시크릿 필요
 #   bash scripts/run_tests.sh all
 #
@@ -161,6 +162,9 @@ CHAIN=(
   tests/test_mode3_rp_relay.mjs
   # 세션 끝내기 중계(2026-12-07 RCL 제거) — /api/mode3/session/end, 계정의 sessionBound 로 끝난 세션의 로그인·재검증·요청·중계 거절. 격리 zkIdP + 서비스 하나
   tests/test_mode3_session_end.mjs
+  # 경합 시연의 두 길(2026-12-23 스펙 attacks-counter-multinode §4.4) — MODE3_RACE_RPC_A·B 의 race 요청은 그 노드의 계정 0 으로(n2·n3), 하나뿐·없음은 평소 길, 죽은 길은 chain_unavailable.
+  # hardhat 하나에 A·B 를 같은 주소로 주고 서비스의 중계 계정을 5번으로 띄워 가른다(노드 셋 위의 같은 장면은 cluster 그룹)
+  tests/test_mode3_rp_lanes.mjs
   # zkLogin 방식 로그인(2026-12-13 스펙 zkl-style-login §7) — 서비스의 POST /api/rp/zkl/login(세션 토큰 확인·쿠키 세션·보관 계정)·조건 서비스·무거운 zkLogin 끄기. 격리 zkIdP(래퍼) + 서비스 셋
   tests/test_mode3_rp_zkl.mjs
   # 래퍼 방식 서비스의 Google 로그인 계정은 서비스가 보관하는 계정(2026-12-22 사용자 결정 — 2026-12-21 5차의 iss·aud·sub 키 계정을 뺐다; 화면의 버튼은 숨는다). 격리 zkIdP(래퍼) + 서비스 하나 + 대역 Google
@@ -252,6 +256,15 @@ ZKLOGIN=(
   tests/test_mode3_zklogin_browser.mjs
 )
 
+# 응용 체인 노드 셋(2026-12-23 스펙 attacks-counter-multinode §4) — 도커와 이 PC 에 있는 이미지 ethereum/client-go:stable(geth 1.10.21)이 필요하다(없으면 BLOCKED:, 내려받지 않는다).
+# 시험이 시험용 이름·포트(zkid-appchain-test, 127.0.0.1:18547·18557·18567)로 노드 셋을 스스로 띄우고 내린다 — 두 파일이 같은 이름·포트를 쓰므로 차례로 돈다(이 루프가 그렇다).
+# 셋째 사례(서비스까지)는 build/mode3 의 pi_cred 산출물도 필요하다(없으면 그 사례만 SKIP). :8545 는 쓰지 않는다. all 에는 넣지 않는다(도커가 필요하다).
+CLUSTER=(
+  tests/test_app_chain_nodes.mjs
+  # 노드 셋 위의 제품 코드 — 영수증 도우미(n2 로 낸 거래를 n1 에서)·계정 컨트랙트 위의 경합(센 값을 출력)·서비스의 두 길(격리 스택)
+  tests/test_app_chain_cluster.mjs
+)
+
 # 살아있는 데모 스택과 IDP_ADMIN_SECRET이 필요하다.
 LIVE=(
   # RP 백엔드(:3000)의 노출면 — 민감 파일 비공개, 추적 권한 분리, 열린 릴레이 부재.
@@ -287,6 +300,12 @@ case "$GROUP" in
   browser) FILES=("${BROWSER[@]}") ;;
   snap)    FILES=("${SNAP[@]}") ;;
   zklogin) FILES=("${ZKLOGIN[@]}") ;;
+  cluster)
+    if ! command -v docker >/dev/null 2>&1 || ! docker image inspect ethereum/client-go:stable >/dev/null 2>&1; then
+      echo "BLOCKED: cluster 그룹은 도커와 이미지 ethereum/client-go:stable(geth 1.10.21)이 필요하다 — 이 PC 에 없다(내려받지 않는다)"
+      exit 1
+    fi
+    FILES=("${CLUSTER[@]}") ;;
   contract)
     # 컨트랙트 테스트는 hardhat이 자기 인프로세스 체인에서 돌린다(:8545가 필요 없다).
     # 파일 단위로 node를 부르는 아래 루프와 실행 방식이 달라 여기서 끝낸다.
@@ -324,7 +343,7 @@ case "$GROUP" in
     FILES=("${UNIT[@]}" "${CIRCUIT[@]}" "${CHAIN[@]}" "${BROWSER[@]}" "${SNAP[@]}" "${LIVE[@]}")
     ;;
   default) FILES=("${UNIT[@]}" "${CIRCUIT[@]}") ;;
-  *) echo "알 수 없는 그룹: $GROUP (unit|circuit|chain|browser|snap|zklogin|contract|live|all)" >&2; exit 2 ;;
+  *) echo "알 수 없는 그룹: $GROUP (unit|circuit|chain|browser|snap|zklogin|cluster|contract|live|all)" >&2; exit 2 ;;
 esac
 
 echo "== 그룹 '$GROUP' — ${#FILES[@]}개 실행 =="

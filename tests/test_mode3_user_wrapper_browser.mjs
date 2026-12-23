@@ -1147,8 +1147,18 @@ try {
       await openPanel(s.PPID, r_s);
       await up.check(`${P(r_s)} input.race-c[value="now"]`);
       const m = await nonceOf(account);
+      // 2026-12-23(스펙 §4.4): 결과 칸의 "낸 길" 이름 — 이 시험의 서비스(hardhat 하나)에는 노드 셋의 두 길이 없어 응답의 lane 만 n2·n3 으로 바꿔 화면의 이름을 본다
+      // (서비스가 실제로 길을 가르는 것은 test_mode3_rp_lanes.mjs·cluster 그룹이 본다)
+      const LANE_AS = { '/api/mode3/relay': 'n2', '/api/mode3/session/end': 'n3' }, LANE_RE = /\/api\/mode3\/(relay|session\/end)$/;
+      await up.route(LANE_RE, async (route) => {
+        const res = await route.fetch(); let b = null;
+        try { b = await res.json(); } catch { return route.fulfill({ response: res }); }
+        return route.fulfill({ response: res, json: b?.lane === 'main' ? { ...b, lane: LANE_AS[new URL(route.request().url()).pathname] } : b });
+      });
       await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
+      await up.unroute(LANE_RE);
       { const v = await text(up, `${P(r_s)} .race-result`), first = await up.$eval(`${P(r_s)} .race-result`, (e) => e.dataset.first ?? '');
+        assert.ok(v.includes('낸 길 — 거래: 노드 2 · 끝내기: 노드 3'), v);
         const txHash = await up.$eval(`${P(r_s)} .race-result a.race-tx-link`, (a) => a.title);
         const ok = (await chainRead.getTransactionReceipt(txHash))?.status === 1;
         assert.ok(v.includes(`끝내기의 c = ${m}, 함께 보낸 거래의 nonce = ${m}`), v);
