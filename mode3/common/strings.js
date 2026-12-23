@@ -1136,6 +1136,9 @@ window.DemoStrings = {
     wallet_race_end_failed: { ko: '끝내기: {why}', en: 'Ending: {why}' },
     wallet_race_lanes: { ko: '낸 길 — 거래: {tx} · 끝내기: {end}', en: 'Path used — transaction: {tx}, ending: {end}' },
     wallet_race_lane_main: { ko: '평소 길', en: 'the usual path' },
+    // 응용 체인 노드 셋(2026-12-23 스펙 §4.4): 서비스가 경합 시연의 두 요청을 일반 노드 둘(n2·n3)로 나눠 낸다
+    wallet_race_lane_n2: { ko: '노드 2', en: 'node 2' },
+    wallet_race_lane_n3: { ko: '노드 3', en: 'node 3' },
     wallet_race_tx_link: { ko: '거래:', en: 'Transaction:' },
     wallet_race_end_link: { ko: '끝내기:', en: 'Ending:' },
     wallet_reg_yes: { ko: '등록됨', en: 'Registered' },

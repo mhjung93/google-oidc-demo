@@ -1332,7 +1332,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return out(409, { ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
   if (!takeRelaySlot(expected)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   const known = knownSessionKey(ppid.toString(), dec.pub[PUB_INDEX.PK_I]);
-  const lane = await laneFor(race);
+  const lane = await laneFor(race, 'tx');
   const relayer = lane.signer;
   let deployTxHash = null;
   if (!foreign && (await provider.getCode(to)) === '0x') {
@@ -1391,9 +1391,29 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   settleWhenMined(txHash, settle, rec);
   return out(200, { ok: true, txHash, ...(rejected ? { rejected } : {}), deployed: Boolean(deployTxHash), deployTxHash });
 }
-/** 경합 시연(race: true)의 길(2026-12-23 스펙 attacks-counter-multinode §3.3·§4.4) — 길을 고르는 곳은 여기 한 곳이다. 이 작업에서는 늘 평소 길:
- *  이름 'main', 서비스의 중계 계정(RELAYER_INDEX). 서로 다른 노드로 가르는 설정은 뒤 작업이 이 함수에 넣는다(그때도 영수증은 평소 provider 에서 읽는다). */
-async function laneFor(race) { void race; return { name: 'main', signer: await provider.getSigner(RELAYER_INDEX) }; }
+/** 경합 시연의 두 길(2026-12-23 스펙 attacks-counter-multinode §4.4): MODE3_RACE_RPC_A·MODE3_RACE_RPC_B — 응용 체인 노드 셋의 일반 노드 n2·n3 주소(시작 스크립트가 노드 셋일 때 넣는다).
+ *  둘 다 http(s) 주소면 race: true 의 거래는 A(이름 'n2'), 끝내기는 B('n3')로 그 노드의 풀린 계정(번호 0)이 낸다. 하나라도 없거나 형식이 틀리면 한 줄 경고하고 평소 길만 쓴다.
+ *  가스 추정·nonce 확인·영수증·이름 다시 읽기는 모두 평소 provider(n1)다 — 일반 노드는 늦다(실험 기록 함정 3). */
+const RACE_LANES = (() => {
+  const a = String(process.env.MODE3_RACE_RPC_A ?? '').trim(), b = String(process.env.MODE3_RACE_RPC_B ?? '').trim();
+  if (!a && !b) return null;
+  const isUrl = (u) => { try { const x = new URL(u); return (x.protocol === 'http:' || x.protocol === 'https:') && !x.username && !x.password; } catch { return false; } };
+  const why = !a || !b ? `${a ? 'MODE3_RACE_RPC_B' : 'MODE3_RACE_RPC_A'} 가 없다(둘 다 있어야 한다)` : !isUrl(a) || !isUrl(b) ? `${!isUrl(a) ? 'MODE3_RACE_RPC_A' : 'MODE3_RACE_RPC_B'} 가 http(s) 주소가 아니다` : null;
+  if (why) { console.warn(`[rp] 경고: 경합 시연의 두 길을 쓰지 않는다 — ${why}. race: true 도 평소 길로 보낸다`); return null; }
+  // staticNetwork: 그 노드가 꺼져 있어도 네트워크 감지를 되풀이하며 요청을 붙잡지 않는다 — 닿지 못하면 곧바로 던진다(아래 laneFor)
+  const mk = (u) => new ethers.JsonRpcProvider(u, chainId, { staticNetwork: true, cacheTimeout: -1 });
+  console.log(`[rp] 경합 시연의 두 길: 거래 → ${a}(n2) · 끝내기 → ${b}(n3) — 읽기·영수증은 ${RPC_URL}`);
+  return { tx: { name: 'n2', provider: mk(a) }, end: { name: 'n3', provider: mk(b) } };
+})();
+/** 경합 시연(race: true)의 길(2026-12-23 스펙 attacks-counter-multinode §3.3·§4.4) — 길을 고르는 곳은 여기 한 곳이다. kind 'tx'(중계) | 'end'(세션 끝내기).
+ *  두 길이 설정돼 있고 race 면 그 노드의 계정 0(이름 'n2'·'n3'), 아니면 평소 길(이름 'main', 서비스의 중계 계정 RELAYER_INDEX — race 없는 요청은 늘 이것).
+ *  그 길의 노드가 답하지 않으면 평소 길로 돌리지 않고 체인 실패로 던진다(부른 쪽의 503 chain_unavailable — 거래를 내지 않았으니 응답에 길도 없다). */
+async function laneFor(race, kind) {
+  const l = race && RACE_LANES ? RACE_LANES[kind] : null;
+  if (!l) return { name: 'main', signer: await provider.getSigner(RELAYER_INDEX) };
+  try { return { name: l.name, signer: await l.provider.getSigner(0) }; }
+  catch (e) { const m = `경합 길 ${l.name} 의 노드에 닿지 못했다: ${e?.shortMessage ?? e?.message ?? e}`; throw Object.assign(new Error(m), { code: typeof e?.code === 'string' ? e.code : 'LANE_UNAVAILABLE', shortMessage: m }); }
+}
 const RACE_WAIT_MS = 30_000;
 /** 영수증을 ms 안에서 직접 묻는다(300ms 간격, lib/mode3_receipt.js) — 상한 안에 없으면 null. 읽기가 던지면 그대로 던진다(부른 쪽의 chain_unavailable). */
 const receiptWithin = (txHash, ms) => waitReceipt(provider, txHash, { timeoutMs: ms, pollMs: 300 });
@@ -1455,7 +1475,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   /** 그 세션 키가 끝나 있으면 계정에 적힌 c(= sessionBound − 1, 10진 문자열), 아니면·못 읽으면 null — 거절 응답에 싣는다(지갑이 "nonce c 에서 끝났습니다" 를 말한다). */
   const endedAt = async () => { try { const b = await boundOf(); return b !== 0n ? (b - 1n).toString() : null; } catch { return null; } };
   if (!takeRelaySlot(account)) return out(429, { ok: false, reason: 'relay_rate_limited' });
-  const lane = await laneFor(race);
+  const lane = await laneFor(race, 'end');
   const relayer = lane.signer;
   /** 경합 시연(race)의 응답 칸 — 그 끝내기 거래의 블록·블록 안 순번·낸 길. */
   const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name } : {});

@@ -1107,7 +1107,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       const [x, y] = b.first === 'tx' ? [tx, end] : [end, tx];
       return tt('wallet_race_line_first', { first: word(b.first), b1: x.blockNumber, i1: x.txIndex, second: word(b.first === 'tx' ? 'end' : 'tx'), b2: y.blockNumber, i2: y.txIndex });
     };
-    const lane = (l) => (l === 'main' ? tt('wallet_race_lane_main') : l ?? '-');
+    const lane = (l) => (l === 'main' ? tt('wallet_race_lane_main') : l === 'n2' || l === 'n3' ? tt(`wallet_race_lane_${l}`) : l ?? '-');
     el.__verdictArgs = null; el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending');
     const good = tx.ok === true && end.ok === true; el.classList.add(good ? 'ok' : 'bad'); el.dataset.first = b.first ?? '';
     const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = good ? '✓' : '✕';

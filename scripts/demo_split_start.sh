@@ -135,14 +135,18 @@ stop_verify_watch() {
 stop_verify_watch_rcl() { BS_VERIFY_PID="$BS_VERIFY_RCL_PID" stop_verify_watch; }   # 등록부 체인의 감시자(2026-11-25) — pid 파일만 다르다
 # 응용 체인 노드 셋(APP_NODES=3, 2026-12-23 스펙 attacks-counter-multinode §4) — scripts/app_chain_nodes.sh 를 부른다. 컨테이너·네트워크 이름은 그 스크립트의 기본(zkid-appchain-n1..3·-net)
 APPCHAIN_IMG="ethereum/client-go:stable"   # scripts/app_chain_nodes.sh 의 IMG 와 같다(시험이 대조한다) — 내려받지 않는다
+APPCHAIN_GETH_VER="1.10.21"   # scripts/app_chain_nodes.sh 의 WANT_VER 와 같다(시험이 대조한다) — 사전 검사가 라이브를 내리기 전에 본다
 APP_BIND=""
 # 사전 검사: 도커·이미지·묶을 주소. 풀린 계정이 있는 노드라 0.0.0.0 이 아니라 믿는 망의 주소에만 묶는다(스펙 §4.1) — APP_BIND 에 남긴다:
 #   127.0.0.1(이 PC 의 zkIdP·감사자·감시자·배포·브라우저) · $HOST(서비스 VM 이 이 PC 를 부르는 주소) · 도커 기본 다리의 이 PC 쪽 주소(탐색기 컨테이너의 host.docker.internal)
 #   · 이 PC 의 Tailscale 주소(노트북 시연 — scripts/demo_tailnet_forward.mjs 는 :8547 을 잇지 않는다. APPCHAIN_TAILNET=0 이면 뺀다)
 appchain_precheck() {
-  local addrs br ts
+  local addrs br ts ver
   command -v docker >/dev/null 2>&1 || { echo "BLOCKED: 응용 체인 노드 셋(APP_NODES=3)에 docker 가 필요한데 없다 — hardhat 노드 하나로 띄우려면 APP_NODES=1"; return 1; }
   docker image inspect "$APPCHAIN_IMG" >/dev/null 2>&1 || { echo "BLOCKED: 응용 체인 노드 셋(APP_NODES=3)의 이미지 $APPCHAIN_IMG 가 이 PC 에 없다(내려받지 않는다) — hardhat 노드 하나로 띄우려면 APP_NODES=1"; return 1; }
+  # geth 버전(작업 3b-2): 그전에는 라이브를 내린 뒤 up 안에서야 봤다 — scripts/app_chain_nodes.sh 와 같은 확인을 여기서 먼저
+  ver=$(docker run --rm --pull never "$APPCHAIN_IMG" version 2>/dev/null | sed -n 's/^Version: //p')
+  case "$ver" in "$APPCHAIN_GETH_VER"*) ;; *) echo "BLOCKED: 응용 체인 노드 셋(APP_NODES=3)의 이미지 $APPCHAIN_IMG 의 geth 가 ${ver:-알 수 없음} 이다(기대 $APPCHAIN_GETH_VER) — hardhat 노드 하나로 띄우려면 APP_NODES=1"; return 1 ;; esac
   addrs=$(ip -4 -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }')
   printf '%s\n' "$addrs" | grep -qxF -- "$HOST" || { echo "BLOCKED: SPLIT_HOST_IP($HOST)가 이 PC 의 주소(ip -4 addr)에 없다 — 응용 체인 노드 셋(APP_NODES=3)은 서비스 VM 이 부르는 그 주소에 묶는다. 주소를 맞추거나 APP_NODES=1"; return 1; }
   APP_BIND="127.0.0.1,$HOST"
