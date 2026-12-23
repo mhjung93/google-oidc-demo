@@ -1180,8 +1180,11 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   async function noteEndTry(rsKey, { reason, rejected = null, txHash = null }) {
     await updateSessions((all) => { if (all[rsKey]) all[rsKey].lastEndTry = { at: new Date(now()).toISOString(), reason, ...(rejected ? { rejected } : {}), txHash }; });
   }
-  /** 계정이 아직 없으면 0, 있으면 그 nonce(2026-12-23 — 끝내기의 c 기본값). */
-  async function accountNonce(addr) { return (await provider.getCode(addr)) === '0x' ? 0n : await walletAt(addr, provider).nonce(); }
+  /** 계정의 nonce, 아직 없으면 0(2026-12-23 — 끝내기의 c 기본값). nonce() 를 먼저 묻는다 — 코드 읽기(getCode)는 빈 답이 왔을 때만(배포 전인지 가린다). */
+  async function accountNonce(addr) {
+    try { return await walletAt(addr, provider).nonce(); }
+    catch (e) { if (e?.code === 'BAD_DATA' && (await provider.getCode(addr)) === '0x') return 0n; throw e; }
+  }
   /** POST JSON(60초 상한) → { res, body(JSON 이 아니면 null) }. 닿지 못했거나 상한을 넘기면 던진다(부르는 쪽의 rp_unreachable). */
   async function postJson(url, payload, ms = 60_000) {
     const ctl = typeof AbortController === 'function' ? new AbortController() : null;
