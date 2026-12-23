@@ -774,6 +774,43 @@ describe('Mode3Wallet', function () {
     expect(await wallet.nonce()).to.equal(3n);
   });
 
+  // 2026-12-24 고치기 F9(검토 m4): _errorText 의 글자 아닌 갈래 — Panic·사용자 정의 오류·형식이 깨진 Error(string)(오프셋·길이가 범위 밖)도 되돌리지 않고
+  // Executed(false)·nonce 오름·InnerCallReverted(reason 빈 글자, returnData 는 되돌림 값 그대로). 대상은 contracts/ 에 두지 않고 시험 안에서 바이트코드로 배포한다
+  /** 정한 바이트(blob)를 되돌림 값으로 내는 컨트랙트 — 런타임: CODECOPY(0, 15, len) · REVERT(0, len), 그 뒤에 blob. */
+  async function deployRevertWith(blob) {
+    const data = blob.slice(2), len = data.length / 2, h2 = (n) => n.toString(16).padStart(4, '0');
+    const runtime = `61${h2(len)}61${h2(15)}600039` + `61${h2(len)}6000fd` + data;   // 15바이트 머리 + blob
+    const rlen = runtime.length / 2;
+    const init = `0x61${h2(rlen)}8061${h2(13)}6000396000f3` + runtime;   // 13바이트 머리: CODECOPY(0, 13, rlen) · RETURN(0, rlen)
+    const [deployer] = await ethers.getSigners();
+    const rc = await (await deployer.sendTransaction({ data: init })).wait();
+    return rc.contractAddress;
+  }
+  it('안쪽 호출(F9 m4): Panic(0x11)·사용자 정의 오류·깨진 Error(string)(오프셋 범위 밖·길이 범위 밖) — 모두 되돌리지 않고 Executed(false)·nonce 오름·InnerCallReverted(reason 빈 글자, returnData 그대로)', async () => {
+    const S = withInput(await statement());
+    const { wallet } = await deployStack(S);
+    const enc = (types, vals) => ethers.AbiCoder.defaultAbiCoder().encode(types, vals).slice(2);
+    const cases = [
+      ['Panic(0x11)', '0x4e487b71' + enc(['uint256'], [0x11n])],
+      ['사용자 정의 오류', ethers.id('Nope(uint256)').slice(0, 10) + enc(['uint256'], [7n])],
+      ['깨진 Error(string) — 오프셋 범위 밖', '0x08c379a0' + 'ff'.repeat(32) + '00'.repeat(32)],
+      ['깨진 Error(string) — 길이 범위 밖', '0x08c379a0' + enc(['uint256', 'uint256'], [0x20n, 2n ** 255n]) + '41'.repeat(8)],
+    ];
+    let n = 0n;
+    for (const [label, blob] of cases) {
+      const target = await deployRevertWith(blob);
+      // 대상이 그 값으로 되돌리는지는 아래 InnerCallReverted 의 returnData 로 본다(eth_call 로 미리 보면 hardhat-ethers 가 깨진 Error(string) 의 data 를 비운다)
+      const p = await signedPayload(S, wallet, { to: target });
+      const rc = await (await wallet.execute(p.payload, p.sig, S.a, S.b, S.c, S.pub)).wait();
+      expect(rc.status, label).to.equal(1);
+      expect(parseExecuteReceipt(rc, wallet.target).executed.success, label).to.equal(false);
+      expect(eventsOf(wallet, rc, 'InnerCallReverted').map((e) => [e.args.nonceUsed, e.args.reason, e.args.returnData]), label).to.deep.equal([[n, '', blob]]);
+      expect(eventsOf(wallet, rc, 'InnerCallInsufficientBalance'), label).to.have.length(0);
+      n += 1n;
+      expect(await wallet.nonce(), label).to.equal(n);
+    }
+  });
+
   it('endSession 뒤 그 세션 키의 execute 는 SessionBounded(pk_i, c); 같은 계정의 다른 세션 키는 계속 실행된다', async () => {
     const s1 = ethers.Wallet.createRandom(), s2 = ethers.Wallet.createRandom();
     const A = withInput(await statement({ session: s1 }));
