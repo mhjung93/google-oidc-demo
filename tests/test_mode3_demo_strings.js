@@ -1481,4 +1481,28 @@ t('2026-12-23(스펙 attacks-counter-multinode §4.4): 결과 칸의 "낸 길" �
   assert.match(line, /wallet_race_lane_main/, line); assert.match(line, /'n2'/, line); assert.match(line, /'n3'/, line); assert.match(line, /: l \?\? '-'/, `모르는 이름은 그대로: ${line}`);
 });
 
+// 2026-12-24 고치기 F1(검토 I1): 안쪽 호출의 까닭은 영수증에서 계정이 남긴 이벤트로 읽는다 — 없어진 "다시 걸어 본 호출" 을 어느 언어·방식에서도 말하지 않는다
+t('고치기 F1: inner_* 의 까닭(모든 언어·방식·화면)에 "다시 걸"·"run again"·"블록의 상태" 가 없고, inner_unread·inner_refused 는 영수증의 까닭 이벤트를 말한다; console_help_why 는 두 길(되돌림 이름·까닭 이벤트)을 나눠 말한다', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    const BAD = /다시 걸|run again|re-run|블록의 상태|state of that block/i;
+    const inner = Object.keys(S.reasons).filter((k) => k.startsWith('inner_'));
+    assert.ok(inner.length >= 8, inner.join(','));
+    for (const wrapper of [false, true]) for (const noSnap of [false, true]) for (const page of ['wallet', 'rp', 'rp_admin', null]) {
+      Object.assign(S, { wrapper, noSnap, page });
+      for (const k of inner) for (const l of ['ko', 'en']) {
+        const r = S.reasonText(S.reasons[k], l), all = [r.title, r.cause, r.action].join(' ');
+        assert.equal(BAD.test(all), false, `${k}.${l}(wrapper=${wrapper} noSnap=${noSnap} page=${page}): ${all}`);
+      }
+      const ko = S.reasonText(S.reasons.inner_unread, 'ko').cause, en = S.reasonText(S.reasons.inner_unread, 'en').cause;
+      assert.ok(ko.includes('영수증') && ko.includes('3초') && ko.includes('까닭 이벤트'), ko); assert.ok(/receipt/.test(en) && /3 seconds/.test(en) && /cause event/.test(en), en);
+      const rk = S.reasonText(S.reasons.inner_refused, 'ko').cause, re = S.reasonText(S.reasons.inner_refused, 'en').cause;
+      assert.ok(rk.includes('InnerCallReverted') && rk.includes('사용자 정의 오류'), rk); assert.ok(re.includes('InnerCallReverted') && /custom error/.test(re), re);
+    }
+    const wk = S.text(S.ui.console_help_why, 'ko'), we = S.text(S.ui.console_help_why, 'en');
+    assert.ok(wk.includes('영수증') && wk.includes('까닭 이벤트') && wk.includes('되돌려진 거래는 그 블록 상태에 다시 걸어'), wk);
+    assert.ok(/receipt/.test(we) && /cause event/.test(we) && /reverted transaction/.test(we), we);
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

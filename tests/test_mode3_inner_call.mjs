@@ -27,7 +27,17 @@ await t('InnerCallReverted 의 reason 이 AttrGate 의 글자면 그 사유, 다
   for (const [text, reason] of cases) assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, text, errData(text)]))), { reason, text }, text);
   assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, 'nope', errData('nope')]))), { reason: 'inner_reverted', text: 'nope' });
   assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, '', '0x']))), { reason: 'inner_refused', text: null });
-  assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, '', '0x4e487b710000000000000000000000000000000000000000000000000000000000000001']))), { reason: 'inner_refused', text: null });
+});
+
+// 2026-12-24 고치기 F1: 이벤트의 reason 이 빈 글자면 함께 실린 returnData 를 revertTextOf 로 푼다 — Panic 은 그전(다시 걸어 읽던 때)처럼 inner_reverted + 'Panic(0x..)',
+// 글자로 풀리지 않는 값(사용자 정의 오류·깨진 Error(string)·빈 값)은 inner_refused
+await t('F1: reason 이 빈 글자일 때 returnData 가 Panic 이면 inner_reverted + Panic(0x11), 풀리지 않는 값이면 inner_refused', async () => {
+  const panic = '0x4e487b71' + ethers.AbiCoder.defaultAbiCoder().encode(['uint256'], [0x11n]).slice(2);
+  assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, '', panic]))), { reason: 'inner_reverted', text: 'Panic(0x11)' });
+  const custom = ethers.id('Nope(uint256)').slice(0, 10) + ethers.AbiCoder.defaultAbiCoder().encode(['uint256'], [7n]).slice(2);
+  assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, '', custom]))), { reason: 'inner_refused', text: null });
+  const broken = '0x08c379a0' + 'ff'.repeat(32) + '00'.repeat(32);   // 오프셋이 범위 밖
+  assert.deepEqual(await read(receiptOf(log(ACCOUNT, 'InnerCallReverted', [3n, '', broken]))), { reason: 'inner_refused', text: null });
 });
 
 await t('다른 주소가 낸 같은 이름의 이벤트는 보지 않는다(대상 컨트랙트가 흉내 낼 수 있다) — 계정의 이벤트가 없으면 inner_unread', async () => {
