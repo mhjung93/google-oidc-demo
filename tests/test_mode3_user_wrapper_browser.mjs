@@ -3350,7 +3350,8 @@ try {
     // 2026-12-23(스펙 attacks-counter-multinode §2.1): 서비스 화면에 비교 카드가 없다 — zkLogin 방식으로 로그인한 화면은 다른 로그인과 같은 틀의 "받은 토큰" 칸(#seenBox)만 보인다.
     // 견주는 문장(어느 쪽이 무엇을 안다·모든 서비스에서 같다)은 사용자 화면 어디에도 없다
     const NO_CARD = async (page) => {
-      assert.equal(await page.$('#zklCard'), null, '비교 카드가 남았다');
+      // 요소 손잡이를 assert 에 넘기지 않는다 — 실패 문장을 만들며 Playwright 객체 전체를 펼쳐 메모리를 다 쓴다(고치기 전 실행에서 17GB 로 OOM)
+      assert.equal(await page.evaluate(() => document.querySelectorAll('#zklCard, #zklTable').length), 0, '비교 카드가 남았다');
       const all = await visibleText(page);
       for (const w of ['zkLogin 방식 비교', '이것은 zkLogin 이 아닙니다', '모든 서비스에서 같은 값', '검증하지 못했습니다']) assert.equal(all.includes(w), false, `사용자 화면에 견주는 문장: ${w}`);
     };
