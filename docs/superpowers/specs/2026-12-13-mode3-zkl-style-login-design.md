@@ -34,7 +34,7 @@
 - **D10. 토큰의 구분.** 새 토큰은 클레임 `zkl_style: true` 를 싣는다. zk 로그인의 `verifyIdToken` 은 이 표시가 있으면 거절하고, 새 검증은 표시가 없거나 `zkid_plain` 이 있으면 거절한다.
 - **D11. salt 는 s_u 를 그대로 쓰지 않는다.** `salt = Poseidon(T_ZKL_SALT, s_u)` — 본래 식(PPID = Poseidon(s_u, arid, chainid))과 입력을 가른다.
 - **D12. zkIdP 는 이 발급을 기록한다(메모리, 재시작하면 사라짐).** 계정마다 가장 최근 하나 `{ arid, name, at }`. 관리자 화면에 "zkLogin 방식에서 본 서비스" 열로 보인다 — 추적 기록 전용(TRACE_ONLY)이어도 보인다. 이 경로만 "발급의 서비스 흔적을 남기지 않는다" 는 규칙에서 물러난다(그것이 비교의 요점이다; 선례 `lastOidc`).
-  > **2026-12-23 뒤집힘 — 비교 카드와 '본 서비스' 열을 걷고 공격 시연으로(스펙 2026-12-23 §2)**: `lastZkl`·관리자 화면의 "zkLogin 방식에서 본 서비스" 열·`/cia/accounts` 의 `lastZkl` 은 없다. zkIdP 는 발급마다 한 줄을 메모리에 쌓고(가장 최근 500줄 — zkLogin 방식은 `{ at, uid, kind: 'zkl', arid, name }`, "zkIdP 로 로그인" 은 `{ at, uid, kind: 'zkid', candidates, matched }` — 가려진 값은 남기지 않는다) 관리자 화면의 "발급 기록으로 본 사용자의 서비스 이용" 카드가 보인다(`GET /cia/admin/attack/visits`).
+  > **2026-12-23 뒤집힘 — 비교 카드와 '본 서비스' 열을 걷고 공격 시연으로(스펙 2026-12-23 §2)**: `lastZkl`·관리자 화면의 "zkLogin 방식에서 본 서비스" 열·`/cia/accounts` 의 `lastZkl` 은 없다. zkIdP 는 발급마다 한 줄을 메모리에 쌓고(가장 최근 500줄 — zkLogin 방식은 `{ at, uid, kind: 'zkl', arid, name }`, "zkIdP 로 로그인" 은 `{ at, uid, kind: 'zkid', candidates, matched }` — 가려진 값은 남기지 않는다) 관리자 화면의 "발급 기록으로 본 사용자의 RP 이용" 카드가 보인다(`GET /cia/admin/attack/visits` — 2026-12-24 에 제목의 "서비스" 를 관리자 화면의 낱말 "RP" 로 바꿨다).
 - **D13. 지갑에는 이 로그인의 세션이 없다.** `/user` 의 "연결된 서비스" 에 나오지 않고, zkIdP 로 로그인한 세션·등록·사본을 건드리지 않는다. 서비스에서는 다른 계정이다(같은 사람이라도 zkIdP 로그인의 계정과 잔액이 따로다).
 
 ## 4. 식(한 곳: `lib/mode3_zkl.js`)
