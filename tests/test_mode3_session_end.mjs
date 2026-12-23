@@ -15,6 +15,7 @@ import { userOf, loginAtService, executeCalldata } from './helpers/mode3_flow.mj
 import { factoryAt, walletAt, signSessionEnd, walletInterface, PUB_INDEX } from '../lib/mode3_onchain.js';
 import { createSessionKey, signSessionRequest } from '../lib/mode3_wallet.js';
 import { randomScalar } from '../lib/mode3_credential.js';
+import { createConsoleHelpers } from '../lib/mode3_console.mjs';
 
 // rootWindow 0(2026-12-11 스펙 attr-save-retires-credential §6 — 라이브 zkIdP 데모와 같다): 대체된 등록부 root 를 다음 블록부터 받지 않는다 — 옛 root 의 증명이 체인에서 StaleRegistryRoot 로 거절된다
 // 분당 한도 50(2026-12-20 9부): 거절될 거래도 한 칸을 써서(속도 제한이 유일한 상한) 한 계정에 몰린 사례들이 한 분 안에 기본값 10 을 넘는다 — 한도 자체는 RATE=1 사례가 본다
@@ -105,11 +106,16 @@ const revertOf = async (rc) => {
 try {
   const info = (await rp.get('/api/mode3/rp_info')).body;
   const factory = factoryAt(info.factoryAddress, provider);
-  /** 그 세션 키로 (PPID 의 계정, pk_i) 끝내기에 서명한 본문. account 를 주면 그 주소에 묶는다(다른 계정에 묶인 서명 사례). */
-  const endBody = async (PPID, session, { account = null, pk_i = session.pk_i } = {}) => {
+  /** 그 세션 키로 (PPID 의 계정, pk_i, c) 끝내기에 서명한 본문. account 를 주면 그 주소에 묶는다(다른 계정에 묶인 서명 사례).
+   *  c(2026-12-23 스펙 attacks-counter-multinode §3.1 — 세션 키가 서명한 값)를 주지 않으면 지갑과 같이 계정의 지금 nonce(미배포면 0). */
+  const nonceOf = async (addr) => ((await provider.getCode(addr)) === '0x' ? 0n : await walletAt(addr, provider).nonce());
+  const endBody = async (PPID, session, { account = null, pk_i = session.pk_i, c = null } = {}) => {
     const w = account ?? await factory.computeAddress(BigInt(PPID));
-    return { PPID: String(PPID), pk_i: pk_i.toString(), sig: signSessionEnd(session.wallet, { chainId, wallet: w, pk_i }) };
+    const cc = c ?? await nonceOf(await factory.computeAddress(BigInt(PPID)));
+    return { PPID: String(PPID), pk_i: pk_i.toString(), c: cc.toString(), sig: signSessionEnd(session.wallet, { chainId, wallet: w, pk_i, c: cc }) };
   };
+  /** 계정에 직접 내는 끝내기(시험이 서비스를 거치지 않고) — endBody 의 c·서명 그대로. */
+  const endDirect = async (acct, session, b) => walletAt(acct, await provider.getSigner(7)).endSession(session.pk_i, BigInt(b.c), b.sig);
   const u = userOf(await cia.registerUser('12345', 'password123'), '12345');
   let A, B, PPID, account;
 
@@ -139,7 +145,10 @@ try {
   await t('형식: 400 malformed — 거래 없음', async () => {
     const n0 = await sentByRelayer();
     const good = await endBody(PPID, A.session);
-    for (const b of [{ ...good, sig: undefined }, { ...good, pk_i: '0x12' }, { ...good, PPID: 'abc' }, { ...good, sig: '0x1234' }, { ...good, sig: good.sig.slice(2) }, { ...good, pk_i: ' 1' }]) {
+    // 2026-12-23(스펙 attacks-counter-multinode §3.2): c 는 10진 글자열 필수, race 는 불리언만
+    for (const b of [{ ...good, sig: undefined }, { ...good, pk_i: '0x12' }, { ...good, PPID: 'abc' }, { ...good, sig: '0x1234' }, { ...good, sig: good.sig.slice(2) }, { ...good, pk_i: ' 1' },
+      { ...good, c: undefined }, { ...good, c: 0 }, { ...good, c: '-1' }, { ...good, c: '0x1' }, { ...good, c: ' 0' }, { ...good, c: '01' }, { ...good, c: (2n ** 256n).toString() },
+      { ...good, race: 'yes' }, { ...good, race: 1 }, { ...good, race: null }]) {
       const r = await end(b); assert.equal(r.status, 400, j(b)); assert.equal(r.body.reason, 'malformed', j(b));
     }
     assert.equal(await provider.getCode(account), '0x'); assert.equal(await sentByRelayer(), n0);
@@ -165,7 +174,7 @@ try {
     const rc = await provider.getTransactionReceipt(first.body.txHash);
     assert.equal(rc.status, 1); assert.equal(rc.to.toLowerCase(), account.toLowerCase());
     const ev = rc.logs.map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).find((x) => x?.name === 'SessionEnded');
-    assert.equal(ev.args.pk_i, A.session.pk_i); assert.equal(ev.args.atNonce, 0n);
+    assert.equal(ev.args.pk_i, A.session.pk_i); assert.equal(ev.args.c, 0n);
     assert.equal(await alive(A.r_s), true, '끝내기가 서비스 세션을 잊었다');
     assert.ok((await rp.get('/api/mode3/sessions')).body.sessions.some((x) => x.PPID === PPID && x.pk_i === A.session.pk_i.toString()), '서비스의 세션 목록에서 빠졌다');
     // 관리자 거래 목록(/api/mode3/txs)에 그 거래가 session_end 로 남는다 — 그것이 부른 계정 배포의 거래 해시도 함께
@@ -202,6 +211,7 @@ try {
       ['다른 계정에 묶인 서명', await endBody(PPID, A.session, { account: await factory.computeAddress(BigInt(PPID) + 1n) })],
       ['high-s', { ...good, sig: highS }],
       ['v=29', { ...good, sig: v29 }],
+      ['c 만 바꿈(서명이 c 를 덮는다 — 2026-12-23)', { ...good, c: (BigInt(good.c) + 5n).toString() }],
     ];
     const n0 = await sentByRelayer();
     for (const [name, b] of bads) { const r = await end(b); try { await endRejected(r, 'BadSignature'); } catch (e) { throw new Error(`${name}: ${e.message}`); } }
@@ -209,6 +219,28 @@ try {
     const z = await end({ ...good, pk_i: '0' }); assert.equal(z.status, 409, j(z.body)); assert.equal(z.body.reason, 'session_end_unknown');
     assert.equal(await sentByRelayer(), n0 + bads.length, '로그인한 적 없는 키의 끝내기가 거래를 냈다');
     assert.equal(await alive(A.r_s), true, '거절된 끝내기가 세션을 지우면 안 된다');
+  });
+
+  // 2026-12-23(스펙 attacks-counter-multinode §3.1·§3.2): c 는 세션 키가 서명한 값 — 계정은 낮추기만 받는다. 서비스는 미리 자르지 않는다(이미 끝났으면 거래로 나가 계정이 거절한다)
+  await t('c 규칙: 서명한 c 로 끝낸다(atNonce = c) — 같거나 높은 c 는 SessionAlreadyEnded(atNonce 는 체인의 값), 더 낮은 c 는 다시 끝난다; race: true 면 blockNumber·txIndex·lane(main)이 영수증과 같다; 콘솔 session(x) 가 c 를 보인다', async () => {
+    const G = await loginAtService(stack, u, { provider }); assert.equal(G.r.body.ok, true, j(G.r.body));
+    const r1 = await end({ ...(await endBody(PPID, G.session, { c: 5n })), race: true });
+    assert.equal(r1.status, 200, j(r1.body)); assert.equal(r1.body.ok, true); assert.equal(r1.body.atNonce, '5'); assert.equal(r1.body.lane, 'main');
+    const rc1 = await provider.getTransactionReceipt(r1.body.txHash);
+    assert.equal(r1.body.blockNumber, rc1.blockNumber); assert.equal(r1.body.txIndex, rc1.index);
+    assert.equal(await walletAt(account, provider).sessionBound(G.session.pk_i), 6n);
+    for (const c of [5n, 9n]) { const r = await end(await endBody(PPID, G.session, { c })); await endRejected(r, 'SessionAlreadyEnded'); assert.equal(r.body.atNonce, '5', `c ${c}: ${j(r.body)}`); }
+    const r2 = await end(await endBody(PPID, G.session, { c: 2n }));
+    assert.equal(r2.status, 200, j(r2.body)); assert.deepEqual(Object.keys(r2.body).sort(), ['atNonce', 'ok', 'txHash'], j(r2.body)); assert.equal(r2.body.atNonce, '2');
+    assert.equal(await walletAt(account, provider).sessionBound(G.session.pk_i), 3n);
+    // 거절된 끝내기에도 race 칸이 붙는다(채굴된 거래다)
+    const r3 = await end({ ...(await endBody(PPID, G.session, { c: 2n })), race: true });
+    await endRejected(r3, 'SessionAlreadyEnded'); assert.equal(r3.body.lane, 'main');
+    const rc3 = await provider.getTransactionReceipt(r3.body.txHash); assert.equal(r3.body.blockNumber, rc3.blockNumber); assert.equal(r3.body.txIndex, rc3.index);
+    const ss = await createConsoleHelpers({ provider }).session({ account, pk_i: G.session.pk_i.toString() });
+    assert.equal(ss.ended, true, j(ss)); assert.equal(ss.c, '2', j(ss)); assert.equal(ss.bound, '3'); assert.equal('endedAtNonce' in ss, false, j(ss));
+    const live = await createConsoleHelpers({ provider }).session({ account, pk_i: createSessionKey().pk_i.toString() });
+    assert.equal(live.ended, false); assert.equal(live.c, null);
   });
 
   await t('끝난 세션의 거래: 중계가 미리 거르지 않고 보낸다 — 200 rejected SessionBounded, 영수증 status 0(실패한 거래가 체인에 남는다), 계정 nonce 그대로, 관리자 목록에 rejected', async () => {
@@ -247,7 +279,7 @@ try {
   await t('이 서비스에 로그인한 적 없는 세션 키의 끝난 세션 거래: 400 relay_unknown_session(SessionBounded) — 거래 없음(한도를 쓰지 않는 것은 아래 낮은 한도(2) 사례 N16 이 본다)', async () => {
     const k = createSessionKey();
     const L = await loginAtService(stack, u, { provider, session: k, submit: false });
-    await (await walletAt(account, await provider.getSigner(7)).endSession(k.pk_i, (await endBody(PPID, k)).sig)).wait();
+    await (await endDirect(account, k, await endBody(PPID, k))).wait();
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: k });
     const n0 = await sentByRelayer();
     for (let i = 0; i < 12; i++) {
@@ -293,7 +325,7 @@ try {
   // 2026-12-10 검토(F2)·2026-12-20(9부 M3): 같은 본문의 요청이 보내는 중에 겹쳐 오면 하나만 보낸다(보낸 뒤에는 자리를 비운다)
   await t('동시에 온 같은 거절 거래 요청 다섯: 거래는 하나(중계 계정 nonce +1), 답은 모두 같은 txHash', async () => {
     const Z = await loginAtService(stack, u, { provider }); assert.equal(Z.r.body.ok, true, j(Z.r.body));
-    await (await walletAt(account, await provider.getSigner(7)).endSession(Z.session.pk_i, (await endBody(PPID, Z.session)).sig)).wait();
+    await (await endDirect(account, Z.session, await endBody(PPID, Z.session))).wait();
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: Z.proof, publicSignals: Z.publicSignals, session: Z.session });
     const n0 = await sentByRelayer();
     const rs = await Promise.all(Array.from({ length: 5 }, () => relay({ to: x.walletAddr, data: x.calldata })));
@@ -436,7 +468,7 @@ try {
   });
 
   await t('옛 증명 거래를 보낸 세션 키를 체인에서 끝낸 뒤 같은 거래는 새 거래로 나가 이제 SessionBounded 로 거절된다(표시 없이 — 계정이 root 보다 counter 를 먼저 본다)', async () => {
-    await (await walletAt(RT.acct, await provider.getSigner(7)).endSession(RT.K.session.pk_i, (await endBody(RT.K.r.body.PPID, RT.K.session)).sig)).wait();
+    await (await endDirect(RT.acct, RT.K.session, await endBody(RT.K.r.body.PPID, RT.K.session))).wait();
     const x = await staleTx(RT.K);
     const n0 = await sentByRelayer();
     const r = await relay({ to: x.walletAddr, data: x.calldata });
@@ -457,8 +489,8 @@ try {
 
   await t('서비스를 거치지 않고 체인에서 끝낸 세션: 재검증은 revoked_session 이고 서비스는 그 세션을 잊지 않는다(2026-12-18); 끝내기를 다시 보내면 실제 거래가 SessionAlreadyEnded 로 거절된다(atNonce 1 — 2026-12-20 9부 M6)', async () => {
     const outsider = await provider.getSigner(7);
-    const sig = (await endBody(PPID, B.session)).sig;
-    await (await walletAt(account, outsider).endSession(B.session.pk_i, sig)).wait();
+    const eb = await endBody(PPID, B.session);
+    await (await walletAt(account, outsider).endSession(B.session.pk_i, BigInt(eb.c), eb.sig)).wait();
     assert.equal(await walletAt(account, provider).sessionBound(B.session.pk_i), 2n);
     const r = await rp.post('/api/mode3/revalidate', { r_s: B.r_s, proof: B.proof, publicSignals: B.publicSignals, sig: B.sig });
     assert.deepEqual(r.body, { ok: false, reason: 'revoked_session' }, j(r.body));
@@ -474,7 +506,7 @@ try {
     assert.equal(C.r.body.ok, true, j(C.r.body));
     const ok = await rp.post('/api/mode3/request', { r_s: C.r_s, body: 'balance', sig: await signSessionRequest(C.session.wallet, C.r_s, 'balance') });
     assert.equal(ok.status, 200, j(ok.body));
-    await (await walletAt(account, await provider.getSigner(7)).endSession(C.session.pk_i, (await endBody(PPID, C.session)).sig)).wait();
+    await (await endDirect(account, C.session, await endBody(PPID, C.session))).wait();
     const r = await rp.post('/api/mode3/request', { r_s: C.r_s, body: 'balance', sig: await signSessionRequest(C.session.wallet, C.r_s, 'balance') });
     assert.equal(r.status, 401, j(r.body)); assert.equal(r.body.reason, 'revoked_session');
     assert.equal(await alive(C.r_s), true, '거절한 세션 요청이 서비스 세션을 잊었다');
@@ -505,7 +537,7 @@ try {
     assert.equal(await alive(L.r_s), true, '읽기가 서비스 세션을 잊었다(지갑의 sessions/check 가 지운다)'); assert.ok(await listed(L), '서비스의 세션 목록에서 빠졌다');
   };
   const endOnChain = async (L) => {
-    await (await walletAt(account, await provider.getSigner(7)).endSession(L.session.pk_i, (await endBody(PPID, L.session)).sig)).wait();
+    await (await endDirect(account, L.session, await endBody(PPID, L.session))).wait();
     assert.notEqual(await walletAt(account, provider).sessionBound(L.session.pk_i), 0n);
   };
 
@@ -624,11 +656,11 @@ try {
     const x0 = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
     const r0 = await relay({ to: x0.walletAddr, data: x0.calldata }); assert.equal(r0.status, 200, j(r0.body)); assert.equal((await provider.waitForTransaction(r0.body.txHash)).status, 1);   // 배포를 먼저(자동 채굴을 끈 동안 기다리지 않게)
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
-    const sig = (await endBody(K.r.body.PPID, K.session)).sig;
+    const eb = await endBody(K.r.body.PPID, K.session), sig = eb.sig;   // c = 지금 nonce — 끝내기가 먼저 실리면 이 nonce 의 거래가 막힌다
     const r = await mineWith(async () => {
       const rr = await relay({ to: x.walletAddr, data: x.calldata });
       // 같은 블록에서 중계 거래보다 앞에 실리도록 높은 우선 수수료로 끝낸다
-      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
+      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, BigInt(eb.c), sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
       return rr;
     });
     assert.equal(r.status, 200, j(r.body)); assert.equal('rejected' in r.body, false, `시험 전제: 가스 추정은 통과했다 — ${j(r.body)}`);
@@ -641,10 +673,10 @@ try {
     assert.ok(N3U, '시험 전제: 앞 사례');
     const K = await loginAtService(stack, N3U, { provider }); assert.equal(K.r.body.ok, true, j(K.r.body));
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: K.proof, publicSignals: K.publicSignals, session: K.session });
-    const sig = (await endBody(K.r.body.PPID, K.session)).sig;
+    const eb = await endBody(K.r.body.PPID, K.session), sig = eb.sig;
     const r = await mineWith(async () => {
       // 우선 수수료 0 의 끝내기를 먼저 대기열에 둔다 — 가스 추정(대기 중 상태)은 SessionBounded 로 되돌려지고, 블록에서는 중계 거래가 앞에 실린다
-      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 0n, maxFeePerGas: 500n * GWEI });
+      await walletAt(x.walletAddr, await provider.getSigner(7)).endSession(K.session.pk_i, BigInt(eb.c), sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 0n, maxFeePerGas: 500n * GWEI });
       return relay({ to: x.walletAddr, data: x.calldata });
     });
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.rejected, 'SessionBounded', `시험 전제(재현): 가스 추정이 대기 중인 끝내기를 봤다 — ${j(r.body)}`);
@@ -712,7 +744,7 @@ try {
     await stack.restartRp({ MODE3_RELAY_RATE: '2' });
     const k = createSessionKey();
     const L = await loginAtService(stack, u, { provider, session: k, submit: false });
-    await (await walletAt(account, await provider.getSigner(7)).endSession(k.pk_i, (await endBody(PPID, k)).sig)).wait();
+    await (await endDirect(account, k, await endBody(PPID, k))).wait();
     const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: k });
     const n0 = await sentByRelayer();
     for (let i = 0; i < 4; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 400, `${i}: ${j(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_unknown_session', detail: 'SessionBounded' }); }
@@ -858,7 +890,7 @@ try {
         p = end(body);
         const deadline = Date.now() + 20_000;
         while (await pendingOfRelayer() === n0) { assert.ok(Date.now() < deadline, '서비스의 끝내기 거래가 대기열에 들어오지 않았다'); await new Promise((ok) => setTimeout(ok, 200)); }
-        await walletAt(account, await provider.getSigner(7)).endSession(H4.session.pk_i, body.sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
+        await walletAt(account, await provider.getSigner(7)).endSession(H4.session.pk_i, BigInt(body.c), body.sig, { gasLimit: 200_000n, maxPriorityFeePerGas: 50n * GWEI, maxFeePerGas: 500n * GWEI });
         await provider.send('evm_mine', []);
       } finally { await provider.send('evm_setAutomine', [true]); }
       r = await Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('60초 안에 답이 없다')), 60_000))]);

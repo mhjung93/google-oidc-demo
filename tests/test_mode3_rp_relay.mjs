@@ -106,6 +106,10 @@ try {
       const x = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L0.proof, publicSignals: L0.publicSignals, session: L0.session, ...args });
       const r = await relay({ to: x.walletAddr, data: x.calldata }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rejected, undefined, JSON.stringify(r.body));
       const rc = await waitReceipt(r.body.txHash); assert.equal(rc.status, 1); assert.equal(parseExecuteReceipt(rc, x.walletAddr).executed?.success, false, `${label}: 시험 전제 — 안쪽 호출이 실패했다`);
+      // 2026-12-23(스펙 attacks-counter-multinode §5): 까닭은 계정이 낸 이벤트에 있다 — 익스플로러의 Logs 에 보이는 것과 같은 사실을 서비스가 읽는다
+      const evs = rc.logs.filter((l) => l.address.toLowerCase() === x.walletAddr.toLowerCase()).map((l) => { try { return walletInterface.parseLog(l); } catch { return null; } }).filter(Boolean);
+      if (label === 'transfer_failed') assert.ok(evs.some((e) => e.name === 'InnerCallInsufficientBalance'), `${label}: InnerCallInsufficientBalance 이벤트가 없다`);
+      else assert.equal(evs.find((e) => e.name === 'InnerCallReverted')?.args.reason, 'need slot0', `${label}: InnerCallReverted 의 글자`);
       want[r.body.txHash] = label;
     }
     let rows = []; const deadline = Date.now() + 15_000;
@@ -121,6 +125,28 @@ try {
   await t('음성: value 가 0 이 아니면·to 가 주소가 아니면·data 가 hex 가 아니면 400 relay_bad_calldata', async () => {
     const p = (await prepare()).body;
     for (const b of [{ to: p.walletAddr, data: p.calldata, value: '1' }, { to: 'nope', data: p.calldata }, { to: p.walletAddr, data: 'zz' }]) { const r = await relay(b); assert.equal(r.status, 400, JSON.stringify(b).slice(0, 60)); assert.equal(r.body.reason, 'relay_bad_calldata'); }
+  });
+  // 2026-12-23(스펙 attacks-counter-multinode §3.3): 경합 시연의 race: true — 이번 작업은 평소 길(lane 'main')로 보내고 채굴된 응답에 블록·블록 안 순번·길을 싣는다. 불리언이 아니면 형식 오류
+  await t('race: true 면 채굴을 기다려 blockNumber·txIndex·lane(main)을 싣는다(영수증과 같다); race 가 불리언이 아니면 400 relay_bad_calldata(race) — 거래 없음; race 없이·false 면 그 칸이 없다', async () => {
+    const n0 = await sentByRelayer();
+    for (const race of ['yes', 1, null, {}]) {
+      const p = (await prepare()).body;
+      const r = await relay({ to: p.walletAddr, data: p.calldata, race }); assert.equal(r.status, 400, `${JSON.stringify(race)}: ${JSON.stringify(r.body)}`); assert.deepEqual(r.body, { ok: false, reason: 'relay_bad_calldata', detail: 'race' });
+    }
+    assert.equal(await sentByRelayer(), n0, '형식이 틀린 race 로 거래가 나갔다');
+    const p = (await prepare()).body;
+    const r = await relay({ to: p.walletAddr, data: p.calldata, race: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.ok, true); assert.equal(r.body.lane, 'main');
+    const rc = await provider.getTransactionReceipt(r.body.txHash);
+    assert.ok(rc, '응답이 채굴 뒤에 오지 않았다'); assert.equal(rc.status, 1);
+    assert.equal(r.body.blockNumber, rc.blockNumber); assert.equal(r.body.txIndex, rc.index);
+    for (const race of [undefined, false]) {
+      const q = (await prepare()).body;
+      const r2 = await relay({ to: q.walletAddr, data: q.calldata, ...(race === undefined ? {} : { race }) });
+      assert.equal(r2.status, 200, JSON.stringify(r2.body));
+      for (const k of ['blockNumber', 'txIndex', 'lane']) assert.equal(k in r2.body, false, `race ${race}: ${k} 가 있다 — ${JSON.stringify(r2.body)}`);
+      await waitReceipt(r2.body.txHash);
+    }
   });
   await t('음성: execute 가 아닌 calldata(팩토리 deploy)는 relay_bad_calldata(selector); pub[1]≠arid 는 2026-12-20(M1) 부터 자르지 않는다 — 실제 거래로 나가 계정이 WrongWallet 으로 거절한다', async () => {
     const p = (await prepare()).body;
