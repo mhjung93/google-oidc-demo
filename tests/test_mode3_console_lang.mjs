@@ -19,7 +19,7 @@ const helpers = () => {
     verify: async (x) => x.pub[6] === '7',
     withRoot: (x, root) => { const pub = [...x.pub]; pub[6] = BigInt(root).toString(); return { ...x, pub }; },
     send: async () => { throw Object.assign(new Error('RPC 꺼짐'), { code: 'NETWORK' }); },
-    session: async (x) => { calls.push(['session', x.account ?? null]); return { account: x.account, pk_i: x.pub?.[2] ?? x.pk_i, nonce: '2', bound: '2', ended: true, endedAtNonce: '1' }; },
+    session: async (x) => { calls.push(['session', x.account ?? null]); return { account: x.account, pk_i: x.pub?.[2] ?? x.pk_i, nonce: '2', bound: '2', ended: true, c: '1' }; },   // 2026-12-23: 끝내기의 c(세션 키가 서명한 값)
     help: () => 'help!',
   } };
 };
@@ -37,7 +37,7 @@ await t('시연 문서의 줄을 그대로 읽는다 — 대입, await, 끝의 �
   assert.equal((await lang.run('await verify(y)')).value, false);
   assert.deepEqual(lang.names().vars, ['x', 'y']);
   // 2026-12-07(스펙 no-rcl §9): 세션 키의 counter — 거래 하나(x)나 { account, pk_i } 를 받는다
-  assert.deepEqual((await lang.run('await session(x)              // 그 거래의 계정 nonce 와 counter')).value, { account: '0xdef', pk_i: '3', nonce: '2', bound: '2', ended: true, endedAtNonce: '1' });
+  assert.deepEqual((await lang.run('await session(x)              // 그 거래의 계정 nonce 와 counter')).value, { account: '0xdef', pk_i: '3', nonce: '2', bound: '2', ended: true, c: '1' });
   assert.equal((await lang.run("await session({ account: '0xdef', pk_i: '5' })")).value.pk_i, '5');
   assert.deepEqual(h.calls.slice(-2).map((c) => c[0]), ['session', 'session']);
 });

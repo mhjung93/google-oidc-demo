@@ -103,7 +103,7 @@ try {
         return { credentialId: c.cid, s_u: c.s_u, envKey: await envKeyFromPrf(c.prf), ...(vault === true ? await keys2(c) : {}), info: null };
       },
     };
-    const fetchSpy = async (url, init) => {
+    const fetchInner = async (url, init) => {
       const u = String(url), mine = u.includes('/cia/') && Boolean(init?.body);
       b.urls.push(u);   // 모든 요청의 주소(zkLogin 방식 사례가 "어디에도 묻지 않았다" 를 본다)
       if (u.endsWith('/api/mode3/session/end')) {
@@ -164,6 +164,17 @@ try {
       if (b.armThrow && u.endsWith('/cia/issue') && res.status === 200) { b.throwProve = true; b.armThrow = false; }
       const nb = b.rewrite && body ? b.rewrite(u, body) : null;
       return nb ? new Response(JSON.stringify(nb), { status: res.status, headers: { 'Content-Type': 'application/json' } }) : res;
+    };
+    // raceOrder(2026-12-23 — 거래와 끝내기를 함께 보내기): 'end-first' | 'tx-first' 면 race: true 인 두 요청(중계·끝내기) 가운데 정한 쪽을 먼저 보내고, 그 답(서비스는 채굴을 기다려 답한다)이
+    // 온 뒤에 다른 쪽을 보낸다 — 한 노드의 자동 채굴에서 두 순서를 차례로 본다. null 이면 지갑이 보낸 그대로(동시에)
+    const raceKind = (u, init) => { try { return JSON.parse(init?.body ?? 'null')?.race === true ? (u.endsWith('/api/mode3/relay') ? 'tx' : u.endsWith('/api/mode3/session/end') ? 'end' : null) : null; } catch { return null; } };
+    const fetchSpy = async (url, init) => {
+      const kind = b.raceOrder ? raceKind(String(url), init) : null;
+      if (!kind) return fetchInner(url, init);
+      if (!b.raceGate) { let open; const p = new Promise((ok) => { open = ok; }); b.raceGate = { p, open }; }
+      const gate = b.raceGate, firstKind = b.raceOrder === 'end-first' ? 'end' : 'tx';
+      if (kind !== firstKind) { await gate.p; b.raceGate = null; return fetchInner(url, init); }
+      try { const res = await fetchInner(url, init); await res.clone().text().catch(() => null); return res; } finally { gate.open(); }
     };
     const prove = { idp: fullProve.idp, cred: (...a) => { b.proves++; if (b.throwProve) { b.throwProve = false; throw new Error('증명 중 창이 닫혔다(테스트)'); } return fullProve.cred(...a); } };
     b.core = createUserCore({ kv, config: { ...config, ...cfg }, provider: prov, canonProvider: canonProv, fullProve: prove, passkey, fetch: fetchSpy, now });   // cfg: 설정 덮어쓰기(짧은 세션 수명 ttlBlocks 등)
@@ -846,9 +857,12 @@ try {
     assert.equal((await provider.getTransactionReceipt(r.body.txHash))?.status, 1, '돌려준 거래 해시가 체인에 없다');
     firstEnd = { txHash: r.body.txHash, pk_i: s.pk_i, account: s.account };
     assert.equal(E.sent.length, toCia, 'zkIdP 로 요청이 갔다');
-    assert.deepEqual(Object.keys(E.ends.at(-1)).sort(), ['PPID', 'pk_i', 'sig']); assert.equal(E.ends.at(-1).pk_i, s.pk_i); assert.equal(E.ends.at(-1).PPID, s.PPID);
+    assert.deepEqual(Object.keys(E.ends.at(-1)).sort(), ['PPID', 'c', 'pk_i', 'sig']); assert.equal(E.ends.at(-1).pk_i, s.pk_i); assert.equal(E.ends.at(-1).PPID, s.PPID);
+    // 2026-12-23(스펙 attacks-counter-multinode §3.2): c 를 주지 않으면 계정의 지금 nonce(미배포면 0) — 그 값으로 서명해 보냈고 계정에 그대로 적혔다
+    const nonceNow = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    assert.equal(E.ends.at(-1).c, nonceNow.toString(), '끝내기의 c 기본값이 계정의 지금 nonce 가 아니다');
     const bound = await boundOf(s.account, s.pk_i);
-    assert.equal(bound, BigInt(r.body.atNonce) + 1n);
+    assert.equal(bound, BigInt(r.body.atNonce) + 1n); assert.equal(r.body.atNonce, E.ends.at(-1).c);
     const after = await sessionOf(E, a.ch);
     assert.ok(after, '끝내기가 세션을 지웠다'); assert.notEqual(await E.kv.get(`sk:${rs}`), undefined, '끝내기가 세션 키 암호문을 지웠다');
     assert.deepEqual(after.proofCaches, s.proofCaches, '끝내기가 증명 캐시를 바꿨다');
@@ -893,6 +907,55 @@ try {
     assert.equal(((await E.kv.get('txs')) ?? []).filter((x) => x.txHash === relay.body.txHash).length, 1, '같은 거래가 보낸 거래 기록에 두 번 남았다');
     assert.equal((await txOf(E, again.relay.body.txHash))?.rejected, 'SessionBounded');
     endedCase.rejectedTx = relay.body.txHash;
+  });
+  // ---- 2026-12-23(스펙 attacks-counter-multinode §3.3): 거래와 끝내기를 함께 보내기 — c 는 세션 키가 서명한 값이라 순서에 달리지 않는다(c = n + 1), c = n 이면 끝내기가 먼저일 때만 막힌다 ----
+  // 한 노드의 자동 채굴은 닿은 순서가 채굴 순서다 — 시험의 fetch 가 두 요청을 정한 순서로 차례로 보낸다(raceOrder). 사례마다 따로 쓰는 브라우저·계정이라(중계의 분당 한도는 계정별) 위 사례들의 세션을 건드리지 않는다
+  const raceBrowser = async (i) => { const b = browser(undefined, `Y2lkLVJBQ0Ut${i}`, Date.now); await b.core.passkeyConnect({ credentialId: b.cid, s_u: b.salt }); return b; };
+  const RACE_CASES = [['next', 'end-first', true], ['next', 'tx-first', true], ['now', 'end-first', false], ['now', 'tx-first', true]];
+  for (const [i, [cMode, order, txPasses]] of RACE_CASES.entries()) {
+    await t(`거래와 끝내기를 함께(c = ${cMode === 'next' ? 'n + 1' : 'n'}, ${order === 'end-first' ? '끝내기 먼저' : '거래 먼저'}): 패스키 한 번·두 요청 모두 race: true — 거래 ${txPasses ? '통과' : 'SessionBounded'}, 끝내기 c 가 계정에 적힘, first 가 실제 순서; 그 뒤 거래는 SessionBounded`, async () => {
+      const F = await raceBrowser(i);
+      const a = await wlogin(F, `g-race-${i}`); assert.equal(a.v.status, 200, j(a.v.body));
+      const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+      const n0 = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+      const calls0 = F.calls, ends0 = F.ends.length, steps = [];
+      F.raceOrder = order;
+      let r; try { r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode, onStep: (k) => steps.push(k) }); } finally { F.raceOrder = null; F.raceGate = null; }
+      assert.equal(r.status, 200, j(r.body)); assert.equal(F.calls - calls0, 1, '패스키는 한 번'); assert.deepEqual(steps, ['passkey', 'chain']);
+      const c = cMode === 'next' ? n0 + 1n : n0;
+      assert.equal(r.body.n, n0.toString()); assert.equal(r.body.c, c.toString()); assert.equal(r.body.cMode, cMode);
+      assert.equal(F.ends.length, ends0 + 1); assert.equal(F.ends.at(-1).c, c.toString()); assert.equal(F.ends.at(-1).race, true);
+      const { tx, end } = r.body;
+      assert.equal(end.ok, true, j(end)); assert.equal(end.atNonce, c.toString()); assert.equal(end.lane, 'main'); assert.match(end.txHash, /^0x[0-9a-f]{64}$/);
+      assert.equal(tx.lane, 'main'); assert.match(tx.txHash, /^0x[0-9a-f]{64}$/);
+      for (const y of [tx, end]) { const rc = await provider.getTransactionReceipt(y.txHash); assert.equal(y.blockNumber, rc.blockNumber); assert.equal(y.txIndex, rc.index); }
+      assert.equal(r.body.first, order === 'end-first' ? 'end' : 'tx', `먼저 채굴된 쪽: ${j(r.body)}`);
+      if (txPasses) { assert.equal(tx.ok, true, j(tx)); assert.equal(tx.rejected, null); assert.equal(tx.status, 1); }
+      else { assert.equal(tx.ok, false, j(tx)); assert.equal(tx.rejected, 'SessionBounded'); assert.equal(tx.status, 0); assert.equal(tx.atNonce, c.toString()); }
+      assert.equal(await boundOf(s.account, s.pk_i), c + 1n);
+      assert.equal(await walletAt(s.account, provider).nonce(), txPasses ? n0 + 1n : n0);
+      assert.equal((await sessionOf(F, a.ch)).ended?.atNonce, c.toString(), '끝내기의 뒤처리(ended)가 endSession 과 다르다');
+      assert.equal((await txOf(F, tx.txHash))?.rejected ?? null, txPasses ? null : 'SessionBounded', '보낸 거래 기록');
+      const next = await relayTx(F, rs);
+      assert.equal(next.rec.body.rejected, 'SessionBounded', `그 뒤 거래: ${j(next.rec.body)}`);
+    });
+  }
+  await t('거래와 끝내기를 함께: 끝내기 쪽이 서비스에 닿지 못하면 그쪽만 rp_unreachable(ok false) — 거래 쪽은 그대로 통과, 세션은 끝나지 않았다; 형식이 틀린 주소·금액·c 고르기는 패스키 전에 사유', async () => {
+    const F = await raceBrowser('x');
+    const a = await wlogin(F, 'g-race-x'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const calls0 = F.calls;
+    for (const [body, reason] of [[{ to: 'nope' }, 'bad_address'], [{ value: '1.5' }, 'bad_amount'], [{ cMode: 'later' }, 'bad_c_mode']]) {
+      const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', ...body }); assert.equal(r.status, 400, j(r.body)); assert.equal(r.body.reason, reason);
+    }
+    assert.equal(F.calls, calls0, '형식 오류에 패스키를 물었다');
+    F.endMode = 'unreachable';
+    const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' });
+    assert.equal(r.status, 200, j(r.body));
+    assert.equal(r.body.end.ok, false); assert.equal(r.body.end.reason, 'rp_unreachable'); assert.equal(r.body.end.txHash, null); assert.equal(r.body.first, null);
+    assert.equal(r.body.tx.ok, true, j(r.body.tx));
+    assert.equal(await boundOf(s.account, s.pk_i), 0n, '끝내기가 닿지 않았는데 세션이 끝났다');
+    assert.equal((await sessionOf(F, a.ch)).ended, undefined);
   });
   // ---- 2026-12-20(9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — recordTx 는 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 상태만 보고 가리지 않는다) ----
   /** 준비한 거래의 calldata 를 바꿔(mutate(dec) → 새 calldata) 중계로 보내고 recordTx 가 끝낼 때까지. { relay, rec } */
@@ -1181,7 +1244,8 @@ try {
     const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(E, a.ch);
     const priv = await createPrfVault(E.kv).sessionKey((await E.keys2()).vaultKey, rs);
     if ((await provider.getCode(s.account)) === '0x') await (await factoryAt(info.factoryAddress, outsider).deploy(BigInt(s.PPID))).wait();
-    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i) }))).wait();
+    const c0 = await walletAt(s.account, provider).nonce();   // 2026-12-23: 끝내기의 c — 지금 nonce
+    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), c0, signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i), c: c0 }))).wait();
     const p0 = E.proves;
     const rv = await revalidate(E, a.ch);
     assert.equal(rv.status, 403, j(rv.body)); assert.equal(rv.body.reason, 'revoked_session');
@@ -1954,7 +2018,8 @@ try {
     // 그 세션을 체인에서 끝낸다(세션 키 서명 — 시험이 금고에서 직접 꺼내 패스키 횟수에 들지 않는다)
     const priv = await createPrfVault(M.kv).sessionKey((await M.keys2()).vaultKey, rs);
     if ((await provider.getCode(s.account)) === '0x') await (await factoryAt(info.factoryAddress, outsider).deploy(BigInt(s.PPID))).wait();
-    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i) }))).wait();
+    const cNow = await walletAt(s.account, provider).nonce();   // 2026-12-23: 끝내기의 c — 지금 nonce
+    await (await walletAt(s.account, outsider).endSession(BigInt(s.pk_i), cNow, signSessionEnd(new ethers.Wallet(priv), { chainId, wallet: s.account, pk_i: BigInt(s.pk_i), c: cNow }))).wait();
     assert.notEqual(await boundOf(s.account, s.pk_i), 0n, '시험 전제: 세션이 끝났다');
     const c0 = M.calls, p0 = M.proves;
     const tx = await newTx(M, o.ch);
