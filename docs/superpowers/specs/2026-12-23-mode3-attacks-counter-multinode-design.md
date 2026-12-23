@@ -93,7 +93,8 @@ function endSession(uint256 pk_i, uint256 c, bytes calldata sig) external {
 ### 3.2 lib · 서비스 · 지갑
 
 - `lib/mode3_onchain.js`: `sessionEndDigest({ chainId, wallet, pk_i, c })`, 서명 도우미, ABI 글자, 도메인 V2. `lib/mode3_rp.js` 의 끝내기 서명 검사도 c 를 받는다.
-- 서비스 `POST /api/mode3/session/end` 의 본문에 `c`(10진 글자열, 필수). 없거나 형식이 틀리면 지금의 형식 오류 사유. "이미 끝난 세션이면 거래 없이 성공" 은 계정의 값이 요청의 c 이하일 때다.
+- 서비스 `POST /api/mode3/session/end` 의 본문에 `c`(10진 글자열, 필수). 없거나 형식이 틀리면 지금의 형식 오류 사유. 이미 끝난 세션의 끝내기도 지금 규칙(2026-12-20 — 중계는 미리 자르지 않는다)대로 거래로 나가 계정이 가린다: 더 낮은 c 면 다시 끝나고, 같거나 높은 c 면 체인에서 `SessionAlreadyEnded`. (처음에 여기 적었던 "이미 끝난 세션이면 거래 없이 성공" 은 그 규칙과 어긋나 뺐다 — 2026-12-23 구현 때 바로잡음.)
+- 두 경로의 응답에 든 경합용 칸(`blockNumber`·`txIndex`·`lane`)은 본문에 `race: true` 가 있을 때만 싣는다. 길을 고르는 곳은 서비스의 한 함수(`laneFor`)다.
 - 체인 밖 판정(로그인·재검증·장부·쿠키)은 지금처럼 `sessionBound != 0` 이면 끝난 세션이다 — 끝내기가 실린 뒤에는 이미 서명된 거래(nonce < c)만 체인에서 통과한다.
 - 지갑 코어 `endSession({ r_s, c })`: c 를 주지 않으면 **계정의 지금 nonce**(읽은 값). `/user` 의 "세션 끝내기" 는 걸음·문장이 그대로다.
 - 체인 콘솔의 `session(x)` 는 c 를 보인다.
