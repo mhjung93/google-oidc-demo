@@ -389,7 +389,7 @@ try {
     if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
     await page.close();
   });
-  await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(확인 창 없이) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션은 이미 nonce … 에서 끝났습니다." + 거래 링크(영수증 status 0)', async () => {
+  await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(확인 창 없이) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = …)" + 거래 링크(영수증 status 0)', async () => {
     const page = await freshLogin(A);
     const up = await openUser(A.ctx);
     const endBtn = () => up.evaluate(() => { const b = [...document.querySelectorAll('#sessionActions button')].find((x) => /세션 끝내기/.test(x.textContent)); if (!b) return false; b.click(); return true; });
@@ -404,7 +404,7 @@ try {
     assert.notEqual(await endBtn(), false, '끝낸 세션의 상자에 끝내기 버튼이 없다');
     await waitText(up, '#sessionVerdict', '체인에서 거절됐습니다', 90_000);
     const v = await flat(up, '#sessionVerdict');
-    assert.ok(/이 세션은 이미 nonce [0-9]+ 에서 끝났습니다\./.test(v) && v.includes('아무것도 바꾸지 않았습니다'), v);
+    assert.ok(/이 세션 키는 이미 끝나 계정에 적혀 있습니다\(c = [0-9]+\) — 이 세션 키의 거래는 nonce [0-9]+ 부터 받지 않습니다\./.test(v) && v.includes('아무것도 바꾸지 않았습니다'), v);
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.match(h, /^0x[0-9a-f]{64}$/);
     assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
     assert.equal(await chainRevertName(h), 'SessionAlreadyEnded', '체인의 되돌림 이름이 SessionAlreadyEnded 가 아니다(판정 N17)');
@@ -542,7 +542,7 @@ try {
     const trap = await chainFailCalls(A, [walletInterface.getFunction('endSession').selector]);
     let v;
     try { v = await endLiveVia(up, lieEnd('SessionAlreadyEnded')); } finally { await trap.release(); }
-    assert.ok(!v.includes('이 세션은 이미') && v.includes('되돌림 이름: SessionAlreadyEnded.') && v.includes('세션은 끝나지 않았습니다'), `살아 있는 세션을 서비스의 이름만으로 "이미 끝났다" 고 했다: ${v}`);
+    assert.ok(!v.includes('이 세션은 이미') && !v.includes('이 세션 키는 이미') && v.includes('되돌림 이름: SessionAlreadyEnded.') && v.includes('세션은 끝나지 않았습니다'), `살아 있는 세션을 서비스의 이름만으로 "이미 끝났다" 고 했다: ${v}`);
     assert.ok(trap.failed() > 0, `시험 전제: 브라우저의 이름 다시 읽기(endSession eth_call)를 막지 못했다 — 결과 칸: ${v}`);
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature', '시험 전제: 체인은 BadSignature 로 거절했다');
     assert.equal(await up.evaluate(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '')), false, '살아 있는 세션을 끝냄으로 그렸다');
@@ -559,7 +559,7 @@ try {
     const h = await up.$eval('#sessionVerdict a', (a) => a.title); assert.equal(await chainRevertName(h), 'BadSignature');
     await up.close(); await page.close();
   });
-  await t('Q19·Q10 해시 없는 거절 답: 이미 끝낸 세션이면(ended true) 상태 줄이 "이 세션은 이미 nonce … 에서 끝났습니다."; 이름이 없는 답(unknown)은 "(되돌림 이름은 모름)" — 날 것의 unknown 이 없다', async () => {
+  await t('Q19·Q10 해시 없는 거절 답: 이미 끝낸 세션이면(ended true) 상태 줄이 "이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = …)"; 이름이 없는 답(unknown)은 "(되돌림 이름은 모름)" — 날 것의 unknown 이 없다', async () => {
     const page = await freshLogin(A);
     const up = await openUser(A.ctx);
     // 살아 있는 세션에 이름 없는 거절 답(해시 없음) — 확인하지 못했다는 문장의 이름 자리
@@ -571,7 +571,7 @@ try {
     await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
     await up.waitForFunction(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '') && [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent) && !b.disabled), null, { timeout: 15_000 });
     v = await endLiveVia(up, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, txHash: '0x' + 'ab'.repeat(32), rejected: 'BadSignature' }) }));
-    assert.ok(v.includes('세션 끝내기를 체인에서 확인하지 못했습니다') && /이 세션은 이미 nonce [0-9]+ 에서 끝났습니다\./.test(v) && !v.includes('세션은 끝나지 않았습니다'), `해시 없음 + 끝남: ${v}`);
+    assert.ok(v.includes('세션 끝내기를 체인에서 확인하지 못했습니다') && /이 세션 키는 이미 끝나 계정에 적혀 있습니다\(c = [0-9]+\)/.test(v) && !v.includes('세션은 끝나지 않았습니다'), `해시 없음 + 끝남: ${v}`);
     assert.equal(await up.$('#sessionVerdict a'), null, '확인하지 못한 거래의 링크를 보였다');
     await up.close(); await page.close();
   });

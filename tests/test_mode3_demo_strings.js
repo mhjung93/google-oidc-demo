@@ -255,7 +255,7 @@ t('세션 끝내기 문구: 확인 창은 되돌릴 수 없다고 말하고 Goog
 t('거래 거절 문구(§15.5): 사유 문장·결과 제목·상태 칸·승인 창 줄·세션 카드 "끝냄"·띠가 ko·en 에 있고, 래퍼 세션 카드에 "만료" 가 없다', () => {
   const ui = S.ui, R = S.reasons;
   assert.equal(S.verdicts.tx_rejected?.ko, '거래가 거절됐습니다'); assert.ok(S.verdicts.tx_rejected?.en);
-  assert.equal(ui.tx_rejected_bounded.ko, '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce {n} 에서 끝났습니다.');
+  assert.equal(ui.tx_rejected_bounded.ko, '계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {n}). 이 세션 키의 거래는 nonce {n} 부터 받지 않습니다.');   // 2026-12-24 고치기 F6: c 는 끝낸 순간의 nonce 가 아니다
   assert.equal(ui.tx_rejected_expired.ko, '계정이 거래를 받지 않았습니다 — 이 세션의 유효 블록({h})이 지났습니다.');
   for (const k of ['tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected', 'wallet_session_end_stays', 'wallet_session_ended_state']) for (const l of ['ko', 'en']) assert.ok(ui[k]?.[l], `${k}.${l}`);
   for (const k of ['tx_rejected_bounded_plain', 'tx_rejected_expired_plain']) assert.equal(/\{[nh]\}/.test(ui[k].ko + ui[k].en), false, k);
@@ -916,11 +916,20 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     for (const k of keys) for (const l of ['ko', 'en']) {
       const s = S.text(ui[k], l); assert.ok(s, `${k}.${l}`);
       if (l === 'en') assert.equal(/['’]/.test(s), false, `${k}.en 에 아포스트로피: ${s}`);
-      assert.equal(/서비스(?!가 건넨|와 기록| 이용)/.test(l === 'ko' && k.startsWith('admin_') ? s : ''), false, `${k}: zkIdP 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
+      // 2026-12-24 고치기 F7(검토 m7): 두 관리자 화면 모두 "RP" — 서비스 관리자 화면의 카드(rp_attack_*)도 본다. 남은 예외는 발급 기록 카드 제목의 "서비스 이용" 하나
+      assert.equal(/서비스(?! 이용)/.test(l === 'ko' ? s : ''), false, `${k}: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
+      if (l === 'en' && k !== 'admin_attack_visits_title' && k !== 'rp_attack_err_bad_format') assert.equal(/\bservices?\b/i.test(s), false, `${k}.en: 관리자 화면은 "RP" 라고 쓴다 — ${s}`);
     }
     assert.equal(S.text(ui.admin_attack_visits_title, 'ko'), '발급 기록으로 본 사용자의 서비스 이용');
-    assert.equal(S.text(ui.admin_attack_whois_title, 'ko'), '서비스가 건넨 식별자로 사용자 찾기');
-    assert.equal(S.text(ui.rp_attack_title, 'ko'), '다른 서비스와 기록 합치기');
+    assert.equal(S.text(ui.admin_attack_whois_title, 'ko'), 'RP 가 건넨 식별자로 사용자 찾기');
+    assert.equal(S.text(ui.rp_attack_title, 'ko'), '다른 RP 와 기록 합치기');
+    assert.equal(S.text(ui.admin_attack_whois_title, 'en'), 'Find a user from an identifier an RP handed over');
+    assert.equal(S.text(ui.rp_attack_title, 'en'), 'Combine records with another RP');
+    // 화면의 기본 글자(번역 전)와 절 메뉴의 기본 글자도 같은 제목이다
+    const ciaHtml = fs.readFileSync(new URL('../mode3/cia_admin.html', import.meta.url), 'utf8'), rpHtml = fs.readFileSync(new URL('../mode3/rp_admin.html', import.meta.url), 'utf8');
+    assert.ok(ciaHtml.includes('<h3 data-i18n="admin_attack_whois_title">RP 가 건넨 식별자로 사용자 찾기</h3>') && ciaHtml.includes("'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기'"), 'cia_admin.html 의 기본 글자');
+    assert.ok(rpHtml.includes('<h3 data-i18n="rp_attack_title">다른 RP 와 기록 합치기</h3>'), 'rp_admin.html 의 기본 글자');
+    for (const h of [ciaHtml, rpHtml]) assert.equal(/서비스가 건넨 식별자|다른 서비스와 기록/.test(h), false, '옛 제목이 화면에 남았다');
     // zkIdP 줄: 한 일과 본 것 — matched 가 0 일 때만 "알 수 없음", 아니면 그 수를 그대로
     // 2026-12-24 고치기 F2(검토 I2): 견주는 대상은 승인된 RP 다(cia.js approvedArids — status approved) — "등록된" 이 아니다; 등록부 없는 구성의 zkIdP 는 계정에 arid_s 를 남기므로 "이 기록에는" 남기지 않는다고만 말한다
     assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }), '알 수 없음 — 가려진 값을 승인된 RP 2개와 견줬으나 같은 것이 없음');
@@ -1465,7 +1474,7 @@ t('6차 D4: 이 브라우저의 기록으로 멈춘 갈래(_local)의 사유는 
 });
 t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 함께 보내기" 의 문구가 ko·en 에 있고, 사용자 화면이라 RP·릴레이·아포스트로피가 없다; c 고르기는 스펙의 글자 그대로; 콘솔의 c 문장', () => {
   const keys = ['wallet_race_open', 'wallet_race_desc', 'wallet_race_c_next', 'wallet_race_c_now', 'wallet_race_send', 'confirm_race_end', 'wallet_race_sending', 'wallet_race_failed', 'wallet_race_title',
-    'wallet_race_ended', 'wallet_race_line_c', 'wallet_race_line_first', 'wallet_race_first_unknown', 'wallet_race_tx_word', 'wallet_race_end_word', 'wallet_race_tx_ok_below', 'wallet_race_tx_ok_first', 'wallet_race_tx_ok',
+    'wallet_race_line_c', 'wallet_race_line_first', 'wallet_race_first_unknown', 'wallet_race_tx_word', 'wallet_race_end_word', 'wallet_race_tx_ok_below', 'wallet_race_tx_ok_first', 'wallet_race_tx_ok',
     'wallet_race_tx_rejected', 'wallet_race_tx_bounded_first', 'wallet_race_tx_inner', 'wallet_race_tx_failed', 'wallet_race_end_ok', 'wallet_race_end_rejected', 'wallet_race_end_failed', 'wallet_race_lanes', 'wallet_race_lane_main',
     'wallet_race_tx_link', 'wallet_race_end_link', 'console_session_ended_open_note'];
   for (const k of keys) {
@@ -1478,6 +1487,10 @@ t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 �
   assert.equal(S.ui.wallet_race_send.ko, '함께 보내기');
   assert.ok(S.ui.confirm_race_end.ko.includes('{svc}') && S.ui.confirm_race_end.ko.includes('되돌릴 수 없습니다'), S.ui.confirm_race_end.ko);
   assert.equal(S.ui.console_session_at.ko, '끝내기의 c');
+  // 2026-12-24 고치기 F8(검토 m9): 끝난 세션에서도 이 버튼은 두 거래를 체인에 보낸다 — 화면이 미리 자르던 문장(wallet_race_ended)과 그 갈래가 없다
+  assert.equal('wallet_race_ended' in S.ui, false, 'wallet_race_ended 가 남았다');
+  const uiSrc = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
+  assert.equal(uiSrc.includes('wallet_race_ended'), false, 'ui.js 가 끝난 세션을 미리 자른다');
 });
 t('2026-12-23(스펙 attacks-counter-multinode §4.4): 결과 칸의 "낸 길" — n2 → 노드 2, n3 → 노드 3(ko·en), main 은 평소 길 그대로; 화면(ui.js)이 그 키를 쓰고 모르는 이름은 그대로 보인다', () => {
   assert.equal(S.ui.wallet_race_lane_n2?.ko, '노드 2'); assert.equal(S.ui.wallet_race_lane_n2?.en, 'node 2');
@@ -1510,6 +1523,23 @@ t('고치기 F1: inner_* 의 까닭(모든 언어·방식·화면)에 "다시 �
     assert.ok(wk.includes('영수증') && wk.includes('까닭 이벤트') && wk.includes('되돌려진 거래는 그 블록 상태에 다시 걸어'), wk);
     assert.ok(/receipt/.test(we) && /cause event/.test(we) && /reverted transaction/.test(we), we);
   } finally { Object.assign(S, keep); }
+});
+
+// 2026-12-24 고치기 F6(검토 m8·m11): c 는 이제 "끝낸 순간의 nonce" 가 아니라 끝내기 요청에 실은 값이다 — "nonce {c} 에서 끝났습니다" 를 어느 문장·언어·변형에서도 쓰지 않고,
+// wallet_race_end_ok 의 틀("계정에 적혔습니다(c = {c}) — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다")을 따른다; 경합의 "먼저 알 수 없음" 영어는 한글과 같은 뜻
+t('고치기 F6: "에서 끝났"·"ended at nonce" 가 사전 어디에도 없고, 끝남 문장 넷이 c 의 새 뜻을 말한다; wallet_race_first_unknown.en 이 "둘 다 확인되지 않았다" 로 읽히지 않는다', () => {
+  const BAD = /에서 끝났|ended at (?:account )?nonce/;
+  const walk = (o, at) => { if (typeof o === 'string') { assert.equal(BAD.test(o), false, `${at}: ${o}`); return; } if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) walk(v, `${at}.${k}`); };
+  walk(S.ui, 'ui'); walk(S.reasons, 'reasons'); walk(S.verdicts, 'verdicts');
+  const ui = S.ui;
+  assert.equal(ui.tx_revert_SessionAlreadyEnded.ko, '이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = {n}) — 이 세션 키의 거래는 nonce {n} 부터 받지 않습니다.');
+  assert.equal(ui.tx_revert_SessionAlreadyEnded.en, 'This session key has already ended and is recorded in the account (c = {n}) — the account accepts no transaction from this session key from nonce {n} on.');
+  assert.equal(ui.tx_rejected_bounded.en, 'The account did not accept a transaction from this session key — the ending of this session key is recorded in the account (c = {n}). The account accepts no transaction from this session key from nonce {n} on.');
+  assert.ok(ui.console_session_ended_note.ko.startsWith('이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {c}) — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다.'), ui.console_session_ended_note.ko);
+  assert.ok(ui.console_session_ended_open_note.ko.startsWith('이 세션 키의 끝내기가 계정에 적혀 있습니다(c = {c}) — 이 세션 키의 거래는 nonce {c} 부터 받지 않습니다.'), ui.console_session_ended_open_note.ko);
+  for (const k of ['console_session_ended_note', 'console_session_ended_open_note']) assert.ok(ui[k].en.startsWith('The ending of this session key is recorded in the account (c = {c}). The account accepts no transaction from this key from nonce {c} on.'), `${k}.en: ${ui[k].en}`);
+  assert.equal(ui.wallet_race_first_unknown.en, 'It could not be confirmed that both transactions are on the chain, so which came first is unknown.');
+  for (const k of ['tx_revert_SessionAlreadyEnded', 'tx_rejected_bounded', 'console_session_ended_note', 'console_session_ended_open_note', 'wallet_race_first_unknown']) assert.equal(/['’]/.test(ui[k].en), false, `${k}.en 에 아포스트로피`);
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

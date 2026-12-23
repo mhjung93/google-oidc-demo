@@ -254,6 +254,27 @@ try {
     const again = await rp.post('/api/mode3/relay', { to, data });
     assert.equal(again.status, 200, `자리가 풀리지 않았거나 다른 답: ${j(again.body)}`); assert.ok(again.body.txHash, j(again.body));
   });
+  // 2026-12-24 고치기 F3(검토 m1): 경합 시연(race: true)의 중계가 거래를 보낸 뒤 영수증 읽기만 실패하면 — 끝내기 길처럼 503 chain_unavailable 에 낸 해시·길을 싣고,
+  // 영수증이 읽히면 관리자 목록의 그 줄이 "대기" 에서 채워진다
+  await t('F3 race 중계: 보낸 뒤 eth_getTransactionReceipt 만 실패하면 503 chain_unavailable + txHash·lane — 대리 서버를 되살리면 관리자 목록의 그 줄이 채워진다', async () => {
+    const lg = await zkLogin(jar(), await person('g-f3-race'), A.arid);
+    const data = junkExecute(lg.PPID, lg.pk_i);
+    const to = await accountAt(lg.PPID);
+    const first = await rp.post('/api/mode3/relay', { to, data });   // 계정 배포(배포 대기도 영수증을 읽는다 — 그 앞에서 끊지 않게)
+    assert.equal(first.status, 200, j(first.body));
+    assert.notEqual(await provider.getCode(to), '0x', '시험 전제: 배포된 계정');
+    proxy.fail = (m) => m.method === 'eth_getTransactionReceipt';
+    let r;
+    try { r = await rp.post('/api/mode3/relay', { to, data, race: true }); } finally { proxy.fail = null; }
+    assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], j(r.body));
+    assert.match(String(r.body.txHash ?? ''), /^0x[0-9a-fA-F]{64}$/, `낸 해시가 없다: ${j(r.body)}`);
+    assert.equal(r.body.lane, 'main', j(r.body));
+    assert.ok(await provider.getTransactionReceipt(r.body.txHash), '그 거래가 체인에 없다');
+    let row = null; const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) { row = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.txHash === r.body.txHash); if (row && row.status !== 'pending') break; await new Promise((ok) => setTimeout(ok, 300)); }
+    assert.equal(row?.status, 'failed', `영수증이 읽히는데 관리자 목록의 줄이 채워지지 않았다: ${j(row)}`);
+    assert.equal(row.rejected, 'NonceMismatch', j(row));
+  });
   await t('S12 보관 출금: 받는 쪽이 돈을 받지 않는 컨트랙트여도 미리 자르지 않고 실제로 내서 블록에서 되돌려진다 — 502 withdraw_reverted + 거래 해시(영수증 status 0)', async () => {
     const who = await person('g-s12'); await wrapIssue(who, A.arid);   // zkLogin 방식은 zkIdP 계정이 있어야 한다
     const Z = jar(); await zklLogin(Z, who, A.arid);

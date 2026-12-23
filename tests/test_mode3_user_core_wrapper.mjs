@@ -126,6 +126,14 @@ try {
           return new Response(JSON.stringify({ ...body, ...(typeof body.rejected === 'string' ? { rejected: b.wrongName } : {}) }), { status: res.status, headers: { 'Content-Type': 'application/json' } });
         }
       }
+      // relayMode(한 번만, 2026-12-24 고치기 F3): 'down_after_send' 면 중계로 보내 거래를 실제로 내게 하고, 답만 "보낸 뒤 영수증을 읽지 못한" 서비스의 503 chain_unavailable(+ txHash·lane)으로 바꿔친다 — b.relayReal 에 실제 답
+      if (u.endsWith('/api/mode3/relay') && b.relayMode) {
+        const mode = b.relayMode; b.relayMode = null;
+        if (mode === 'down_after_send') {
+          const res = await globalThis.fetch(url, init); const body = await res.json(); b.relayReal = body;
+          return new Response(JSON.stringify({ ok: false, reason: 'chain_unavailable', detail: 'test', ...(body.txHash ? { txHash: body.txHash } : {}), ...(body.lane ? { lane: body.lane } : {}) }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+        }
+      }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
       // 늦은 답(2026-12-15 간헐 실패 조사): 발급을 zkIdP 에 끝까지 보내 답을 받아 두고(zkIdP 는 발급을 마친다) 지갑의 상한이 요청을 끊을 때까지 넘기지 않는다 — b.late 에 그 답
@@ -956,6 +964,64 @@ try {
     assert.equal(r.body.tx.ok, true, j(r.body.tx));
     assert.equal(await boundOf(s.account, s.pk_i), 0n, '끝내기가 닿지 않았는데 세션이 끝났다');
     assert.equal((await sessionOf(F, a.ch)).ended, undefined);
+  });
+  // 2026-12-24 고치기 F3(검토 m1): 서비스가 거래를 보낸 뒤 영수증을 읽지 못하면 503 chain_unavailable 에 txHash 를 싣는다 — 지갑은 "거래가 나가지 않았다" 로 다루지 않고 그 거래를 체인에서 읽는다
+  await t('고치기 F3: 거래와 끝내기를 함께 — 거래 쪽 답이 503 chain_unavailable + txHash 면 지갑이 그 해시를 체인에서 읽어 결과를 낸다(해시·낸 길이 남고 보낸 거래 기록에 있다)', async () => {
+    const F = await raceBrowser('f3');
+    const a = await wlogin(F, 'g-race-f3'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString();
+    F.relayMode = 'down_after_send';
+    const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' });
+    assert.equal(r.status, 200, j(r.body));
+    assert.equal(F.relayReal?.ok, true, `시험 전제: 중계가 거래를 냈다 — ${j(F.relayReal)}`);
+    const { tx, end } = r.body;
+    assert.equal(tx.txHash, F.relayReal.txHash, `해시를 버렸다: ${j(tx)}`);
+    assert.equal(tx.lane, 'main', j(tx));
+    assert.equal(tx.ok, true, j(tx)); assert.equal(tx.status, 1, j(tx)); assert.notEqual(tx.reason, 'chain_unavailable', j(tx));
+    assert.ok(await txOf(F, tx.txHash), '보낸 거래 기록에 없다');
+    assert.equal(end.ok, true, j(end));
+  });
+  // 2026-12-24 고치기 F5(검토 m5): 이름을 다시 읽지 못한 거절의 판정이 계정의 식(bound != 0 && nonce + 1 >= bound)을 따른다 — c = n + 1 로 끝낸 뒤에도 nonce n 은 이 세션의 거래다
+  await t('고치기 F5: c = n + 1 로 끝낸 뒤 nonce n 의 거래가 다른 까닭(BadSignature)으로 되돌려지고 이름을 다시 읽지 못하면 recordTx 는 unknown — SessionBounded(끝난 세션)라고 하지 않는다', async () => {
+    const G = browser(undefined, 'Y2lkLUY1', Date.now, { chainProxy: true }); await G.core.passkeyConnect({ credentialId: G.cid, s_u: G.salt });
+    const a = await wlogin(G, 'g-f5'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(G, a.ch);
+    const n = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    const e = await G.core.endSession({ r_s: rs, c: (n + 1n).toString() }); assert.equal(e.status, 200, j(e.body));
+    assert.equal(await boundOf(s.account, s.pk_i), n + 2n, '시험 전제: c = n + 1 이 계정에 적혔다');
+    const EXEC_SEL = walletInterface.getFunction('execute').selector;
+    const p = await G.core.prepareTx({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' }); assert.equal(p.status, 200, j(p.body));
+    const d = walletInterface.decodeFunctionData('execute', p.body.calldata), sg = d[1];
+    const bad = walletInterface.encodeFunctionData('execute', [d[0], sg.slice(0, 10) + (sg[10] === '1' ? '2' : '1') + sg.slice(11), d[2], d[3], d[4], d[5]]);   // 서명 한 글자 — 계정이 BadSignature 로 되돌린다
+    const relay = await rp.post('/api/mode3/relay', { to: p.body.walletAddr, data: bad }, { Origin: wallet.origin }); assert.equal(relay.status, 200, j(relay.body));
+    let rec = { status: 202 };
+    try { G.chainFail = (q, x) => q === 'call' && x[0]?.blockTag != null && String(x[0]?.data ?? '').startsWith(EXEC_SEL);   // 그 블록에 다시 걸어 이름 읽기만 실패
+      for (let i = 0; i < 30 && rec.status === 202; i++) { rec = await G.core.recordTx({ r_s: rs, txHash: relay.body.txHash }); if (rec.status === 202) await sleep(300); }
+    } finally { G.chainFail = null; }
+    assert.equal(relay.body.rejected, 'BadSignature', `시험 전제: 서비스가 읽은 이름 — ${j(relay.body)}`);
+    assert.equal(walletInterface.decodeFunctionData('execute', (await provider.getTransaction(relay.body.txHash)).data)[0].nonce, n, '시험 전제: 그 거래의 nonce 는 n');
+    assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.status, 0, j(rec.body));
+    assert.equal(rec.body.rejected, 'unknown', `끝난 세션이 아닌 거래를 SessionBounded 로 판정했다: ${j(rec.body)}`);
+    assert.equal('atNonce' in rec.body, false, j(rec.body));
+  });
+  // 2026-12-24 고치기 F8(검토 m9): 끝난 세션에서도 "거래와 끝내기를 함께 보내기" 는 체인에 보내 계정이 가린다 — 코어는 미리 자르지 않는다(화면도 이제 자르지 않는다)
+  await t('고치기 F8: 끝난 세션(c = n + 1, nonce n 은 아직 안 실림)에서 sendWithEnd — 같은 c 의 끝내기는 SessionAlreadyEnded, 거래(nonce n)는 계정의 식대로 통과; 그다음 c = n 고르기도 같은 c 라 SessionAlreadyEnded, 거래(nonce n + 1)는 SessionBounded', async () => {
+    const F = await raceBrowser('f8');
+    const a = await wlogin(F, 'g-race-f8'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const n = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    const e = await F.core.endSession({ r_s: rs, c: (n + 1n).toString() }); assert.equal(e.status, 200, j(e.body));
+    assert.ok((await sessionOf(F, a.ch)).ended, '시험 전제: 끝난 세션');
+    const r1 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'next' });
+    assert.equal(r1.status, 200, j(r1.body)); assert.equal(r1.body.n, n.toString()); assert.equal(r1.body.c, (n + 1n).toString());
+    assert.equal(r1.body.end.ok, false, j(r1.body.end)); assert.equal(r1.body.end.rejected, 'SessionAlreadyEnded', j(r1.body.end)); assert.match(String(r1.body.end.txHash ?? ''), /^0x[0-9a-f]{64}$/, j(r1.body.end));
+    assert.equal(r1.body.tx.ok, true, `nonce n(< c)의 거래는 계정이 받는다: ${j(r1.body.tx)}`); assert.equal(r1.body.tx.status, 1);
+    assert.equal(await walletAt(s.account, provider).nonce(), n + 1n);
+    const r2 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'now' });
+    assert.equal(r2.status, 200, j(r2.body)); assert.equal(r2.body.n, (n + 1n).toString()); assert.equal(r2.body.c, (n + 1n).toString());
+    assert.equal(r2.body.end.rejected, 'SessionAlreadyEnded', j(r2.body.end));
+    assert.equal(r2.body.tx.ok, false, j(r2.body.tx)); assert.equal(r2.body.tx.status, 0); assert.equal(r2.body.tx.rejected, 'SessionBounded', j(r2.body.tx));
+    assert.equal(await boundOf(s.account, s.pk_i), n + 2n, '거절된 끝내기가 c 를 바꿨다');
   });
   // ---- 2026-12-20(9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — recordTx 는 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 상태만 보고 가리지 않는다) ----
   /** 준비한 거래의 calldata 를 바꿔(mutate(dec) → 새 calldata) 중계로 보내고 recordTx 가 끝낼 때까지. { relay, rec } */

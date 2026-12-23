@@ -880,7 +880,7 @@ try {
     // 출금 → 계정이 SessionBounded 로 거절(체인에 실패한 거래가 남는다) → 출금 칸의 거절 문장·거래 링크, 화면은 로그인 그대로(2026-12-18)
     const rj = await withdrawRejected(p2, A.ctx);
     await shot(p2, 'rp_tx_rejected_bounded');
-    assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.c} 에서 끝났습니다.`), rj.text);
+    assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션 키의 끝내기가 계정에 적혀 있습니다(c = ${ss.c}). 이 세션 키의 거래는 nonce ${ss.c} 부터 받지 않습니다.`), rj.text);
     assert.ok(rj.text.includes('잔액은 그대로입니다'), rj.text); assert.ok(rj.text.includes('"로그아웃" 을 누른 뒤 다시 로그인하세요'), `할 일("로그아웃" → 다시 로그인)이 없다: ${rj.text}`);
     assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
     assert.equal((await chainRead.getTransactionReceipt(rj.link.title))?.status, 0, '거절된 거래가 체인에 실패한 거래로 남지 않았다');
@@ -889,7 +889,7 @@ try {
     // 다시 누르면 같은 거절 — 2026-12-20(9부 M3) 부터 중계가 새 거래로 보내 계정이 다시 거절한다(그전에는 처음 거래의 해시로 repeat), 화면은 그대로
     let rj2Hash = null;
     { const rj2 = await withdrawRejected(p2, A.ctx); assert.match(rj2.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj2)); assert.notEqual(rj2.link.title, rj.link.title, `다시 누른 거절이 처음 거래를 보였다: ${j(rj2.link)}`); rj2Hash = rj2.link.title;
-      assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assert.ok(rj2.text.includes(`nonce ${ss.c} 에서 끝났습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
+      assert.equal((await chainRead.getTransactionReceipt(rj2.link.title))?.status, 0); assert.ok(rj2.text.includes(`(c = ${ss.c}). 이 세션 키의 거래는 nonce ${ss.c} 부터 받지 않습니다`), rj2.text); assertStillLoggedIn(rj2, '다시 누른 출금 뒤'); }
     await reloadStaysLoggedIn(p2, '끝낸 세션의 출금이 거절된 뒤');
     // 지갑·서비스에 그 세션이 남고, "보낸 트랜잭션" 에 사유가 붙는다(한 번만). 다른 서비스(zkONE)의 세션은 그대로
     await page.bringToFront();
@@ -909,7 +909,7 @@ try {
       await cp.fill('#cmd', `await session({ account: '${account}', pk_i: '${s.pk_i}' })`); await cp.press('#cmd', 'Enter');
       await cp.waitForFunction(() => !document.querySelector('#cmd').disabled && !document.querySelector('.con-wait'), null, { timeout: 60_000 });
       const out = await cp.$eval('.con-entry:last-child', (e) => e.innerText);
-      assert.ok(out.includes('끝남') && out.includes(`계정 nonce ${ss.c} 에서 끝났습니다`), out);
+      assert.ok(out.includes('끝남') && out.includes(`이 세션 키의 끝내기가 계정에 적혀 있습니다(c = ${ss.c})`), out);
       await shot(cp, 'console_session_ended'); await cp.close(); }
     await page.close(); await p2.close(); await rpPage.close();
   });
@@ -1001,7 +1001,7 @@ try {
       await assertServiceUnchanged(rpPage, '끝낸 뒤');
       assert.equal(await listed(r_s), true, '시험 전제: 서비스가 끝낸 세션을 들고 있다');
       await sendFromUser(up, r_s);
-      { const tv = await text(up, '#txVerdict'); assert.ok(tv.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${atNonce} 에서 끝났습니다.`), tv);
+      { const tv = await text(up, '#txVerdict'); assert.ok(tv.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션 키의 끝내기가 계정에 적혀 있습니다(c = ${atNonce}). 이 세션 키의 거래는 nonce ${atNonce} 부터 받지 않습니다.`), tv);
         const a = await up.$eval('#txVerdict a', (x) => ({ href: x.href, title: x.title })); assert.equal(a.href, `${EXPLORER}/tx/${a.title}`); assert.equal((await chainRead.getTransactionReceipt(a.title))?.status, 0);
         await up.waitForFunction((h) => [...document.querySelectorAll('#txsList tr')].some((tr) => [...tr.querySelectorAll('code')].some((c) => c.title === h) && tr.textContent.includes('거절됨(SessionBounded)')), a.title, { timeout: 15_000 }); }
       // 2026-12-18: 거절 뒤에도 세션은 지갑에 남는다(상자 그대로 — "끝냄")
@@ -1139,7 +1139,24 @@ try {
       await up.selectOption('#txSession', r_s); await up.fill('#txTo', '0x000000000000000000000000000000000000dEaD'); await up.fill('#txValue', TX_AMT); await up.fill('#txData', '0x');
       await up.click('#txBtn'); await waitText(up, '#txVerdict', '거래가 거절됐습니다', 120_000);
       { const tv = await text(up, '#txVerdict'), a = await up.$eval('#txVerdict a', (x) => x.title);
-        assert.ok(tv.includes(`이 세션은 nonce ${n + 1n} 에서 끝났습니다`), tv); assert.equal(await revertNameOf(a), 'SessionBounded'); }
+        assert.ok(tv.includes(`(c = ${n + 1n}). 이 세션 키의 거래는 nonce ${n + 1n} 부터 받지 않습니다`), tv); assert.equal(await revertNameOf(a), 'SessionBounded'); }
+      // 2026-12-24 고치기 F8(검토 m9): 끝난 세션(c = n + 1)에서도 이 버튼은 미리 자르지 않는다 — 같은 상자의 "이 세션 끝내기"·"트랜잭션 보내기" 처럼 두 거래가 체인에 가서 계정이 가린다.
+      // 지금 nonce k = n + 1 이라 c = k + 1: 끝내기는 같거나 높은 c 라 SessionAlreadyEnded, 거래(nonce k)는 k + 1 >= n + 2 라 SessionBounded — 사유 문장이 아니라 결과 칸에 두 거래의 결과
+      { await openPanel(s.PPID, r_s);
+        await up.fill(`${P(r_s)} .race-to`, '0x000000000000000000000000000000000000dEaD'); await up.fill(`${P(r_s)} .race-value`, '0');
+        await up.check(`${P(r_s)} input.race-c[value="next"]`);
+        const k = await nonceOf(account); assert.equal(k, n + 1n, '시험 전제: 앞의 거래 하나만 실렸다');
+        await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
+        const v = await text(up, `${P(r_s)} .race-result`);
+        const links = await up.$$eval(`${P(r_s)} .race-result a`, (as) => as.map((x) => x.title));
+        assert.ok(!v.includes('이 세션은 이미 끝났습니다'), `끝난 세션을 화면에서 미리 잘랐다: ${v}`);
+        assert.ok(v.includes(`끝내기의 c = ${k + 1n}, 함께 보낸 거래의 nonce = ${k}`), v);
+        assert.ok(v.includes('거래: 체인에서 거절됨 — SessionBounded') && v.includes('끝내기: 체인에서 거절됨 — SessionAlreadyEnded'), v);
+        assert.equal(links.length, 2, `두 거래의 링크: ${v}`);
+        for (const h of links) assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, `체인에서 거절된 거래가 아니다: ${h}`);
+        assert.equal(await nonceOf(account), k, '거절된 거래가 nonce 를 올렸다');
+        assert.equal((await consoleH.session({ account, pk_i: s.pk_i })).c, (n + 1n).toString(), '거절된 끝내기가 c 를 바꿨다');
+        await shot(up, 'user_race_ended_session'); }
       // c = n: 새로 로그인한 세션 — 결과 문장이 실제로 먼저 채굴된 쪽과 맞는다
       await logoutThenLogin(rpPage, asR);
       await up.waitForFunction((old) => { const t = document.querySelector('#sessionActions')?.innerText ?? ''; return t.length > 0 && !document.querySelector(`.race-panel[data-rs="${old}"]`); }, r_s, { timeout: 30_000 }).catch(() => null);
@@ -2855,7 +2872,7 @@ try {
       const ss = await consoleH.session({ account, pk_i: s.pk_i }); assert.equal(ss.ended, true, j(ss));
       const rj = await withdrawRejected(one, E.ctx);
       await shot(one, 'rp_tx_rejected_bounded_old_session');
-      assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션은 nonce ${ss.c} 에서 끝났습니다.`), rj.text);
+      assert.ok(rj.text.includes(`계정이 이 세션 키의 거래를 받지 않았습니다 — 이 세션 키의 끝내기가 계정에 적혀 있습니다(c = ${ss.c}). 이 세션 키의 거래는 nonce ${ss.c} 부터 받지 않습니다.`), rj.text);
       assert.ok(rj.text.includes('잔액은 그대로입니다'), rj.text);
       assert.match(rj.link?.title ?? '', /^0x[0-9a-f]{64}$/, j(rj)); assert.equal(rj.link.href, `${EXPLORER}/tx/${rj.link.title}`);
       const rc = await chainRead.getTransactionReceipt(rj.link.title);
@@ -3625,7 +3642,7 @@ try {
         assert.ok(await p.evaluate(() => { const c = document.getElementById('secAttackVisits'); return c.scrollWidth <= c.clientWidth + 1; }), '표가 카드 밖으로 넘친다');
         await p.close();
       });
-      await t('zkLogin 방식 ⑬ 공격 ② 서비스 관리자 "다른 서비스와 기록 합치기": zkTWO 에서 내보내 복사 → zkONE 에 붙여 넣고 맞춰 보기 — zkLogin 방식 줄은 같은 sub 로 이어지고, zkIdP 로 로그인 줄은 0쌍; 빈 칸·JSON 이 아닌 글·같은 서비스의 기록은 사유 문장', async () => {
+      await t('zkLogin 방식 ⑬ 공격 ② 서비스 관리자 "다른 RP 와 기록 합치기": zkTWO 에서 내보내 복사 → zkONE 에 붙여 넣고 맞춰 보기 — zkLogin 방식 줄은 같은 sub 로 이어지고, zkIdP 로 로그인 줄은 0쌍; 빈 칸·JSON 이 아닌 글·같은 서비스의 기록은 사유 문장', async () => {
         assert.ok(zkPPID2, '⑪ 이 먼저다');
         const adminOf = async (svc) => {
           const ap = await Z.ctx.newPage(); await ap.setViewportSize({ width: 1400, height: 900 }); await ap.goto(`${svc.base}/admin`);
@@ -3658,7 +3675,7 @@ try {
         assert.ok(await one.evaluate(() => { const e = document.getElementById('attackCard'); return e.scrollWidth <= e.clientWidth + 1; }), '카드 밖으로 넘친다');
         await two.close(); await one.close();
       });
-      await t('zkLogin 방식 ⑭ 공격 ③ zkIdP 관리자 "서비스가 건넨 식별자로 사용자 찾기": 서비스가 받은 sub 로 이메일·무엇과 같았는지·그 계정의 발급 기록 — zkIdP 로 로그인의 PPID·auid_s 로는 "이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 n개의 …" 까지만', async () => {
+      await t('zkLogin 방식 ⑭ 공격 ③ zkIdP 관리자 "RP 가 건넨 식별자로 사용자 찾기": 서비스가 받은 sub 로 이메일·무엇과 같았는지·그 계정의 발급 기록 — zkIdP 로 로그인의 PPID·auid_s 로는 "이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 n개의 …" 까지만', async () => {
         assert.ok(zklSeen1 && zkAuidS && zkPPID2, '앞 사례가 먼저다');
         const p = await zkidpAdmin();
         const find = async (v) => { await p.$eval('#whoisResult', (e) => { e.textContent = ''; }); await p.fill('#whoisValue', String(v)); await p.click('#whoisBtn'); await p.waitForFunction(() => document.getElementById('whoisResult').textContent.trim().length > 0, null, { timeout: 15_000 }); return (await text(p, '#whoisResult')).replace(/\s+/g, ' '); };

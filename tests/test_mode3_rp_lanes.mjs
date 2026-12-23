@@ -98,6 +98,14 @@ try {
     const r2 = await relay({ to: x.walletAddr, data: x.calldata });
     assert.equal(r2.status, 200, j(r2.body)); assert.equal(await fromOf(r2.body.txHash), MAIN);
   });
+  // 2026-12-24 고치기 F4(검토 m2): 길의 노드가 죽어 거래를 내지 않은 요청은 분당 자리를 먹지 않는다 — 한도를 작게(4) 띄워 본다
+  const RATE_DEAD = 4;
+  await t(`고치기 F4: 길 A 가 죽은 채 race 중계를 ${RATE_DEAD}번 눌러도(모두 503·거래 없음) 같은 계정의 race 없는 중계가 한도(${RATE_DEAD})만큼 통과한다`, async () => {
+    await stack.restartRp({ MODE3_RELAY_RATE: String(RATE_DEAD) });   // 길 A 는 위 사례 그대로 죽어 있다(restartRp 의 설정은 쌓인다)
+    const x = await tx();
+    for (let i = 0; i < RATE_DEAD; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata, race: true }); assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], `${i}: ${j(r.body)}`); }
+    for (let i = 0; i < RATE_DEAD; i++) { const y = await tx(); const r = await relay({ to: y.walletAddr, data: y.calldata }); assert.equal(r.status, 200, `race 없는 중계 ${i + 1}번째: ${j(r.body)}`); }
+  });
   await t('길 B 의 노드가 죽어 있음: race 끝내기는 503 chain_unavailable — 거래 없음, 길 A 의 race 중계는 n2 로 그대로', async () => {
     await stack.restartRp({ MODE3_RACE_RPC_A: HH, MODE3_RACE_RPC_B: dead });
     const m0 = await sentBy(MAIN), l0 = await sentBy(LANE);
@@ -108,6 +116,12 @@ try {
     const x = await tx();
     const r = await relay({ to: x.walletAddr, data: x.calldata, race: true });
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.lane, 'n2', j(r.body)); assert.equal(await fromOf(r.body.txHash), LANE);
+  });
+  await t(`고치기 F4: 길 B 가 죽은 채 race 끝내기를 ${RATE_DEAD}번 눌러도(모두 503·거래 없음) 같은 계정의 race 없는 중계가 한도(${RATE_DEAD})만큼 통과한다`, async () => {
+    await stack.restartRp({});   // 분당 창을 비운다 — 길 B 는 위 사례 그대로 죽어 있고 한도는 RATE_DEAD 그대로
+    const b = await endBody(); b.c = '0'; b.sig = signSessionEnd(L.session.wallet, { chainId, wallet: account, pk_i: L.session.pk_i, c: 0n });
+    for (let i = 0; i < RATE_DEAD; i++) { const e = await end({ ...b, race: true }); assert.deepEqual([e.status, e.body?.reason], [503, 'chain_unavailable'], `${i}: ${j(e.body)}`); }
+    for (let i = 0; i < RATE_DEAD; i++) { const y = await tx(); const r = await relay({ to: y.walletAddr, data: y.calldata }); assert.equal(r.status, 200, `race 없는 중계 ${i + 1}번째: ${j(r.body)}`); }
   });
 } finally {
   await stack.stop();
