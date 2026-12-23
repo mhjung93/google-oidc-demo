@@ -354,8 +354,10 @@ try {
     const back = await rp.get('/api/mode3/trace/requests', rp.adminHeaders);
     assert.equal(back.body.reason, undefined, j(back.body)); assert.ok(back.body.requests.every((q) => q.status === 'opened'), j(back.body));
   });
-  // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면의 "zkLogin 방식에서 본 서비스" 열 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px)
-  await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "zkLogin 방식에서 본 서비스" 열에 서비스 이름·시각이 잘리지 않고 보인다(1280px)', async () => {
+  // 2026-12-13(zkl-style-login 셀프 피드백 S7): 라이브와 같은 추적 기록 전용 구성에서 zkIdP 관리자 화면 — 서비스 이름·시각이 잘리지 않고, 표가 카드 밖으로 넘치지 않는다(1280px).
+  // 2026-12-23(스펙 attacks-counter-multinode §2.2): 계정 표의 "zkLogin 방식에서 본 서비스" 열은 걷었다 — 그 자리를 "발급 기록으로 본 사용자의 서비스 이용" 카드(공격 ①)가 대신한다.
+  // 이 구성에서도 zkLogin 방식 줄은 서비스 이름이고, "zkIdP 로 로그인" 줄은 가려진 값을 견준 결과뿐이며, 사용자 찾기는 auid_s 와 견주지 않는다(남기지 않으므로)
+  await t('추적 기록 전용 구성의 zkIdP 관리자 화면: zkLogin 방식 로그인 뒤 "발급 기록으로 본 사용자의 서비스 이용" 카드에 서비스 이름·시각이 잘리지 않고 보인다(1280px) — 계정 표에 그 열이 없다', async () => {
     const info = (await rp.get('/api/mode3/rp_info')).body;
     assert.deepEqual(info.zkl, { enabled: true }, j(info.zkl));   // 2026-12-21(T6): 세션 표시 없음
     google.setNextSub('google-user-T'); google.setNextClaims({ email: 'tee@example.com', email_verified: true });
@@ -370,24 +372,27 @@ try {
     const uid = uidOf(google.provider, 'google-user-T');
     const p = await A.ctx.newPage(); await p.setViewportSize({ width: 1280, height: 900 }); await p.goto(`${wallet.base}/admin`);
     await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
-    await p.waitForFunction((u) => [...document.querySelectorAll('#auidMap tr')].some((tr) => [...tr.querySelectorAll('code')].some((x) => x.title === u) && tr.querySelector('td[data-seen="zkl"] code')), uid, { timeout: 20_000 });
+    await p.waitForSelector('#secAttackVisits', { state: 'visible', timeout: 20_000 });
+    await p.waitForFunction((u) => [...document.querySelectorAll('#visitsAccount option')].some((o) => o.value === u), uid, { timeout: 20_000 });
+    await p.selectOption('#visitsAccount', uid);
     // 관리자 화면은 표를 먼저 그리고, 개봉 목록의 답(disabled)을 받은 뒤에야 추적 기록 전용 배치로 다시 그린다(cia_admin.html 의 traceOnly) — 그 배치가 된 뒤에 잰다
-    // (2026-12-13: 기계가 바쁠 때 다시 그리기 전의 열 머리를 읽어 한 번 실패했다)
-    await p.waitForFunction(() => { const h = [...document.querySelectorAll('#auidMap th')].map((x) => x.textContent.trim()); return h.includes('zkLogin 방식에서 본 서비스') && !h.includes('최신 auid_s'); }, null, { timeout: 20_000 });
-    const st = await p.evaluate((u) => {
-      const tr = [...document.querySelectorAll('#auidMap tr')].find((r) => [...r.querySelectorAll('code')].some((x) => x.title === u));
-      const c = tr.querySelector('td[data-seen="zkl"]'), box = (e) => ({ sw: e.scrollWidth, cw: e.clientWidth });
-      const clipped = [c, ...c.children].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getClientRects().length === 0).map((e) => e.tagName);
-      return { head: [...document.querySelectorAll('#auidMap th')].map((h) => h.textContent.trim()), cell: c.innerText.replace(/\s+/g, ' ').trim(), clipped, map: box(document.getElementById('auidMap')), card: box(document.getElementById('secAuidMap')), doc: box(document.documentElement) };
-    }, uid);
-    assert.ok(st.head.includes('zkLogin 방식에서 본 서비스'), j(st.head));
-    assert.equal(st.head.some((h) => /auid_s|OIDC/.test(h)), false, `추적 기록 전용 구성이 아닌 열이 있다: ${j(st.head)}`);
-    assert.ok(st.cell.includes(info.name) && /\d{1,2}:\d{2}/.test(st.cell), `칸에 서비스 이름·시각이 없다: ${j(st)}`);
+    await p.waitForFunction(() => { const h = [...document.querySelectorAll('#auidMap th')].map((x) => x.textContent.trim()); return h.length > 0 && !h.includes('최신 auid_s'); }, null, { timeout: 20_000 });
+    const st = await p.evaluate(() => {
+      const tr = [...document.querySelectorAll('#visits tbody tr')].find((r) => r.dataset.kind === 'zkl'), box = (e) => ({ sw: e.scrollWidth, cw: e.clientWidth });
+      const cells = tr ? [...tr.cells] : [];
+      const clipped = cells.flatMap((c) => [c, ...c.children]).filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getClientRects().length === 0).map((e) => e.tagName);
+      return { head: [...document.querySelectorAll('#auidMap th')].map((h) => h.textContent.trim()), row: cells.map((c) => c.innerText.replace(/\s+/g, ' ').trim()), clipped, map: box(document.getElementById('visits')), card: box(document.getElementById('secAttackVisits')), doc: box(document.documentElement) };
+    });
+    assert.equal(st.head.some((h) => /zkLogin|auid_s|OIDC/.test(h)), false, `계정 표에 걷은 열이나 추적 기록 전용 구성이 아닌 열이 있다: ${j(st.head)}`);
+    assert.ok(st.row.length === 4 && st.row[3] === info.name && /\d{1,2}:\d{2}/.test(st.row[0]) && st.row[1].includes('tee@example.com'), `줄에 시각·계정·서비스 이름이 없다: ${j(st)}`);
     assert.deepEqual(st.clipped, [], `칸이 잘린다: ${j(st)}`);
     assert.ok(st.map.sw <= st.map.cw + 1 && st.card.sw <= st.card.cw + 1 && st.doc.sw <= st.doc.cw, `표가 카드 밖으로 넘치거나 옆으로 밀린다: ${j(st)}`);
-    console.log(`     (참고) 그 칸: ${st.cell} · 표 ${st.map.sw}/${st.map.cw}px`);
+    console.log(`     (참고) 그 줄: ${st.row.join(' | ')} · 표 ${st.map.sw}/${st.map.cw}px`);
+    // 추적 기록 전용: 사용자 찾기는 발급 기록의 auid_s 와 견주지 않는다(남기지 않는다) — 견준 것 셋
+    const w = await cia.adminPost('/cia/admin/attack/whois', { value: '12345' });
+    assert.deepEqual([w.status, w.body.found, w.body.compared], [200, false, ['zkl_sub', 'auid', 'uid']], j(w.body));
     // 이 화면은 전체 캡처가 카드 중간에서 끊겨 보여(위에 붙는 절 메뉴) 그 카드만 찍는다
-    if (process.env.MODE3_SHOT_DIR) await p.locator('#secAuidMap').screenshot({ path: `${process.env.MODE3_SHOT_DIR}/zkl_admin_column_trace_only.png` });
+    if (process.env.MODE3_SHOT_DIR) await p.locator('#secAttackVisits').screenshot({ path: `${process.env.MODE3_SHOT_DIR}/attack1_visits_trace_only.png` });
     await p.close();
   });
   // ---- 감사자 페이지(2026-12-18, 사용자 승인 "감사자별로 해줘"): zkIdP 서버 아래 /auditor — 감사자 비밀번호로 열고, 감사자 1·2·3 을 따로 누른다 ----

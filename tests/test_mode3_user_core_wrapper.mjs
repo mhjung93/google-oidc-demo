@@ -2139,12 +2139,15 @@ try {
     assert.equal(r.body.sub, zklA.sub); assert.notEqual(r.body.ppid, zklA.ppid);
     const pl = payloadOf(r.body.id_token); assert.equal(pl.aud, BigInt(infoZ2.arid).toString()); assert.equal(pl.nonce, ch.r_s);
     assert.equal(r.body.ppid, (await expectZkl({ iss: pl.iss, arid: infoZ2.arid, s_u: ZA.salt })).ppid);
-    // 끝에서 끝: 서비스가 받는다 — 쿠키 세션(via zkl), seen 의 sub·ppid 가 지갑의 값
+    // 끝에서 끝: 서비스가 받는다 — 쿠키 세션(via zkl), 받은 sub·aud 가 지갑의 값. 2026-12-23(스펙 attacks-counter-multinode §2.1): 로그인 답은 { ok } 뿐이고
+    // seen 은 /api/rp/me 에(화면이 쓰는 sub·aud·본문만) — 지갑이 보낸 ppid 는 서비스 계정의 칸에 있어 관리자 내보내기(공격 ②)로 본다
     const B = jarZ();
     const v = await B.post(rpZ2, '/api/rp/zkl/login', { id_token: r.body.id_token, ppid: r.body.ppid, r_s: ch.r_s });
-    assert.equal(v.status, 200, j(v.body)); assert.deepEqual(Object.keys(v.body).sort(), ['ok', 'seen'], j(v.body));   // 2026-12-21(T6): 세션 표시(session)는 없다 — 늘 세션이다
-    assert.deepEqual([v.body.seen.sub, v.body.seen.ppid, v.body.seen.aud], [r.body.sub, r.body.ppid, BigInt(infoZ2.arid).toString()]);
+    assert.equal(v.status, 200, j(v.body)); assert.deepEqual(v.body, { ok: true });   // 2026-12-21(T6): 세션 표시(session)는 없다 — 늘 세션이다
     const me = await B.get(rpZ2, '/api/rp/me'); assert.equal(me.status, 200, j(me.body)); assert.equal(me.body.via, 'zkl');
+    assert.deepEqual([me.body.seen.sub, me.body.seen.aud], [r.body.sub, BigInt(infoZ2.arid).toString()]);
+    const ex = (await rpZ2.get('/api/mode3/admin/attack/export', rpZ2.adminHeaders)).body;
+    assert.ok(ex.records.some((x) => x.via === 'zkl' && x.ids.sub === r.body.sub && x.ids.ppid === r.body.ppid), `서비스가 지갑의 ppid 를 갖고 있지 않다: ${j(ex.records.filter((x) => x.via === 'zkl'))}`);
   });
   // 묻지 않는다는 것의 범위(검토 I-1 뒤): 인증서 확인이 계정보다 먼저라 pk_CIA 를 고정하지 않은 이 스택에서는 pk_CIA 를 읽는 GET 하나가 있을 수 있다 — 그 밖에는 zkIdP 의 경로(POST·/cia/wrapper/)도 Google 도 패스키도 없다
   const zklQuiet = (b, u0, n0) => {
