@@ -770,7 +770,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       let endedLine = null;
       if (c.ended) {
         const p = document.createElement('p'); p.className = 'session-ended muted';
-        p.textContent = tt('wallet_session_ended_state', { n: String(c.ended.atNonce ?? '-') }) || `끝냄 — 체인에 기록됨(nonce ${c.ended.atNonce ?? '-'})`;
+        p.textContent = tt('wallet_session_ended_state', { n: String(c.ended.atNonce ?? '-') }) || `끝냄 — 체인에 기록됨(c = ${c.ended.atNonce ?? '-'})`;
         const hash = /^0x[0-9a-fA-F]{64}$/.test(c.ended.txHash ?? '') ? c.ended.txHash : null;
         if (hash) {
           const a = document.createElement(cfg.explorerUrl ? 'a' : 'code'); a.textContent = Demo.short(hash); a.title = hash;
@@ -1054,7 +1054,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     return q;
   }
   function renderRaceTexts(q) {
-    q.desc.textContent = tt('wallet_race_desc'); q.toDt.textContent = tt('wallet_tx_to') || '받는 주소'; q.valDt.textContent = tt('wallet_tx_value') || '보낼 금액(ETH)';
+    q.desc.textContent = tt('wallet_race_both_desc'); q.toDt.textContent = tt('wallet_tx_to') || '받는 주소'; q.valDt.textContent = tt('wallet_tx_value') || '보낼 금액(ETH)';
     q.labels.next.textContent = tt('wallet_race_c_next'); q.labels.now.textContent = tt('wallet_race_c_now'); q.send.textContent = tt('wallet_race_send') || '함께 보내기';
   }
   async function sendRace(q) {

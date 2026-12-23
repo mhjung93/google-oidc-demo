@@ -127,7 +127,7 @@
 
     <!-- 2026-12-23(스펙 attacks-counter-multinode §2.2): 공격 ① — zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록(GET /cia/admin/attack/visits, 메모리). 래퍼 방식에서만 보인다(아래 health). -->
     <section class="card span2" id="secAttackVisits" hidden style="display:none">
-      <h3 data-i18n="admin_attack_visits_title">발급 기록으로 본 사용자의 서비스 이용</h3>
+      <h3 data-i18n="admin_attack_visits_title">발급 기록으로 본 사용자의 RP 이용</h3>
       <p class="desc" data-i18n="admin_attack_visits_desc">zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다.</p>
       <p><label><span data-i18n="admin_attack_visits_account">계정</span> <select id="visitsAccount"><option value="" data-i18n="admin_attack_visits_all">모든 계정</option></select></label> <button id="visitsBtn" type="button" class="btn-ghost" data-i18n="admin_list_btn">목록 불러오기</button></p>
       <p class="muted" id="visitsNote" hidden></p>
@@ -835,7 +835,7 @@
       if (!accounts.length) { placeholder(host, 'admin_auidmap_empty'); return; }
       // 추적 기록 구성(2026-11-29 점검 M6): 서버가 남기지 않는 세 칸(최신 auid_s·본 서비스 둘)은 그리지 않고, 설명도 그렇게 말한다 — 늘 빈 칸을 값이 있는 듯 두지 않는다
       { const d = document.querySelector('[data-i18n^="admin_auidmap_desc"]'); if (d && traceOnly) { d.dataset.i18n = 'admin_auidmap_desc_trace'; d.textContent = Demo.t('admin_auidmap_desc_trace') || d.textContent; } }
-      // 2026-12-23: zkLogin 방식에서 본 서비스의 열(2026-12-13 D12)은 걷었다 — 아래 "발급 기록으로 본 사용자의 서비스 이용" 카드(공격 ①)가 대신한다
+      // 2026-12-23: zkLogin 방식에서 본 서비스의 열(2026-12-13 D12)은 걷었다 — 아래 "발급 기록으로 본 사용자의 RP 이용" 카드(공격 ①)가 대신한다
       const t = table([['admin_col_uid'], ['admin_col_id'], ['admin_col_status'], ['admin_col_auid'], ...(traceOnly ? [] : [['admin_col_auid_s'], ['admin_col_seen_oidc'], ['admin_col_seen_zk']]), ['admin_col_slot']]);
       const body = t.tBodies[0];
       for (const a of accounts) {
@@ -1004,7 +1004,7 @@
       for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
-      for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 서비스 이용'], ['#secAttackWhois', 'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기']]) {
+      for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 RP 이용'], ['#secAttackWhois', 'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기']]) {
         if (menu && !menu.querySelector(`a[href="${href}"]`)) { const a = document.createElement('a'); a.href = href; a.dataset.i18n = key; a.textContent = Demo.t(key) || fb; menu.querySelector('a.menu-tool') ? menu.insertBefore(a, menu.querySelector('a.menu-tool')) : menu.append(a); }
       }
       // 체인 콘솔(2026-12-04): 터미널을 띄우지 않고 브라우저에서 — 새 탭으로 연다(/common/console.html). 절 메뉴의 오른쪽 끝에 둔다(절로 가는 링크가 아니라 도구다)
