@@ -235,7 +235,7 @@ try {
     const lg = await zkLogin(jar(), await person('g-s9-end'), A.arid);
     proxy.fail = () => true;
     let r;
-    try { r = await rp.post('/api/mode3/session/end', { PPID: String(lg.PPID), pk_i: lg.pk_i, sig: `0x${'11'.repeat(65)}` }); } finally { proxy.fail = null; }
+    try { r = await rp.post('/api/mode3/session/end', { PPID: String(lg.PPID), pk_i: lg.pk_i, c: '0', sig: `0x${'11'.repeat(65)}` }); } finally { proxy.fail = null; }
     assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], j(r.body));
   });
   await t('S11 계정 배포가 블록에 실리지 않으면(채굴 멈춤) 중계는 상한(60초) 뒤 배포 거래 해시를 실은 503 chain_unavailable 로 끝나고, 같은 본문의 다음 요청은 새로 처리된다', async () => {
