@@ -85,6 +85,8 @@ UNIT=(
   tests/test_mode3_inner_call.mjs
   # "거래와 끝내기를 함께 보내기" 결과 칸의 거래 줄 고르기(2026-12-24 고치기 F13 — 끝난 세션에서 누른 경우) — 순수 함수
   tests/test_mode3_race_result.mjs
+  # 경합 시연의 만나는 자리(2026-12-25 사용자 지시 — 먼저 건넬 쪽은 판마다 동전, 기다린 쪽과 무관) — 체인·서버 없이
+  tests/test_mode3_race_meet.mjs
   # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
   tests/test_mode3_receipt.mjs
   # 가스 추정을 한 블록에 고정하는 도우미(2026-12-24 셀프 피드백 고치기 G1 — geth 의 pending 추정이 이분 탐색 도중 바뀐 상태를 읽었다) — 대역 provider·mode3_rp.js 소스 훑기
