@@ -1176,8 +1176,9 @@ try {
   await t('공격 ①: 기록은 가장 최근 CIA_VISITS_MAX 줄(기본 500)만 — 넘으면 오래된 것부터 버린다', async () => {
     await cia.restart({ CIA_VISITS_MAX: '3' });
     for (const svc of [S1, S2, S1, S2]) assert.equal((await zklCall(zoe, svc)).r.status, 200);
-    const { visits } = await visitsOf();
+    const { visits, max } = await visitsOf();
     assert.deepEqual(visits.map((v) => v.name), ['s2', 's1', 's2'], j(visits));
+    assert.equal(max, 3, `답에 서버가 쓰는 상한(CIA_VISITS_MAX)이 없다 — 화면의 "가장 최근 n줄"(셀프 피드백 고치기 G12): ${max}`);
   });
   await t('래퍼 방식에서 막힌 경로: 가입·비밀번호 로그인·등록·슬롯·증명 로그인·일반 OIDC 는 403 wrapper_mode', async () => {
     for (const [m, p, body] of [['post', '/cia/signup', { id: 'abc', pwd: 'password123' }], ['post', '/cia/user/login', { id: 'abc', pwd: 'x' }], ['post', '/cia/register', { uid: '1', pwd: 'x', auid: '1' }], ['post', '/cia/slot', { uid: '1', nonce: '1' }], ['post', '/cia/signup/reserve', {}], ['post', '/cia/user/login_challenge', {}], ['get', '/oidc/authorize?client_id=x', undefined]]) {

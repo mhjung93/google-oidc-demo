@@ -229,6 +229,10 @@ try {
     assert.equal(Object.keys(st.byPPID).includes(firstPpid), false);
     const logins = (await rp.get('/api/mode3/logins', rp.adminHeaders)).body.logins.filter((l) => l.via === 'zkl');
     assert.ok(logins.length >= 2); for (const l of logins) { assert.equal(l.PPID, ''); assert.equal(l.account, null); assert.equal(l.rpAccount, firstAccount); }
+    // 2026-12-24 셀프 피드백 고치기 G9(스펙 §2.4 — 서비스 관리자 화면의 식별자 값에 ⧉): 관리자 목록의 zkLogin 방식 줄에 그 계정의 sub — 관리자 인증 경로에만 싣는다
+    for (const l of logins) assert.equal(l.zklSub, zoeSub, `zkLogin 방식 줄의 sub: ${j(l)}`);
+    for (const l of (await rp.get('/api/mode3/logins', rp.adminHeaders)).body.logins.filter((x) => x.via !== 'zkl')) assert.equal('zklSub' in l, false, j(l));
+    assert.equal((await rp.get('/api/mode3/logins')).status, 401, '관리자 인증 없이 로그인 목록이 열린다');
   });
   await t('③ 같은 r_s 를 다시 쓰면 401 bad_challenge — 새 토큰이어도; 모르는 r_s 도 같다', async () => {
     const { token, payload } = await zklToken(zoe, A.arid, firstRs);

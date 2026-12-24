@@ -3768,6 +3768,91 @@ try {
         assert.equal((await text(p, '#whoisResult')).includes('기록에 없습니다'), false, '형식이 틀린 값을 견준 것처럼 말한다');
         await p.close();
       });
+      // 2026-12-24 셀프 피드백 고치기 G9·G10·G7·G12·G8 — 두 관리자 화면의 식별자·설명·낡은 표시(이 묶음의 마지막: 끝에서 Z 의 계정을 관리자 화면으로 지운다)
+      const rpAdminZ = async () => {
+        const ap = await Z.ctx.newPage(); await ap.setViewportSize({ width: 1400, height: 900 }); await ap.goto(`${rp.base}/admin`);
+        await ap.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await ap.click('#adminGate .gate-form button[type=submit]');
+        await ap.waitForSelector('#attackCard', { state: 'visible', timeout: 15_000 });
+        await ap.waitForFunction(() => document.querySelectorAll('#logins tbody tr').length > 0, null, { timeout: 15_000 });
+        return ap;
+      };
+      await t('zkLogin 방식 ⑮ 서비스 관리자 로그인 기록(셀프 피드백 고치기 G9·G10): zkLogin 방식 줄에 그 계정의 sub(줄여 보이고 title 에 전체)와 ⧉ — 설명은 화면에 있는 줄의 종류대로(zkIdP 로 로그인 줄·zkLogin 방식 줄)', async () => {
+        assert.ok(zklSeen1, '앞 사례가 먼저다');
+        const ap = await rpAdminZ();
+        // G9: zkLogin 방식 줄의 sub(줄여 보이고 title 에 전체)와 ⧉
+        { const zl = await ap.$$eval('#logins tbody tr', (trs) => trs.map((tr) => { const c = tr.querySelector('code[data-zkl-sub]'); return c ? { sub: c.dataset.zklSub, title: c.title, text: c.textContent, copy: c.parentElement.querySelectorAll('.copy-btn').length } : null; }).filter(Boolean));
+          assert.ok(zl.length >= 1, 'zkLogin 방식 줄에 sub 가 없다');
+          for (const x of zl) { assert.equal(x.sub, zklSeen1.sub, j(x)); assert.ok(x.title.includes(zklSeen1.sub), j(x)); assert.ok(x.text.startsWith('sub ') && x.text.length < 40, j(x)); assert.equal(x.copy, 1, j(x)); } }
+        // G10: 설명은 있는 줄의 종류대로 — 이 서비스에는 zkIdP 로 로그인·zkLogin 방식 줄이 둘 다 있다. "이 주소만 압니다" 를 모든 줄에 대해 말하지 않는다
+        { const d = (await text(ap, '#loginsCard .desc')).trim();
+          assert.ok(d.includes('zkIdP 로 로그인한 줄') && d.includes('zkLogin 방식 줄') && d.includes('sub'), `로그인 기록 설명: ${d}`);
+          assert.equal(d.includes('RP 는 누구인지 모르고 이 주소만 압니다'), false, d); }
+        await ap.close();
+      });
+      await t('zkLogin 방식 ⑯ 서비스 관리자 "다른 RP 와 기록 합치기"(셀프 피드백 고치기 G7·G12): 내보내기 실패는 옛 글과 ⧉ 를 지우고, 다시 성공하면 실패 카드를 지운다 · 맞춰 보기 중 이 RP 의 기록을 못 읽으면 제목은 "맞춰 보지 못했습니다" · arid 가 아직 없는 서비스의 내보내기·맞춰 보기는 그 까닭', async () => {
+        const ap = await rpAdminZ();
+        const exportText = () => ap.$eval('#attackExport', (e) => e.textContent.trim());
+        const failCards = () => ap.$$eval('#attackResult .verdict.bad', (vs) => vs.map((v) => v.textContent.replace(/\s+/g, ' ').trim()));
+        const clickWait = async (sel, done) => { await ap.click(sel); await ap.waitForFunction(done, null, { timeout: 15_000 }); };
+        // G7: 성공 → 실패(서버에 닿지 못함): 옛 글과 ⧉ 를 지운다 → 다시 성공: 실패 카드를 지운다
+        await clickWait('#attackExportBtn', () => document.getElementById('attackExport').textContent.trim().startsWith('{'));
+        await ap.route('**/api/mode3/admin/attack/export', (r) => r.abort());
+        await clickWait('#attackExportBtn', () => document.querySelectorAll('#attackResult .verdict.bad').length > 0);
+        assert.ok((await failCards())[0].includes('기록을 내보내지 못했습니다'), j(await failCards()));
+        assert.equal(await exportText(), '', '내보내기가 실패했는데 옛 글이 남았다');
+        assert.equal(await ap.$eval('#attackExportCopy', (b) => b.hidden), true, '내보내기가 실패했는데 ⧉ 가 남았다');
+        // 맞춰 보기 중 이 RP 의 기록을 읽지 못함 — 제목은 누른 버튼(맞춰 보기)의 것
+        await ap.fill('#attackPaste', '{"service":{"arid":"1"},"exportedAt":"x","records":[]}');
+        await ap.$eval('#attackResult', (e) => { e.textContent = ''; });
+        await clickWait('#attackLinkBtn', () => document.querySelectorAll('#attackResult .verdict.bad').length > 0);
+        { const f = (await failCards())[0]; assert.ok(f.includes('맞춰 보지 못했습니다') && !f.includes('기록을 내보내지 못했습니다'), `맞춰 보기의 실패 제목: ${f}`); }
+        await ap.unroute('**/api/mode3/admin/attack/export');
+        await clickWait('#attackExportBtn', () => document.getElementById('attackExport').textContent.trim().startsWith('{'));
+        assert.deepEqual(await failCards(), [], '내보내기가 성공했는데 앞의 실패 카드가 남았다');
+        assert.equal(await ap.$eval('#attackExportCopy', (b) => b.hidden), false);
+        // G12: arid 가 아직 없는 서비스(등록 전)의 내보내기·맞춰 보기 — 까닭을 말한다
+        await ap.route('**/api/mode3/admin/attack/export', async (r) => { const res = await r.fetch(); const b = await res.json(); return r.fulfill({ response: res, json: { ...b, service: { ...b.service, arid: null } } }); });
+        await clickWait('#attackExportBtn', () => document.querySelectorAll('#attackResult .verdict.bad').length > 0);
+        { const f = (await failCards())[0]; assert.ok(f.includes('arid') && f.includes('아직'), `arid 없는 내보내기: ${f}`); assert.equal(await exportText(), ''); }
+        await ap.$eval('#attackResult', (e) => { e.textContent = ''; });
+        await clickWait('#attackLinkBtn', () => document.querySelectorAll('#attackResult .verdict.bad').length > 0);
+        { const f = (await failCards())[0]; assert.ok(f.includes('맞춰 보지 못했습니다') && f.includes('arid') && f.includes('아직'), `arid 없는 맞춰 보기: ${f}`); }
+        await ap.unroute('**/api/mode3/admin/attack/export');
+        await ap.close();
+      });
+      await t('zkLogin 방식 ⑰ zkIdP 관리자 발급 기록(셀프 피드백 고치기 G8·G12): 첫 읽기가 실패하면 자리 글이 "관리자 비밀번호를 넣으면 …" 이 아니다 · "새로고침" 연타는 한 번만 읽는다 · 설명의 "가장 최근 n줄" 은 서버의 값 · 이 화면에서 계정을 지우면 발급 기록을 다시 읽고 그 계정의 찾기 결과를 비운다(이 묶음의 마지막)', async () => {
+        assert.ok(zklSeen1, '앞 사례가 먼저다');
+        const c = (await wallet.get('/user/config')).body;
+        const p = await Z.ctx.newPage(); await p.setViewportSize({ width: 1400, height: 900 });
+        await p.route('**/cia/admin/attack/visits', (r) => r.abort());
+        await p.goto(`${c.ciaUrl}/admin`);
+        await p.fill('#adminGate .gate-pwd', cia.adminSecret); await p.click('#adminGate .gate-form button[type=submit]');
+        await p.waitForSelector('#secAttackVisits', { state: 'visible', timeout: 15_000 });
+        await p.waitForFunction(() => !document.getElementById('visitsNote').hidden, null, { timeout: 15_000 });
+        { const v = (await text(p, '#visits')).trim(); assert.equal(/비밀번호를 넣으면|시크릿을 넣으면/.test(v), false, `첫 읽기 실패 뒤의 자리 글: ${v}`); assert.ok(v.length > 0, '자리 글이 비었다'); }
+        await p.unroute('**/cia/admin/attack/visits');
+        // "새로고침" 연타 — 처리 중에는 무시한다(요청 한 번)
+        let reads = 0;
+        await p.route('**/cia/admin/attack/visits', async (r) => { reads++; await new Promise((ok) => setTimeout(ok, 1500)); return r.continue(); });
+        await p.click('#visitsBtn'); await p.click('#visitsBtn'); await p.click('#visitsBtn');
+        await p.waitForFunction(() => document.querySelectorAll('#visits tbody tr').length > 0 && !document.getElementById('visitsBtn').dataset.busy, null, { timeout: 15_000 });
+        assert.equal(reads, 1, `처리 중의 새로고침이 다시 읽었다: ${reads}번`);
+        await p.unroute('**/cia/admin/attack/visits');
+        // G12: 카드 설명의 "가장 최근 n줄" 은 서버가 쓰는 값
+        { const max = (await cia.adminGet('/cia/admin/attack/visits')).body.max, d = (await text(p, '#secAttackVisits .desc')).trim();
+          assert.ok(Number.isInteger(max) && d.includes(`가장 최근 ${max}줄`), `설명의 줄 수(${max}): ${d}`); }
+        // G8: 그 계정을 찾은 결과 → 이 화면에서 계정 삭제 → 발급 기록을 다시 읽어 그 계정의 줄이 없고, 찾기 결과도 비워진다
+        await p.fill('#whoisValue', String(zklSeen1.sub)); await p.click('#whoisBtn');
+        await waitText(p, '#whoisResult', 'zkl@example.com', 15_000);
+        await p.waitForFunction(() => [...document.querySelectorAll('#visits tbody tr')].some((tr) => tr.textContent.includes('zkl@example.com')), null, { timeout: 15_000 });
+        await p.fill('#uid', uidZ); await p.click('#deleteBtn');
+        await waitText(p, '#adminVerdict', uidZ.slice(0, 8), 30_000).catch(() => {});
+        await p.waitForFunction(() => ![...document.querySelectorAll('#visits tbody tr')].some((tr) => tr.textContent.includes('zkl@example.com')), null, { timeout: 15_000 })
+          .catch(async () => { throw new Error(`계정을 지웠는데 발급 기록에 그 계정의 줄이 남았다: ${(await text(p, '#visits')).slice(0, 300)}`); });
+        assert.equal((await text(p, '#whoisResult')).includes('zkl@example.com'), false, '계정을 지웠는데 찾기 결과가 남았다');
+        await shot(p, 'admin_after_delete');
+        await p.close();
+      });
     } finally { await Z.ctx.close().catch(() => {}); await cia.adminPost('/cia/account/delete', { uid: uidZ }).catch(() => {}); }
   }
   await t('특이한 상황 3(관리자·만료): 관리자 비밀번호 틀림; 로그인한 사용자의 계정을 관리자가 삭제; 블록이 흘러 세션이 만료 → 거절(로그인 그대로) → "로그아웃" → 다시 로그인; 서비스의 인증서를 회수 → 서비스 화면', async () => {
