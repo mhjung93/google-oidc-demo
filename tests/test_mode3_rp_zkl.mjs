@@ -4,6 +4,7 @@
 // 앞부분은 스택 없이(로컬 ES256 키로 만든 토큰), 뒷부분은 격리 스택(zkIdP 래퍼 방식 + 서비스 셋: 보통·조건·래퍼 아닌 것). :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -437,6 +438,42 @@ try {
     assert.deepEqual([z.enabled, z.reason], [false, 'no_google_id']);
     const v = await rp.post('/api/rp/zklogin/verify', {});
     assert.deepEqual([v.status, v.body.reason], [503, 'zklogin_disabled']);
+  });
+  // 2026-12-25 셀프 피드백(논문 G4 — AA 는 그 성명이 어느 서비스의 것인지 모른다): 서비스가 zkIdP 의 발급자 정보·공개키를 **로그인 검증 중에** 받으면, 받는 것을 전부 적는 zkIdP 가
+  // 발급 몇 초 뒤에 온 그 요청의 원 주소로 "방금 발급한 로그인의 서비스" 를 안다(잰 값: 재기동 뒤 첫 로그인에서 발급 3.4초 뒤 openid-configuration·jwks.json — 10분 캐시가 지난 뒤의 로그인도 같다).
+  // 받는 때는 로그인과 무관해야 한다: 기동 때와 고정 주기(MODE3_IDP_KEYS_REFRESH_MS)에만. 서비스 ↔ zkIdP 사이에 기록하는 프록시를 두고 본다(이 파일의 마지막 사례 — 재기동의 설정은 쌓인다)
+  await t('⑬ 서비스는 zkIdP 의 발급자 정보·공개키를 기동 때와 고정 주기에만 받는다 — 세션 토큰을 실은 zk 로그인은 재기동 직후에도 그 요청을 일으키지 않고, 주기의 요청은 로그인 없이 온다', async () => {
+    const seen = [], target = new URL(cia.base), sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const srv = http.createServer((req, res) => {
+      seen.push({ at: Date.now(), path: req.url.split('?')[0] });
+      const p = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host } }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+      p.on('error', () => { res.statusCode = 502; res.end(); }); req.pipe(p);
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const via = `http://127.0.0.1:${srv.address().port}`;
+    const keyReqs = (from = 0) => seen.filter((x) => x.at >= from && x.path.startsWith('/.well-known/')).map((x) => x.path);
+    const both = (list) => list.includes('/.well-known/openid-configuration') && list.includes('/.well-known/jwks.json');
+    const waitFor = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await sleep(100); return f(); };
+    try {
+      // ① 주기를 길게(10분) 띄운다 — 기동 때 로그인 없이 받고, 그 뒤 로그인은 아무것도 받지 않는다
+      await stack.restartRp({ MODE3_CIA_URL: via, MODE3_IDP_KEYS_REFRESH_MS: '600000' });
+      assert.ok(await waitFor(() => both(keyReqs()), 5000), `기동 때 받지 않았다(로그인 전): ${j(keyReqs())}`);
+      const t1 = Date.now() + 1;
+      const ch = await challenge();
+      const iss = await wrapIssue(zoe, A.arid, { r_s: BigInt(ch.r_s), r_rp: BigInt(ch.r_rp) });
+      await stack.relayIfBehind();
+      const p = await proveV11(iss, { arid: A.arid, pk_CIA, provider, logAddress: cia.logAddress });
+      const ok = await jar().post(rp, '/api/mode3/login', { proof: p.proof, publicSignals: p.publicSignals, sig: await signChallenge(iss.session.wallet, ch.r_s), r_s: ch.r_s, id_token: iss.cred.id_token });
+      assert.equal(ok.body.ok, true, j(ok.body));
+      assert.deepEqual(keyReqs(t1), [], '로그인이 zkIdP 에 발급자 정보·공개키 요청을 일으켰다');
+      // ② 주기를 짧게(1.5초) 띄운다 — 로그인 없이 주기마다 온다
+      await stack.restartRp({ MODE3_IDP_KEYS_REFRESH_MS: '1500' });
+      assert.ok(await waitFor(() => both(keyReqs()) && keyReqs().filter((x) => x.endsWith('/jwks.json')).length >= 1, 5000), '둘째 기동 때 받지 않았다');
+      const t2 = Date.now() + 1;
+      assert.ok(await waitFor(() => keyReqs(t2).filter((x) => x.endsWith('/jwks.json')).length >= 2, 6000), `주기의 요청이 오지 않았다(로그인 없이 6초): ${j(keyReqs(t2))}`);
+      // 틀린 주기는 기동을 거부한다(다른 설정 값과 같게) — 재기동이 활성화되지 않는다
+      await assert.rejects(() => stack.restartRp({ MODE3_IDP_KEYS_REFRESH_MS: '10' }), /기동 실패[\s\S]*MODE3_IDP_KEYS_REFRESH_MS/, '틀린 주기로도 떴다');
+    } finally { await new Promise((r) => srv.close(r)); srv.closeAllConnections?.(); }
   });
 } finally {
   await stack.stop();
