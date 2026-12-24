@@ -6,7 +6,7 @@ import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
-import { raceTxOkLine } from './race_result.js';
+import { raceLines } from './race_result.js';
 import { allowedPredicates } from '../../lib/mode3_attr_schema.js';
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
@@ -732,6 +732,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // txBtn 은 늘 활성(2026-10-16) — 팩토리가 없으면 눌렀을 때 결과 카드가 사유를 말한다.
 
     const acts = $('sessionActions');
+    // 2초마다 상자를 새로 그리면 그 안에 옮겨 붙이는 함께 보내기 칸(race.box — 세션마다 한 벌)이 잠깐 문서에서 떨어져 입력의 포커스가 body 로 갔다 — 치던 글자가 사라졌다
+    // (2026-12-24 셀프 피드백 고치기 G6, 브라우저에서 재현). 다시 그린 뒤 그 칸에 있던 포커스와 선택 범위를 되돌린다
+    const had = document.activeElement && acts.contains(document.activeElement) && document.activeElement.closest('.race-panel') ? document.activeElement : null;
+    const sel0 = had && typeof had.selectionStart === 'number' ? [had.selectionStart, had.selectionEnd, had.selectionDirection ?? 'none'] : null;
     acts.textContent = '';
     if (!entries.length) {
       const p = document.createElement('p');
@@ -740,7 +744,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 상태를 못 읽었으면(B#10) "세션이 없다" 고 하지 않는다 — 읽지 못했다고 말한다
       tte(p, WRAP && !s && statusError ? 'user_status_unread' : WRAP && lastStatus?.accountRevoked ? 'user_revoked_no_sessions' : 'wallet_no_sessions');   // 폐기된 계정에 "서비스에서 로그인하세요" 를 권하지 않는다(2026-12-01)
       acts.appendChild(p);
-      racePanels.clear();
+      // 상태를 못 읽어 목록이 비어 보일 때(s 없음)는 함께 보내기 칸을 버리지 않는다(2026-12-24 셀프 피드백 고치기 G5 — 처리 중인 판의 결과가 사라지고, 새 칸이 busy 가 아니라 같은 판을
+      // 한 번 더 보낼 수 있었다). 세션이 실제로 없어진 칸만 지우고, 처리 중(busy)인 칸은 남긴다 — 다음에 그 세션이 다시 보이면 같은 칸(결과 포함)이 붙는다
+      if (s) dropRacePanels();
       return;
     }
     for (const [r_s, c] of entries) {
@@ -815,8 +821,11 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       } else box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn);
       acts.appendChild(box);
     }
-    for (const k of [...racePanels.keys()]) if (!lastSessions[k]) racePanels.delete(k);
+    dropRacePanels();
+    if (had && had.isConnected && document.activeElement !== had) { had.focus({ preventScroll: true }); if (sel0) { try { had.setSelectionRange(...sel0); } catch { /* 선택 범위가 없는 입력(radio) */ } } }
   }
+  /** 세션이 없어진 함께 보내기 칸을 지운다 — 처리 중(busy)인 칸은 남긴다(G5). 상태를 읽었을 때만 부른다(lastSessions 가 믿을 만할 때). */
+  function dropRacePanels() { for (const [k, q] of [...racePanels]) if (!lastSessions[k] && !q.busy) racePanels.delete(k); }
   /** 마지막 트랜잭션의 증명 시간(전문가 줄). */
   function renderProofInfo() {
     $('txProofInfo').textContent = lastProof
@@ -1087,30 +1096,27 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** 결과 칸(링크가 둘이라 결과 카드 틀을 직접 그린다 — 언어가 바뀌면 renderSessions 가 다시 부른다). 문장은 갈래마다 따로 — 어느 갈래에서도 글자 그대로 참. */
   function renderRaceResult(q) {
     const el = q.res, { b, svc } = q.last, { tx, end } = b;
+    // 줄 고르기는 race_result.js(raceLines — 순수 함수, 2026-12-24 셀프 피드백 고치기 G2·G3·G11). 여기서는 그 조각을 글자로 푼다
     const word = (k) => tt(k === 'tx' ? 'wallet_race_tx_word' : 'wallet_race_end_word');
-    const why = (r) => Demo.reason(r)?.title ?? r ?? '';
-    const txLine = () => {
-      if (tx.ok === true) { const { key, vars } = raceTxOkLine(b, end); return tt(key, vars); }   // 끝난 세션에서 누른 경우까지(2026-12-24 고치기 F13 — race_result.js)
-      if (tx.status === 0) {
-        const name = tx.rejected ?? tx.rejectedUnconfirmed ?? 'unknown', base = tt('wallet_race_tx_rejected', { name });
-        return tx.rejected === 'SessionBounded' && b.first === 'end' && end.ok === true ? `${base} ${tt('wallet_race_tx_bounded_first', { c: b.c, n: b.n })}` : base;
-      }
-      if (tx.status === 1) return tt('wallet_race_tx_inner', { why: innerWhy(tx.inner ?? 'inner_unread', tx.innerText) });
-      return tt('wallet_race_tx_failed', { why: why(tx.reason) });
-    };
-    const endLine = () => (end.ok === true ? tt('wallet_race_end_ok', { c: end.atNonce ?? b.c }) : end.rejected ? tt('wallet_race_end_rejected', { name: end.rejected }) : tt('wallet_race_end_failed', { why: why(end.reason) }));
-    const firstLine = () => {
-      if (!b.first) return tt('wallet_race_first_unknown');
-      const [x, y] = b.first === 'tx' ? [tx, end] : [end, tx];
-      return tt('wallet_race_line_first', { first: word(b.first), b1: x.blockNumber, i1: x.txIndex, second: word(b.first === 'tx' ? 'end' : 'tx'), b2: y.blockNumber, i2: y.txIndex });
-    };
     const lane = (l) => (l === 'main' ? tt('wallet_race_lane_main') : l === 'n2' || l === 'n3' ? tt(`wallet_race_lane_${l}`) : l ?? '-');
+    const piece = (v) => {
+      if (v === null || typeof v !== 'object') return v ?? '';
+      if ('word' in v) return word(v.word);
+      if ('lane' in v) return lane(v.lane);
+      if ('t' in v) return tt(v.t, vars(v.vars));
+      if ('rejectedWhy' in v) return rejectedWhy(v.rejectedWhy);
+      if ('relayGas' in v) return Demo.relayGasSummary(v.relayGas);
+      if ('inner' in v) return innerWhy(v.inner, v.text);
+      if ('reason' in v) return Demo.reason(v.reason)?.title ?? v.reason ?? '';
+      return '';
+    };
+    const vars = (o) => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, piece(v)]));
     el.__verdictArgs = null; el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending');
     const good = tx.ok === true && end.ok === true; el.classList.add(good ? 'ok' : 'bad'); el.dataset.first = b.first ?? '';
     const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = good ? '✓' : '✕';
     const h = document.createElement('strong'); h.textContent = tt('wallet_race_title', { svc });
     el.append(badge, h);
-    const lines = [tt('wallet_race_line_c', { c: b.c, n: b.n }), firstLine(), txLine(), endLine(), ...(tx.lane || end.lane ? [tt('wallet_race_lanes', { tx: lane(tx.lane), end: lane(end.lane) })] : [])];
+    const lines = raceLines(b).map((d) => [tt(d.key, vars(d.vars)), ...(d.tail ?? []).map(piece)].filter(Boolean).join(' '));
     for (const s of lines) { const p = document.createElement('p'); p.className = 'summary'; p.textContent = s; el.appendChild(p); }
     for (const [x, label, cls] of [[tx, 'wallet_race_tx_link', 'race-tx-link'], [end, 'wallet_race_end_link', 'race-end-link']]) {
       const hash = /^0x[0-9a-fA-F]{64}$/.test(x.txHash ?? '') ? x.txHash : null;

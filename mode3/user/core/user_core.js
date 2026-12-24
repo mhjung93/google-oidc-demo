@@ -1196,6 +1196,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   }
   /** 끝내기 응답의 뒤처리(endSession·sendWithEnd 가 같이 쓴다 — 2026-12-23 에 endSession 에서 옮겼다): 체인에서 확인한 뒤에만 세션에 ended 를 적고, 확인한 거래 해시만 싣는다.
    *  규칙은 endSession 의 머리말 그대로다. */
+  /** a 가 b 보다 작은 c 인가(둘 다 10진 글자열) — 저장된 값(b)을 읽지 못하면(옛 모양) false(고치지 않는다). */
+  const lowerC = (a, b) => { try { return BigInt(String(a)) < BigInt(String(b)); } catch { return false; } };
   async function settleEndAnswer(rsKey, s, account, res, body) {
       const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
       if (res.status !== 200 || body?.ok !== true) {
@@ -1217,7 +1219,8 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         if (WRAP && shown) { try { const named = await chain.revertNameAt(shown.tx, Number(shown.receipt.blockNumber)); if (named) rejected = named; } catch { /* 못 읽음 — 서비스의 이름 */ } }
         const bound = await chain.sessionBound(account, s.pk_i);
         const atNonce = bound !== null && bound !== 0n ? (bound - 1n).toString() : null;
-        if (atNonce !== null) await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
+        // 저장된 c 보다 체인의 c 가 낮으면(다른 끝내기가 낮췄다 — G4) 체인의 값으로 고친다. 그 거래는 이 응답의 것이 아니라 해시는 비운다
+        if (atNonce !== null) await updateSessions((all) => { const e = all[rsKey]; if (e && (!e.ended || lowerC(atNonce, e.ended.atNonce))) e.ended = { atNonce, txHash: null, at: new Date(now()).toISOString() }; });
         // O14(래퍼): 체인이 거절한 끝내기를 새로 고친 뒤에도 세션 상자에 남긴다 — 이름과(확인한 것만) 그 거래
         if (WRAP) await noteEndTry(rsKey, { reason: 'session_end_rejected', rejected, txHash: shown ? shown.txHash : null });
         return R(409, { reason: 'session_end_rejected', rejected, ...(shown ? { txHash: shown.txHash } : {}), ...(atNonce !== null ? { atNonce } : {}), ended: bound === null ? null : bound !== 0n });
@@ -1233,8 +1236,9 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const already = body.already === true;
       const shown = already ? null : await sessionEndTxOf(txHash, account, s.pk_i);
       const atNonce = (bound - 1n).toString();
-      // 이미 ended 기록이 있으면 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게. 거절 갈래와 같다)
-      await updateSessions((all) => { if (all[rsKey] && !all[rsKey].ended) all[rsKey].ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; if (all[rsKey]) delete all[rsKey].lastEndTry; });
+      // 이미 ended 기록이 있으면 같은 c 일 때 덮어쓰지 않는다(9부 검토 판정 N7 — 옛 서비스의 already 답이 처음 끝낸 거래 해시를 지우지 않게).
+      // 2026-12-24 셀프 피드백 고치기 G4(states M2): 체인에 적힌 c 가 저장된 것보다 낮으면(더 낮은 c 로 다시 끝냈다 — 낮추기만 된다) 이 끝내기의 c·거래로 고친다 — 세션 상자와 결과 칸이 다른 c 를 말하지 않게
+      await updateSessions((all) => { const e = all[rsKey]; if (!e) return; if (!e.ended || lowerC(atNonce, e.ended.atNonce)) e.ended = { atNonce, txHash: shown, at: new Date(now()).toISOString() }; delete e.lastEndTry; });
       // rpNotified: 이 요청이 서비스에 닿아 서비스가 체인에 기록했다(서비스는 그 세션을 잊지 않는다 — 스펙 §15.4).
       return R(200, { ended: true, txHash: shown, atNonce, already, rpNotified: true });
   }
@@ -2285,33 +2289,41 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const rc = await bounded(provider.getTransactionReceipt(txHash), CHAIN_READ_MS).catch(() => null);
         return { blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null };
       };
+      // 나갔는가(2026-12-24 셀프 피드백 고치기 G2 — 결과 칸이 race_result.js sentOf 로 가른다): 'yes' 서비스가 거래를 냈다(해시) · 'no' 서비스가 내지 않았다고 답했다(해시 없는 거절) ·
+      // 'unknown' 답을 받지 못했다(닿지 못함·상한 넘김·JSON 이 아닌 답·500 internal·보내던 중 체인 실패 maybeSent) — 그때는 "보내지 않았다" 고 하지 않는다
+      const unsentOrUnknown = (body) => (!body || typeof body.reason !== 'string' || body.reason === 'internal' || body.maybeSent === true ? 'unknown' : 'no');
       const txSide = async () => {
         const none = { txHash: null, blockNumber: null, txIndex: null, lane: null, rejected: null };
         let res, body;
         try { ({ res, body } = await postJson(`${s.origin}${config?.relayPath ?? '/api/mode3/relay'}`, { to: b.walletAddr, data: b.calldata, race: true, ...(b.expectReject ? { expectReject: b.expectReject } : {}) })); }
-        catch (e) { return { ok: false, reason: 'rp_unreachable', detail: e?.message ?? null, ...none }; }
+        catch (e) { return { ok: false, sent: 'unknown', reason: 'rp_unreachable', detail: e?.message ?? null, ...none }; }
         const txHash = typeof body?.txHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(body.txHash) ? body.txHash : null;
         // 서비스가 거래를 보낸 뒤 영수증을 읽지 못한 답(503 chain_unavailable + txHash — 2026-12-24 고치기 F3)은 "나가지 않았다" 가 아니다: 그 해시를 아래처럼 체인에서 읽는다
         const sentUnread = body?.ok !== true && body?.reason === 'chain_unavailable' && Boolean(txHash);
-        if ((body?.ok !== true && !sentUnread) || !txHash) return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none };
+        // 경합 길 하나가 내려가 내지 않았다(G3 — race_lane_unavailable): 그 길 이름을 싣는다(낸 길이 아니므로 lane 은 비운다)
+        if ((body?.ok !== true && !sentUnread) || !txHash) return { ok: false, sent: body?.ok === true ? 'unknown' : unsentOrUnknown(body), reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none, ...(body?.reason === 'race_lane_unavailable' && typeof body.lane === 'string' ? { laneDown: body.lane } : {}) };
         const lane = typeof body.lane === 'string' ? body.lane : null;
         await ops.noteSentTx({ r_s: rsKey, txHash, wallet: b.walletAddr, to, value: String(value) });
         // 결과는 지갑이 체인에서 읽는다(recordTx — 영수증이 아직 없으면 202). 서비스의 rejected 는 쓰지 않는다
         let rec = { status: 202 };
         for (let i = 0; i < 40 && rec.status === 202; i++) { rec = await ops.recordTx({ r_s: rsKey, txHash }); if (rec.status === 202) await new Promise((ok) => setTimeout(ok, 500)); }
-        if (rec.status !== 200) return { ok: null, reason: rec.status === 202 ? 'tx_pending' : 'tx_record_failed', txHash, blockNumber: null, txIndex: null, lane, rejected: null };
+        if (rec.status !== 200) return { ok: null, sent: 'yes', reason: rec.status === 202 ? 'tx_pending' : 'tx_record_failed', txHash, blockNumber: null, txIndex: null, lane, rejected: null };
         const x = rec.body;
-        return { ok: x.status !== 0 && x.ok === true, status: x.status ?? null, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null,
+        return { ok: x.status !== 0 && x.ok === true, sent: 'yes', status: x.status ?? null, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null,
           ...(x.atNonce !== undefined ? { atNonce: x.atNonce } : {}), ...(x.rejectedUnconfirmed ? { rejectedUnconfirmed: x.rejectedUnconfirmed } : {}), ...(x.staleRaced ? { staleRaced: true } : {}), ...(x.inner ? { inner: x.inner, innerText: x.innerText ?? null } : {}) };
       };
       const endSide = async () => {
         let res, body;
         try { ({ res, body } = await postJson(`${s.origin}/api/mode3/session/end`, { PPID: String(s.PPID), pk_i: String(s.pk_i), c: c.toString(), sig, race: true })); }
-        catch (e) { return { ok: false, reason: 'rp_unreachable', detail: e?.message ?? null, txHash: null, blockNumber: null, txIndex: null, lane: null, rejected: null }; }
+        catch (e) { return { ok: false, sent: 'unknown', reason: 'rp_unreachable', detail: e?.message ?? null, txHash: null, blockNumber: null, txIndex: null, lane: null, rejected: null }; }
         const r = await settleEndAnswer(rsKey, s, account, res, body);
         const x = r.body ?? {};
         const txHash = typeof x.txHash === 'string' ? x.txHash : null;   // settleEndAnswer 가 체인에서 확인한 것만 싣는다
-        return { ok: r.status === 200, status: r.status, ...x, txHash, ...(await receiptPos(txHash)), lane: typeof body?.lane === 'string' ? body.lane : null, rejected: x.rejected ?? null };
+        // 나갔는가(G2): 서비스의 답 그대로로 가른다 — 확인한 해시가 없어도 서비스가 낸 끝내기(200·503 + 해시·504 session_end_timeout 의 detail)는 'yes'
+        const hex = (v) => typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
+        const sent = body?.ok === true || hex(body?.txHash) || (body?.reason === 'session_end_timeout' && hex(body?.detail)) ? 'yes' : unsentOrUnknown(body);
+        const lane = body?.ok === true && typeof body?.lane === 'string' ? body.lane : null;
+        return { ok: r.status === 200, status: r.status, ...x, sent, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null, ...(body?.reason === 'race_lane_unavailable' && typeof body.lane === 'string' ? { laneDown: body.lane } : {}) };
       };
       const [tx, end] = await Promise.all([txSide(), endSide()]);
       const mined = (y) => Number.isInteger(y.blockNumber) && Number.isInteger(y.txIndex);

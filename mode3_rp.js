@@ -35,6 +35,7 @@ import { mountRpZkl, createZklTokenVerifier, tokenKind } from './lib/mode3_rp_zk
 import { MODE3_ROOTS_ABI } from './lib/mode3_log.js';
 import { readInnerFailure, revertTextOf } from './lib/mode3_inner_call.js';
 import { waitReceipt, waitMined } from './lib/mode3_receipt.js';
+import { estimateGasPinned } from './lib/mode3_estimate.js';   // 가스 추정을 한 블록에 고정한다(2026-12-24 셀프 피드백 고치기 G1 — geth 의 pending 추정이 이분 탐색 도중 상태가 바뀌어 엉뚱한 값을 냈다)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MODE3_RP_PORT) || 3100;
@@ -934,7 +935,7 @@ async function ledgerOpNow({ account, body, channel, PPID = null, guard = null }
     // 블록에 실린 거래는 없고 잔액은 그대로). 본문은 보내기 전에 "쓴 본문" 에 넣지만 화면은 누를 때마다 새 시각을 붙이므로 다시 누름을 막지 않는다.
     // 일반 주소로 보내면 정확히 21000 — 추정값(노드에 따라 21001)을 쓰면 화면의 "보낼 수 있는 최대" 를 그대로 보낼 때 가스 부족이 된다. 받는 쪽이 컨트랙트면 추정한다.
     let gasLimit = PLAIN_SEND_GAS, estName = null;
-    try { if ((await provider.getCode(to)) !== '0x') gasLimit = await provider.estimateGas({ from, to, value: wei }); }
+    try { if ((await provider.getCode(to)) !== '0x') gasLimit = await estimateGasPinned(provider, { from, to, value: wei }); }
     catch (e) {
       // 받는 컨트랙트가 되돌린다(2026-12-20 판정 S12 — 사용자 지시 "실제로 내고 거절당하는 걸로"): 미리 자르지 않고 정해 둔 한도로 낸다. 잔액 부족은 삼키고 낸다(노드가 답한다).
       // 되돌림이 아닌 실패(RPC 불통 등)만 거래 없이 끝낸다. 되돌림의 글자·이름은 기록·응답에 싣는다(셀프 피드백 4차 O5 — 읽지 못하면 'unknown')
@@ -1262,8 +1263,11 @@ const rejectNameOf = (e) => {
 /** 되돌림이 아닌 체인 실패인가(RPC 불통·답 없음·상한 초과 — 2026-12-20 판정 S9): 세션 끝내기의 rejected === null 갈래와 같은 기준(rejectNameOf 가 null)에서, ethers 오류(code 가 있다)와
  *  상한 초과(bounded 의 'timeout')만 넣는다 — 코드의 버그(TypeError 등)는 그대로 500 internal. */
 const chainFailed = (e) => rejectNameOf(e) === null && (typeof e?.code === 'string' || e?.message === 'timeout');
-/** 체인 실패의 답 — 503 chain_unavailable, 이미 낸 거래가 있으면 그 해시. */
-const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : {}) } });
+/** 체인 실패의 답 — 503 chain_unavailable, 이미 낸 거래가 있으면 그 해시. 거래를 보내는 중에 실패해 해시가 없으면 maybeSent: true(나갔는지 모른다 — 2026-12-24 셀프 피드백 고치기 G2:
+ *  지갑의 결과 칸이 "보내지 않았습니다" 라고 하지 않게). */
+const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : sent.sending ? { maybeSent: true } : {}) } });
+/** 경합 길의 노드에 닿지 못한 답(G3) — 거래를 내지 않았다. lane = 'n2' | 'n3'. */
+const laneDownBody = (e) => ({ ok: false, reason: 'race_lane_unavailable', lane: e.laneDown, detail: e?.shortMessage ?? e?.message ?? null });
 /** to 가 이 서비스 팩토리가 배포한 계정인가(2026-12-21 결정 ③) — 코드가 있고, 그 계정의 ppid() 로 팩토리가 계산한 주소가 to 다. ppid() 를 읽지 못하는 컨트랙트(되돌림·모르는 답)는
  *  아니다. 되돌림이 아닌 체인 실패는 던진다(relayOnce 가 503 chain_unavailable). */
 async function isOurAccount(factory, to) {
@@ -1335,9 +1339,10 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return out(409, { ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
   if (!takeRelaySlot(expected)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   const known = knownSessionKey(ppid.toString(), dec.pub[PUB_INDEX.PK_I]);
-  // 길의 노드에 닿지 못하면 거래를 내지 않았다 — 잡은 자리를 돌려준다(2026-12-24 고치기 F4)
+  // 길의 노드에 닿지 못하면 거래를 내지 않았다 — 잡은 자리를 돌려준다(2026-12-24 고치기 F4). 답은 503 race_lane_unavailable + 그 길 이름(셀프 피드백 고치기 G3 — 그전에는
+  // chain_unavailable 이라 화면이 "체인에 연결할 수 없습니다" 라고 했다. 다른 길·평소 길은 닿는다)
   let lane;
-  try { lane = await laneFor(race, 'tx'); } catch (e) { giveBackRelaySlot(expected); throw e; }
+  try { lane = await laneFor(race, 'tx'); } catch (e) { giveBackRelaySlot(expected); if (e?.laneDown) return out(503, laneDownBody(e)); throw e; }
   const relayer = lane.signer;
   let deployTxHash = null;
   if (!foreign && (await provider.getCode(to)) === '0x') {
@@ -1347,7 +1352,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
     const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash;
   }
   let gas, rejected = null;
-  try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to, data }); }
+  try { gas = await estimateGasPinned(provider, { from: await relayer.getAddress(), to, data }); }
   catch (e) {
     const name = rejectNameOf(e);
     // 되돌림이 아닌 실패(RPC 오류 등)는 바꾸기 전처럼 relay_gas(그 글자) — 거래로 만들 수 있는지 모른다
@@ -1365,6 +1370,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false }, sent)
   // 거절될 거래의 한도가 상한을 넘으면(본문이 크다 — 판정 N1) 거래 없이 같은 relay_gas(cap) 이고, 보내지 않았으므로 자리를 돌려준다
   if (rejected && gasLimit > RELAY_GAS_CAP) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_gas', detail: `gas ${gasLimit} > cap ${RELAY_GAS_CAP}` }); }
   let txHash;
+  sent.sending = true;   // 보내는 중의 체인 실패는 거래가 나갔는지 모른다 — chainDown 이 maybeSent 를 싣는다(G2)
   try { txHash = (await relayer.sendTransaction({ to, data, gasLimit })).hash; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
   sent.txHash = txHash;   // 이 뒤에 체인 실패로 끝나도 응답(chainDown)에 낸 해시가 간다(2026-12-24 고치기 F3)
@@ -1416,12 +1422,12 @@ const RACE_LANES = (() => {
 })();
 /** 경합 시연(race: true)의 길(2026-12-23 스펙 attacks-counter-multinode §3.3·§4.4) — 길을 고르는 곳은 여기 한 곳이다. kind 'tx'(중계) | 'end'(세션 끝내기).
  *  두 길이 설정돼 있고 race 면 그 노드의 계정 0(이름 'n2'·'n3'), 아니면 평소 길(이름 'main', 서비스의 중계 계정 RELAYER_INDEX — race 없는 요청은 늘 이것).
- *  그 길의 노드가 답하지 않으면 평소 길로 돌리지 않고 체인 실패로 던진다(부른 쪽의 503 chain_unavailable — 거래를 내지 않았으니 응답에 길도 없다). */
+ *  그 길의 노드가 답하지 않으면 평소 길로 돌리지 않고 던진다(laneDown = 그 길 이름) — 부른 쪽이 503 race_lane_unavailable + lane(2026-12-24 셀프 피드백 고치기 G3 — 그전에는 chain_unavailable·길 없음). */
 async function laneFor(race, kind) {
   const l = race && RACE_LANES ? RACE_LANES[kind] : null;
   if (!l) return { name: 'main', signer: await provider.getSigner(RELAYER_INDEX) };
   try { return { name: l.name, signer: await l.provider.getSigner(0) }; }
-  catch (e) { const m = `경합 길 ${l.name} 의 노드에 닿지 못했다: ${e?.shortMessage ?? e?.message ?? e}`; throw Object.assign(new Error(m), { code: typeof e?.code === 'string' ? e.code : 'LANE_UNAVAILABLE', shortMessage: m }); }
+  catch (e) { const m = `경합 길 ${l.name} 의 노드에 닿지 못했다: ${e?.shortMessage ?? e?.message ?? e}`; throw Object.assign(new Error(m), { code: typeof e?.code === 'string' ? e.code : 'LANE_UNAVAILABLE', shortMessage: m, laneDown: l.name }); }
 }
 const RACE_WAIT_MS = 30_000;
 /** 영수증을 ms 안에서 직접 묻는다(300ms 간격, lib/mode3_receipt.js) — 상한 안에 없으면 null. 읽기가 던지면 그대로 던진다(부른 쪽의 chain_unavailable). */
@@ -1485,7 +1491,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   const endedAt = async () => { try { const b = await boundOf(); return b !== 0n ? (b - 1n).toString() : null; } catch { return null; } };
   if (!takeRelaySlot(account)) return out(429, { ok: false, reason: 'relay_rate_limited' });
   let lane;
-  try { lane = await laneFor(race, 'end'); } catch (e) { giveBackRelaySlot(account); throw e; }   // 거래를 내지 않았다 — 자리를 돌려준다(고치기 F4)
+  try { lane = await laneFor(race, 'end'); } catch (e) { giveBackRelaySlot(account); if (e?.laneDown) return out(503, laneDownBody(e)); throw e; }   // 거래를 내지 않았다 — 자리를 돌려준다(고치기 F4), 사유는 G3
   const relayer = lane.signer;
   /** 경합 시연(race)의 응답 칸 — 그 끝내기 거래의 블록·블록 안 순번·낸 길. */
   const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name } : {});
@@ -1493,7 +1499,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash; }   // 상한(판정 S11)
   const data = walletInterface.encodeFunctionData('endSession', [BigInt(pk_i), BigInt(c), sig]);
   let gas, rejected = null;
-  try { gas = await provider.estimateGas({ from: await relayer.getAddress(), to: account, data }); }
+  try { gas = await estimateGasPinned(provider, { from: await relayer.getAddress(), to: account, data }); }
   catch (e) {
     rejected = rejectNameOf(e);
     // 되돌림이 아닌 실패(RPC 불통 등): 거래를 보내지 않는다. 다시 읽기조차 던지면 503 chain_unavailable, 읽히면 502 session_end_failed(그 글자)
@@ -1503,6 +1509,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false }, sent) {
   const gasLimit = rejected ? rejectGasLimit(data) : (gas * 12n) / 10n;
   const relayerAddr = await relayer.getAddress();
   let txHash;
+  sent.sending = true;   // 보내는 중의 체인 실패는 나갔는지 모른다 — chainDown 이 maybeSent(G2)
   try { txHash = (await relayer.sendTransaction({ to: account, data, gasLimit })).hash; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }   // hardhat 노드는 되돌려진 거래를 채굴하고도 오류로 답한다(중계와 같다)
   // 관리자 거래 목록(relayedTxs)에 남긴다 — 중계 거래와 같은 모양, 받는 쪽은 계정 자신(값 0). 그것이 부른 계정 배포는 deployTxHash 로.
