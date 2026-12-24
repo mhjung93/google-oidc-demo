@@ -411,8 +411,9 @@ try {
     }
     assert.equal(new Set(zl.map((x) => x.ids.custodyAddress)).size, 1, '같은 계정의 보관 주소가 줄마다 다르다');
     for (const x of zk) {
-      assert.deepEqual(Object.keys(x.ids).sort(), ['account', 'arid_s', 'auid_s', 'pk_i', 'ppid', 'r_s'], j(x));
-      for (const k of ['ppid', 'pk_i', 'auid_s', 'arid_s', 'r_s']) assert.ok(/^[0-9]{10,}$/.test(x.ids[k]), `${k}: ${x.ids[k]}`);   // r_s 를 줄이지 않는다(로그인 목록은 앞 8자…)
+      // r_rp(2026-12-24 사용자 결정 D1): 그 로그인에서 서비스가 정한 값 — 공격 ③ 에서 auid_s 와 함께 zkIdP 에 건네면 zkIdP 가 다시 계산해 사용자를 찾는다
+      assert.deepEqual(Object.keys(x.ids).sort(), ['account', 'arid_s', 'auid_s', 'pk_i', 'ppid', 'r_rp', 'r_s'], j(x));
+      for (const k of ['ppid', 'pk_i', 'auid_s', 'arid_s', 'r_s', 'r_rp']) assert.ok(/^[0-9]{10,}$/.test(x.ids[k]), `${k}: ${x.ids[k]}`);   // r_s 를 줄이지 않는다(로그인 목록은 앞 8자…)
       assert.equal(x.ids.account, await factoryAt(A.factoryAddress, provider).computeAddress(BigInt(x.ids.ppid)));
     }
   });

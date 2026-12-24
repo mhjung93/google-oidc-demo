@@ -3706,7 +3706,8 @@ try {
         for (const name of [info1.name, info2.name]) assert.ok(zl.some((r) => r.cells[3] === name), `zkLogin 방식 줄에 ${name} 가 없다: ${j(zl)}`);
         assert.ok(zl.every((r) => r.cells[2] === 'zkLogin 방식') && zk.every((r) => r.cells[2] === 'zkIdP 로 로그인'), j(rows));
         assert.ok(zk.length >= 3, `zkIdP 로 로그인 줄이 모자란다: ${j(rows)}`);
-        for (const r of zk) assert.match(r.cells[3], /^알 수 없음 — 가려진 값을 승인된 RP [0-9]+개와 견줬으나 같은 것이 없음$/, j(r));
+        // 2026-12-24 사용자 결정 D1: 결과가 정해진 대조를 걷었다 — zkIdP 가 받은 것만(가려진 값뿐, r_rp 는 오지 않는다)
+        for (const r of zk) assert.equal(r.cells[3], '알 수 없음 — 발급 요청에 온 것은 가려진 값(arid_s)뿐이고, 그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않습니다', j(r));
         { const d = (await text(p, '#secAttackVisits .desc')).trim(); assert.ok(d.includes('발급 요청에서 본 것'), d); }
         assert.equal((await text(p, '#secAttackVisits h3')).trim(), '발급 기록으로 본 사용자의 RP 이용');   // 2026-12-24 고치기 F12: 관리자 화면은 "RP"
         await p.evaluate(() => document.getElementById('secAttackVisits').scrollIntoView()); await shot(p, 'attack1_visits');
@@ -3759,7 +3760,26 @@ try {
           assert.match(miss, /이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 [0-9]+개의 /, miss); assert.equal(miss.includes('zkl@example.com'), false, miss);
           assert.equal(/찾을 수 없|알 수 없/.test(miss), false, `단정하는 문장: ${miss}`);
         }
+        // r_rp 없이 못 찾았으면 공모의 길이 있다는 한 줄(D1)
+        assert.ok((await text(p, '#whoisResult')).includes('auid_s 는 RP 가 r_rp 를 함께 건네면 다시 계산해 견줄 수 있습니다.'), await text(p, '#whoisResult'));
         await shot(p, 'attack3_not_in_record');
+        // 2026-12-24 사용자 결정 D1: 공모 — 서비스가 그 로그인에 정한 r_rp 를 auid_s 와 함께 건네면 zkIdP 가 다시 계산해 찾는다. 이 시험 스택(TRACE=0)은 발급 기록에 auid_s 를 남기므로
+        // 기록에 없는 값으로 본다 — 서비스(zkTWO)의 내보내기에서 그 로그인의 r_rp 를 읽어, 발급하지 않은 새 r_rp 로 같은 계정·zkTWO 의 auid_s 를 계산한다
+        { const ex = (await rp2.get('/api/mode3/admin/attack/export', { 'X-RP-Admin-Secret': RP_ADMIN_SECRET })).body;
+          const rec = ex.records.find((x) => x.via === 'zkid' && x.ids.auid_s === String(zkAuidS) ) ?? ex.records.find((x) => x.via === 'zkid' && x.ids.r_rp);
+          assert.ok(rec?.ids?.r_rp, `zkTWO 의 내보내기에 r_rp 가 없다: ${j(ex.records.filter((x) => x.via === 'zkid').map((x) => Object.keys(x.ids)))}`);
+          const auidZ = (await cia.adminGet('/cia/accounts')).body.accounts.find((a) => a.uid === uidZ)?.auid;
+          const { auidSOf } = await import('../lib/mode3_credential.js');
+          const fresh = 12345678901234567890n, val = (await auidSOf({ auid: BigInt(auidZ), arid: BigInt(info2.arid), r_rp: fresh })).toString();
+          await p.fill('#whoisRrp', fresh.toString());
+          const hit = await find(val);
+          assert.ok(hit.includes(`zkl@example.com — RP ${info2.name} 에 로그인한 사용자입니다.`) && hit.includes('건넨 r_rp 로 다시 계산한 auid_s'), `공모로 찾기: ${hit}`);
+          assert.ok(hit.includes('RP 가 r_rp 를 건넸기 때문에 다시 계산할 수 있었습니다(zkIdP 와 RP 의 공모)'), hit);
+          await shot(p, 'attack3_collusion');
+          await p.fill('#whoisRrp', (fresh + 1n).toString());
+          const miss = await find(val);
+          assert.match(miss, /이 zkIdP 의 기록에 없습니다 — 견준 것: .*건넨 r_rp 로 다시 계산한 auid_s/, miss); assert.match(miss, /다시 계산해 견준 것: 계정 [0-9]+개 × 승인된 RP [0-9]+개/, miss);
+          await p.fill('#whoisRrp', ''); }
         // auid_s: 추적 기록 전용(라이브 기본)이면 zkIdP 가 남기지 않아 "기록에 없습니다", 발급 기록을 남기는 구성(TRACE=0 — 이 시험 스택)이면 그 기록으로 찾는다(스펙 §2.5 "남기는 zkIdP 라면 답할 수 있다")
         { const traceOnly = (await cia.adminGet('/cia/openings')).body?.disabled === true, a = await find(zkAuidS);
           if (traceOnly) assert.match(a, /이 zkIdP 의 기록에 없습니다 — 견준 것: /, a);
@@ -3787,6 +3807,11 @@ try {
         { const d = (await text(ap, '#loginsCard .desc')).trim();
           assert.ok(d.includes('zkIdP 로 로그인한 줄') && d.includes('zkLogin 방식 줄') && d.includes('sub'), `로그인 기록 설명: ${d}`);
           assert.equal(d.includes('RP 는 누구인지 모르고 이 주소만 압니다'), false, d); }
+        // D1: "auid_s ↔ PPID 대응" 표에 그 로그인의 r_rp 와 ⧉(공모의 재료)
+        { const hdr = await ap.$$eval('#auids thead th', (ths) => ths.map((x) => x.textContent.trim()));
+          assert.ok(hdr.includes('r_rp'), j(hdr));
+          const cells = await ap.$$eval('#auids td[data-col="r_rp"]', (tds) => tds.map((td) => ({ v: td.querySelector('code')?.title ?? '', copy: td.querySelectorAll('.copy-btn').length })));
+          assert.ok(cells.some((c) => /^[0-9]{10,}$/.test(c.v) && c.copy === 1), `r_rp 칸: ${j(cells)}`); }
         await ap.close();
       });
       await t('zkLogin 방식 ⑯ 서비스 관리자 "다른 RP 와 기록 합치기"(셀프 피드백 고치기 G7·G12): 내보내기 실패는 옛 글과 ⧉ 를 지우고, 다시 성공하면 실패 카드를 지운다 · 맞춰 보기 중 이 RP 의 기록을 못 읽으면 제목은 "맞춰 보지 못했습니다" · arid 가 아직 없는 서비스의 내보내기·맞춰 보기는 그 까닭', async () => {

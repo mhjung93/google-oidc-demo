@@ -7,7 +7,7 @@ import { startIsolatedCia } from './helpers/isolated_cia.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { createRegistration, createSessionKey, buildWrapperIssueBody, signChallenge, VKEY_PATH } from '../lib/mode3_wallet.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
-import { randomScalar } from '../lib/mode3_credential.js';
+import { randomScalar, auidSOf } from '../lib/mode3_credential.js';
 import { createRpVerifier } from '../lib/mode3_rp.js';
 import { PUB_INDEX } from '../lib/mode3_onchain.js';
 import { signOpenRequest, signTraceResult } from '../lib/mode3_opening.js';
@@ -1047,12 +1047,13 @@ try {
     for (const s of [S1, S2]) assert.ok(services.some((e) => e.arid === BigInt(s.arid).toString() && typeof e.name === 'string'), j(services));
     for (const a of await accounts()) assert.equal('lastZkl' in a, false, j(Object.keys(a)));
   });
-  await t('공격 ①: zkIdP 로 로그인의 발급(/cia/issue)마다 { at, uid, email, kind:"zkid", candidates, matched:0 } — 가려진 값(arid_s)·auid_s·max_height 는 답과 상태 파일 어디에도 없다', async () => {
+  // 2026-12-24 사용자 결정 D1("실제 공모까지 돌려 보이기"): 결과가 정해진 대조(candidates·matched — arid_s 를 날 arid 와 견줘 늘 0)를 걷었다. 줄은 zkIdP 가 실제로 받은 것만 — { at, uid, email, kind }
+  await t('공격 ①: zkIdP 로 로그인의 발급(/cia/issue)마다 { at, uid, email, kind:"zkid" } — 정해진 대조(candidates·matched)가 없고, 가려진 값(arid_s)·auid_s·max_height 는 답과 상태 파일 어디에도 없다; 발급 본문에 r_rp 가 없다', async () => {
     const iss = await wrapIssue(zoe, S1); assert.equal(iss.r.status, 200, j(iss.r.body));
-    const { visits, services } = await visitsOf(), v = visits.at(-1);
-    assert.deepEqual(Object.keys(v).sort(), ['at', 'candidates', 'email', 'kind', 'matched', 'uid']);
-    assert.deepEqual([v.kind, v.uid, v.email, v.matched, v.candidates], ['zkid', zoe.uid.toString(), `${zoe.sub}@example.com`, 0, services.length]);
-    assert.ok(v.candidates >= 2, j(v));
+    assert.equal('r_rp' in iss.req.body, false, '발급 본문에 r_rp 가 있다 — "r_rp 는 zkIdP 에 오지 않습니다" 가 거짓이 된다');
+    const { visits } = await visitsOf(), v = visits.at(-1);
+    assert.deepEqual(Object.keys(v).sort(), ['at', 'email', 'kind', 'uid']);
+    assert.deepEqual([v.kind, v.uid, v.email], ['zkid', zoe.uid.toString(), `${zoe.sub}@example.com`]);
     // max_height 는 작은 수라 글자 찾기로 보지 않는다 — 줄의 칸 이름이 위와 정확히 같다는 것으로 본다.
     // 상태 파일: 이 격리 서버는 등록부 없는 구성(TRACE=0)이라 2026-11-19 의 발급 기록(auidSLog 등)이 auid_s 를 원래 남긴다 — 이 기록이 상태 파일에 새로 남기는 것이 없다는 것만 본다
     const { auid_s, arid_s } = iss.req.body;
@@ -1095,6 +1096,26 @@ try {
     for (const value of [undefined, '', 'abc', 'g-zoe@example.com', '1'.repeat(201), 12, null]) {
       const r = await whois(value); assert.deepEqual([r.status, r.body.reason], [400, 'whois_bad_value'], j(value));
     }
+  });
+  // 2026-12-24 사용자 결정 D1: 공격 ③ 의 공모 — 서비스가 그 로그인에 정한 r_rp 를 auid_s 와 함께 건네면 zkIdP 는 계정마다(auid) × 승인된 RP 마다(arid) auid_s 를 다시 계산해 찾는다.
+  // 이 서버(TRACE=0)는 발급 기록에 auid_s 를 남기므로, 기록에 없는 값(발급하지 않고 직접 계산한 S2 의 auid_s)으로 본다 — 다시 계산해야만 찾는다
+  await t('공격 ③(D1): (auid_s, r_rp) 짝으로 찾는다 — matched "auid_s_recomputed"·그 RP(이름·arid); r_rp 없이·틀린 r_rp 로는 못 찾고(견준 것에 다시 계산한 것까지), r_rp 형식이 틀리면 400 whois_bad_r_rp', async () => {
+    const r_rp = randomScalar();
+    const auid_s = (await auidSOf({ auid: zoe.auid, arid: BigInt(S2.arid), r_rp })).toString();
+    const nAcc = (await cia.adminGet('/cia/accounts')).body.accounts.length, nRp = (await visitsOf()).services.length;
+    const hit = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: r_rp.toString() }); assert.equal(hit.status, 200, j(hit.body));
+    assert.deepEqual([hit.body.found, hit.body.matched, hit.body.uid, hit.body.email], [true, 'auid_s_recomputed', zoe.uid.toString(), `${zoe.sub}@example.com`], j(hit.body));
+    assert.deepEqual(hit.body.service, { arid: BigInt(S2.arid).toString(), name: 's2' }, '다른 RP 의 arid 로 계산된 값이면 그 RP 이름');
+    assert.ok(Array.isArray(hit.body.visits), j(hit.body));
+    // 16진으로 적은 r_rp 도 같은 값
+    assert.equal((await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: `0x${r_rp.toString(16)}` })).body.matched, 'auid_s_recomputed');
+    const none = await whois(auid_s); assert.equal(none.status, 200, j(none.body));
+    assert.deepEqual(none.body, { found: false, accounts: nAcc, compared: ['zkl_sub', 'auid', 'uid', 'auid_s'] }, 'r_rp 없이는 못 찾는다');
+    const wrong = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: (r_rp + 1n).toString() }); assert.equal(wrong.status, 200, j(wrong.body));
+    assert.deepEqual(wrong.body, { found: false, accounts: nAcc, compared: ['zkl_sub', 'auid', 'uid', 'auid_s', 'auid_s_recomputed'], recomputed: { accounts: nAcc, rps: nRp } }, '틀린 r_rp 로는 못 찾는다 — 다시 계산해 견준 것까지 밝힌다');
+    for (const bad of ['abc', 12, '1'.repeat(201)]) { const r = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: bad }); assert.deepEqual([r.status, r.body.reason], [400, 'whois_bad_r_rp'], j(bad)); }
+    // 빈 r_rp 는 비운 것과 같다(관리자 화면의 둘째 칸을 비우면 지금과 같다)
+    assert.deepEqual((await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: '' })).body, none.body);
   });
   await t('zkl_token: 등록부 root·epoch·그 계정의 자격증명·슬롯·최근 발급·사본이 호출 앞뒤로 같다(D8)', async () => {
     const before = await zklSnap(zoe);

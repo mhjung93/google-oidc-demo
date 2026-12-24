@@ -911,7 +911,7 @@ t('zkLogin 방식 문구: 버튼·설명·로그인 성공·토큰 칸의 머리
 t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서비스 관리자(기록 합치기) — 문장이 참인 범위', () => {
   const ui = S.ui, save = { w: S.wrapper, p: S.page, n: S.noSnap };
   const keys = Object.keys(ui).filter((k) => k.startsWith('admin_attack_') || k.startsWith('rp_attack_'));
-  for (const k of ['admin_attack_visits_title', 'admin_attack_visits_desc', 'admin_attack_visits_all', 'admin_attack_visits_empty', 'admin_attack_zkid_unknown', 'admin_attack_zkid_matched',
+  for (const k of ['admin_attack_visits_title', 'admin_attack_visits_desc', 'admin_attack_visits_all', 'admin_attack_visits_empty', 'admin_attack_zkid_unknown', 'admin_attack_whois_rrp_label', 'admin_attack_whois_found_recomputed', 'admin_attack_whois_collusion', 'admin_attack_whois_rrp_hint', 'admin_attack_whois_recomputed_note', 'admin_attack_match_auid_s_recomputed',
     'admin_attack_whois_title', 'admin_attack_whois_desc', 'admin_attack_whois_btn', 'admin_attack_whois_found', 'admin_attack_whois_none', 'admin_attack_whois_failed',
     'rp_attack_title', 'rp_attack_desc', 'rp_attack_export_btn', 'rp_attack_link_btn', 'rp_attack_sum_zkl', 'rp_attack_sum_zkid', 'rp_attack_paste_empty', 'rp_attack_err_bad_json', 'rp_attack_err_bad_format', 'rp_attack_err_same_service', 'rp_attack_err_mine_bad', 'rp_attack_pairs_none']) assert.ok(keys.includes(k), k);
   try {
@@ -937,16 +937,17 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     assert.ok(ciaHtml.includes('<h3 data-i18n="admin_attack_whois_title">RP 가 건넨 식별자로 사용자 찾기</h3>') && ciaHtml.includes("'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기'"), 'cia_admin.html 의 기본 글자');
     assert.ok(rpHtml.includes('<h3 data-i18n="rp_attack_title">다른 RP 와 기록 합치기</h3>'), 'rp_admin.html 의 기본 글자');
     for (const h of [ciaHtml, rpHtml]) assert.equal(/서비스가 건넨 식별자|다른 서비스와 기록/.test(h), false, '옛 제목이 화면에 남았다');
-    // zkIdP 줄: 한 일과 본 것 — matched 가 0 일 때만 "알 수 없음", 아니면 그 수를 그대로
-    // 2026-12-24 고치기 F2(검토 I2): 견주는 대상은 승인된 RP 다(cia.js approvedArids — status approved) — "등록된" 이 아니다; 등록부 없는 구성의 zkIdP 는 계정에 arid_s 를 남기므로 "이 기록에는" 남기지 않는다고만 말한다
-    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }), '알 수 없음 — 가려진 값을 승인된 RP 2개와 견줬으나 같은 것이 없음');
-    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('1') && !Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('알 수 없음'));
-    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }).includes('승인된 RP 2개'), Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }));
-    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, { n: 2 }, 'en'), 'Unknown — the hidden value was compared with 2 approved RPs and none was the same');
-    assert.ok(Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }, 'en').includes('of 2 approved RPs'), Demo_t(ui.admin_attack_zkid_matched, { n: 2, m: 1 }, 'en'));
+    // zkIdP 줄(2026-12-24 사용자 결정 D1): 결과가 정해진 대조(arid_s 를 날 arid 와 견줌)를 걷었다 — zkIdP 가 실제로 받은 것만(가려진 값뿐, r_rp 는 오지 않는다). 등록부 없는 구성의 zkIdP 는 계정에 arid_s 를 남기므로 "이 기록에는" 남기지 않는다고만 말한다
+    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, {}), '알 수 없음 — 발급 요청에 온 것은 가려진 값(arid_s)뿐이고, 그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않습니다');
+    assert.equal('admin_attack_zkid_matched' in ui, false, '결과가 정해진 대조의 문구가 남았다');
     { const dk = S.text(ui.admin_attack_visits_desc, 'ko'), de = S.text(ui.admin_attack_visits_desc, 'en');
-      assert.ok(dk.includes('승인된 RP 들의 arid 와 견주고, 이 기록에는 남기지 않습니다'), dk); assert.ok(de.includes('approved RP') && de.includes('not kept in this record'), de);
-      for (const k of ['admin_attack_visits_desc', 'admin_attack_zkid_unknown', 'admin_attack_zkid_matched']) for (const l of ['ko', 'en']) assert.equal(/등록된|registered/.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
+      assert.ok(dk.includes('그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않고, 가려진 값도 이 기록에는 남기지 않습니다'), dk); assert.ok(de.includes('never reaches the zkIdP') && de.includes('not kept in this record'), de);
+      assert.equal(/견주고|견줬으나/.test(dk), false, `정해진 대조를 말한다: ${dk}`);
+      for (const k of ['admin_attack_visits_desc', 'admin_attack_zkid_unknown']) for (const l of ['ko', 'en']) assert.equal(/등록된|registered/.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
+    // 공모(D1): 짝으로 찾았을 때의 두 줄, 짝 없이 못 찾았을 때의 한 줄
+    assert.equal(Demo_t(ui.admin_attack_whois_found_recomputed, { email: 'z@x', name: 'zkONE', uid: '12' }), 'z@x — RP zkONE 에 로그인한 사용자입니다. 같은 값: 이 계정의 auid 와 그 RP 의 arid, 건넨 r_rp 로 다시 계산한 auid_s (uid 12)');
+    assert.ok(Demo_t(ui.admin_attack_whois_collusion, {}).includes('공모'));
+    assert.equal(Demo_t(ui.admin_attack_whois_rrp_hint, {}), 'auid_s 는 RP 가 r_rp 를 함께 건네면 다시 계산해 견줄 수 있습니다.');
     // 사용자 찾기의 못 찾음: "기록에 없습니다 — 견준 것" 까지만, 단정하지 않는다
     const none = Demo_t(ui.admin_attack_whois_none, { n: 3 });
     assert.ok(none.startsWith('이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 3개의 '), none);
@@ -955,9 +956,9 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     assert.equal(Demo_t(ui.rp_attack_sum_zkl, { a: 2, b: 3, k: 6 }), 'zkLogin 방식 기록 2 × 3 쌍 가운데 6쌍이 이어짐');
     assert.equal(Demo_t(ui.rp_attack_sum_zkid, { c: 1, d: 2, k: 0, names: 'ppid·r_s' }), 'zkIdP 로 로그인 기록 1 × 2 쌍 가운데 0쌍 — 견준 값: ppid·r_s');
   } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
-  for (const c of ['whois_bad_value']) { const r = S.reasons[c]; assert.ok(r && r.where === 'aa', c); for (const l of S.langs) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${c}.${l}.${f}`); assert.equal(/['’]/.test(r.en.title + r.en.cause + r.en.action), false); }
+  for (const c of ['whois_bad_value', 'whois_bad_r_rp']) { const r = S.reasons[c]; assert.ok(r && r.where === 'aa', c); for (const l of S.langs) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${c}.${l}.${f}`); assert.equal(/['’]/.test(r.en.title + r.en.cause + r.en.action), false); }
   const adminHtml = fs.readFileSync(new URL('../mode3/cia_admin.html', import.meta.url), 'utf8'), rpAdminHtml = fs.readFileSync(new URL('../mode3/rp_admin.html', import.meta.url), 'utf8');
-  for (const id of ['secAttackVisits', 'visitsAccount', 'visits', 'secAttackWhois', 'whoisValue', 'whoisBtn', 'whoisResult']) assert.ok(adminHtml.includes(`id="${id}"`), id);
+  for (const id of ['secAttackVisits', 'visitsAccount', 'visits', 'secAttackWhois', 'whoisValue', 'whoisRrp', 'whoisBtn', 'whoisResult']) assert.ok(adminHtml.includes(`id="${id}"`), id);
   for (const name of ['lastZkl', 'admin_col_seen_zkl', 'admin_zkl_note']) assert.equal(adminHtml.includes(name), false, `cia_admin.html 에 걷은 이름 ${name}`);
   for (const id of ['attackCard', 'attackExportBtn', 'attackExport', 'attackExportCopy', 'attackPaste', 'attackLinkBtn', 'attackResult']) assert.ok(rpAdminHtml.includes(`id="${id}"`), id);
   assert.ok(rpAdminHtml.includes('<script src="/common/attack_link.js"></script>'), 'rp_admin.html 이 맞추는 식을 읽지 않는다');

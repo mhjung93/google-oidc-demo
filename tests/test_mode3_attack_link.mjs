@@ -10,7 +10,7 @@ let fails = 0; async function t(n, f) { try { await f(); console.log('ok   -', n
 const svc = (name, arid) => ({ name, arid, origin: `https://${name}.test` });
 const exp = (service, records) => ({ service, exportedAt: '2026-12-23T00:00:00.000Z', records });
 const zkl = (sub, ppid, custodyAddress, at = '2026-12-23T01:00:00.000Z') => ({ via: 'zkl', at, ids: { sub, ppid, custodyAddress } });
-const zkid = (n, at = '2026-12-23T02:00:00.000Z') => ({ via: 'zkid', at, ids: { ppid: `1${n}1`, account: `0x${String(n).repeat(40).slice(0, 40)}`, pk_i: `2${n}2`, auid_s: `3${n}3`, arid_s: `4${n}4`, r_s: `5${n}5` } });
+const zkid = (n, at = '2026-12-23T02:00:00.000Z') => ({ via: 'zkid', at, ids: { ppid: `1${n}1`, account: `0x${String(n).repeat(40).slice(0, 40)}`, pk_i: `2${n}2`, auid_s: `3${n}3`, arid_s: `4${n}4`, r_s: `5${n}5`, r_rp: `6${n}6` } });   // r_rp: 2026-12-24 사용자 결정 D1 — 서비스가 정한 값도 내보낸다(로그인마다 달라 0쌍 그대로)
 const ONE = svc('zkone', '1001'), TWO = svc('zktwo', '2002');
 
 await t('norm: 10진·0x16진은 같은 10진 글자로(앞자리 0·대소문자·앞뒤 공백 무시), 숫자가 아닌 글자·빈 값·200자 넘는 값·글자가 아닌 값은 null', () => {
@@ -32,7 +32,7 @@ await t('같은 sub 로 이어진다: zkLogin 방식 기록 1 × 1 쌍 가운데
 await t('zkIdP 로 로그인 기록끼리는 0쌍 — 요약에 기록 수와 견준 값의 이름(두 기록에 나온 것 전부, 정렬)', () => {
   const r = L.link(exp(ONE, [zkid(1), zkid(2)]), exp(TWO, [zkid(3)]));
   assert.equal(r.error, null); assert.deepEqual(r.pairs, []);
-  assert.deepEqual(r.summary.zkid, { mine: 2, theirs: 1, linked: 0, compared: ['account', 'arid_s', 'auid_s', 'pk_i', 'ppid', 'r_s'] });
+  assert.deepEqual(r.summary.zkid, { mine: 2, theirs: 1, linked: 0, compared: ['account', 'arid_s', 'auid_s', 'pk_i', 'ppid', 'r_rp', 'r_s'] });
   assert.deepEqual(r.summary.zkl, { mine: 0, theirs: 0, linked: 0 });
 });
 
