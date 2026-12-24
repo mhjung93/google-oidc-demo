@@ -1128,7 +1128,8 @@ try {
         assert.ok(v.includes(`끝내기의 c = ${n + 1n}, 함께 보낸 거래의 nonce = ${n}`), v);
         assert.ok(v.includes(`거래: 계정이 받았습니다 — nonce ${n} 은 c = ${n + 1n} 보다 작아 끝내기가 먼저 실려도 이 세션의 거래입니다.`), v);
         assert.ok(v.includes(`끝내기: 계정에 적혔습니다(c = ${n + 1n}) — 이 세션 키의 거래는 nonce ${n + 1n} 부터 받지 않습니다.`), v);
-        assert.ok(['tx', 'end'].includes(first), `먼저 채굴된 것: ${first} — ${v}`); assert.ok(v.includes('먼저 채굴된 것:') && v.includes('낸 길 — 거래: 평소 길 · 끝내기: 평소 길'), v);
+        // 2026-12-24 사용자 결정 D2: 서비스가 두 거래를 만나는 자리에서 같은 순간에 낸다 — 낸 길은 그 줄에(노드 하나면 "평소 길")
+        assert.ok(['tx', 'end'].includes(first), `먼저 채굴된 것: ${first} — ${v}`); assert.ok(v.includes('먼저 채굴된 것:') && v.includes('서비스가 두 거래를 같은 순간에 냈습니다 — 거래: 평소 길 · 끝내기: 평소 길'), v);
         assert.equal(links.length, 2, j(links));
         for (const l of links) { assert.equal(l.href, `${EXPLORER}/tx/${l.title}`, j(l)); assert.equal((await chainRead.getTransactionReceipt(l.title))?.status, 1, j(l)); }
         assert.ok(!/릴레이|\bRP\b/.test(v), v); }
@@ -1177,7 +1178,7 @@ try {
       await clearResult(r_s); await up.click(`${P(r_s)} .race-send`); await settled(r_s);
       await up.unroute(LANE_RE);
       { const v = await text(up, `${P(r_s)} .race-result`), first = await up.$eval(`${P(r_s)} .race-result`, (e) => e.dataset.first ?? '');
-        assert.ok(v.includes('낸 길 — 거래: 노드 2 · 끝내기: 노드 3'), v);
+        assert.ok(v.includes('거래: 노드 2 · 끝내기: 노드 3'), v);
         const txHash = await up.$eval(`${P(r_s)} .race-result a.race-tx-link`, (a) => a.title);
         const ok = (await chainRead.getTransactionReceipt(txHash))?.status === 1;
         assert.ok(v.includes(`끝내기의 c = ${m}, 함께 보낸 거래의 nonce = ${m}`), v);
@@ -1185,6 +1186,18 @@ try {
         else { assert.equal(first, 'tx', v); assert.equal(ok, true, '거래가 먼저인데 거절됐다'); assert.ok(v.includes('거래: 계정이 받았습니다 — 끝내기보다 먼저 채굴돼 그때는 세션이 끝나 있지 않았습니다.'), v); }
         console.log(`      c = n 의 실제 순서: ${first === 'end' ? '끝내기 먼저' : '거래 먼저'}`); }
       await shot(up, 'user_race_now');
+      // 2026-12-24 사용자 결정 D2: 판 기록 — 세 판(c = n + 1 · 끝난 세션의 c = n + 1 · 새 세션의 c = n)이 "연결된 서비스" 카드 아래 표에 쌓이고, 요약 두 줄은 기록에서 센 값. 새로 고쳐도 남는다
+      const logOf = async () => { await up.waitForFunction(() => document.querySelectorAll('#raceLog tbody tr').length >= 3, null, { timeout: 15_000 }); return up.evaluate(() => ({ rows: [...document.querySelectorAll('#raceLog tbody tr')].map((tr) => ({ c: tr.dataset.cMode, tx: tr.dataset.tx, cells: [...tr.cells].map((x) => x.textContent.replace(/\s+/g, ' ').trim()) })), sum: Object.fromEntries([...document.querySelectorAll('#raceLog [data-sum]')].map((e) => [e.dataset.sum, e.textContent.trim()])) })); };
+      { const L1 = await logOf();
+        assert.deepEqual(L1.rows.map((r) => r.c), ['next', 'next', 'now'], j(L1));
+        assert.deepEqual(L1.rows.slice(0, 2).map((r) => r.tx), ['passed', 'rejected'], j(L1));
+        assert.ok(L1.rows[1].cells[4].startsWith('거절 — SessionBounded'), j(L1.rows[1]));
+        assert.equal(L1.sum.next, 'c = n + 1: 2판 — 거래 통과 1 · 거절 1', j(L1.sum));
+        assert.match(L1.sum.now, /^c = n: 1판 — 거래 통과 [01] · 거절 [01]$/, j(L1.sum));
+        assert.equal(await up.$$eval('#raceLog tbody a', (as) => as.length) >= 5, true, '판 기록의 해시 링크');
+        await up.reload(); await openUser(up);
+        const L2 = await logOf(); assert.deepEqual(L2.rows.map((r) => r.cells.slice(2)), L1.rows.map((r) => r.cells.slice(2)), '새로 고친 뒤 판 기록이 다르다');
+        await shot(up, 'user_race_log'); }
       await rpPage.close(); await up.close();
     } finally { await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidR }).catch(() => {}); }
   });

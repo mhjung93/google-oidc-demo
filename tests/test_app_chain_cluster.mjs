@@ -7,6 +7,7 @@
 //      c = n + 1 · c = n 을 CLUSTER_SERVICE_TRIALS 번씩(시도마다 새로 로그인 — 한 판이 그 세션을 끝낸다). 모든 시도에서 중계가 200 이고 relay_gas 가 없다(2026-12-24 셀프 피드백 고치기 G1 —
 //      그전에는 중계의 가스 추정이 블록을 고정하지 않아 geth 의 이분 탐색 도중 끝내기가 실리면 엉뚱한 값으로 relay_gas(cap) 가 났다: c = n 에서 12번 중 9번).
 //      c = n + 1 은 모두 통과, c = n 은 끝내기가 먼저 채굴된 시도만 체인에서 SessionBounded(영수증 status 0). 두 순서의 수를 출력한다(순서 자체는 단언하지 않는다)
+//      2026-12-24 사용자 결정 D2: 서비스가 두 거래를 만나는 자리에서 같은 순간에 낸다 — 모든 시도에서 두 답의 met 이 true
 // :8545·운영 이름·운영 포트를 쓰지 않는다. tests/test_app_chain_nodes.mjs(같은 이름·포트)와 동시에 돌리지 않는다 — run_tests.sh cluster 가 차례로 돌린다.
 //   node tests/test_app_chain_cluster.mjs            CLUSTER_TRIALS=8(기본, 사례 2 의 c 고르기마다 시도 수) · CLUSTER_SERVICE_TRIALS=6(기본, 사례 3 의 c 고르기마다 시도 수)
 import fs from 'node:fs';
@@ -169,6 +170,8 @@ async function caseService() {
         assert.equal(rt.status, 200, `${tag}: 중계가 거래를 내지 않았다 — ${rt.status} ${j(rt.body)}`); assert.notEqual(rt.body.reason, 'relay_gas', `${tag}: ${j(rt.body)}`);
         assert.equal(re.status, 200, `${tag}: ${j(re.body)}`); assert.equal(re.body.ok, true, `${tag}: ${j(re.body)}`); assert.equal(re.body.atNonce, c.toString());
         assert.equal(rt.body.lane, 'n2', j(rt.body)); assert.equal(re.body.lane, 'n3', j(re.body));
+        // 2026-12-24 사용자 결정 D2: 서비스가 두 거래를 같은 순간에 낸다(만나는 자리) — 두 답 모두 met: true
+        assert.equal(rt.body.met, true, `${tag}: ${j(rt.body)}`); assert.equal(re.body.met, true, `${tag}: ${j(re.body)}`);
         const [rcT, rcE] = [await provider.getTransactionReceipt(rt.body.txHash), await provider.getTransactionReceipt(re.body.txHash)];
         assert.equal(rcE.status, 1, `${tag}: 끝내기가 거절됐다`);
         assert.equal(rt.body.blockNumber, rcT.blockNumber); assert.equal(rt.body.txIndex, rcT.index); assert.equal(re.body.blockNumber, rcE.blockNumber); assert.equal(re.body.txIndex, rcE.index);
@@ -189,7 +192,7 @@ async function caseService() {
       }
     }
     const s = (m) => `${SERVICE_TRIALS}번 — 거래 먼저 ${counts[m].tx} · 끝내기 먼저 ${counts[m].end}`;
-    console.log(`      서비스를 거친 경합(중계 n2 · 끝내기 n3 동시): c = n + 1: ${s('next')}, 거래 통과 ${counts.next.passed}/${SERVICE_TRIALS}, 그 뒤 거래 SessionBounded ${SERVICE_TRIALS}/${SERVICE_TRIALS} · c = n: ${s('now')}, 거래 통과 ${counts.now.passed} · SessionBounded ${counts.now.bounded} · relay_gas 0`);
+    console.log(`      서비스를 거친 경합(중계 n2 · 끝내기 n3 — 같은 순간에 냄, met 모두 true): c = n + 1: ${s('next')}, 거래 통과 ${counts.next.passed}/${SERVICE_TRIALS}, 그 뒤 거래 SessionBounded ${SERVICE_TRIALS}/${SERVICE_TRIALS} · c = n: ${s('now')}, 거래 통과 ${counts.now.passed} · SessionBounded ${counts.now.bounded} · relay_gas 0`);
     return `로그인 → 거래·끝내기 race 동시(시도마다 새 세션): lane n2·n3(13번·14번), 중계 200 ${SERVICE_TRIALS * 2}/${SERVICE_TRIALS * 2}, c = n + 1 거래 통과 ${counts.next.passed}/${SERVICE_TRIALS}(그 뒤 거래 SessionBounded), c = n 은 끝내기 먼저 ${counts.now.end}번만 SessionBounded`;
   } finally {
     await stack.stop();

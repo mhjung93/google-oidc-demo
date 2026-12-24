@@ -1491,7 +1491,11 @@ t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 �
     assert.equal(/\bRP\b|릴레이|relay/i.test(`${S.ui[k].ko} ${S.ui[k].en}`), false, `${k}: 사용자 화면에 RP·릴레이`);
   }
   assert.equal(S.ui.wallet_race_open.ko, '거래와 끝내기를 함께 보내기'); assert.equal(S.ui.wallet_race_open.en, 'Send a transaction and end the session together');
-  assert.equal(S.ui.wallet_race_c_next.ko, 'c = n + 1 — 함께 보낸 거래까지 허용'); assert.equal(S.ui.wallet_race_c_now.ko, 'c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)');
+  // 2026-12-24 사용자 결정 D2: 스펙의 이름 뒤에 뜻을 붙였다 — c = n 은 끝내기가 실행되는 순간의 nonce 로 끝내던 방식과 거래의 결과가 같다
+  assert.ok(S.ui.wallet_race_c_next.ko.startsWith('c = n + 1 — 함께 보낸 거래까지 허용') && S.ui.wallet_race_c_next.ko.includes('어느 쪽이 먼저 채굴돼도'), S.ui.wallet_race_c_next.ko);
+  assert.ok(S.ui.wallet_race_c_now.ko.startsWith('c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)') && S.ui.wallet_race_c_now.ko.includes('끝내기가 실행되는 순간의 nonce 로 끝내던 방식과 거래의 결과가 같습니다'), S.ui.wallet_race_c_now.ko);
+  for (const k of ['wallet_race_met', 'wallet_race_not_met', 'wallet_race_log_title', 'wallet_race_log_sum_now', 'wallet_race_log_sum_next', 'wallet_session_end_counted']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, k); }
+  assert.equal(S.ui.wallet_session_end_counted.ko, '아직 실리지 않은 거래(nonce {n})까지 이 세션의 것으로 셌습니다 — c = {c}.');
   assert.equal(S.ui.wallet_race_send.ko, '함께 보내기');
   assert.ok(S.ui.confirm_race_end.ko.includes('{svc}') && S.ui.confirm_race_end.ko.includes('되돌릴 수 없습니다'), S.ui.confirm_race_end.ko);
   assert.equal(S.ui.console_session_at.ko, '끝내기의 c');

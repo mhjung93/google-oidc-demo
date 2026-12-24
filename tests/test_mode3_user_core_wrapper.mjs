@@ -1103,6 +1103,72 @@ try {
     }
     const after = await relayTx(F, rs); assert.equal(after.rec.body.ok, true, `다음 거래: ${j(after.rec.body)}`);
   });
+  // 2026-12-24 사용자 결정 D2("같은 순간에 내기 + 판 표"): sendWithEnd 한 판이 끝날 때마다 지갑이 그 판을 기록(raceLog — 가장 최근 20판, 저장소)에 더한다 — status() 가 싣고, "모두 지우기"(wipe)가 지운다
+  await t('D2: 함께 보내기의 판 기록 — 한 판마다 한 줄(시각·서비스·n·c·고른 c·먼저 채굴된 것·만남·두 쪽의 결과·해시), status().raceLog 로 읽고 새 코어(새로 고침)에서도 남는다; 가장 최근 20판; wipe 가 지운다', async () => {
+    const F = await raceBrowser('d2');
+    const a = await wlogin(F, 'g-race-d2'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const r1 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'next' }); assert.equal(r1.status, 200, j(r1.body));
+    F.relayMode = 'gas';
+    const r2 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'now' }); assert.equal(r2.status, 200, j(r2.body));
+    const log = (await F.core.status()).body.raceLog;
+    assert.ok(Array.isArray(log) && log.length === 2, j(log));
+    const [x1, x2] = log;
+    assert.deepEqual([x1.svc, x1.arid, x1.n, x1.c, x1.cMode, x1.first, x1.tx.outcome, x1.end.outcome, x1.tx.hash, x1.end.hash], [s.serviceName ?? new URL(s.origin).host, String(s.arid), r1.body.n, r1.body.c, 'next', r1.body.first, 'passed', 'recorded', r1.body.tx.txHash, r1.body.end.txHash], j(x1));
+    assert.ok(x1.met === true || x1.met === false || x1.met === null, j(x1)); assert.ok(Math.abs(Date.parse(x1.at) - Date.now()) < 120_000, x1.at);
+    assert.deepEqual([x2.cMode, x2.tx.outcome, x2.tx.hash, x2.first], ['now', 'unsent', null, null], j(x2));
+    assert.deepEqual(await F.kv.get('raceLog'), log, '저장소의 기록과 다르다');
+    // 가장 최근 20판만
+    await F.kv.set('raceLog', Array.from({ length: 25 }, (_, i) => ({ ...x1, n: String(i) })));
+    F.relayMode = 'gas';
+    await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'now' });
+    const l2 = (await F.core.status()).body.raceLog; assert.equal(l2.length, 20, j(l2.length)); assert.equal(l2[0].n, '6'); assert.equal(l2.at(-1).cMode, 'now');
+    await F.core.wipe(); assert.deepEqual((await F.core.status()).body.raceLog, [], '모두 지우기가 판 기록을 남겼다');
+  });
+  // ---- 2026-12-24 사용자 결정 D3("보낸 거래까지 세기"): c 를 주지 않은 끝내기의 c = max(체인의 지금 nonce, 이 세션 키로 보냈고 아직 결과를 모르는 거래의 가장 큰 nonce + 1) ----
+  // hardhat 에서 "보냈지만 아직 안 실린" 상태: 자동 채굴을 잠깐 끄고 중계로 보낸 뒤(풀에 남는다) 지갑에 그 거래를 적고(noteSentTx — nonce 와 함께) 풀에서 그 거래를 뺀다(hardhat_dropTransaction).
+  // 그 뒤 자동 채굴을 켠다 — 지갑에는 결과를 모르는 거래(nonce n)가 남고, 같은 calldata 를 다시 보내면 끝내기 뒤에 실린다
+  await t('D3: 결과를 모르는 보낸 거래(nonce n)가 있으면 c 를 주지 않은 끝내기의 c = n + 1(답에 countedNonce) — 그 거래가 끝내기 뒤에 실려도 통과한다', async () => {
+    const F = await raceBrowser('d3a');
+    const a = await wlogin(F, 'g-race-d3a'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const first = await relayTx(F, rs); assert.equal(first.rec.body.ok, true, `시험 전제(배포): ${j(first.rec.body)}`);
+    const n = await walletAt(s.account, provider).nonce();
+    const p = await F.core.prepareTx({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' }); assert.equal(p.status, 200, j(p.body)); assert.equal(p.body.nonce, n.toString());
+    let relay;
+    await provider.send('evm_setAutomine', [false]);
+    try {
+      relay = await rp.post('/api/mode3/relay', { to: p.body.walletAddr, data: p.body.calldata }, { Origin: wallet.origin }); assert.equal(relay.status, 200, j(relay.body));
+      assert.equal((await F.core.noteSentTx({ r_s: rs, txHash: relay.body.txHash, wallet: p.body.walletAddr, to: null, value: '0', nonce: p.body.nonce })).status, 200);
+      await provider.send('hardhat_dropTransaction', [relay.body.txHash]);
+    } finally { await provider.send('evm_setAutomine', [true]); }
+    assert.equal(await provider.getTransactionReceipt(relay.body.txHash), null, '시험 전제: 그 거래가 실리지 않았다');
+    const e = await F.core.endSession({ r_s: rs }); assert.equal(e.status, 200, j(e.body));
+    assert.equal(e.body.atNonce, (n + 1n).toString(), `보낸 거래를 세지 않았다: ${j(e.body)}`); assert.equal(e.body.countedNonce, n.toString(), j(e.body));
+    assert.equal(await boundOf(s.account, s.pk_i), n + 2n);
+    // 같은 calldata(nonce n)를 다시 보낸다 — 끝내기 뒤에 실려도 이 세션의 거래다
+    const again = await rp.post('/api/mode3/relay', { to: p.body.walletAddr, data: p.body.calldata }, { Origin: wallet.origin }); assert.equal(again.status, 200, j(again.body));
+    assert.equal(again.body.rejected, undefined, j(again.body)); assert.equal((await provider.getTransactionReceipt(again.body.txHash))?.status, 1);
+  });
+  await t('D3: 보낸 거래가 이미 실렸거나(통과) 체인에서 거절됐으면 세지 않는다 — c = 체인의 지금 nonce(countedNonce 없음); 끝낸 뒤 열려 남은 자리(c = n + 1 인데 거래가 나가지 않음)는 "이 세션 끝내기" 가 낮은 c 로 닫는다', async () => {
+    const F = await raceBrowser('d3b');
+    const a = await wlogin(F, 'g-race-d3b'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const ok = await relayTx(F, rs); assert.equal(ok.rec.body.ok, true, j(ok.rec.body));
+    assert.equal((await F.core.demoOverride({ scope: 'fake_sig' })).status, 200);
+    const bad = await relayTx(F, rs); assert.equal(bad.rec.body.rejected, 'BadSignature', j(bad.rec.body));
+    const n = await walletAt(s.account, provider).nonce();
+    // 함께 보내기 c = n + 1 — 거래는 서비스가 내지 않았다(relay_gas): nonce n 의 자리가 열려 남는다
+    F.relayMode = 'gas';
+    const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'next' }); assert.equal(r.status, 200, j(r.body));
+    assert.equal(r.body.end.ok, true, j(r.body.end)); assert.equal(await boundOf(s.account, s.pk_i), n + 2n, '시험 전제: c = n + 1');
+    const e = await F.core.endSession({ r_s: rs }); assert.equal(e.status, 200, `열린 자리를 닫는 끝내기: ${j(e.body)}`);
+    assert.equal(e.body.atNonce, n.toString(), j(e.body)); assert.equal('countedNonce' in e.body, false, `실렸거나 거절된 거래를 셌다: ${j(e.body)}`);
+    assert.equal(await boundOf(s.account, s.pk_i), n + 1n, '자리가 닫히지 않았다');
+    assert.equal((await sessionOf(F, a.ch)).ended?.atNonce, n.toString(), '세션 상자의 c(G4)');
+    // 이제 열린 자리가 없다 — 다시 누르면 체인에서 SessionAlreadyEnded
+    const e2 = await F.core.endSession({ r_s: rs }); assert.equal(e2.status, 409, j(e2.body)); assert.equal(e2.body.rejected, 'SessionAlreadyEnded');
+  });
   // ---- 2026-12-20(9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — recordTx 는 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 상태만 보고 가리지 않는다) ----
   /** 준비한 거래의 calldata 를 바꿔(mutate(dec) → 새 calldata) 중계로 보내고 recordTx 가 끝낼 때까지. { relay, rec } */
   const relayMutated = async (b, rs, mutate) => {

@@ -70,6 +70,31 @@ try {
     const r = await end(b);
     assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.ok, true, j(r.body)); assert.equal('lane' in r.body, false, j(r.body)); assert.equal(await fromOf(r.body.txHash), MAIN);
   });
+  // ---- 2026-12-24 사용자 결정 D2("같은 순간에 내기"): race 인 중계와 끝내기는 준비를 마친 뒤 (PPID, pk_i) 의 만나는 자리에서 기다렸다가 같은 순간에 낸다(짝이 상한 안에 오지 않으면 혼자) ----
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  await t('D2: race 중계와 race 끝내기가 같은 (PPID, pk_i) 로 동시에 오면 만나서 같은 순간에 낸다 — 두 답 모두 met: true, 길은 n2·n3', async () => {
+    const x = await tx(), b = await endBody();
+    const [r, e] = await Promise.all([relay({ to: x.walletAddr, data: x.calldata, race: true }), end({ ...b, race: true })]);
+    assert.equal(r.status, 200, j(r.body)); assert.equal(e.status, 200, j(e.body));
+    assert.equal(r.body.met, true, j(r.body)); assert.equal(e.body.met, true, j(e.body));
+    assert.equal(r.body.lane, 'n2'); assert.equal(e.body.lane, 'n3');
+  });
+  await t('D2: 짝이 오지 않은 race 중계는 상한(MODE3_RACE_MEET_MS 기본 3초) 뒤 혼자 낸다 — met: false; race 없는 요청에는 met 칸이 없다', async () => {
+    const x = await tx(), t0 = Date.now();
+    const r = await relay({ to: x.walletAddr, data: x.calldata, race: true });
+    assert.equal(r.status, 200, j(r.body)); assert.equal(r.body.met, false, j(r.body)); assert.ok(Date.now() - t0 >= 2800, `상한 전에 냈다: ${Date.now() - t0}ms`);
+    const y = await tx(); const r2 = await relay({ to: y.walletAddr, data: y.calldata });
+    assert.equal(r2.status, 200, j(r2.body)); assert.equal('met' in r2.body, false, j(r2.body));
+  });
+  await t('D2: 짝이 거래를 내기 전에 끝나면(받는 주소가 이 서비스의 계정이 아님 — relay_bad_target) 기다리던 끝내기가 곧바로 혼자 낸다 — met: false, 상한을 기다리지 않는다', async () => {
+    const x = await tx(), b = await endBody(), t0 = Date.now();
+    const endP = end({ ...b, race: true });
+    await sleep(400);   // 끝내기가 먼저 만나는 자리에서 기다린다
+    const rb = await relay({ to: info.factoryAddress, data: x.calldata, race: true });
+    assert.equal(rb.status, 400, j(rb.body)); assert.equal(rb.body.reason, 'relay_bad_target', j(rb.body));
+    const e = await endP;
+    assert.equal(e.status, 200, j(e.body)); assert.equal(e.body.met, false, j(e.body)); assert.ok(Date.now() - t0 < 2500, `짝이 끝났는데 상한까지 기다렸다: ${Date.now() - t0}ms`);
+  });
   for (const [label, env, warn] of [
     ['B 만 없음', { MODE3_RACE_RPC_A: HH, MODE3_RACE_RPC_B: '' }, true],
     ['A 만 없음', { MODE3_RACE_RPC_A: '', MODE3_RACE_RPC_B: HH }, true],

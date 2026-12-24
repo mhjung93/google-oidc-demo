@@ -2,7 +2,7 @@
 // 2026-12-24 고치기 F13(재검토 I-1): 누르기 전에 세션이 이미 끝나 있었으면(endedBefore = 계정에 적힌 c) "그때는 세션이 끝나 있지 않았습니다"(_first)를 말하지 않는다.
 // 그 문장은 끝나 있지 않았음을 읽었을 때(endedBefore === false)만, 못 읽었으면(null) 중립. DOM·체인 없이 돈다. node tests/test_mode3_race_result.mjs
 import assert from 'node:assert/strict';
-import { raceTxOkLine, raceLines, sentOf } from '../mode3/user/race_result.js';
+import { raceTxOkLine, raceLines, sentOf, raceRecordOf, raceSummary } from '../mode3/user/race_result.js';
 
 let fails = 0; function t(n, f) { try { f(); console.log('ok   -', n); } catch (e) { fails++; console.log('FAIL -', n, '\n      ', e.stack ?? e.message); } }
 const b = (o) => ({ n: '5', c: '5', first: 'tx', endedBefore: false, ...o });
@@ -126,6 +126,40 @@ t('L4 — 거래는 나갔고(해시) 결과를 읽지 못함(tx_record_failed·
 t('계정 안 호출 실패(status 1)는 지금 줄 그대로', () => {
   const ls = raceLines({ n: '5', c: '6', first: 'tx', tx: minedTx({ ok: false, status: 1, inner: 'transfer_failed', innerText: null }), end: minedEnd() });
   assert.deepEqual(lineOf(ls, 'wallet_race_tx_'), { key: 'wallet_race_tx_inner', vars: { why: { inner: 'transfer_failed', text: null } } });
+});
+
+// ---- 2026-12-24 사용자 결정 D2("같은 순간에 내기 + 판 표"): 서비스가 두 거래를 같은 순간에 냈는가(met) 줄 · 판 기록(raceRecordOf) · 요약(raceSummary) ----
+t('D2 — 두 쪽이 다 met: true 면 "같은 순간에 냈습니다" 줄(낸 길과 함께), 한쪽이라도 met: false 면 "따로 냈습니다", met 이 없으면(옛 서비스) 낸 길 줄 그대로', () => {
+  const both = (m1, m2) => raceLines({ n: '5', c: '6', first: 'end', endedBefore: false, tx: minedTx({ met: m1 }), end: minedEnd({ met: m2 }) });
+  assert.deepEqual(both(true, true).at(-1), { key: 'wallet_race_met', vars: { tx: { lane: 'n2' }, end: { lane: 'n3' } } });
+  assert.deepEqual(both(true, false).at(-1), { key: 'wallet_race_not_met', vars: { tx: { lane: 'n2' }, end: { lane: 'n3' } } });
+  assert.deepEqual(both(false, false).at(-1), { key: 'wallet_race_not_met', vars: { tx: { lane: 'n2' }, end: { lane: 'n3' } } });
+  assert.deepEqual(both(undefined, undefined).at(-1), { key: 'wallet_race_lanes', vars: { tx: { lane: 'n2' }, end: { lane: 'n3' } } });
+  // 한쪽이 나가지 않았으면 만남을 말하지 않는다 — 낸 길 줄
+  const ls = raceLines({ n: '5', c: '6', first: null, tx: unsentTx('relay_gas', { detail: 'x', met: false }), end: minedEnd({ met: false }) });
+  assert.equal(ls.at(-1).key, 'wallet_race_lanes');
+});
+t('D2 — 판 기록 한 줄(raceRecordOf): 시각·서비스·n·c·고른 c·먼저 채굴된 것·만남·두 쪽의 결과(통과/거절+이름/보내지 않음/모름)·해시', () => {
+  const at = '2026-12-24T01:00:00.000Z', meta = { at, svc: 'zkONE', arid: '77' };
+  const r1 = raceRecordOf({ n: '5', c: '5', cMode: 'now', first: 'end', tx: minedTx({ ok: false, status: 0, rejected: 'SessionBounded', met: true }), end: minedEnd({ atNonce: '5', met: true }) }, meta);
+  assert.deepEqual(r1, { at, svc: 'zkONE', arid: '77', n: '5', c: '5', cMode: 'now', first: 'end', met: true,
+    tx: { outcome: 'rejected', name: 'SessionBounded', hash: H1 }, end: { outcome: 'recorded', name: null, hash: H2, c: '5' } });
+  const r2 = raceRecordOf({ n: '5', c: '6', cMode: 'next', first: 'tx', tx: minedTx({ met: true }), end: minedEnd({ met: false }) }, meta);
+  assert.deepEqual([r2.tx.outcome, r2.end.outcome, r2.met, r2.first], ['passed', 'recorded', false, 'tx']);
+  const r3 = raceRecordOf({ n: '5', c: '6', cMode: 'next', first: null, tx: unsentTx('relay_gas'), end: { ok: false, sent: 'unknown', reason: 'rp_unreachable', txHash: null, rejected: null } }, meta);
+  assert.deepEqual([r3.tx, r3.end.outcome, r3.met], [{ outcome: 'unsent', name: null, hash: null }, 'unknown', null]);
+  const r4 = raceRecordOf({ n: '5', c: '6', cMode: 'next', first: null, tx: { ok: null, sent: 'yes', reason: 'tx_record_failed', txHash: H1 }, end: minedEnd({ ok: false, status: 409, rejected: 'SessionAlreadyEnded' }) }, meta);
+  assert.deepEqual([r4.tx, r4.end.outcome, r4.end.name], [{ outcome: 'unknown', name: null, hash: H1 }, 'rejected', 'SessionAlreadyEnded']);
+  // 확인하지 못한 이름은 이름 없이(확정처럼 쓰지 않는다), 안쪽 호출만 실패한 거래는 계정이 받은 거래(inner)
+  assert.deepEqual(raceRecordOf({ n: '5', c: '6', cMode: 'next', first: 'tx', tx: minedTx({ ok: false, status: 0, rejected: null, rejectedUnconfirmed: 'Expired' }), end: minedEnd() }, meta).tx, { outcome: 'rejected', name: null, hash: H1 });
+  assert.equal(raceRecordOf({ n: '5', c: '6', cMode: 'next', first: 'tx', tx: minedTx({ ok: false, status: 1, inner: 'transfer_failed' }), end: minedEnd() }, meta).tx.outcome, 'inner');
+});
+t('D2 — 요약(raceSummary): 고른 c 마다 판 수·거래 통과(계정이 받음 — 안쪽 호출 실패 포함)·거절·보내지 않음·모름을 기록에서 센 값으로', () => {
+  const rec = (cMode, outcome) => ({ cMode, tx: { outcome } });
+  const s = raceSummary([rec('now', 'passed'), rec('now', 'rejected'), rec('now', 'rejected'), rec('now', 'unknown'), rec('next', 'passed'), rec('next', 'inner'), rec('next', 'unsent')]);
+  assert.deepEqual(s, { now: { total: 4, passed: 1, rejected: 2, unsent: 0, unknown: 1 }, next: { total: 3, passed: 2, rejected: 0, unsent: 1, unknown: 0 } });
+  assert.deepEqual(raceSummary([]), { now: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 }, next: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 } });
+  assert.deepEqual(raceSummary(null), raceSummary([]));
 });
 
 console.log(fails ? `\n${fails} FAIL` : '\nall ok');
