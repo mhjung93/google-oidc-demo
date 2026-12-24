@@ -793,8 +793,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       }
       const btn = document.createElement('button');
       btn.type = 'button';
-      // 빨간 버튼은 되돌릴 수 없는 동작(확인 창이 뜬다)이다 — 이미 끝낸 세션의 끝내기는 보조(테두리) 모양(9부 검토 판정 N9). 2026-12-24 지시문 3 H4 부터 그 버튼에도 확인 창이 뜬다(더 낮은 c 로 열린 자리를 닫을 수 있다) — 모양은 그대로 두었다(조정자에게 물음)
-      btn.className = c.ended ? 'btn-ghost' : 'danger';
+      // 빨간 버튼은 되돌릴 수 없는 동작(확인 창이 뜬다)이다. 이미 끝낸 세션의 끝내기도 빨강이다(2026-12-24 셀프 피드백 — 지시문 3 H4 부터 확인 창이 뜬다: 더 낮은 c 로 열린 자리를 닫을 수 있다.
+      // 그전 9부 검토 판정 N9 의 보조(테두리) 모양은 "아무것도 바꾸지 않는 동작" 이던 때의 것이다)
+      btn.className = 'danger';
       btn.textContent = tt('wallet_end_session') || '이 세션 끝내기';
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
       btn.addEventListener('click', () => endSession(r_s, c, btn));
