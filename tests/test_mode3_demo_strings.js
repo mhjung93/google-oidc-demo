@@ -30,6 +30,8 @@ const REASONS = ['stale_root', 'stale_registry_root', 'root_too_old', 'revalidat
   'locked', 'bad_password', 'zk_assets_unavailable', 'storage_unavailable', 'relay_inactive', 'relay_bad_target', 'relay_bad_calldata', 'relay_gas', 'relay_rate_limited', 'origin_mismatch',
   // 2026-12-20(스펙 §15.3 9부) — 로그인한 적 없는 세션 키의 거절될 거래, 체인이 거절한 세션 끝내기(2026-12-10 의 relay_bad_sig·relay_send_failed 는 없앴다)
   'relay_unknown_session', 'session_end_rejected',
+  // 2026-12-24 셀프 피드백 고치기 G3 — 경합 시연(race: true)의 길 하나(n2·n3)에 닿지 못해 내지 않았다(그전에는 chain_unavailable)
+  'race_lane_unavailable',
   'chain_unavailable', 'rpc_method_blocked', 'no_factory', 'execute_reverted', 'schema_invalid', 'bad_attr',
   // 2026-10-16 Google(OIDC 래퍼) — IdP 의 토큰 검증 코드와 페이지의 GIS 코드
   'oidc_disabled', 'oidc_invalid', 'oidc_nonce_mismatch', 'oidc_unavailable', 'oidc_required', 'gsi_unavailable', 'gsi_origin',
@@ -1574,7 +1576,10 @@ t('고치기 F13·F14: wallet_race_tx_ok_prior·confirm_race_end_prior 가 글�
   const uiSrc = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8');
   const confirmLine = uiSrc.split('\n').find((l) => l.includes('window.confirm(') && l.includes('confirm_race_end')) ?? '';
   assert.ok(confirmLine.includes('c.ended') && confirmLine.includes("'confirm_race_end_prior'") && confirmLine.includes("'confirm_race_end'"), `확인 창 줄: ${confirmLine}`);
-  assert.ok(uiSrc.includes('raceTxOkLine('), 'ui.js 의 거래 줄이 raceTxOkLine 을 쓰지 않는다');
+  // 2026-12-24 셀프 피드백 고치기 G2: 결과 칸 전체의 줄 고르기가 race_result.js 의 raceLines 로 옮겨 갔다 — 거래가 통과한 줄은 그 안에서 raceTxOkLine 이 고른다
+  const rrSrc = fs.readFileSync(new URL('../mode3/user/race_result.js', import.meta.url), 'utf8');
+  assert.ok(uiSrc.includes('raceLines(b)'), 'ui.js 의 결과 칸이 raceLines 를 쓰지 않는다');
+  assert.ok(/if \(tx\.ok === true\) return raceTxOkLine\(b, end\);/.test(rrSrc), 'race_result.js 의 거래 줄이 raceTxOkLine 을 쓰지 않는다');
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

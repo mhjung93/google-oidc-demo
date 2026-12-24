@@ -1188,6 +1188,74 @@ try {
       await rpPage.close(); await up.close();
     } finally { await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidR }).catch(() => {}); }
   });
+  // 2026-12-24 셀프 피드백 고치기 G6·G5·G2: (G6) 세션 상자를 2초마다 다시 그려도 함께 보내기 칸의 입력 포커스가 남는다 — 키보드로 글자마다 지연을 두고 친다(fill 이 아니다)
+  // (G5) 처리 중에 상태 읽기가 한 번 실패해도(IndexedDB 를 잠깐 막는다) 칸·결과가 남고, 다시 누르면 "진행 중" — 같은 판이 두 번 나가지 않는다
+  // (G2) 거래가 서비스에서 나가지 않은 판(relay_gas — 노드 셋에서 본 답을 꾸민다)의 결과 칸: "보내지 않았습니다"·순서 없음·nonce n 의 자리가 열려 있다
+  await t('함께 보내기 칸(셀프 피드백 고치기 G6·G5·G2): 받는 주소를 2초 넘게 천천히 쳐도 포커스·글자가 남는다 → 보내는 동안 상태 읽기가 실패해도 칸·결과가 남고 다시 누르면 "진행 중" → 거래가 relay_gas 로 나가지 않은 판은 "보내지 않았습니다"·채굴 순서 없음·자리 열림', async () => {
+    const R = await newBrowserWith('9e'.repeat(32)), uidR = uidOf(google.provider, 'google-user-RF');
+    const asR = () => { google.setNextSub('google-user-RF'); google.setNextClaims({ email: 'race-focus@example.com', email_verified: true }); };
+    try {
+      asR(); const { rpPage } = await startLogin(R.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+      const up = await openUser(await R.ctx.newPage());
+      const d = await idbDump(up); const [r_s, s] = Object.entries(d.sessions ?? {}).find(([, v]) => String(v.arid) === String(info1.arid)) ?? [];
+      assert.ok(r_s, '시험 전제: zkONE 세션');
+      const P = `.race-panel[data-rs="${r_s}"]`;
+      await up.waitForFunction((x) => [...document.querySelectorAll('#sessionActions dd code')].some((e) => e.title === x), s.PPID, { timeout: 15_000 });
+      await up.evaluate((x) => { const box = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); [...box.querySelectorAll('button')].find((b) => b.textContent === '거래와 끝내기를 함께 보내기').click(); }, s.PPID);
+      await up.waitForSelector(P, { state: 'visible', timeout: 10_000 });
+      // G6: 42자를 글자마다 90ms(약 3.8초 — 2초 주기 다시 그리기를 한 번 넘게 지난다)
+      const ADDR = '0x000000000000000000000000000000000000dEaD';
+      await up.fill(`${P} .race-to`, ''); await up.click(`${P} .race-to`);
+      await up.keyboard.type(ADDR, { delay: 90 });
+      { const st = await up.evaluate((sel) => { const i = document.querySelector(`${sel} .race-to`); return { value: i.value, focused: document.activeElement === i }; }, P);
+        assert.equal(st.value, ADDR, `천천히 친 글자가 남지 않았다(포커스를 잃었다): ${j(st)}`); assert.equal(st.focused, true, j(st)); }
+      // 같은 다시 그리기가 "트랜잭션 보내기" 카드의 입력에도 닿는지(보고만 — 그 칸은 세션 상자 밖이다)
+      { await up.fill('#txTo', ''); await up.click('#txTo'); await up.keyboard.type(ADDR, { delay: 90 });
+        const v = await up.$eval('#txTo', (e) => ({ value: e.value, focused: document.activeElement === e }));
+        console.log(`      G6 "트랜잭션 보내기" 의 받는 주소를 천천히 친 결과: ${v.value === ADDR && v.focused ? '글자·포커스 그대로' : `달라짐 ${j(v)}`}`); }
+      await up.fill(`${P} .race-value`, '0');
+      // G5·G2: 두 요청을 붙잡아 두고(중계는 거래 없이 relay_gas 로 답한다 — 서비스에는 형식이 틀린 본문을 보내 거래가 나가지 않게, 답의 머리말(CORS)은 서비스의 것), 그동안 IndexedDB 를 막아 상태 읽기를 한 번 실패시킨다
+      let release; const gate = new Promise((ok) => { release = ok; });
+      const seen = { relay: 0, end: 0 };
+      await up.route(/\/api\/mode3\/relay$/, async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        seen.relay++; await gate;
+        const res = await route.fetch({ postData: JSON.stringify({ to: '0x0', data: '0x' }) });
+        return route.fulfill({ response: res, status: 400, json: { ok: false, reason: 'relay_gas', detail: 'gas 3768374 > cap 1200000' } });
+      });
+      await up.route(/\/api\/mode3\/session\/end$/, async (route) => { if (route.request().method() !== 'POST') return route.continue(); seen.end++; await gate; return route.continue(); });
+      await up.evaluate(() => { if (window.__idbPatched) return; window.__idbPatched = true; const orig = IDBDatabase.prototype.transaction; IDBDatabase.prototype.transaction = function (...a) { if (window.__failIdb) throw new DOMException('시험 — IndexedDB 를 잠깐 막았다', 'InvalidStateError'); return orig.apply(this, a); }; });
+      const account = await accountAddr(s.factoryAddress, s.PPID);
+      const n = (await chainRead.getCode(account)) === '0x' ? 0n : BigInt(await chainRead.call({ to: account, data: walletInterface.encodeFunctionData('nonce', []) }));
+      const d0 = R.dialogs.length;
+      await up.click(`${P} .race-send`);
+      await up.waitForFunction((sel) => /두 요청을 보내고/.test(document.querySelector(`${sel} .race-result`)?.textContent ?? ''), P, { timeout: 60_000 });
+      assert.equal(R.dialogs.length, d0 + 1, '확인 창');
+      const unread = await up.evaluate(() => Demo.t('user_status_unread'));
+      await up.evaluate(() => { window.__failIdb = true; });
+      await waitText(up, '#sessionActions', unread.slice(0, 20), 10_000);
+      await up.evaluate(() => { window.__failIdb = false; });
+      // 상태가 돌아오면 같은 칸(열린 채·처리 중)이 다시 붙는다 — 다시 누르면 확인 창 없이 "진행 중"
+      await up.waitForSelector(P, { state: 'visible', timeout: 15_000 });
+      await up.click(`${P} .race-send`);
+      await waitText(up, `${P} .busy-note`, '진행 중입니다', 5_000);
+      assert.equal(R.dialogs.length, d0 + 1, '처리 중에 다시 누르니 확인 창이 또 떴다(같은 판을 한 번 더 보내려 했다)');
+      release();
+      await up.waitForFunction((sel) => { const v = document.querySelector(`${sel} .race-result`); return v && (v.classList.contains('ok') || v.classList.contains('bad')); }, P, { timeout: 90_000 });
+      const v = await text(up, `${P} .race-result`);
+      assert.deepEqual(seen, { relay: 1, end: 1 }, `같은 판이 두 번 나갔다: ${j(seen)}`);
+      assert.ok(v.includes(`끝내기의 c = ${n + 1n} · 거래의 nonce = ${n}`) && !v.includes('함께 보낸 거래'), `첫 줄(G2): ${v}`);
+      assert.ok(v.includes('거래를 보내지 않아 채굴 순서가 없습니다.') && !v.includes('두 거래가 모두'), `순서 줄(G2): ${v}`);
+      assert.ok(v.includes('거래: 보내지 않았습니다 — 서비스가 거래를 보내기 전에 거절했습니다 — 이 거래에 드는 가스가 서비스가 정한 상한을 넘습니다.'), `거래 줄(G2·G11 relay_gas 의 까닭): ${v}`);
+      assert.ok(v.includes(`끝내기: 계정에 적혔습니다(c = ${n + 1n})`), v);
+      assert.ok(v.includes(`거래를 보내지 않아 nonce ${n} 의 자리가 이 세션 키에 아직 열려 있습니다`), `열린 자리(G2): ${v}`);
+      assert.equal(await up.$$eval(`${P} .race-result a.race-tx-link`, (as) => as.length), 0, '보내지 않은 거래의 링크');
+      assert.ok(!/릴레이|\bRP\b/.test(v), v);
+      await up.unroute(/\/api\/mode3\/relay$/); await up.unroute(/\/api\/mode3\/session\/end$/);
+      await shot(up, 'user_race_unsent');
+      await rpPage.close(); await up.close();
+    } finally { await R.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidR }).catch(() => {}); }
+  });
   // 2026-11-24(스펙 home-and-account-recovery T1, §6 Q1): 누구에게 로그인하는지 밝히는 이름 — "Google 로 로그인" 처럼
   await t('Google 계정 고르기 화면을 요청하지 않는다: 등록된 브라우저의 로그인은 아는 계정을 login_hint 로 넘기고 prompt 가 없다(prompt=none 도 아니다)', async () => {
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });

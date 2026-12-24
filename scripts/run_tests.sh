@@ -87,6 +87,8 @@ UNIT=(
   tests/test_mode3_race_result.mjs
   # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
   tests/test_mode3_receipt.mjs
+  # 가스 추정을 한 블록에 고정하는 도우미(2026-12-24 셀프 피드백 고치기 G1 — geth 의 pending 추정이 이분 탐색 도중 바뀐 상태를 읽었다) — 대역 provider·mode3_rp.js 소스 훑기
+  tests/test_mode3_estimate.mjs
   tests/test_mode3_prover_client.mjs
   # 탭 사이 저장소 읽고-고쳐-쓰기(2026-12-19 L1) — kv.update 와 두 코어가 같은 칸을 동시에 고치는 경우(대역 provider·fetch)
   tests/test_mode3_kv_update.mjs

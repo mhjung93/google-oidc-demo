@@ -1,6 +1,7 @@
 // tests/test_mode3_rp_lanes.mjs — 경합 시연의 두 길(스펙 2026-12-23 attacks-counter-multinode §4.4): 서비스 설정 MODE3_RACE_RPC_A·MODE3_RACE_RPC_B.
 // 둘 다 있으면 race: true 의 중계 거래는 A(이름 'n2'), 세션 끝내기는 B('n3')의 노드 계정 0 이 낸다. 하나뿐·형식이 틀림·없음이면 평소 길('main'), 길의 노드가 죽어 있으면
-// 평소 길로 돌리지 않고 체인에 닿지 못함(503 chain_unavailable). race 없는 요청은 그대로다.
+// 평소 길로 돌리지 않고 503 race_lane_unavailable + 그 길 이름(lane)(2026-12-24 셀프 피드백 고치기 G3 — 그전에는 chain_unavailable·길 없음이라 화면이 "체인에 연결할 수 없습니다" 라고 했다).
+// race 없는 요청은 그대로다.
 // hardhat :8545 하나로 본다 — A·B 에 같은 hardhat 주소를 준다(길의 계정 = 그 노드의 0번). 서비스의 중계 계정을 5번으로 띄워(MODE3_RELAYER_INDEX) 두 계정을 가른다. :8545·build/mode3 필요. (chain)
 // 노드 셋 위의 같은 장면(n2·n3 가 서로 다른 노드)은 tests/test_app_chain_cluster.mjs(cluster 그룹)가 본다.
 import assert from 'node:assert/strict';
@@ -88,12 +89,12 @@ try {
     });
   }
   const dead = `http://127.0.0.1:${await freePort()}`;
-  await t('길 A 의 노드가 죽어 있음: race 중계는 503 chain_unavailable — 평소 길로 보내지 않는다(어느 계정도 거래를 내지 않음), 응답에 길이 없다; race 없는 중계는 그대로', async () => {
+  await t('길 A 의 노드가 죽어 있음: race 중계는 503 race_lane_unavailable + lane n2(G3) — 평소 길로 보내지 않는다(어느 계정도 거래를 내지 않음, 해시 없음); race 없는 중계는 그대로', async () => {
     await stack.restartRp({ MODE3_RACE_RPC_A: dead, MODE3_RACE_RPC_B: HH });
     const m0 = await sentBy(MAIN), l0 = await sentBy(LANE);
     const x = await tx();
     const r = await relay({ to: x.walletAddr, data: x.calldata, race: true });
-    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'chain_unavailable', j(r.body)); assert.equal('lane' in r.body, false, j(r.body)); assert.equal(r.body.txHash, undefined);
+    assert.equal(r.status, 503, j(r.body)); assert.equal(r.body.reason, 'race_lane_unavailable', j(r.body)); assert.equal(r.body.lane, 'n2', j(r.body)); assert.equal(r.body.txHash, undefined); assert.equal(r.body.maybeSent, undefined);
     assert.equal(await sentBy(MAIN), m0, '평소 길로 보냈다'); assert.equal(await sentBy(LANE), l0);
     const r2 = await relay({ to: x.walletAddr, data: x.calldata });
     assert.equal(r2.status, 200, j(r2.body)); assert.equal(await fromOf(r2.body.txHash), MAIN);
@@ -103,15 +104,15 @@ try {
   await t(`고치기 F4: 길 A 가 죽은 채 race 중계를 ${RATE_DEAD}번 눌러도(모두 503·거래 없음) 같은 계정의 race 없는 중계가 한도(${RATE_DEAD})만큼 통과한다`, async () => {
     await stack.restartRp({ MODE3_RELAY_RATE: String(RATE_DEAD) });   // 길 A 는 위 사례 그대로 죽어 있다(restartRp 의 설정은 쌓인다)
     const x = await tx();
-    for (let i = 0; i < RATE_DEAD; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata, race: true }); assert.deepEqual([r.status, r.body?.reason], [503, 'chain_unavailable'], `${i}: ${j(r.body)}`); }
+    for (let i = 0; i < RATE_DEAD; i++) { const r = await relay({ to: x.walletAddr, data: x.calldata, race: true }); assert.deepEqual([r.status, r.body?.reason, r.body?.lane], [503, 'race_lane_unavailable', 'n2'], `${i}: ${j(r.body)}`); }
     for (let i = 0; i < RATE_DEAD; i++) { const y = await tx(); const r = await relay({ to: y.walletAddr, data: y.calldata }); assert.equal(r.status, 200, `race 없는 중계 ${i + 1}번째: ${j(r.body)}`); }
   });
-  await t('길 B 의 노드가 죽어 있음: race 끝내기는 503 chain_unavailable — 거래 없음, 길 A 의 race 중계는 n2 로 그대로', async () => {
+  await t('길 B 의 노드가 죽어 있음: race 끝내기는 503 race_lane_unavailable + lane n3(G3) — 거래 없음, 길 A 의 race 중계는 n2 로 그대로', async () => {
     await stack.restartRp({ MODE3_RACE_RPC_A: HH, MODE3_RACE_RPC_B: dead });
     const m0 = await sentBy(MAIN), l0 = await sentBy(LANE);
     const b = await endBody(); b.c = '0'; b.sig = signSessionEnd(L.session.wallet, { chainId, wallet: account, pk_i: L.session.pk_i, c: 0n });
     const e = await end({ ...b, race: true });
-    assert.equal(e.status, 503, j(e.body)); assert.equal(e.body.reason, 'chain_unavailable', j(e.body)); assert.equal('lane' in e.body, false, j(e.body));
+    assert.equal(e.status, 503, j(e.body)); assert.equal(e.body.reason, 'race_lane_unavailable', j(e.body)); assert.equal(e.body.lane, 'n3', j(e.body)); assert.equal(e.body.txHash, undefined);
     assert.equal(await sentBy(MAIN), m0, '평소 길로 보냈다'); assert.equal(await sentBy(LANE), l0);
     const x = await tx();
     const r = await relay({ to: x.walletAddr, data: x.calldata, race: true });
@@ -120,7 +121,7 @@ try {
   await t(`고치기 F4: 길 B 가 죽은 채 race 끝내기를 ${RATE_DEAD}번 눌러도(모두 503·거래 없음) 같은 계정의 race 없는 중계가 한도(${RATE_DEAD})만큼 통과한다`, async () => {
     await stack.restartRp({});   // 분당 창을 비운다 — 길 B 는 위 사례 그대로 죽어 있고 한도는 RATE_DEAD 그대로
     const b = await endBody(); b.c = '0'; b.sig = signSessionEnd(L.session.wallet, { chainId, wallet: account, pk_i: L.session.pk_i, c: 0n });
-    for (let i = 0; i < RATE_DEAD; i++) { const e = await end({ ...b, race: true }); assert.deepEqual([e.status, e.body?.reason], [503, 'chain_unavailable'], `${i}: ${j(e.body)}`); }
+    for (let i = 0; i < RATE_DEAD; i++) { const e = await end({ ...b, race: true }); assert.deepEqual([e.status, e.body?.reason, e.body?.lane], [503, 'race_lane_unavailable', 'n3'], `${i}: ${j(e.body)}`); }
     for (let i = 0; i < RATE_DEAD; i++) { const y = await tx(); const r = await relay({ to: y.walletAddr, data: y.calldata }); assert.equal(r.status, 200, `race 없는 중계 ${i + 1}번째: ${j(r.body)}`); }
   });
 } finally {

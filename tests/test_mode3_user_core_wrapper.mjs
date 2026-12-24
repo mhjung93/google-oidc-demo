@@ -133,6 +133,9 @@ try {
           const res = await globalThis.fetch(url, init); const body = await res.json(); b.relayReal = body;
           return new Response(JSON.stringify({ ok: false, reason: 'chain_unavailable', detail: 'test', ...(body.txHash ? { txHash: body.txHash } : {}), ...(body.lane ? { lane: body.lane } : {}) }), { status: 503, headers: { 'Content-Type': 'application/json' } });
         }
+        // 2026-12-24 셀프 피드백 고치기 G2·G3: 서비스로 보내지 않고 "거래를 내지 않았다" 는 서비스의 답을 꾸민다 — 'gas' 는 노드 셋에서 본 relay_gas(cap), 'lane_down' 은 경합 길 n2 가 내려간 답
+        if (mode === 'gas') return new Response(JSON.stringify({ ok: false, reason: 'relay_gas', detail: 'gas 3768374 > cap 1200000' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+        if (mode === 'lane_down') return new Response(JSON.stringify({ ok: false, reason: 'race_lane_unavailable', lane: 'n2', detail: 'test' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
       }
       if (mine) b.sent.push({ url: u, body: JSON.parse(init.body) });
       if (mine && b.beforeSend) await b.beforeSend(u, JSON.parse(init.body));
@@ -937,6 +940,7 @@ try {
       const { tx, end } = r.body;
       assert.equal(end.ok, true, j(end)); assert.equal(end.atNonce, c.toString()); assert.equal(end.lane, 'main'); assert.match(end.txHash, /^0x[0-9a-f]{64}$/);
       assert.equal(tx.lane, 'main'); assert.match(tx.txHash, /^0x[0-9a-f]{64}$/);
+      assert.deepEqual([tx.sent, end.sent], ['yes', 'yes'], `둘 다 나간 판의 sent(G2): ${j(r.body)}`);
       for (const y of [tx, end]) { const rc = await provider.getTransactionReceipt(y.txHash); assert.equal(y.blockNumber, rc.blockNumber); assert.equal(y.txIndex, rc.index); }
       assert.equal(r.body.first, order === 'end-first' ? 'end' : 'tx', `먼저 채굴된 쪽: ${j(r.body)}`);
       if (txPasses) { assert.equal(tx.ok, true, j(tx)); assert.equal(tx.rejected, null); assert.equal(tx.status, 1); }
@@ -962,6 +966,7 @@ try {
     const r = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0' });
     assert.equal(r.status, 200, j(r.body));
     assert.equal(r.body.end.ok, false); assert.equal(r.body.end.reason, 'rp_unreachable'); assert.equal(r.body.end.txHash, null); assert.equal(r.body.first, null);
+    assert.equal(r.body.end.sent, 'unknown', `닿지 못한 쪽은 나갔는지 모른다(G2): ${j(r.body.end)}`); assert.equal(r.body.tx.sent, 'yes', j(r.body.tx));
     assert.equal(r.body.tx.ok, true, j(r.body.tx));
     assert.equal(await boundOf(s.account, s.pk_i), 0n, '끝내기가 닿지 않았는데 세션이 끝났다');
     assert.equal((await sessionOf(F, a.ch)).ended, undefined);
@@ -978,7 +983,7 @@ try {
     const { tx, end } = r.body;
     assert.equal(tx.txHash, F.relayReal.txHash, `해시를 버렸다: ${j(tx)}`);
     assert.equal(tx.lane, 'main', j(tx));
-    assert.equal(tx.ok, true, j(tx)); assert.equal(tx.status, 1, j(tx)); assert.notEqual(tx.reason, 'chain_unavailable', j(tx));
+    assert.equal(tx.ok, true, j(tx)); assert.equal(tx.status, 1, j(tx)); assert.notEqual(tx.reason, 'chain_unavailable', j(tx)); assert.equal(tx.sent, 'yes', j(tx));
     assert.ok(await txOf(F, tx.txHash), '보낸 거래 기록에 없다');
     assert.equal(end.ok, true, j(end));
   });
@@ -1043,6 +1048,60 @@ try {
     if (r.body.first === 'tx') { assert.equal(r.body.tx.ok, true, j(r.body.tx)); assert.equal(r.body.tx.status, 1); assert.equal(await walletAt(s.account, provider).nonce(), n + 1n); }
     else { assert.equal(r.body.tx.ok, false, j(r.body.tx)); assert.equal(r.body.tx.rejected, 'SessionBounded', j(r.body.tx)); assert.equal(await walletAt(s.account, provider).nonce(), n); }
     console.log(`      F13 c = n 의 실제 순서: ${r.body.first === 'tx' ? '거래 먼저' : '끝내기 먼저'}`);
+  });
+  // 2026-12-24 셀프 피드백 고치기 G2·G3·G4: 한쪽이 거래 없이 끝난 판 — 코어가 그쪽에 sent 'no'(서비스가 내지 않았다고 답함)를 싣고, 낮춘 끝내기는 세션 기록의 c 를 고친다
+  await t('G2·G3·G4: 거래 쪽이 거래 없이 거절되면(relay_gas) 거래 sent no·해시 없음, 끝내기는 c = n + 1 로 적힘(sent yes); 그 끝난 세션에서 c = n 으로 다시 — 경합 길이 내려간 거래는 sent no + laneDown n2, 낮춘 끝내기(c = n)가 세션 기록의 ended 를 고친다(같은 화면이 다른 c 를 말하지 않게)', async () => {
+    const F = await raceBrowser('g2');
+    const a = await wlogin(F, 'g-race-g2'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const n = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    F.relayMode = 'gas';
+    const r1 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'next' });
+    assert.equal(r1.status, 200, j(r1.body));
+    assert.deepEqual([r1.body.tx.ok, r1.body.tx.sent, r1.body.tx.reason, r1.body.tx.detail, r1.body.tx.txHash], [false, 'no', 'relay_gas', 'gas 3768374 > cap 1200000', null], j(r1.body.tx));
+    assert.equal(r1.body.end.ok, true, j(r1.body.end)); assert.equal(r1.body.end.sent, 'yes'); assert.equal(r1.body.end.atNonce, (n + 1n).toString()); assert.equal(r1.body.first, null);
+    const e1 = (await sessionOf(F, a.ch)).ended; assert.equal(e1?.atNonce, (n + 1n).toString(), j(e1)); assert.equal(e1?.txHash, r1.body.end.txHash);
+    F.relayMode = 'lane_down';
+    const r2 = await F.core.sendWithEnd({ r_s: rs, to: ethers.Wallet.createRandom().address, value: '0', cMode: 'now' });
+    assert.equal(r2.status, 200, j(r2.body));
+    assert.deepEqual([r2.body.tx.sent, r2.body.tx.reason, r2.body.tx.laneDown, r2.body.tx.lane, r2.body.tx.txHash], ['no', 'race_lane_unavailable', 'n2', null, null], j(r2.body.tx));
+    assert.equal(r2.body.end.ok, true, `낮추기: ${j(r2.body.end)}`); assert.equal(r2.body.end.atNonce, n.toString());
+    assert.equal(await boundOf(s.account, s.pk_i), n + 1n, '시험 전제: 낮춘 c 가 계정에 적혔다');
+    const e2 = (await sessionOf(F, a.ch)).ended;
+    assert.equal(e2?.atNonce, n.toString(), `낮춘 끝내기가 세션 기록의 c 를 고치지 않았다(G4): ${j(e2)}`); assert.equal(e2?.txHash, r2.body.end.txHash, j(e2));
+    assert.equal((await F.core.status()).body.sessions[rs]?.ended?.atNonce, n.toString(), '상태(세션 상자)의 c');
+  });
+  await t('G4: endSession 으로 낮춘 c(n + 2 → n + 1)는 세션 기록을 고치고, 같은 c 로 다시 끝내면(SessionAlreadyEnded) 처음 해시를 지킨다', async () => {
+    const F = await raceBrowser('g4');
+    const a = await wlogin(F, 'g-race-g4'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const n = (await provider.getCode(s.account)) === '0x' ? 0n : await walletAt(s.account, provider).nonce();
+    const e1 = await F.core.endSession({ r_s: rs, c: (n + 2n).toString() }); assert.equal(e1.status, 200, j(e1.body));
+    assert.equal((await sessionOf(F, a.ch)).ended?.atNonce, (n + 2n).toString());
+    const e2 = await F.core.endSession({ r_s: rs, c: (n + 1n).toString() }); assert.equal(e2.status, 200, j(e2.body)); assert.equal(e2.body.atNonce, (n + 1n).toString());
+    { const e = (await sessionOf(F, a.ch)).ended; assert.equal(e?.atNonce, (n + 1n).toString(), `낮춘 c 가 기록에 없다: ${j(e)}`); assert.equal(e?.txHash, e2.body.txHash, j(e)); }
+    const e3 = await F.core.endSession({ r_s: rs, c: (n + 1n).toString() }); assert.equal(e3.status, 409, j(e3.body)); assert.equal(e3.body.rejected, 'SessionAlreadyEnded', j(e3.body));
+    { const e = (await sessionOf(F, a.ch)).ended; assert.equal(e?.atNonce, (n + 1n).toString(), j(e)); assert.equal(e?.txHash, e2.body.txHash, `같은 c 의 거절이 처음 해시를 덮었다: ${j(e)}`); }
+  });
+  // 2026-12-24 셀프 피드백 고치기 G14(fidelity 높음 3): /user?demo=1 의 "시연: 비밀 바꾸기" 카드의 두 버튼은 코어의 demoOverride(fake_proof·fake_sig)다 — 로그인이 아니라 거래에 쓰이면
+  // 중계가 체인에 내고(로그인한 세션 — 미리 자르지 않는다) 계정이 증명 거절·서명 거절로 되돌린다. 버튼은 다음 한 번에만 쓰인다
+  await t('G14: 가짜 증명·가짜 서명(demoOverride) 뒤 거래를 보내면 체인에서 InvalidProof·BadSignature(영수증 status 0, 중계 답과 recordTx 가 같은 이름) — 한 번 쓰면 지워지고 다음 거래는 정상', async () => {
+    const F = await raceBrowser('g14');
+    const a = await wlogin(F, 'g-race-g14'); assert.equal(a.v.status, 200, j(a.v.body));
+    const rs = BigInt(a.ch.r_s).toString(), s = await sessionOf(F, a.ch);
+    const first = await relayTx(F, rs); assert.equal(first.rec.body.ok, true, `시험 전제: 정상 거래 — ${j(first.rec.body)}`);
+    for (const [scope, name] of [['fake_proof', 'InvalidProof'], ['fake_sig', 'BadSignature']]) {
+      const d = await F.core.demoOverride({ scope }); assert.equal(d.status, 200, j(d.body));
+      const n0 = await walletAt(s.account, provider).nonce();
+      const { tx, relay, rec } = await relayTx(F, rs);
+      assert.equal(tx.body.demo, `override:${scope}`, j(tx.body));
+      assert.equal(relay.body.rejected, name, `중계의 답: ${j(relay.body)}`);
+      assert.equal((await provider.getTransactionReceipt(relay.body.txHash))?.status, 0, `${scope}: 체인에서 거절된 거래가 아니다`);
+      assert.equal(rec.status, 200, j(rec.body)); assert.equal(rec.body.rejected, name, `recordTx: ${j(rec.body)}`);
+      assert.equal(await walletAt(s.account, provider).nonce(), n0, '거절된 거래가 nonce 를 올렸다');
+      assert.equal(await F.kv.get('demo'), undefined, `${scope} 가 한 번 쓰이고도 남았다`);
+    }
+    const after = await relayTx(F, rs); assert.equal(after.rec.body.ok, true, `다음 거래: ${j(after.rec.body)}`);
   });
   // ---- 2026-12-20(9부 M7): 중계가 컨트랙트의 어떤 거절이든 체인에 낸다 — recordTx 는 그 블록 상태에 같은 호출을 다시 걸어 이름을 읽는다(세션의 상태만 보고 가리지 않는다) ----
   /** 준비한 거래의 calldata 를 바꿔(mutate(dec) → 새 calldata) 중계로 보내고 recordTx 가 끝낼 때까지. { relay, rec } */
