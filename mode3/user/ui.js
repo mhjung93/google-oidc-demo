@@ -793,7 +793,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       }
       const btn = document.createElement('button');
       btn.type = 'button';
-      // 빨간 버튼은 되돌릴 수 없는 동작(확인 창이 뜬다)이다 — 이미 끝낸 세션의 끝내기는 아무것도 바꾸지 않아 확인 창이 없으므로 보조(테두리) 모양(9부 검토 판정 N9)
+      // 빨간 버튼은 되돌릴 수 없는 동작(확인 창이 뜬다)이다 — 이미 끝낸 세션의 끝내기는 보조(테두리) 모양(9부 검토 판정 N9). 2026-12-24 지시문 3 H4 부터 그 버튼에도 확인 창이 뜬다(더 낮은 c 로 열린 자리를 닫을 수 있다) — 모양은 그대로 두었다(조정자에게 물음)
       btn.className = c.ended ? 'btn-ghost' : 'danger';
       btn.textContent = tt('wallet_end_session') || '이 세션 끝내기';
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
@@ -1002,7 +1002,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // 계정 주소도 팩토리 주소도 없는 세션도 끝낼 수 없다 — 코어와 같은 사유로 확인 창 전에 멈춘다(2026-12-09 검토. 다시 눌러도 소용없으니 "다시 누르면 된다" 문장을 보이지 않는다)
     if (!c?.account && !c?.factoryAddress) { setVerdict(el, false, fail, { reason: 'session_no_account' }); return; }
     // 확인 창은 되돌릴 수 없는 동작에만(R5) — 이미 끝낸 세션(래퍼, 9부 M6)의 끝내기는 아무것도 바꾸지 않으므로(계정이 거절한다) 묻지 않는다
-    if (!c?.ended && !window.confirm(tt('confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
+    // 2026-12-24 지시문 3 H4: 끝낸 세션에도 확인 창 — 보낸 거래까지 세어(D3) 더 낮은 c 로 열린 자리를 닫을 수 있는 되돌릴 수 없는 동작이다(그전에는 "아무것도 바꾸지 않는다" 로 묻지 않았다)
+    if (!window.confirm(tt(c?.ended ? 'confirm_end_session_prior' : 'confirm_end_session', { svc }) || '되돌릴 수 없습니다. 이 세션을 끝낼까요?')) return;
     if (endingSessions.has(r_s)) return;   // 확인 창이 떠 있는 동안 다른 클릭이 시작했다 — 이 줄은 try 밖이어야 한다(finally 가 그 클릭의 표시를 지우지 않게)
     const stepKey = (k) => (k === 'passkey' ? 'wallet_session_end_passkey' : 'wallet_session_end_chain');
     try {
