@@ -1102,7 +1102,7 @@ try {
   await t('공격 ③(D1): (auid_s, r_rp) 짝으로 찾는다 — matched "auid_s_recomputed"·그 RP(이름·arid); r_rp 없이·틀린 r_rp 로는 못 찾고(견준 것에 다시 계산한 것까지), r_rp 형식이 틀리면 400 whois_bad_r_rp', async () => {
     const r_rp = randomScalar();
     const auid_s = (await auidSOf({ auid: zoe.auid, arid: BigInt(S2.arid), r_rp })).toString();
-    const nAcc = (await cia.adminGet('/cia/accounts')).body.accounts.length, nRp = (await visitsOf()).services.length;
+    const accs = (await cia.adminGet('/cia/accounts')).body.accounts, nAcc = accs.length, nAuid = accs.filter((x) => x.auid).length, nRp = (await visitsOf()).services.length;   // 다시 계산은 auid 가 있는 계정만
     const hit = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: r_rp.toString() }); assert.equal(hit.status, 200, j(hit.body));
     assert.deepEqual([hit.body.found, hit.body.matched, hit.body.uid, hit.body.email], [true, 'auid_s_recomputed', zoe.uid.toString(), `${zoe.sub}@example.com`], j(hit.body));
     assert.deepEqual(hit.body.service, { arid: BigInt(S2.arid).toString(), name: 's2' }, '다른 RP 의 arid 로 계산된 값이면 그 RP 이름');
@@ -1112,7 +1112,7 @@ try {
     const none = await whois(auid_s); assert.equal(none.status, 200, j(none.body));
     assert.deepEqual(none.body, { found: false, accounts: nAcc, compared: ['zkl_sub', 'auid', 'uid', 'auid_s'] }, 'r_rp 없이는 못 찾는다');
     const wrong = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: (r_rp + 1n).toString() }); assert.equal(wrong.status, 200, j(wrong.body));
-    assert.deepEqual(wrong.body, { found: false, accounts: nAcc, compared: ['zkl_sub', 'auid', 'uid', 'auid_s', 'auid_s_recomputed'], recomputed: { accounts: nAcc, rps: nRp } }, '틀린 r_rp 로는 못 찾는다 — 다시 계산해 견준 것까지 밝힌다');
+    assert.deepEqual(wrong.body, { found: false, accounts: nAcc, compared: ['zkl_sub', 'auid', 'uid', 'auid_s', 'auid_s_recomputed'], recomputed: { accounts: nAuid, rps: nRp } }, '틀린 r_rp 로는 못 찾는다 — 다시 계산해 견준 것까지 밝힌다');
     for (const bad of ['abc', 12, '1'.repeat(201)]) { const r = await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: bad }); assert.deepEqual([r.status, r.body.reason], [400, 'whois_bad_r_rp'], j(bad)); }
     // 빈 r_rp 는 비운 것과 같다(관리자 화면의 둘째 칸을 비우면 지금과 같다)
     assert.deepEqual((await cia.adminPost('/cia/admin/attack/whois', { value: auid_s, r_rp: '' })).body, none.body);
