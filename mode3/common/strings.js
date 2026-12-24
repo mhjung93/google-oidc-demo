@@ -191,6 +191,11 @@ window.DemoStrings = {
     rp_no_attrgate: { ko: '속성 조건 컨트랙트가 없습니다(팩토리 미배포) — 조건 요구 로그인을 쓸 수 없습니다.', en: 'No attribute-condition contract (the factory is not deployed) — predicate logins are unavailable.' },
     rp_require_pred: { ko: '조건 요구(국가·나이)', en: 'Require predicate (country·age)' },
     rp_logins_desc: { ko: '이 RP 에 남은 기록입니다. RP 는 누구인지 모르고 이 주소만 압니다.', en: 'What this RP recorded. It never learns who you are — only this address.' },
+    rp_logins_desc_base: { ko: '이 RP 에 남은 로그인 기록입니다.', en: 'Sign-in records kept by this RP.' },
+    // 2026-12-24 셀프 피드백 고치기 G10(래퍼 방식의 서비스 관리자 화면 — rp_admin.html renderLogins, rp_info.walletKind 가 zkwrapper 일 때만 — 다른 방식은 rp_logins_desc 그대로): 설명은 화면에 있는 줄의 종류대로 덧붙인다(zkLogin 방식 줄에 대해 "이 주소만 압니다" 는 거짓이었다)
+    rp_logins_desc_zkid: { ko: 'zkIdP 로 로그인한 줄은 RP 가 누구인지 모릅니다 — 받는 것은 계정 주소와 그 로그인의 가려진 값(auid_s 등)뿐입니다.', en: 'For sign-in with zkIdP rows the RP does not learn who the user is — it receives only the account address and the hidden values of that sign-in (auid_s and so on).' },
+    rp_logins_desc_zkl: { ko: 'zkLogin 방식 줄은 그 방식이 건넨 식별자(sub — 모든 RP 에서 같은 값)를 받습니다.', en: 'zkLogin-style rows receive the identifier that method hands over (sub — the same value at every RP).' },
+    rp_logins_desc_other: { ko: '그 밖의 줄은 그 로그인 수단이 건넨 식별자를 받습니다.', en: 'Other rows receive the identifier their sign-in method hands over.' },
     rp_login_same_ppid: { ko: '새 세션. 내 계정 주소는 이전과 같습니다.', en: 'New session. Your account address is unchanged.' },
     wallet_session_ppid: { ko: 'PPID', en: 'PPID' },   // 2026-11-23: zk 클라이언트 세션 카드의 PPID 숫자 줄(주소 줄은 용어 'PPID')
     rp_my_account_addr: { ko: 'PPID 스마트 계정 주소', en: 'PPID smart account address' },   // 2026-11-09
@@ -1694,7 +1699,12 @@ window.DemoStrings = {
     // 2026-12-23(스펙 attacks-counter-multinode §2.2·§2.4·§2.5): 공격 ①(발급 기록으로 본 사용자의 RP 이용)·③(건네받은 식별자로 사용자 찾기) — zkIdP 관리자 화면(래퍼 방식에서만 보인다).
     // 그전(2026-12-13 D12)의 계정 표 열 "zkLogin 방식에서 본 서비스" 와 그 안내 문장을 대신한다. 실패 쪽 문장은 한 일과 본 것만 — "찾을 수 없다"·"알 수 없다" 고 단정하지 않는다
     admin_attack_visits_title: { ko: '발급 기록으로 본 사용자의 RP 이용', en: 'RP use seen from the issuance record' },   // 2026-12-24: 관리자 화면은 "RP"(그전 "… 서비스 이용")
-    admin_attack_visits_desc: { ko: 'zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다. zkLogin 방식의 세션 토큰은 aud 에 RP 를 그대로 싣고, "zkIdP 로 로그인" 의 발급 요청에는 가려진 값(arid_s)만 옵니다 — 그 값은 받은 자리에서 승인된 RP 들의 arid 와 견주고, 이 기록에는 남기지 않습니다. 메모리에만 있어(가장 최근 500줄) zkIdP 를 다시 시작하면 비워집니다.', en: 'A record built only from what the zkIdP operator saw in issuance requests. A zkLogin-style session token carries the RP in aud as is; a "Sign in with zkIdP" issuance request carries only a hidden value (arid_s) — it is compared with the arid of each approved RP when it arrives and is not kept in this record. Kept in memory only (the latest 500 rows) and emptied when zkIdP restarts.' },
+    admin_attack_visits_desc: { ko: 'zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록입니다. zkLogin 방식의 세션 토큰은 aud 에 RP 를 그대로 싣고, "zkIdP 로 로그인" 의 발급 요청에는 가려진 값(arid_s)만 옵니다 — 그 값은 받은 자리에서 승인된 RP 들의 arid 와 견주고, 이 기록에는 남기지 않습니다.', en: 'A record built only from what the zkIdP operator saw in issuance requests. A zkLogin-style session token carries the RP in aud as is; a "Sign in with zkIdP" issuance request carries only a hidden value (arid_s) — it is compared with the arid of each approved RP when it arrives and is not kept in this record.' },
+    // 2026-12-24 셀프 피드백 고치기 G12(states L8): 남기는 줄 수는 서버가 쓰는 값(CIA_VISITS_MAX — 발급 기록 응답의 max). 읽기 전에는 수를 말하지 않는다
+    admin_attack_visits_keep: { ko: '메모리에만 있어(가장 최근 {max}줄) zkIdP 를 다시 시작하면 비워집니다.', en: 'Kept in memory only (the latest {max} rows) and emptied when zkIdP restarts.' },
+    admin_attack_visits_keep_plain: { ko: '메모리에만 있어 zkIdP 를 다시 시작하면 비워집니다.', en: 'Kept in memory only and emptied when zkIdP restarts.' },
+    // G8(states L9): 첫 읽기가 실패한 뒤의 자리 글 — 관리자 비밀번호는 이미 넣었다
+    admin_attack_visits_unread: { ko: '발급 기록을 아직 읽지 못했습니다 — 위 줄의 사유를 확인한 뒤 "새로고침" 을 누르세요.', en: 'The issuance record could not be read yet — check the reason in the line above, then press "Refresh".' },
     admin_attack_visits_account: { ko: '계정', en: 'Account' },
     admin_attack_visits_all: { ko: '모든 계정', en: 'All accounts' },
     admin_attack_visits_empty: { ko: '(발급 기록 없음)', en: '(no issuance records)', ko_wr: '아직 발급 기록이 없습니다.', en_wr: 'No issuance records yet.' },
@@ -1733,6 +1743,8 @@ window.DemoStrings = {
     rp_attack_err_bad_json: { ko: '붙여 넣은 글이 JSON 이 아닙니다 — 내보낸 글 전체를 그대로 붙여 넣으세요.', en: 'The pasted text is not JSON — paste the whole exported text as is.' },
     rp_attack_err_bad_format: { ko: '붙여 넣은 글이 내보낸 기록의 모양이 아닙니다(service·exportedAt·records 가 없거나 줄의 모양이 다릅니다).', en: 'The pasted text is not in the shape of an exported record (service, exportedAt or records is missing, or a row has another shape).' },
     rp_attack_err_same_service: { ko: '붙여 넣은 기록이 이 RP 의 것입니다(같은 arid) — 다른 RP 의 기록을 붙여 넣으세요.', en: 'The pasted record belongs to this RP (same arid) — paste the record of another RP.' },
+    // 2026-12-24 셀프 피드백 고치기 G12(states L7): 등록 전(arid 없음)의 내보내기·맞춰 보기
+    rp_attack_no_arid: { ko: '이 RP 의 arid 가 아직 없습니다 — zkIdP 에 등록되기 전이라 내보낼 기록에 이 RP 를 가리키는 값이 없습니다. 등록한 뒤 다시 하세요.', en: 'This RP has no arid yet — it is not registered at the zkIdP, so the record has no value naming this RP. Try again after registration.' },
     rp_attack_err_mine_bad: { ko: '이 RP 의 기록을 읽었지만 모양이 맞지 않아 견주지 않았습니다.', en: 'The record of this RP was read but its shape did not match, so nothing was compared.' },
     rp_attack_unavailable: { ko: '맞추는 식(/common/attack_link.js)을 읽지 못해 견주지 않았습니다 — 화면을 새로 고치세요.', en: 'The matching code (/common/attack_link.js) did not load, so nothing was compared — reload the page.' },
     rp_attack_with: { ko: '상대: {name} (arid {arid})', en: 'Other side: {name} (arid {arid})' },

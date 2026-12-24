@@ -1629,7 +1629,9 @@ app.get('/api/mode3/open/:id', requireRpAdmin, async (req, res) => {
 // 2026-11-06: 각 기록에 세션 계정의 0x 주소(account)를 붙인다 — 관리자 화면이 PPID 대신 보인다(팩토리 전이면 null).
 app.get('/api/mode3/logins', requireRpAdmin, async (req, res) => {
   // 2026-12-19(이상행동 점검 A#10): 계정 주소 계산(체인)이 실패한 줄은 주소만 비운다 — 그전에는 하나라도 실패하면 목록 전체가 500 이라 화면이 "로그인 기록이 없습니다" 가 됐다
-  try { res.json({ logins: await Promise.all(logins.map(async (l) => ({ ...l, account: l.PPID ? await accountOfCached(l.PPID).catch(() => null) : null }))) }); }
+  // 2026-12-24 셀프 피드백 고치기 G9(스펙 §2.4): zkLogin 방식 줄에는 그 계정의 sub(zklSub) — 관리자 화면이 ⧉ 로 zkIdP 의 "찾기" 에 옮긴다(이 경로는 관리자 인증 뒤에만 열린다)
+  const zklSubOf = (l) => (l.via === 'zkl' ? { zklSub: (typeof l.rpAccount === 'string' ? accountStore.get(l.rpAccount)?.zkl?.sub : null) ?? null } : {});
+  try { res.json({ logins: await Promise.all(logins.map(async (l) => ({ ...l, account: l.PPID ? await accountOfCached(l.PPID).catch(() => null) : null, ...zklSubOf(l) }))) }); }
   catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 // 공격 ②(스펙 2026-12-23 attacks-counter-multinode §2.3): 다른 서비스의 운영자에게 건넬 "내 기록" — 로그인마다 이 서비스가 받았거나 정한 식별자 가운데 실제로 가진 것 전부(줄이지 않은 값).

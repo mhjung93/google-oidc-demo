@@ -2684,6 +2684,7 @@ app.get('/cia/accounts', requireAdmin, (req, res) => res.json({
 // 발급 기록: 줄마다 그 계정의 이메일(아이디)을 붙인다. services = 승인된 서비스(이름·arid) — 화면이 "등록된 RP n개" 의 n 과 이름을 맞춰 본다.
 app.get('/cia/admin/attack/visits', requireAdmin, (req, res) => res.json({
   visits: visits.map((v) => ({ ...v, email: state.accounts[v.uid]?.loginId ?? null })),
+  max: VISITS_MAX,   // 남기는 줄 수(CIA_VISITS_MAX) — 화면 설명의 "가장 최근 n줄"(2026-12-24 셀프 피드백 고치기 G12)
   services: approvedArids().map((arid) => ({ arid, name: typeof state.rps[arid]?.name === 'string' ? state.rps[arid].name : null })),
 }));
 // 건네받은 식별자로 사용자 찾기: { value } — 계정마다 zkLogin 방식의 sub(zklSub(auid))·auid·uid(연결한 로그인 계정의 uid 포함)와 견준다. 값은 맞추는 식과 같은 규칙으로 정규화한다

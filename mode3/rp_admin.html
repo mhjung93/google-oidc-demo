@@ -36,7 +36,7 @@
     <section class="card compliance-panel" id="loginsCard">
       <div class="compliance-block">
         <h3 data-i18n="rp_logins_title">로그인 기록</h3>
-        <p class="desc" data-i18n="rp_logins_desc">이 RP 에 남은 기록입니다. RP 는 누구인지 모르고 이 주소만 압니다.</p>
+        <p class="desc" id="loginsDesc" data-i18n="rp_logins_desc">이 RP 에 남은 기록입니다. RP 는 누구인지 모르고 이 주소만 압니다.</p>
         <p><button id="refreshLogins" class="btn-ghost" data-i18n="refresh">새로고침</button></p>
         <p class="muted" id="loginsNote" hidden></p>   <!-- 2026-12-19(점검 A#10): 다시 읽지 못했을 때 그 사유 — 보이던 목록은 그대로 둔다 -->
         <div id="logins"></div>
@@ -180,6 +180,11 @@
     function renderLogins() {
       const host = $('logins');
       host.textContent = '';
+      // 2026-12-24 셀프 피드백 고치기 G10(래퍼 방식): 설명은 화면에 있는 줄의 종류대로 — zkLogin 방식 줄은 그 방식이 건넨 sub 를 받는다("이 주소만 압니다" 는 그 줄에 거짓이었다)
+      if (info?.walletKind === 'zkwrapper') {
+        const kinds = new Set(lastLogins.map((l) => l.via ?? 'zkid'));
+        $('loginsDesc').textContent = [tt('rp_logins_desc_base'), kinds.has('zkid') ? tt('rp_logins_desc_zkid') : '', kinds.has('zkl') ? tt('rp_logins_desc_zkl') : '', [...kinds].some((k) => k !== 'zkid' && k !== 'zkl') ? tt('rp_logins_desc_other') : ''].filter(Boolean).join(' ');
+      }
       if (!lastLogins.length) {
         const p = document.createElement('p'); p.className = 'muted'; tte(p, 'rp_no_logins'); host.appendChild(p);
         return;
@@ -204,8 +209,12 @@
         const code = document.createElement('code');
         code.textContent = l.account || l.PPID ? shortAddr(l.account ?? l.PPID) : '-';
         code.title = l.account ? `${l.account}\nPPID ${l.PPID}` : l.PPID;
+        // zkLogin 방식 줄(2026-12-24 셀프 피드백 고치기 G9 — 스펙 §2.4): 계정 주소·PPID 대신 그 계정의 sub(줄여 보이고 title 에 전체)와 ⧉ — zkIdP 의 "찾기" 로 옮긴다
+        const zs = l.via === 'zkl' && typeof l.zklSub === 'string' && l.zklSub ? l.zklSub : null;
+        if (zs) { code.textContent = `sub ${Demo.short(zs)}`; code.title = `sub ${zs}`; code.dataset.zklSub = zs; }
         addr.appendChild(code);
-        if (l.account || l.PPID) addr.append(' ', copyBtn(String(l.account ?? l.PPID)));   // 2026-12-23: 식별자 값의 ⧉(공격 ②·③ 의 시연)
+        if (zs) addr.append(' ', copyBtn(zs));
+        else if (l.account || l.PPID) addr.append(' ', copyBtn(String(l.account ?? l.PPID)));   // 2026-12-23: 식별자 값의 ⧉(공격 ②·③ 의 시연)
         const rs = row.insertCell(); rs.className = 'expert'; rs.textContent = l.r_s ?? '';
         const root = row.insertCell(); root.className = 'expert'; root.textContent = l.regRoot ? `${l.regRoot.slice(0, 18)}…` : ''; root.title = l.regRoot ?? '';   // 2026-12-07: 로그인 기록의 root 는 등록부 root(regRoot) 하나다
         row.insertCell().textContent = discSummary(l.disclosure);
@@ -307,16 +316,21 @@
       }
       host.append(table);
     }
+    /** 내보낸 글과 ⧉ 를 지운다 — 내보내기가 실패하면 예전에 내보낸 글을 상대에게 건네지 않게(2026-12-24 셀프 피드백 고치기 G7). */
+    const clearExport = () => { $('attackExport').textContent = ''; $('attackExportCopy').hidden = true; };
     $('attackExportBtn').addEventListener('click', async () => {
       const btn = $('attackExportBtn'); if (btn.dataset.busy === '1') return;
       btn.dataset.busy = '1';
       try {
         const b = await fetchExport();
+        // 등록 전(arid 없음 — G12): 이 RP 를 가리키는 값이 없는 기록은 건네지 않는다 — 그 까닭을 말한다
+        if (!b.service?.arid) { clearExport(); attackFail('rp_attack_export_failed', 'rp_attack_no_arid'); return; }
         const text = JSON.stringify(b, null, 2);
         $('attackExport').textContent = text;
         const cp = $('attackExportCopy'); cp.hidden = false; cp.title = tt('rp_attack_export_copy_title') || '내보낸 기록 복사'; cp.setAttribute('aria-label', cp.title);
         cp.onclick = () => copyText($('attackExport').textContent, cp);
-      } catch (e) { attackFail('rp_attack_export_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); }
+        if (lastAttack?.kind === 'fail') { lastAttack = null; renderAttack(); }   // 앞의 실패 카드는 이 성공으로 낡았다(G7)
+      } catch (e) { clearExport(); attackFail('rp_attack_export_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); }
       finally { delete btn.dataset.busy; }
     });
     $('attackLinkBtn').addEventListener('click', async () => {
@@ -327,7 +341,9 @@
       btn.dataset.busy = '1';
       try {
         let mine;
-        try { mine = await fetchExport(); } catch (e) { attackFail('rp_attack_export_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); return; }
+        // 제목은 누른 버튼(맞춰 보기)의 것 — 이 RP 의 기록을 읽지 못한 까닭은 사유 줄이 말한다(G7, states L6)
+        try { mine = await fetchExport(); } catch (e) { attackFail('rp_attack_failed', exportFailReason(e) ? null : 'rp_admin_unreachable', exportFailReason(e)); return; }
+        if (!mine.service?.arid) { attackFail('rp_attack_failed', 'rp_attack_no_arid'); return; }   // 등록 전(G12)
         const r = window.AttackLink.link(mine, pasted);
         if (r.error) { attackFail('rp_attack_failed', `rp_attack_err_${r.error}`); return; }
         lastAttack = { kind: 'ok', r, theirs: JSON.parse(pasted) }; renderAttack();
@@ -568,6 +584,7 @@
       try {
         info = await (await fetch('/api/mode3/rp_info', { signal: limit(RP_ADMIN_READ_MS) })).json();
         if (lastTxs) renderTxs();   // 거래 목록의 탐색기 링크(O9)는 탐색기 주소를 안 뒤에 — 목록이 먼저 그려졌으면 다시 그린다
+        renderLogins();   // 로그인 기록의 설명(G10 — 래퍼 방식이면 줄의 종류대로)은 방식을 안 뒤에
         if (info?.walletKind === 'zkwrapper') document.documentElement.dataset.rpWrapper = '1';   // 래퍼 화면의 공용 CSS(로그인 카드 가운데 등)를 받는다 — 서비스 화면(rp.html)과 같은 표시
         // 추적 기록 등록부가 켜져 있으면(2026-11-26) 개봉은 체인의 요청으로만 한다 — 발급 기록 방식의 버튼·해시 칸·안내를 감추고 설명을 바꾼다
         const traceOnly = Boolean(info?.trace?.registry);
