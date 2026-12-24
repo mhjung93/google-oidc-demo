@@ -9,7 +9,7 @@
 //      c = n + 1 은 모두 통과, c = n 은 끝내기가 먼저 채굴된 시도만 체인에서 SessionBounded(영수증 status 0). 두 순서의 수를 출력한다(순서 자체는 단언하지 않는다)
 //      2026-12-24 사용자 결정 D2: 서비스가 두 거래를 만나는 자리에서 같은 순간에 낸다 — 모든 시도에서 두 답의 met 이 true
 // :8545·운영 이름·운영 포트를 쓰지 않는다. tests/test_app_chain_nodes.mjs(같은 이름·포트)와 동시에 돌리지 않는다 — run_tests.sh cluster 가 차례로 돌린다.
-//   node tests/test_app_chain_cluster.mjs            CLUSTER_TRIALS=8(기본, 사례 2 의 c 고르기마다 시도 수) · CLUSTER_SERVICE_TRIALS=6(기본, 사례 3 의 c 고르기마다 시도 수)
+//   node tests/test_app_chain_cluster.mjs            CLUSTER_TRIALS=8(기본, 사례 2 의 c 고르기마다 시도 수) · CLUSTER_SERVICE_TRIALS=6(기본, 사례 3 의 c 고르기마다 시도 수 — 서비스의 분당 한도 50 안이라 8 까지. 10 이면 relay_rate_limited)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
