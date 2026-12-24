@@ -467,13 +467,14 @@ try {
       assert.equal(ok.body.ok, true, j(ok.body));
       assert.deepEqual(keyReqs(t1), [], '로그인이 zkIdP 에 발급자 정보·공개키 요청을 일으켰다');
       // ② 주기를 짧게(1.5초) 띄운다 — 로그인 없이 주기마다 온다
+      const t2a = Date.now();
       await stack.restartRp({ MODE3_IDP_KEYS_REFRESH_MS: '1500' });
-      assert.ok(await waitFor(() => both(keyReqs()) && keyReqs().filter((x) => x.endsWith('/jwks.json')).length >= 1, 5000), '둘째 기동 때 받지 않았다');
+      assert.ok(await waitFor(() => both(keyReqs(t2a)), 5000), `둘째 기동 때 받지 않았다: ${j(keyReqs(t2a))}`);   // 이 기동 뒤의 요청만 센다(검토 — 그전에는 첫 기동의 요청까지 세어 늘 참이었다)
       const t2 = Date.now() + 1;
       assert.ok(await waitFor(() => keyReqs(t2).filter((x) => x.endsWith('/jwks.json')).length >= 2, 6000), `주기의 요청이 오지 않았다(로그인 없이 6초): ${j(keyReqs(t2))}`);
-      // 틀린 주기는 기동을 거부한다(다른 설정 값과 같게) — 재기동이 활성화되지 않는다
+      // 틀린 주기는 기동을 거부한다(다른 설정 값과 같게). 이 뒤로는 서비스가 떠 있지 않다 — 이 파일의 마지막 단언이어야 한다
       await assert.rejects(() => stack.restartRp({ MODE3_IDP_KEYS_REFRESH_MS: '10' }), /기동 실패[\s\S]*MODE3_IDP_KEYS_REFRESH_MS/, '틀린 주기로도 떴다');
-    } finally { await new Promise((r) => srv.close(r)); srv.closeAllConnections?.(); }
+    } finally { await new Promise((r) => { srv.close(r); srv.closeAllConnections?.(); }); }   // 살아 있는 연결을 끊어야 close 가 끝난다
   });
 } finally {
   await stack.stop();

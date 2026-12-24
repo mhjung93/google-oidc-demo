@@ -87,6 +87,8 @@ UNIT=(
   tests/test_mode3_race_result.mjs
   # 경합 시연의 만나는 자리(2026-12-25 사용자 지시 — 먼저 건넬 쪽은 판마다 동전, 기다린 쪽과 무관) — 체인·서버 없이
   tests/test_mode3_race_meet.mjs
+  # 서비스가 zkIdP 의 발급자 정보·공개키를 받아 두는 자리(2026-12-25 — 기동 때와 고정 주기에만, 검증은 요청을 내지 않는다) — 가짜 fetch
+  tests/test_mode3_idp_keys.mjs
   # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
   tests/test_mode3_receipt.mjs
   # 가스 추정을 한 블록에 고정하는 도우미(2026-12-24 셀프 피드백 고치기 G1 — geth 의 pending 추정이 이분 탐색 도중 바뀐 상태를 읽었다) — 대역 provider·mode3_rp.js 소스 훑기
