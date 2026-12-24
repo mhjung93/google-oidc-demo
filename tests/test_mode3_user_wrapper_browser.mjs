@@ -76,12 +76,13 @@ async function newBrowserWith(secretHex, extraSecrets = []) {
   await ctx.exposeFunction('__webauthnHit', (k) => { hits[k] = (hits[k] ?? 0) + 1; });
   await ctx.addInitScript({ content: buildWebAuthnStub({ secretHex, extraSecrets }) });
   const dialogs = [];   // 확인 창 문구(2026-11-23: 세션 끝내기 확인 창이 서비스 이름을 말하는지 본다)
-  ctx.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
+  const box = { dismissNext: 0 };   // 다음 확인 창 n 개는 취소한다(2026-12-24 지시문 3 H4 — 끝낸 세션의 끝내기 확인 창을 취소하면 아무것도 보내지 않는다)
+  ctx.on('dialog', (d) => { dialogs.push(d.message()); if (box.dismissNext > 0) { box.dismissNext--; d.dismiss(); } else d.accept(); });
   // 이 브라우저에서 나간 모든 요청 — 어느 페이지가(pageOrigin) 어디로(url) 무엇을(body·referer·origin) 보냈는지. Task 5 의 "서버가 무엇을 보는가" 사례가 본다.
   const reqs = [];
   ctx.on('request', (r) => { try { let from = null; try { from = new URL(r.frame().url()).origin; } catch { from = null; } reqs.push({ url: r.url(), method: r.method(), body: r.postData() ?? '', referer: r.headers().referer ?? '', origin: r.headers().origin ?? '', from, nav: r.isNavigationRequest() }); } catch { /* 닫힌 창 */ } });
   ctx.on('page', (p) => { if (DEBUG) { p.on('console', (m) => console.log(`    [${new URL(p.url()).port}] ${m.type()}: ${m.text()}`)); p.on('pageerror', (e) => console.log(`    [page error] ${e.message}`)); } });
-  return { ctx, hits, reqs, dialogs };
+  return Object.assign(box, { ctx, hits, reqs, dialogs });
 }
 /** 쪽이 이동하는 동안(Google 을 다녀온다)에도 조건이 참이 될 때까지 본다 — 이동 중의 평가 실패는 다시 본다. */
 async function until(page, fn, ms = 30_000, what = '조건') {
@@ -897,6 +898,17 @@ try {
     { const d = await idbDump(page); assert.ok(d.sessions?.[r_s], '거절된 뒤 지갑이 세션을 지웠다'); assert.ok(Object.values(d.sessions ?? {}).some((x) => String(x.arid) === String(info1.arid)), 'zkONE 세션까지 지워졌다');
       assert.equal(d.txs.filter((x) => x.txHash === rj.link.title).length, 1, '같은 거절 거래가 보낸 거래 기록에 두 번 남았다'); assert.equal(d.txs.find((x) => x.txHash === rj.link.title)?.rejected, 'SessionBounded', j(d.txs.at(-1))); }
     { const box = await sessionBox(page, s.PPID); assert.ok(box?.ended?.startsWith('끝냄 — 체인에 기록됨'), `거절 뒤 세션 상자: ${j(box)}`); assert.equal(box.endBtn, true); }
+    // 2026-12-24 지시문 3 H4: 끝낸 세션의 "이 세션 끝내기" 도 확인 창 — 보낸 거래까지 세어(D3) 더 낮은 c 로 열린 자리를 닫을 수 있는 되돌릴 수 없는 동작이다.
+    // 취소하면 아무것도 보내지 않는다. 확인하면 끝내기가 나가 계정이 가린다 — 여기서는 출금이 거절돼 nonce 가 그대로라 같은 c(SessionAlreadyEnded)
+    { const clickEnd = () => page.evaluate((x) => { const bx = [...document.querySelectorAll('#sessionActions > div')].find((b) => [...b.querySelectorAll('dd code')].some((e) => e.title === x)); [...bx.querySelectorAll('button')].find((y) => /세션 끝내기/.test(y.textContent)).click(); }, s.PPID);
+      const n1 = A.reqs.length, dl = A.dialogs.length, ends = () => A.reqs.slice(n1).filter((r) => r.method === 'POST' && r.url.endsWith('/api/mode3/session/end')).length;
+      A.dismissNext = 1; await clickEnd(); await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(A.dialogs.length - dl, 1, '끝낸 세션의 끝내기에 확인 창이 없다(H4)');
+      assert.equal(A.dialogs.at(-1), 'zkTWO 세션은 이미 끝나 있습니다. 끝내기를 다시 보냅니다 — 계정에 적힌 c 보다 낮은 c 일 때만 적히고(아직 열려 있는 nonce 자리를 닫습니다), 적히면 되돌릴 수 없습니다.');
+      assert.equal(ends(), 0, '확인 창을 취소했는데 끝내기를 보냈다');
+      await clickEnd(); await waitText(page, '#sessionVerdict', '체인에서 거절됐습니다', 60_000);
+      assert.equal(A.dialogs.length - dl, 2); assert.equal(ends(), 1);
+      assert.ok((await text(page, '#sessionVerdict')).includes('이 세션 키는 이미 끝나 계정에 적혀 있습니다'), await text(page, '#sessionVerdict')); }
     assert.equal((await rp2.get('/api/mode3/sessions')).body.sessions.some((x) => x.r_s === `${r_s.slice(0, 8)}…`), true, '서비스가 거절된 세션을 잊었다');
     // 서비스 관리자 화면의 거래 목록: 그 거래의 상태 칸에 사유 — 관리자는 다른 사람이다(따로 띄운 브라우저. 이 사용자 브라우저의 요청 기록에 관리자 화면의 요청이 섞이지 않게)
     { const opCtx = await browser.newContext(), ap = await opCtx.newPage(); await ap.goto(`${rp2.base}/admin`); await ap.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await ap.click('#adminGate .gate-form button[type=submit]');
@@ -1105,7 +1117,7 @@ try {
       // 칸: 받는 주소·금액(ETH)·c 고르기 둘(기본 n + 1)·"함께 보내기"
       { const st = await up.evaluate((sel) => { const p = document.querySelector(sel); return { text: p.innerText, radios: [...p.querySelectorAll('input.race-c')].map((r) => [r.value, r.checked]), send: [...p.querySelectorAll('button')].map((b) => b.textContent) }; }, P(r_s));
         assert.deepEqual(st.radios, [['next', true], ['now', false]], j(st)); assert.ok(st.send.includes('함께 보내기'), j(st));
-        assert.ok(st.text.includes('c = n + 1 — 함께 보낸 거래까지 허용') && st.text.includes('c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)'), st.text);
+        assert.ok(st.text.includes('c = n + 1 — 함께 보낸 거래까지 셈(counter): 어느 쪽이 먼저 채굴돼도 이 세션의 거래입니다') && st.text.includes('c = n — 함께 보낸 거래를 세지 않음: counter 없이 끝내기가 실린 순간부터 막는 방식과 거래의 결과가 같습니다'), st.text);   // 지시문 3 H2
         { const d = await up.$eval(`${P(r_s)} .race-desc`, (e) => e.textContent.trim()); assert.ok(d.startsWith('이 세션 키로 거래 하나(nonce n)와'), `칸 설명(고치기 F10): ${d}`); }
         assert.ok(!/릴레이|\bRP\b/.test(st.text), `사용자 화면에 릴레이·RP: ${st.text}`); }
       // 형식이 틀린 주소·금액: 패스키·확인 창 없이 그 칸에 사유

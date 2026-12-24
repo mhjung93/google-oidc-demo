@@ -1492,8 +1492,17 @@ t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 �
   }
   assert.equal(S.ui.wallet_race_open.ko, '거래와 끝내기를 함께 보내기'); assert.equal(S.ui.wallet_race_open.en, 'Send a transaction and end the session together');
   // 2026-12-24 사용자 결정 D2: 스펙의 이름 뒤에 뜻을 붙였다 — c = n 은 끝내기가 실행되는 순간의 nonce 로 끝내던 방식과 거래의 결과가 같다
-  assert.ok(S.ui.wallet_race_c_next.ko.startsWith('c = n + 1 — 함께 보낸 거래까지 허용') && S.ui.wallet_race_c_next.ko.includes('어느 쪽이 먼저 채굴돼도'), S.ui.wallet_race_c_next.ko);
-  assert.ok(S.ui.wallet_race_c_now.ko.startsWith('c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)') && S.ui.wallet_race_c_now.ko.includes('끝내기가 실행되는 순간의 nonce 로 끝내던 방식과 거래의 결과가 같습니다'), S.ui.wallet_race_c_now.ko);
+  // 2026-12-24 지시문 3 H2: 사용자가 고른 낱말(counter)로 — 지나간 구현이 아니라 방식을 말한다
+  assert.equal(S.ui.wallet_race_c_now.ko, 'c = n — 함께 보낸 거래를 세지 않음: counter 없이 끝내기가 실린 순간부터 막는 방식과 거래의 결과가 같습니다 — 먼저 채굴된 쪽이 정합니다');
+  assert.equal(S.ui.wallet_race_c_next.ko, 'c = n + 1 — 함께 보낸 거래까지 셈(counter): 어느 쪽이 먼저 채굴돼도 이 세션의 거래입니다');
+  for (const k of ['wallet_race_c_now', 'wallet_race_c_next']) assert.ok(/counter/.test(S.ui[k].en), `${k}.en: ${S.ui[k].en}`);
+  // H3: 로그인 기록 설명은 "뿐"·only 없이(서비스는 세션 키·조건 증명의 결과·증명도 받는다)
+  assert.equal(S.ui.rp_logins_desc_zkid.ko, 'zkIdP 로 로그인한 줄은 RP 가 누구인지 모릅니다 — 계정 주소와 그 로그인의 가려진 값(auid_s 등)을 받습니다.');
+  assert.equal(/\bonly\b/i.test(S.ui.rp_logins_desc_zkid.en), false, S.ui.rp_logins_desc_zkid.en);
+  // H4: 끝낸 세션의 "이 세션 끝내기" 확인 창
+  assert.equal(S.ui.confirm_end_session_prior?.ko, '{svc} 세션은 이미 끝나 있습니다. 끝내기를 다시 보냅니다 — 계정에 적힌 c 보다 낮은 c 일 때만 적히고(아직 열려 있는 nonce 자리를 닫습니다), 적히면 되돌릴 수 없습니다.');
+  assert.ok(S.ui.confirm_end_session_prior?.en && !/['’]/.test(S.ui.confirm_end_session_prior.en));
+  { const uiSrc2 = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8'); const line = uiSrc2.split('\n').find((l) => l.includes("'confirm_end_session_prior'")) ?? ''; assert.ok(line.includes('window.confirm(') && line.includes("'confirm_end_session'"), `끝내기 확인 창 줄: ${line}`); }
   for (const k of ['wallet_race_met', 'wallet_race_not_met', 'wallet_race_log_title', 'wallet_race_log_sum_now', 'wallet_race_log_sum_next', 'wallet_session_end_counted']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, k); }
   assert.equal(S.ui.wallet_session_end_counted.ko, '아직 실리지 않은 거래(nonce {n})까지 이 세션의 것으로 셌습니다 — c = {c}.');
   assert.equal(S.ui.wallet_race_send.ko, '함께 보내기');

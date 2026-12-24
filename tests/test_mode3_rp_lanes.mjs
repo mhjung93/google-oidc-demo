@@ -79,6 +79,19 @@ try {
     assert.equal(r.body.met, true, j(r.body)); assert.equal(e.body.met, true, j(e.body));
     assert.equal(r.body.lane, 'n2'); assert.equal(e.body.lane, 'n3');
   });
+  // 2026-12-24 지시문 3 H1: 만나면 누가 기다렸든 거래를 먼저 건네고 곧바로 끝내기를 건넨다 — 한 노드에서는 건넨 순서가 채굴 순서다(거래의 블록 < 끝내기의 블록).
+  // 그전에는 기다리던 쪽(끝내기가 늘 먼저 와서 기다린다)을 먼저 풀어 끝내기를 먼저 건넸다
+  await t('H1: 끝내기 요청이 먼저 닿아 기다렸어도 만나면 거래를 먼저 건넨다 — 거래가 먼저 실린다(둘 다 met: true)', async () => {
+    for (let i = 0; i < 3; i++) {
+      const x = await tx(), b = await endBody();
+      const endP = end({ ...b, race: true });
+      await sleep(400);   // 끝내기가 먼저 만나는 자리에서 기다린다
+      const r = await relay({ to: x.walletAddr, data: x.calldata, race: true }), e = await endP;
+      assert.equal(r.status, 200, j(r.body)); assert.equal(e.status, 200, j(e.body)); assert.equal(r.body.met, true, j(r.body)); assert.equal(e.body.met, true, j(e.body));
+      const [rt, re] = [await provider.getTransactionReceipt(r.body.txHash), await provider.getTransactionReceipt(e.body.txHash)];
+      assert.ok(rt.blockNumber < re.blockNumber || (rt.blockNumber === re.blockNumber && rt.index < re.index), `${i}: 끝내기가 먼저 실렸다 — 거래 ${rt.blockNumber}·${rt.index}, 끝내기 ${re.blockNumber}·${re.index}`);
+    }
+  });
   await t('D2: 짝이 오지 않은 race 중계는 상한(MODE3_RACE_MEET_MS 기본 3초) 뒤 혼자 낸다 — met: false; race 없는 요청에는 met 칸이 없다', async () => {
     const x = await tx(), t0 = Date.now();
     const r = await relay({ to: x.walletAddr, data: x.calldata, race: true });
