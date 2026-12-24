@@ -462,7 +462,7 @@ const loginKey = (PPID, pk_i) => `${PPID}|${pk_i}`;
 const { logins, loggedInKeys } = (() => {
   const lines = readLoginLog();
   return {
-    logins: lines.map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null })),   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
+    logins: lines.map((l) => ({ via: l.via ?? 'zkid', rpAccount: l.rpAccount ?? null, PPID: String(l.PPID ?? ''), at: l.at, regRoot: String(l.regRoot ?? ''), r_s: typeof l.r_s === 'string' ? l.r_s.slice(0, 8) + '…' : '', allowAgent: String(l.allowAgent ?? '0'), disclosure: l.disclosure ?? null, auid_s: typeof l.auid_s === 'string' ? l.auid_s : null, r_rp: typeof l.r_rp === 'string' ? l.r_rp : null })),   // r_rp: 2026-12-24 부터의 줄에만(D1)   // { PPID, at, regRoot, r_s, allowAgent, disclosure, auid_s } — 2026-12-07 전의 줄에는 regRoot 가 없다(빈 값)
     loggedInKeys: new Set(lines.filter((l) => (l.via ?? 'zkid') === 'zkid' && typeof l.PPID === 'string' && typeof l.pk_i === 'string').map((l) => loginKey(l.PPID, l.pk_i))),
   };
 })();
@@ -766,11 +766,11 @@ app.post('/api/mode3/login', async (req, res) => {
     // 2026-10-16: 같은 계정(PPID)의 이전 세션은 새 로그인이 대체한다 — "RP 당 활성 세션 하나". 체인은 건드리지 않는다(강한 무효화는 계정의 세션 끝내기 — /api/mode3/session/end).
     for (const [k, s] of sessions) if (k !== rsStr && s.PPID === v.PPID.toString()) forgetSession(k);
     if (disclosure.mask !== '0' || disclosure.set) disclosedLoginCount++;
-    logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, regRoot: v.regRoot.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString() });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11)
+    logins.push({ via: 'zkid', rpAccount, PPID: v.PPID.toString(), at, regRoot: v.regRoot.toString(), r_s: rsShort(rsStr), allowAgent: v.allowAgent.toString(), disclosure, auid_s: v.auid_s.toString(), r_rp });   // auid_s: 관리자 "auid_s ↔ PPID" 표(2026-11-11). r_rp: 그 로그인에 이 서비스가 정한 값(2026-12-24 사용자 결정 D1 — 공격 ③ 의 공모에 건넨다)
     // 끝내기 문턱의 색인은 로그 파일 쓰기보다 먼저 더한다 — 쓰기가 던져도(500) 세션은 이미 만들어졌으므로 그 키를 끝낼 수 있어야 한다.
     loggedInKeys.add(loginKey(v.PPID.toString(), v.pk_i.toString()));
     // §5 로그인 로그 — 전체 r_s 와 트랜스크립트(태그 포함). 개봉 요청의 재료다. 조회 API 로는 내지 않는다.
-    fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
+    fs.appendFileSync(LOGIN_LOG, JSON.stringify({ at, via: 'zkid', rpAccount, PPID: v.PPID.toString(), r_s: rsStr, pk_i: v.pk_i.toString(), max_height: v.max_height.toString(), allowAgent: v.allowAgent.toString(), regRoot: v.regRoot.toString(), disclosure, auid_s: v.auid_s.toString(), arid_s: v.arid_s.toString(), r_rp, publicSignals: v.publicSignals, proof: v.proof }) + '\n', { mode: 0o600 });
     // wallet(2026-11-23): 이 PPID 의 스마트 계정 주소(CREATE2 라 배포 전에도 정해진다) — 화면이 로그인 직후부터 0x 주소를 보인다. 못 구하면 null(잔액 조회 때 다시).
     const wallet = await accountOfCached(v.PPID.toString()).catch(() => null);
     res.json({ ok: true, account: rpAccount, wallet, via: 'zkid', PPID: v.PPID.toString(), pk_i: v.pk_i.toString(), r_s: rsStr, regRoot: v.regRoot.toString(), allowAgent: v.allowAgent.toString(), disclosure });
@@ -1635,7 +1635,7 @@ app.get('/api/mode3/logins', requireRpAdmin, async (req, res) => {
   catch (e) { res.status(500).json({ ok: false, reason: 'internal', detail: e.message }); }
 });
 // 공격 ②(스펙 2026-12-23 attacks-counter-multinode §2.3): 다른 서비스의 운영자에게 건넬 "내 기록" — 로그인마다 이 서비스가 받았거나 정한 식별자 가운데 실제로 가진 것 전부(줄이지 않은 값).
-// zkLogin 방식: sub(토큰)·ppid(지갑이 보낸 값 — 계정의 칸)·보관 계정 주소(이 서비스가 정한 것). zkIdP 로 로그인: ppid·계정 주소(팩토리 computeAddress)·세션 키 pk_i·auid_s·arid_s·r_s(로그인 기록 파일).
+// zkLogin 방식: sub(토큰)·ppid(지갑이 보낸 값 — 계정의 칸)·보관 계정 주소(이 서비스가 정한 것). zkIdP 로 로그인: ppid·계정 주소(팩토리 computeAddress)·세션 키 pk_i·auid_s·arid_s·r_s·r_rp(로그인 기록 파일 — r_rp 는 2026-12-24 부터).
 // 로그인 기록 파일에서 만든다(재기동해도 남는다). 계정이 지워졌거나 없는 zkLogin 방식 줄은 빼고, 다른 수단(Google 등)의 줄은 싣지 않는다. 맞춰 보기는 관리자 화면이 한다(/common/attack_link.js)
 app.get('/api/mode3/admin/attack/export', requireRpAdmin, async (req, res) => {
   try {
@@ -1648,7 +1648,8 @@ app.get('/api/mode3/admin/attack/export', requireRpAdmin, async (req, res) => {
         if (!z) continue;
         records.push({ via, at: l.at, ids: { sub: z.sub, ppid: z.ppid, custodyAddress: custody.addressOf(l.rpAccount) } });
       } else if (via === 'zkid' && str(l.PPID)) {
-        const ids = { ppid: l.PPID, account: await accountOfCached(l.PPID).catch(() => null), pk_i: str(l.pk_i), auid_s: str(l.auid_s), arid_s: str(l.arid_s), r_s: str(l.r_s) };
+        // r_rp(2026-12-24 사용자 결정 D1): 그 로그인에 이 서비스가 정한 값 — 로그인 기록 파일에 남긴 새 줄부터(옛 줄에는 없다 → 가진 것만)
+        const ids = { ppid: l.PPID, account: await accountOfCached(l.PPID).catch(() => null), pk_i: str(l.pk_i), auid_s: str(l.auid_s), arid_s: str(l.arid_s), r_s: str(l.r_s), r_rp: str(l.r_rp) };
         records.push({ via, at: l.at, ids: Object.fromEntries(Object.entries(ids).filter(([, v]) => v !== null)) });
       }
     }

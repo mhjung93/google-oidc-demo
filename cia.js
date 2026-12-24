@@ -36,7 +36,7 @@ import { ethers } from 'ethers';
 import { buildEddsa, buildPoseidon } from 'circomlibjs';
 import * as snarkjs from 'snarkjs';
 import { readJson, writeJsonAtomic } from './lib/mode3_state.js';
-import { credMessageV11, compressPoint, randomScalar, issueCtx, registerCtx, slotCtx, loginCtx } from './lib/mode3_credential.js';
+import { credMessageV11, compressPoint, randomScalar, issueCtx, registerCtx, slotCtx, loginCtx, auidSOf, SCALAR_MAX } from './lib/mode3_credential.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, schemaInfo } from './lib/mode3_attr_schema.js';
 import { isValidPoint, pointFromStrings } from './lib/mode3_issuance.js';
 import { PUB_INDEX } from './lib/mode3_onchain.js';
@@ -1760,11 +1760,10 @@ async function issueWrapper(req, res) {
   if (!acct.loginId && au.loginUid === uid && verifiedEmail(au.o)) acct.loginId = au.o.email;
   const out = await finishIssue(res, { uid, acct, cupt, cspt, auidS: BigInt(auid_s), aridS: BigInt(arid_s), mh, chainStr, agent: BigInt(allowAgent),
     consume: () => consumeWrapperNonce(au.nonce), unconsume: () => releaseWrapperNonce(au.nonce), consumeFail: TOKEN_USED, wrapper: true, by: au.loginUid, vault: vault ?? null, extra: { uid, email: acct.loginId ?? null, logins: loginsPublic(uid) }, envelope: envelope ?? null });
-  // 공격 ①(2026-12-23): 발급이 받아들여졌을 때만 한 줄 — 가려진 값(arid_s)은 여기서 승인된 서비스들의 arid 와 견주고 남기지 않는다
-  if (res.statusCode === 200 && state.accounts[uid] === acct) {
-    const svc = approvedArids(), a = BigInt(arid_s).toString();
-    noteVisit({ at: new Date().toISOString(), uid, kind: 'zkid', candidates: svc.length, matched: svc.filter((x) => x === a).length });
-  }
+  // 공격 ①(2026-12-23): 발급이 받아들여졌을 때만 한 줄 — 가려진 값(arid_s)은 남기지 않는다.
+  // 2026-12-24 사용자 결정 D1: 그전에는 arid_s 를 승인된 서비스들의 날 arid 와 견준 수(candidates·matched)를 남겼다 — arid_s = Poseidon(T_ARIDS, arid, r_rp) 라 구조상 늘 0 인, 결과가 정해진 대조였다.
+  // 줄은 zkIdP 가 실제로 받은 것만 말한다: 발급 본문(buildWrapperIssueBody)에는 r_rp 가 없다 — 그 값으로 arid_s 를 RP 로 되돌릴 수 없다
+  if (res.statusCode === 200 && state.accounts[uid] === acct) noteVisit({ at: new Date().toISOString(), uid, kind: 'zkid' });
   return out;
 }
 /** 백업 봉투 추가·삭제(POST /cia/wrapper/envelope, 래퍼 방식만): { id_token, pk_e, sig, op:'add'|'remove', auid, envelope?, id? }. 본인 확인은 발급과 같다(요청 키에 묶인 Google 토큰 + envelopeDigest 서명).
@@ -1884,7 +1883,7 @@ async function hasAccountWrapper(req, res) {
 const ZKL_DEC = /^[0-9]{1,80}$/;
 // ---- 발급 기록(공격 ① — 스펙 2026-12-23 attacks-counter-multinode §2.2) ----
 // zkIdP 운영자가 발급 요청에서 본 것만으로 만든 기록 — 메모리에만, 가장 최근 VISITS_MAX 줄(재기동하면 비워진다). 한 줄:
-//   zkLogin 방식 { at, uid, kind: 'zkl', arid, name } · zkIdP 로 로그인 { at, uid, kind: 'zkid', candidates, matched }(요청의 arid_s 를 그 자리에서 승인된 서비스들의 arid 와 견준 결과).
+//   zkLogin 방식 { at, uid, kind: 'zkl', arid, name } · zkIdP 로 로그인 { at, uid, kind: 'zkid' }(2026-12-24 D1 — 그전의 candidates·matched 대조는 걷었다).
 // arid_s·auid_s·max_height 는 이 기록에 남기지 않는다(추적 기록 전용 규칙 — 위 TRACE_ONLY 주석). 남는 것은 발급 시각이다(zkIdP 가 어차피 보는 값 — 스펙 §2.2 [정함]).
 const VISITS_MAX = (() => {
   const raw = envStr('CIA_VISITS_MAX', '500');
@@ -2690,19 +2689,37 @@ app.get('/cia/admin/attack/visits', requireAdmin, (req, res) => res.json({
 // 건네받은 식별자로 사용자 찾기: { value } — 계정마다 zkLogin 방식의 sub(zklSub(auid))·auid·uid(연결한 로그인 계정의 uid 포함)와 견준다. 값은 맞추는 식과 같은 규칙으로 정규화한다
 // (10진·0x16진·앞자리 0·대소문자). 발급 기록에 auid_s 를 남기는 구성(TRACE=0 — auidSLog·lastAuidS)이면 그 기록과도 견준다 — "남기는 zkIdP 라면 답할 수 있다"(스펙 §2.5)를 그 구성에서 그대로 보인다.
 // 답은 { found: true, matched, uid, email, visits } 또는 { found: false, accounts, compared } — 견준 것만 말한다.
+// 2026-12-24 사용자 결정 D1("실제 공모까지 돌려 보이기"): { value, r_rp? } — RP 가 그 로그인에 정한 r_rp 를 함께 건네면, 같음 대조에 더해 계정마다(auid) × 승인된 RP 마다(arid)
+// auid_s = Poseidon(T_AUIDS, auid, arid, r_rp) 를 다시 계산해 견준다(기록을 남기지 않는 zkIdP 도 된다 — 사용자의 10-10 자료 "IdP + RP 공모: 같은 auid_s 로 uid ↔ PPID 연결(의도된 추적성)").
+// 같으면 { found: true, matched: 'auid_s_recomputed', uid, email, service: { arid, name }, visits }, 없으면 compared 에 'auid_s_recomputed' 와 recomputed: { accounts, rps }. 빈 r_rp 는 없는 것과 같다
 const WHOIS_ORDER = ['zkl_sub', 'auid', 'uid', 'auid_s'];
 app.post('/cia/admin/attack/whois', requireAdmin, async (req, res) => {
   try {
     const v = globalThis.AttackLink.norm(req.body?.value);
     if (v === null) return res.status(400).json({ error: 'value must be a decimal or 0x-hex integer (at most 200 characters)', reason: 'whois_bad_value' });
+    const rawRrp = req.body?.r_rp;
+    const hasRrp = rawRrp !== undefined && rawRrp !== null && !(typeof rawRrp === 'string' && rawRrp.trim() === '');
+    const rrp = hasRrp ? globalThis.AttackLink.norm(rawRrp) : null;
+    if (hasRrp && (rrp === null || BigInt(rrp) >= SCALAR_MAX)) return res.status(400).json({ error: 'r_rp must be a decimal or 0x-hex integer below 2^250', reason: 'whois_bad_r_rp' });
     const list = Object.entries(state.accounts);
+    const visitsOf = (uid, a) => visits.filter((x) => x.uid === uid).map((x) => ({ ...x, email: a.loginId ?? null }));
     for (const [uid, a] of list) {
       const cands = { zkl_sub: [], auid: [], uid: [uid, ...(a.logins ?? []).map((l) => l.uid)], auid_s: TRACE_ONLY ? [] : [a.lastAuidS?.value, ...(a.auidSLog ?? []).map((r) => r.value)] };
       if (a.auid) { cands.auid.push(a.auid); cands.zkl_sub.push((await zklSub(a.auid)).toString()); }
       const matched = WHOIS_ORDER.find((k) => cands[k].some((x) => globalThis.AttackLink.norm(typeof x === 'string' ? x : null) === v));
-      if (matched) return res.json({ found: true, matched, uid, email: a.loginId ?? null, visits: visits.filter((x) => x.uid === uid).map((x) => ({ ...x, email: a.loginId ?? null })) });
+      if (matched) return res.json({ found: true, matched, uid, email: a.loginId ?? null, visits: visitsOf(uid, a) });
     }
-    res.json({ found: false, accounts: list.length, compared: TRACE_ONLY ? WHOIS_ORDER.slice(0, 3) : WHOIS_ORDER });
+    const compared = TRACE_ONLY ? WHOIS_ORDER.slice(0, 3) : WHOIS_ORDER;
+    if (rrp === null) return res.json({ found: false, accounts: list.length, compared });
+    const arids = approvedArids();
+    for (const [uid, a] of list) {
+      if (!a.auid) continue;
+      for (const arid of arids) {
+        if ((await auidSOf({ auid: BigInt(a.auid), arid: BigInt(arid), r_rp: BigInt(rrp) })).toString() !== v) continue;
+        return res.json({ found: true, matched: 'auid_s_recomputed', uid, email: a.loginId ?? null, service: { arid, name: typeof state.rps[arid]?.name === 'string' ? state.rps[arid].name : null }, visits: visitsOf(uid, a) });
+      }
+    }
+    res.json({ found: false, accounts: list.length, compared: [...compared, 'auid_s_recomputed'], recomputed: { accounts: list.filter(([, a]) => a.auid).length, rps: arids.length } });
   } catch (err) { res.status(500).json({ error: err.message, reason: 'internal' }); }
 });
 

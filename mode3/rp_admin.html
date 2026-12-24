@@ -236,7 +236,8 @@
       const table = document.createElement('table');
       table.className = 'list';
       const head = table.createTHead().insertRow();
-      for (const k of ['rp_col_time', 'rp_col_auid_s', 'rp_col_ppid', 'rp_admin_ppid_label']) { const th = document.createElement('th'); tte(th, k); head.appendChild(th); }
+      // r_rp(2026-12-24 사용자 결정 D1): 그 로그인에 이 RP 가 정한 값 — auid_s 와 함께 ⧉ 로 zkIdP 의 "찾기" 에 옮긴다(공모). 옛 줄에는 없다('-')
+      for (const k of ['rp_col_time', 'rp_col_auid_s', 'rp_col_r_rp', 'rp_col_ppid', 'rp_admin_ppid_label']) { const th = document.createElement('th'); tte(th, k); head.appendChild(th); }
       const body = table.createTBody();
       // 다른 표와 같은 방식으로 줄인다(전체는 마우스를 올리면 — 77자리 값을 두 줄로 그대로 보였다). 값이 있으면 ⧉(2026-12-23 공격 ③ — 시연자가 PPID·auid_s 를 zkIdP 화면으로 옮긴다)
       const full = (v) => { const f = document.createDocumentFragment(), c = document.createElement('code'); c.textContent = v === null || v === undefined ? '-' : Demo.short(v); c.title = v ?? ''; f.append(c); if (v !== null && v !== undefined && v !== '') f.append(' ', copyBtn(String(v))); return f; };
@@ -244,6 +245,7 @@
         const row = body.insertRow();
         const at = row.insertCell(); at.textContent = fmtAt(l.at); at.title = l.at;
         row.insertCell().appendChild(full(l.auid_s));
+        { const c = row.insertCell(); c.dataset.col = 'r_rp'; c.appendChild(full(l.r_rp ?? null)); }
         row.insertCell().appendChild(full(l.PPID));
         row.insertCell().appendChild(full(l.account ?? null));
       }

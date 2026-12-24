@@ -137,7 +137,9 @@
     <section class="card span2" id="secAttackWhois" hidden style="display:none">
       <h3 data-i18n="admin_attack_whois_title">RP 가 건넨 식별자로 사용자 찾기</h3>
       <p class="desc" data-i18n="admin_attack_whois_desc">RP 가 건넨 식별자를 이 zkIdP 의 계정마다 zkLogin 방식의 sub·auid·uid 와 견줍니다.</p>
-      <p><label><span data-i18n="admin_attack_whois_label">식별자</span> <input id="whoisValue" size="60" autocomplete="off" spellcheck="false" autocapitalize="off" /></label> <button id="whoisBtn" type="button" data-i18n="admin_attack_whois_btn">찾기</button></p>
+      <p><label><span data-i18n="admin_attack_whois_label">식별자</span> <input id="whoisValue" size="60" autocomplete="off" spellcheck="false" autocapitalize="off" /></label></p>
+      <!-- 2026-12-24 사용자 결정 D1: 둘째 칸 — RP 가 그 로그인에 정한 r_rp(공모). 비우면 그전과 같다 -->
+      <p><label><span data-i18n="admin_attack_whois_rrp_label">r_rp(선택 — RP 가 그 로그인에 정한 값)</span> <input id="whoisRrp" size="60" autocomplete="off" spellcheck="false" autocapitalize="off" /></label> <button id="whoisBtn" type="button" data-i18n="admin_attack_whois_btn">찾기</button></p>
       <div id="whoisResult"></div>
     </section>
   </main>
@@ -886,7 +888,7 @@
         cell(row, v.email ?? '-').title = `uid ${v.uid}`;
         cell(row, Demo.t(v.kind === 'zkl' ? 'admin_attack_kind_zkl' : 'admin_attack_kind_zkid'));
         if (v.kind === 'zkl') { const c = document.createElement('code'); c.textContent = v.name ?? `arid ${Demo.short(String(v.arid))}`; c.title = `arid ${v.arid}`; cell(row, c); }
-        else cell(row, Demo.t(v.matched ? 'admin_attack_zkid_matched' : 'admin_attack_zkid_unknown', { n: v.candidates, m: v.matched }));
+        else cell(row, Demo.t('admin_attack_zkid_unknown'));   // 2026-12-24 D1: 정해진 대조를 걷었다 — zkIdP 가 받은 것만(가려진 값뿐, r_rp 는 오지 않는다)
       }
       return t;
     }
@@ -922,21 +924,28 @@
       if (!hasSecret()) { say(false, 'admin_attack_whois_failed', { summary: Demo.t('admin_need_secret') }); return; }
       btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true');
       try {
-        const r = await call('POST', '/cia/admin/attack/whois', { value: $('whoisValue').value });
+        const rrp = $('whoisRrp').value.trim();
+        const r = await call('POST', '/cia/admin/attack/whois', { value: $('whoisValue').value, ...(rrp ? { r_rp: rrp } : {}) });
         if (r.status === 200 && r.body?.found === true) {
-          const p = document.createElement('p'); p.textContent = Demo.t('admin_attack_whois_found', { email: r.body.email ?? '-', what: matchLabel(r.body.matched), uid: Demo.short(String(r.body.uid)) }); p.title = `uid ${r.body.uid}`;
+          // 공모(D1): 건넨 r_rp 로 다시 계산해 찾았으면 그 RP 이름과, 기록이 아니라 다시 계산으로 찾았다는 한 줄
+          const re = r.body.matched === 'auid_s_recomputed';
+          const p = document.createElement('p'); p.textContent = re ? Demo.t('admin_attack_whois_found_recomputed', { email: r.body.email ?? '-', name: r.body.service?.name ?? `arid ${Demo.short(String(r.body.service?.arid ?? '-'))}`, uid: Demo.short(String(r.body.uid)) }) : Demo.t('admin_attack_whois_found', { email: r.body.email ?? '-', what: matchLabel(r.body.matched), uid: Demo.short(String(r.body.uid)) }); p.title = `uid ${r.body.uid}`;
+          const note = re ? (() => { const e = document.createElement('p'); e.className = 'muted whois-collusion'; e.textContent = Demo.t('admin_attack_whois_collusion'); return e; })() : null;
           const h = document.createElement('h4'); h.textContent = Demo.t('admin_attack_whois_visits');
           const list = Array.isArray(r.body.visits) && r.body.visits.length ? visitsTable(r.body.visits) : (() => { const e = document.createElement('p'); e.className = 'muted'; tte(e, 'admin_attack_visits_empty'); return e; })();
-          out.replaceChildren(p, h, list); whoisUid = String(r.body.uid);
+          out.replaceChildren(...[p, note, h, list].filter(Boolean)); whoisUid = String(r.body.uid);
         } else if (r.status === 200 && r.body?.found === false) {
           const p = document.createElement('p'); p.className = 'muted';
           p.textContent = Demo.t('admin_attack_whois_none', { n: r.body.accounts, what: (r.body.compared ?? []).map(matchLabel).join('·') });
-          out.replaceChildren(p);
+          // r_rp 를 건넸으면 다시 계산해 견준 것(계정 × RP), 아니면 그 길이 있다는 한 줄(D1)
+          const q = document.createElement('p'); q.className = 'muted';
+          q.textContent = r.body.recomputed ? Demo.t('admin_attack_whois_recomputed_note', { n: r.body.recomputed.accounts, m: r.body.recomputed.rps }) : Demo.t('admin_attack_whois_rrp_hint');
+          out.replaceChildren(p, q);
         } else say(false, 'admin_attack_whois_failed', { reason: reasonFor(r) });
       } catch (e) { say(false, 'admin_attack_whois_failed', { reason: 'cia_unavailable', detail: e.message }); }
       finally { delete btn.dataset.busy; btn.removeAttribute('aria-busy'); }
     });
-    $('whoisValue').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('whoisBtn').click(); } });
+    for (const id of ['whoisValue', 'whoisRrp']) $(id).addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); $('whoisBtn').click(); } });
 
     /** "상태 보기" 버튼과 게시·폐기·복구·tamper 뒤 자동 갱신이 함께 부른다(U1) — 자격증명 표를 늘 최신으로 둔다(2026-12-07: 폐기된 세션 표는 없어졌다). */
     async function loadCredViews() { await loadCreds(); }
