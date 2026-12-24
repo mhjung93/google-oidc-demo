@@ -389,7 +389,7 @@ try {
     if (!p1.isClosed()) await p1.waitForEvent('close', { timeout: 15_000 }).catch(() => {});
     await page.close();
   });
-  await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(확인 창 없이) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = …)" + 거래 링크(영수증 status 0)', async () => {
+  await t('9부 M6 /user 에서 이미 끝낸 세션을 다시 끝내기 — 끝낸 상자에도 버튼이 있고(2026-12-24 부터 빨간 버튼·확인 창 한 번 — 더 낮은 c 로 열린 자리를 닫을 수 있다) 결과 칸에 "세션 끝내기가 체인에서 거절됐습니다" · "이 세션 키는 이미 끝나 계정에 적혀 있습니다(c = …)" + 거래 링크(영수증 status 0)', async () => {
     const page = await freshLogin(A);
     const up = await openUser(A.ctx);
     const endBtn = () => up.evaluate(() => { const b = [...document.querySelectorAll('#sessionActions button')].find((x) => /세션 끝내기/.test(x.textContent)); if (!b) return false; b.click(); return true; });
@@ -399,8 +399,8 @@ try {
     await endBtn();
     await waitText(up, '#sessionVerdict', '세션을 끝냈습니다', 90_000);
     await up.waitForFunction(() => /끝냄 — 체인에 기록됨/.test(document.getElementById('sessionActions')?.textContent ?? '') && [...document.querySelectorAll('#sessionActions button')].some((b) => /세션 끝내기/.test(b.textContent)), null, { timeout: 15_000 });
-    assert.equal(await endBtnClass(), 'btn-ghost', '끝낸 상자의 끝내기는 보조(테두리) 버튼이다 — 확인 창이 없는 동작에 빨간 버튼(판정 N9)');
-    let dialogs = 0; up.on('dialog', () => { dialogs++; });
+    assert.equal(await endBtnClass(), 'danger', '끝낸 상자의 끝내기도 빨간 버튼이다 — 확인 창이 뜨는 동작(2026-12-24 — 그전 판정 N9 의 테두리 모양은 아무것도 바꾸지 않던 때의 것)');
+    let dialogs = 0, dialogText = ''; up.on('dialog', (d) => { dialogs++; dialogText = d.message(); });
     assert.notEqual(await endBtn(), false, '끝낸 세션의 상자에 끝내기 버튼이 없다');
     await waitText(up, '#sessionVerdict', '체인에서 거절됐습니다', 90_000);
     const v = await flat(up, '#sessionVerdict');
@@ -409,7 +409,7 @@ try {
     assert.equal((await chainRead.getTransactionReceipt(h))?.status, 0, '체인에서 거절된 거래가 아니다');
     assert.equal(await chainRevertName(h), 'SessionAlreadyEnded', '체인의 되돌림 이름이 SessionAlreadyEnded 가 아니다(판정 N17)');
     assert.ok(!v.includes('세션은 끝나지 않았습니다'), `이미 끝난 세션에 "끝나지 않았습니다" 를 붙였다(판정 N12): ${v}`);
-    assert.equal(dialogs, 0, '되돌릴 것이 없는 끝내기에 확인 창을 띄웠다');
+    assert.equal(dialogs, 1, `끝낸 세션의 끝내기 확인 창은 한 번이다: ${dialogs}`); assert.ok(dialogText.includes('세션은 이미 끝나 있습니다') && dialogText.includes('낮은 c 일 때만 적히고'), dialogText);
     assert.equal(await loggedIn(page), true, '서비스 화면이 로그아웃됐다');
     await up.close(); await page.close();
   });
