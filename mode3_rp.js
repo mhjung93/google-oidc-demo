@@ -24,7 +24,7 @@ import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, p
 import { setRoot } from './lib/mode3_set_tree.js';
 import { buildRpHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, slotIndexOf, encodeMembers, schemaInfo } from './lib/mode3_attr_schema.js';
-import { createRemoteJWKSet, jwtVerify } from 'jose';   // zkIdP ID 토큰(ES256) 검증(2026-11-09 Phase 1)
+import { createLocalJWKSet, jwtVerify } from 'jose';   // zkIdP ID 토큰(ES256) 검증(2026-11-09 Phase 1)
 import session from 'express-session';
 import { openAccountStore, AccountError } from './lib/mode3_rp_accounts.js';
 import { openCustody, custodySeedFileOf } from './lib/mode3_rp_custody.js';
@@ -149,15 +149,35 @@ const ZKLOGIN = loadZkLogin({ google: SOCIAL.google, dir: process.env.MODE3_RP_Z
 console.log(`[rp] zkLogin 비교 로그인: ${ZKLOGIN.public.enabled ? '켜짐' : `꺼짐(${ZKLOGIN.public.reason})`}`);
 // zkIdP ID 토큰 검증: 키는 MODE3_CIA_URL 의 JWKS 에서(서버 간), issuer 는 같은 곳의 discovery 문서에서 읽는다 — IdP 의 CIA_PUBLIC_URL 과 이 RP 의
 // MODE3_CIA_URL 이 다른 형태(127.0.0.1 vs VM 주소)여도 된다. sub·aud 는 호출자가 π_RP 의 공개 신호(auid_s·arid_s)로 넘긴다 — 토큰이 이 증명의 것임을 묶는다.
-const idpJwks = createRemoteJWKSet(new URL(`${CIA_URL}/.well-known/jwks.json`), { cooldownDuration: 5_000, cacheMaxAge: 600_000 });
-let idpIssuerPromise = null;
-function idpIssuer() {
-  if (!idpIssuerPromise) {
-    idpIssuerPromise = bounded(fetch(`${CIA_URL}/.well-known/openid-configuration`).then((r) => { if (!r.ok) throw new Error(`discovery HTTP ${r.status}`); return r.json(); }), 3000)
-      .then((d) => { if (typeof d?.issuer !== 'string' || !d.issuer) throw new Error('discovery 에 issuer 가 없다'); return d.issuer; })
-      .catch((e) => { idpIssuerPromise = null; throw e; });   // 실패는 캐시하지 않는다 — 다음 로그인이 다시 읽는다
-  }
-  return idpIssuerPromise;
+// 받는 때는 로그인과 무관하다(2026-12-25 셀프 피드백 — 논문 G4 "AA 는 그 성명이 어느 서비스의 것인지 모른다"): 기동 때와 고정 주기(MODE3_IDP_KEYS_REFRESH_MS, 기본 30초 — zkIdP 에 등록을
+// 갱신하는 주기와 같다)에만 받고, 검증은 받아 둔 것만 쓴다. 그전에는 검증 중에 받았다(jose 의 원격 키 목록 — 재기동 뒤 첫 로그인이나 10분 캐시가 지난 뒤의 로그인) —
+// 받는 것을 전부 적는 zkIdP 가 발급 몇 초 뒤에 온 그 요청의 원 주소로 "방금 발급한 로그인의 서비스" 를 알았다(잰 값: 재기동 뒤 첫 로그인에서 발급 3.4초 뒤 openid-configuration·jwks.json).
+// 받아 둔 키에 없는 kid 의 토큰은 다시 받지 않고 거절한다(다음 주기에 받는다 — zkIdP 가 키를 바꾼 직후 한 주기 동안의 로그인은 bad_id_token).
+const IDP_KEYS_REFRESH_MS = (() => {
+  const raw = process.env.MODE3_IDP_KEYS_REFRESH_MS || '30000';
+  const v = /^[0-9]{1,7}$/.test(raw) ? Number(raw) : NaN;
+  if (!(v >= 1000 && v <= 3_600_000)) { console.error(`[rp] MODE3_IDP_KEYS_REFRESH_MS(${raw}) 는 1000 이상 3600000 이하의 정수(ms)여야 한다`); process.exit(1); }
+  return v;
+})();
+let idpKeys = null;   // { issuer, jwks } — 받아 둔 발급자 이름과 키 목록. null 이면 아직 받지 못했다
+const idpKeysMissing = () => Object.assign(new Error('zkIdP 의 발급자 정보·공개키를 아직 받지 못했다'), { code: 'IDP_KEYS_MISSING' });
+let idpKeysFirst = null;   // 기동 때의 첫 받기 — 아직 진행 중이면 검증이 그것을 기다린다(새 요청을 내지는 않는다)
+const haveIdpKeys = async () => { if (!idpKeys && idpKeysFirst) await idpKeysFirst; if (!idpKeys) throw idpKeysMissing(); return idpKeys; };
+const idpJwks = async (protectedHeader, token) => (await haveIdpKeys()).jwks(protectedHeader, token);
+const idpIssuer = async () => (await haveIdpKeys()).issuer;
+async function refreshIdpKeys() {
+  const get = async (p) => { const r = await fetch(`${CIA_URL}${p}`, { signal: AbortSignal.timeout(5000) }); if (!r.ok) throw new Error(`${p} HTTP ${r.status}`); return r.json(); };
+  const [d, k] = await Promise.all([get('/.well-known/openid-configuration'), get('/.well-known/jwks.json')]);
+  if (typeof d?.issuer !== 'string' || !d.issuer) throw new Error('discovery 에 issuer 가 없다');
+  idpKeys = { issuer: d.issuer, jwks: createLocalJWKSet(k) };
+}
+{
+  // 처음 받을 때까지는 2초마다, 그 뒤로는 고정 주기 — 어느 쪽도 로그인이 일으키지 않는다. 받지 못한 까닭은 한 번만 적는다
+  let warned = false;
+  const tick = () => refreshIdpKeys().catch((e) => { if (!idpKeys && !warned) { warned = true; console.error(`[rp] zkIdP 의 발급자 정보·공개키를 받지 못했다 — 받을 때까지 세션 토큰을 실은 로그인은 거절된다: ${e?.message ?? e}`); } });
+  idpKeysFirst = tick();
+  const first = setInterval(() => { if (idpKeys) clearInterval(first); else tick(); }, 2000); first.unref?.();
+  setInterval(tick, IDP_KEYS_REFRESH_MS).unref?.();
 }
 async function verifyIdToken(token, { sub, aud }) {
   try {
