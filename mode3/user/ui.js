@@ -6,7 +6,7 @@ import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
 import { PUB_INDEX } from '../../lib/mode3_onchain.js';
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
-import { raceLines } from './race_result.js';
+import { raceLines, raceSummary } from './race_result.js';
 import { allowedPredicates } from '../../lib/mode3_attr_schema.js';
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
@@ -824,6 +824,32 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     dropRacePanels();
     if (had && had.isConnected && document.activeElement !== had) { had.focus({ preventScroll: true }); if (sel0) { try { had.setSelectionRange(...sel0); } catch { /* 선택 범위가 없는 입력(radio) */ } } }
   }
+  /** 함께 보내기의 판 기록(2026-12-24 사용자 결정 D2): "연결된 서비스" 카드 수준의 표 — 코어 status().raceLog(가장 최근 20판, 저장소). 위에 고른 c 마다 요약 한 줄, 기록이 없으면 그리지 않는다. */
+  function renderRaceLog() {
+    const host = $('raceLog'); if (!host) return;
+    const log = WRAP && Array.isArray(lastStatus?.raceLog) ? lastStatus.raceLog : null;
+    if (!log) { if (lastStatus) host.replaceChildren(); return; }   // 상태를 못 읽었으면 보이던 표를 그대로 둔다
+    if (!log.length) { host.replaceChildren(); return; }
+    const sum = raceSummary(log), mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+    const h = mk('h4', 'race-log-title', tt('wallet_race_log_title'));
+    const line = (k, g, which) => { const p = mk('p', 'race-log-sum', [tt(k, { k: g.total, a: g.passed, b: g.rejected }), g.unsent ? tt('wallet_race_log_unsent', { u: g.unsent }) : '', g.unknown ? tt('wallet_race_log_unknown', { x: g.unknown }) : ''].join('')); p.dataset.sum = which; return p; };
+    const table = mk('table', 'list race-log-table'), head = table.createTHead().insertRow();
+    for (const k of ['wallet_race_log_col_round', 'wallet_race_log_col_svc', 'wallet_race_log_col_c', 'wallet_race_log_col_first', 'wallet_race_log_col_tx', 'wallet_race_log_col_end']) head.appendChild(mk('th', '', tt(k)));
+    const body = table.createTBody();
+    const link = (hash) => { if (!/^0x[0-9a-fA-F]{64}$/.test(hash ?? '')) return null; const a = mk(cfg.explorerUrl ? 'a' : 'code', '', Demo.short(hash)); a.title = hash; if (cfg.explorerUrl) { a.href = `${cfg.explorerUrl}/tx/${hash}`; a.target = '_blank'; a.rel = 'noopener'; } return a; };
+    const cell = (row, text, hash = null) => { const c = row.insertCell(); c.append(text); const a = link(hash); if (a) c.append(' ', a); return c; };
+    const txText = (x) => (x.outcome === 'passed' ? tt('wallet_race_log_tx_passed') : x.outcome === 'inner' ? tt('wallet_race_log_tx_inner') : x.outcome === 'rejected' ? (x.name ? tt('wallet_race_log_rejected', { name: x.name }) : tt('wallet_race_log_rejected_unnamed')) : x.outcome === 'unsent' ? tt('wallet_race_log_unsent_cell') : tt('wallet_race_log_unknown_cell'));
+    const endText = (x) => (x.outcome === 'recorded' ? tt('wallet_race_log_end_recorded', { c: x.c ?? '-' }) : x.outcome === 'rejected' ? (x.name ? tt('wallet_race_log_rejected', { name: x.name }) : tt('wallet_race_log_rejected_unnamed')) : x.outcome === 'unsent' ? tt('wallet_race_log_unsent_cell') : tt('wallet_race_log_unknown_cell'));
+    log.forEach((r, i) => {
+      const row = body.insertRow(); row.dataset.cMode = r.cMode ?? ''; row.dataset.tx = r.tx?.outcome ?? '';
+      const at = new Date(r.at); cell(row, String(i + 1)).title = Number.isNaN(at.getTime()) ? String(r.at ?? '') : at.toLocaleString(locale());
+      cell(row, r.svc ?? `arid ${Demo.short(String(r.arid ?? '-'))}`);
+      cell(row, tt(r.cMode === 'now' ? 'wallet_race_log_c_now' : 'wallet_race_log_c_next', { c: r.c ?? '-' }));
+      cell(row, r.first === 'tx' || r.first === 'end' ? tt(r.first === 'tx' ? 'wallet_race_tx_word' : 'wallet_race_end_word') : '-').title = r.met === true ? tt('wallet_race_log_met') : r.met === false ? tt('wallet_race_log_not_met') : '';
+      cell(row, txText(r.tx ?? {}), r.tx?.hash); cell(row, endText(r.end ?? {}), r.end?.hash);
+    });
+    host.replaceChildren(h, line('wallet_race_log_sum_now', sum.now, 'now'), line('wallet_race_log_sum_next', sum.next, 'next'), table);
+  }
   /** 세션이 없어진 함께 보내기 칸을 지운다 — 처리 중(busy)인 칸은 남긴다(G5). 상태를 읽었을 때만 부른다(lastSessions 가 믿을 만할 때). */
   function dropRacePanels() { for (const [k, q] of [...racePanels]) if (!lastSessions[k] && !q.busy) racePanels.delete(k); }
   /** 마지막 트랜잭션의 증명 시간(전문가 줄). */
@@ -940,7 +966,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       await loadProofs(); syncOpenProof();
       await loadFlow(); renderFlow();
       renderIdentity();
-      renderSessions();
+      renderSessions(); renderRaceLog();
       renderTxs();
       renderProofs();
       renderPasskey();
@@ -956,7 +982,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트는 여기서 다시 그린다.
   for (const k of ['setLang', 'setExpert']) {
     const orig = Demo[k];
-    Demo[k] = (v) => { orig(v); renderModeTexts(); renderProofInfo(); renderZk(); renderIdentity(); renderAttrCard(); renderSessions(); renderTxs(); renderProofs(); renderFlow(); renderProofModal(); renderPasskey(); renderBackups(true); renderVault(); };
+    Demo[k] = (v) => { orig(v); renderModeTexts(); renderProofInfo(); renderZk(); renderIdentity(); renderAttrCard(); renderSessions(); renderRaceLog(); renderTxs(); renderProofs(); renderFlow(); renderProofModal(); renderPasskey(); renderBackups(true); renderVault(); };
   }
 
   // 세션 끝내기(2026-12-07 스펙 no-rcl §8): 확인 창(되돌릴 수 없다 — R5) → 패스키(래퍼: 세션 키를 꺼낸다) → 서비스가 PPID 계정의 endSession 을 중계 → 결과.
@@ -991,7 +1017,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         const hash = b.txHash;
         // 제목이 어느 서비스의 세션인지 말하고, 요약은 그 뒤에 일어난 일만 말한다(2026-11-30). 이미 끝나 있었으면(already — 앞 시도의 응답을 잃었다) 거래 해시가 없다
         // 2026-12-10(스펙 §15.5): 세션은 목록에 남는다 — 언제 사라지는지 한 문장 덧붙인다(서비스 화면은 이때 아무 말도 하지 않는다)
-        setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: [tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.', tt('wallet_session_end_stays')].filter(Boolean).join(' '),
+        // 보낸 거래를 세어 c 가 체인의 nonce 보다 커졌으면 그것을 말한다(2026-12-24 사용자 결정 D3 — 코어의 countedNonce)
+        const counted = typeof b.countedNonce === 'string' ? tt('wallet_session_end_counted', { n: b.countedNonce, c: String(b.atNonce ?? '-') }) : '';
+        setVerdict(el, true, 'wallet_session_ended', () => ({ ...(svc ? { title: tt('wallet_session_ended_svc', { svc }) || `${svc} 세션을 끝냈습니다` } : {}), summary: [tt('wallet_session_end_summary') || '계정이 이 세션 키의 거래를 더 받지 않습니다.', counted, tt('wallet_session_end_stays')].filter(Boolean).join(' '),
           ...(hash ? { link: { label: tt('wallet_session_end_tx') || '거래:', text: Demo.short(hash), title: hash, href: cfg.explorerUrl ? `${cfg.explorerUrl}/tx/${hash}` : null } } : {}) }));
       } else if (b?.reason === 'session_end_rejected') {
         // 체인이 거절한 끝내기(2026-12-20 9부 M6): 서비스가 거래를 보냈고 계정이 되돌렸다 — 결과 칸에 거절 문장(까닭)과 그 거래 링크. 이미 끝난 세션이면 상자를 "끝냄" 으로 다시 그린다
@@ -1554,7 +1582,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     txLog(`txHash=${relay.txHash}${relay.deployTxHash ? `  배포 txHash=${relay.deployTxHash}` : ''} — 영수증 대기…`);
     txSentHash = relay.txHash;   // 이 뒤의 예외도 "보냈다" 로 끝낸다(B#2)
     // 2026-12-19(L7): 해시를 받은 그 순간 "보낸 트랜잭션" 에 확인 전 항목을 남긴다 — 영수증을 못 읽고 끝나도 목록에 남고, 다시 읽을 때 결과로 바뀐다
-    if (WRAP) { await core.noteSentTx({ r_s: f.r_s, txHash: relay.txHash, wallet: b.walletAddr ?? null, to: f.to, value: f.value }); refresh(); }
+    if (WRAP) { await core.noteSentTx({ r_s: f.r_s, txHash: relay.txHash, wallet: b.walletAddr ?? null, to: f.to, value: f.value, nonce: b.nonce ?? null }); refresh(); }   // nonce: 끝내기가 보낸 거래까지 센다(2026-12-24 D3)
     const rec = await recordTx(f.r_s, relay.txHash);
     // 거절된 거래(2026-12-10 스펙 §15.5): 사유는 코어가 체인에서 가린 것(영수증 status 0) — 서비스의 답(relay.rejected)은 recordTx 가 404(중계가 거절 거래를 보냈는데
     // 그 사이 세션이 이 브라우저에서 지워졌다)일 때만 쓴다. 영수증이 아직 없거나(202) 기록이 실패하면 거절이라 하지 않고 아래의 기다림·실패로 둔다(지갑이 체인에서 확인하지 않은 거절 — 2026-12-10 검토)

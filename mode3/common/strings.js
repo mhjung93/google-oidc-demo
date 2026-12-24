@@ -1117,8 +1117,9 @@ window.DemoStrings = {
     // 사용자 화면이라 "서비스가 대신 보낸다"(중계·릴레이라는 말 없음). 결과 문장은 갈래마다 따로 둔다(어느 갈래에서도 글자 그대로 참이게 — ui.js renderRaceResult)
     wallet_race_open: { ko: '거래와 끝내기를 함께 보내기', en: 'Send a transaction and end the session together' },
     wallet_race_both_desc: { ko: '이 세션 키로 거래 하나(nonce n)와 세션 끝내기(c)에 함께 서명하고, 서비스가 대신 두 요청을 동시에 체인에 보냅니다. 끝낸 뒤 계정은 nonce 가 c 보다 작은 거래만 이 세션의 것으로 받습니다. n 은 보낼 때 읽은 계정의 지금 nonce 입니다.', en: 'This session key signs one transaction (nonce n) and the session ending (c) together, and the service sends both requests to the chain for you at the same time. After the ending, the account accepts only transactions with a nonce below c from this session. n is the account nonce read when sending.' },
-    wallet_race_c_next: { ko: 'c = n + 1 — 함께 보낸 거래까지 허용', en: 'c = n + 1 — allow the transaction sent with it' },
-    wallet_race_c_now: { ko: 'c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음)', en: 'c = n — the nonce as it is now (the transaction sent with it is not counted)' },
+    // 2026-12-24 사용자 결정 D2: c = n 은 끝내기에 c 를 서명하지 않던 방식(2026-12-07~12-22 — 끝내기가 실행되는 순간의 nonce 로 끝냈다)과 거래의 결과가 같다 — 먼저 채굴된 쪽이 정한다
+    wallet_race_c_next: { ko: 'c = n + 1 — 함께 보낸 거래까지 허용(어느 쪽이 먼저 채굴돼도 이 세션의 거래)', en: 'c = n + 1 — allow the transaction sent with it (it belongs to this session whichever is mined first)' },
+    wallet_race_c_now: { ko: 'c = n — 지금 nonce 그대로(함께 보낸 거래를 세지 않음): 끝내기가 실행되는 순간의 nonce 로 끝내던 방식과 거래의 결과가 같습니다 — 먼저 채굴된 쪽이 정합니다', en: 'c = n — the nonce as it is now (the transaction sent with it is not counted): the transaction ends the same way as when the ending used the nonce at the moment it ran — whichever is mined first decides' },
     wallet_race_send: { ko: '함께 보내기', en: 'Send together' },
     confirm_race_end: { ko: '{svc} 세션을 끝내고 거래 하나를 함께 보냅니다. 끝내기는 되돌릴 수 없습니다 — 다시 쓰려면 새로 로그인합니다.', en: 'This ends the {svc} session and sends one transaction with it. The ending cannot be undone — to use it again, log in anew.' },
     // 2026-12-24 고치기 F14: 이미 끝난 세션에서 누를 때의 확인 창 — 끝내기는 더 낮은 c 일 때만 적힌다
@@ -1158,6 +1159,32 @@ window.DemoStrings = {
     wallet_race_tx_sent_unread: { ko: '거래: 보냈지만 체인에서 결과를 아직 읽지 못했습니다 — 결과는 아래 거래에서 확인하세요.', en: 'Transaction: sent, but its result could not be read from the chain yet — check the transaction below.' },
     wallet_race_open_slot: { ko: '거래를 보내지 않아 nonce {n} 의 자리가 이 세션 키에 아직 열려 있습니다 — 끝내기(c = {c})는 nonce {c} 부터 막으므로, 계정의 nonce 가 {n} 인 동안에는 이 세션 키로 서명한 거래 하나를 계정이 받습니다. 닫으려면 같은 상자의 "이 세션 끝내기" 를 누르세요 — c 를 그때의 계정 nonce 로 다시 적습니다(지금 c 보다 낮을 때).', en: 'The transaction was not sent, so the slot of nonce {n} is still open for this session key — the ending (c = {c}) blocks from nonce {c}, so while the account nonce is {n} the account accepts one transaction signed with this session key. To close it, press "End this session" in the same box — it records c again as the account nonce at that time (when lower than the current c).' },
     wallet_race_lanes: { ko: '낸 길 — 거래: {tx} · 끝내기: {end}', en: 'Path used — transaction: {tx}, ending: {end}' },
+    // 2026-12-24 사용자 결정 D2: 서비스가 두 거래를 만나는 자리에서 같은 순간에 냈는가(답의 met)
+    wallet_race_met: { ko: '서비스가 두 거래를 같은 순간에 냈습니다 — 거래: {tx} · 끝내기: {end}', en: 'The service sent both transactions at the same moment — transaction: {tx}, ending: {end}' },
+    wallet_race_not_met: { ko: '서비스가 두 거래를 따로 냈습니다(같은 순간에 만나지 못했습니다) — 거래: {tx} · 끝내기: {end}', en: 'The service sent the two transactions separately (they did not meet at the same moment) — transaction: {tx}, ending: {end}' },
+    // 판 기록(D2 — /user "연결된 서비스" 카드 아래의 표, ui.js renderRaceLog). 수는 기록에서 센 값
+    wallet_race_log_title: { ko: '함께 보내기 판 기록', en: 'Rounds of sending together' },
+    wallet_race_log_sum_now: { ko: 'c = n: {k}판 — 거래 통과 {a} · 거절 {b}', en: 'c = n: {k} rounds — transaction accepted {a} · rejected {b}' },
+    wallet_race_log_sum_next: { ko: 'c = n + 1: {k}판 — 거래 통과 {a} · 거절 {b}', en: 'c = n + 1: {k} rounds — transaction accepted {a} · rejected {b}' },
+    wallet_race_log_unsent: { ko: ' · 보내지 않음 {u}', en: ' · not sent {u}' },
+    wallet_race_log_unknown: { ko: ' · 결과 모름 {x}', en: ' · result unknown {x}' },
+    wallet_race_log_col_round: { ko: '판', en: 'Round' },
+    wallet_race_log_col_svc: { ko: '서비스', en: 'Service' },
+    wallet_race_log_col_c: { ko: 'c', en: 'c' },
+    wallet_race_log_col_first: { ko: '먼저 채굴된 것', en: 'Mined first' },
+    wallet_race_log_col_tx: { ko: '거래', en: 'Transaction' },
+    wallet_race_log_col_end: { ko: '끝내기', en: 'Ending' },
+    wallet_race_log_c_now: { ko: 'c = n ({c})', en: 'c = n ({c})' },
+    wallet_race_log_c_next: { ko: 'c = n + 1 ({c})', en: 'c = n + 1 ({c})' },
+    wallet_race_log_tx_passed: { ko: '통과', en: 'accepted' },
+    wallet_race_log_tx_inner: { ko: '통과(계정 안 호출 실패)', en: 'accepted (call inside the account failed)' },
+    wallet_race_log_rejected: { ko: '거절 — {name}', en: 'rejected — {name}' },
+    wallet_race_log_rejected_unnamed: { ko: '거절(이름 모름)', en: 'rejected (name unknown)' },
+    wallet_race_log_unsent_cell: { ko: '보내지 않음', en: 'not sent' },
+    wallet_race_log_unknown_cell: { ko: '모름', en: 'unknown' },
+    wallet_race_log_end_recorded: { ko: '적힘(c = {c})', en: 'recorded (c = {c})' },
+    wallet_race_log_met: { ko: '서비스가 두 거래를 같은 순간에 냈습니다', en: 'The service sent both at the same moment' },
+    wallet_race_log_not_met: { ko: '서비스가 두 거래를 따로 냈습니다', en: 'The service sent them separately' },
     wallet_race_lane_main: { ko: '평소 길', en: 'the usual path' },
     // 응용 체인 노드 셋(2026-12-23 스펙 §4.4): 서비스가 경합 시연의 두 요청을 일반 노드 둘(n2·n3)로 나눠 낸다
     wallet_race_lane_n2: { ko: '노드 2', en: 'node 2' },
@@ -1222,6 +1249,8 @@ window.DemoStrings = {
     wallet_session_end_rejected_alive: { ko: '세션은 끝나지 않았습니다 — 같은 버튼으로 다시 할 수 있습니다. 되풀이되면 계정을 폐기해 막을 수 있습니다.', en: 'The session has not ended — you can try again with the same button. If it repeats, revoking the account blocks it.' },
     wallet_session_end_rejected_unread: { ko: '체인을 읽지 못해 세션이 끝났는지 확인하지 못했습니다 — 같은 버튼으로 다시 할 수 있습니다.', en: 'The chain could not be read, so it is not known whether the session ended — you can try again with the same button.' },
     // 판정 N6: 서비스가 거절됐다고 답했지만 이 브라우저가 체인에서 그 거래(이 세션 키의 끝내기)를 확인하지 못했을 때 — "체인이 거절했다" 고 단정하지 않는다
+    // 2026-12-24 사용자 결정 D3: c 를 주지 않은 끝내기가 보냈고 아직 결과를 모르는 거래까지 셌다(c > 체인의 nonce)
+    wallet_session_end_counted: { ko: '아직 실리지 않은 거래(nonce {n})까지 이 세션의 것으로 셌습니다 — c = {c}.', en: 'The transaction not yet on the chain (nonce {n}) was counted as part of this session — c = {c}.' },
     wallet_session_end_rejected_unseen_svc: { ko: '{svc} 세션 끝내기를 체인에서 확인하지 못했습니다', en: 'The session end for {svc} could not be confirmed on the chain' },
     wallet_session_end_rejected_unseen: { ko: '서비스는 끝내기 거래를 계정이 거절했다고 답했지만(되돌림 이름 {name}), 이 브라우저는 체인에서 그 거래를 확인하지 못했습니다.', en: 'The service answered that the account rejected the session end transaction (revert name {name}), but this browser could not confirm that transaction on the chain.' },
     // 9부 2차 판정 Q10: 서비스의 답에 이름이 없을 때(unknown) — 날 것의 unknown 을 {name} 에 넣지 않는다

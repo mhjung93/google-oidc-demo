@@ -22,6 +22,7 @@ import { attrCommit } from '../../../lib/mode3_attr_commit.js';
 import { verifyRpCert } from '../../../lib/mode3_rp_cert.js';
 import { MODE3_ROOTS_ABI } from '../../../lib/mode3_log.js';
 import { bounded } from '../../../lib/mode3_health.js';
+import { raceRecordOf } from '../race_result.js';   // 함께 보내기의 판 기록 한 줄(2026-12-24 사용자 결정 D2 — 화면의 표와 같은 순수 함수)
 import { readInnerFailure } from '../../../lib/mode3_inner_call.js';
 import { uidOf, regNonce, issueNonce } from '../../../lib/mode3_oidc_nonce.js';
 import { WRAPPER_PREFIX, generateRequestKey, wrapperNonce, signIssue, signDigest, revokeDigest, envelopeDigest, linkDigest, zklTokenDigest, accountDigest } from '../../../lib/mode3_wrapper_auth.js';
@@ -271,6 +272,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   const getTxs = async () => txsOf(await kv.get('txs'));   // 망가진 값(배열 아님)은 빈 목록으로(2026-12-19 점검 B#10)
   // 읽고-고쳐-쓰기(2026-12-19 L1 — 점검 B#15): kv.update(key, fn) — IndexedDB 는 한 readwrite 트랜잭션 안에서 get → fn(지금 값) → put 이라 다른 탭의 쓰기가 그 사이에 끼지 않는다.
   // fn 은 동기 함수다(그 안에서 기다리지 않는다). update 가 없는 kv(옛 대역)는 따로 된 get·set 으로.
+  const RACE_LOG_MAX = 20;   // 함께 보내기 판 기록의 줄 수(D2)
   const kvUpdate = (k, fn) => (typeof kv.update === 'function' ? kv.update(k, fn) : (async () => { const v = fn(await kv.get(k)); if (v !== undefined) await kv.set(k, v); return v; })());
   /** 보낸 거래 기록(txs)을 고친다 — fn(목록)이 그 자리에서 고친다(돌려준 값은 쓰지 않는다). */
   const updateTxs = (fn) => kvUpdate('txs', (v) => { const list = txsOf(v); fn(list); return list; });
@@ -1196,6 +1198,23 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
   }
   /** 끝내기 응답의 뒤처리(endSession·sendWithEnd 가 같이 쓴다 — 2026-12-23 에 endSession 에서 옮겼다): 체인에서 확인한 뒤에만 세션에 ended 를 적고, 확인한 거래 해시만 싣는다.
    *  규칙은 endSession 의 머리말 그대로다. */
+  /** 이 세션 키로 보냈고 아직 결과를 모르는 거래의 가장 큰 nonce(2026-12-24 사용자 결정 D3) — 없으면 null. 끝내기 직전에 그 세션의 확인 전(pending) 거래를 한 번 다시 읽는다(상한 안에서):
+   *  영수증이 있으면(실렸다 — 통과든 체인에서 거절이든) 세지 않고 기록을 결과로 바꾼다(recordTx — 거절된 거래의 nonce 자리를 세지 않아야 그 자리가 닫힌다). 영수증이 없거나 다시 읽지 못하면 보낸 것으로 센다.
+   *  nonce 는 기록의 것(noteSentTx), 없으면(옛 기록) 그 해시의 거래를 읽어 calldata 에서 푼다 — 못 하면 세지 않는다. 체인의 지금 nonce(chainNonce)보다 작은 것은 세지 않는다. 던지지 않는다. */
+  async function pendingTopNonce(rsKey, chainNonce) {
+    let top = null;
+    const mine = (await getTxs()).filter((x) => x.r_s === rsKey && x.pending === true && typeof x.txHash === 'string');
+    for (const x of mine) {
+      let rc;
+      try { rc = await bounded(provider.getTransactionReceipt(x.txHash), 3000); } catch { rc = undefined; }
+      if (rc) { try { await bounded(ops.recordTx({ r_s: rsKey, txHash: x.txHash }), 6000); } catch { /* 결과로 바꾸지 못해도 실린 거래는 세지 않는다 */ } continue; }
+      let n = isDec(String(x.nonce ?? '')) ? BigInt(x.nonce) : null;
+      if (n === null) { try { const tx = await bounded(provider.getTransaction(x.txHash), 3000); n = tx?.data ? BigInt(decodeExecuteCalldata(tx.data)?.payload?.nonce ?? -1) : null; if (n < 0n) n = null; } catch { n = null; } }
+      if (n === null || n < chainNonce) continue;
+      if (top === null || n > top) top = n;
+    }
+    return top;
+  }
   /** a 가 b 보다 작은 c 인가(둘 다 10진 글자열) — 저장된 값(b)을 읽지 못하면(옛 모양) false(고치지 않는다). */
   const lowerC = (a, b) => { try { return BigInt(String(a)) < BigInt(String(b)); } catch { return false; } };
   async function settleEndAnswer(rsKey, s, account, res, body) {
@@ -1318,6 +1337,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         head, lastRegRoot: lastSync?.regRoot ?? null, logAddress: config.logAddress ?? null, ciaUrl: config.ciaUrl,
         mirror: mirrorStatus, canonical: { rpc: config.revRpcUrl ?? config.rpcUrl ?? null, logAddress: config.logAddress ?? null, epoch: canonicalEpoch },
         rcl: null,
+        raceLog: WRAP ? ((await kv.get('raceLog')) ?? []) : [],   // 함께 보내기의 판 기록(D2)
       });
     },
     /** 에이전트 GET /wallet/attr_schema 의 등가 — 지갑 화면이 이름 ↔ 코드를 바꾸는 데 쓰는 전체 스키마. */
@@ -2189,13 +2209,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     },
     /** 중계가 거래 해시를 돌려준 그 순간 txs 에 "영수증 미확인" 항목(pending: true)을 남긴다(2026-12-19 L7 — 점검 B#2 나머지): 그 뒤 창이 닫히거나 영수증을 못 읽어도
      *  /user "보낸 트랜잭션" 에 링크와 함께 "확인 전" 으로 남고, recordTx·status(settleSentTxs)가 영수증을 읽으면 결과로 바뀐다. wallet·to·value 는 부르는 쪽이 아는 값(prepareTx 의 walletAddr·요청)이다 —
-     *  세션이 그 사이 사라져도 이 주소로 영수증의 실행 결과를 읽는다. 이미 있는 해시는 그대로 둔다. */
-    async noteSentTx({ r_s, txHash, wallet = null, to = null, value = null } = {}) {
+     *  세션이 그 사이 사라져도 이 주소로 영수증의 실행 결과를 읽는다. 이미 있는 해시는 그대로 둔다.
+     *  nonce(2026-12-24 사용자 결정 D3): 그 거래의 nonce(prepareTx 의 nonce) — c 를 주지 않은 끝내기가 "보냈고 아직 결과를 모르는" 거래까지 센다. */
+    async noteSentTx({ r_s, txHash, wallet = null, to = null, value = null, nonce = null } = {}) {
       if (!isDec(r_s) || typeof txHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return R(400, { error: 'r_s, txHash(32바이트 hex) 필요' });
       const rsKey = BigInt(r_s).toString();
       const s = (await getSessions())[rsKey] ?? null;
       const addr = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v) ? v : null);
-      const entry = { txHash, r_s: rsKey, arid: s?.arid ?? null, origin: s?.origin ?? null, serviceName: s?.serviceName ?? null, at: new Date(now()).toISOString(), ok: null, pending: true, disclosed: false, wallet: addr(wallet), nonce: null, to: addr(to), value: isDec(String(value ?? '')) ? String(value) : null, rejected: null };
+      const entry = { txHash, r_s: rsKey, arid: s?.arid ?? null, origin: s?.origin ?? null, serviceName: s?.serviceName ?? null, at: new Date(now()).toISOString(), ok: null, pending: true, disclosed: false, wallet: addr(wallet), nonce: isDec(String(nonce ?? '')) ? BigInt(nonce).toString() : null, to: addr(to), value: isDec(String(value ?? '')) ? String(value) : null, rejected: null };
       let noted = false;
       await updateTxs((txs) => { if (!txs.some((x) => x.txHash === txHash)) { txs.push(entry); noted = true; } });
       return R(200, { noted });
@@ -2235,9 +2256,12 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       if (!priv) return R(404, { reason: 'no_session' });
       const account = s.account ?? (s.factoryAddress ? await chain.accountAddressOf(s.factoryAddress, s.PPID) : null);
       if (!account) return R(503, { reason: 'chain_unavailable', detail: '계정 주소를 읽지 못했다' });   // 팩토리는 있다(위에서 걸렀다) — 체인 읽기 실패
-      let cc;
+      let cc, counted = null;
       try { cc = c !== null && c !== undefined ? BigInt(c) : await bounded(accountNonce(account), CHAIN_READ_MS); }
       catch { return R(503, { reason: 'chain_unavailable', detail: '계정 nonce 를 읽지 못했다' }); }
+      // 2026-12-24 사용자 결정 D3("보낸 거래까지 세기" — 10-30 자료 "폐기 트랜잭션 이전 트랜잭션은 모두 유효"): c 를 주지 않았으면 c = max(체인의 지금 nonce,
+      // 이 세션 키로 보냈고 아직 결과를 모르는 거래의 가장 큰 nonce + 1). 그전에는 체인의 nonce 그대로라, 보낸 직후의 거래는 끝내기가 먼저 실리면 SessionBounded 였다
+      if (c === null || c === undefined) { counted = await pendingTopNonce(rsKey, cc); if (counted !== null && counted + 1n > cc) cc = counted + 1n; else counted = null; }
       // 체인 id 는 이 세션의 자격증명이 묶인 체인(발급 때 chain.chainId() 로 정했다) — 계정이 있는 체인이다.
       const sig = signSessionEnd(new ethers.Wallet(priv), { chainId: BigInt(s.credential.chainid), wallet: account, pk_i: BigInt(s.pk_i), c: cc });
       step('chain');
@@ -2245,7 +2269,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       let res, body;
       try { ({ res, body } = await postJson(`${s.origin}/api/mode3/session/end`, { PPID: String(s.PPID), pk_i: String(s.pk_i), c: cc.toString(), sig })); }
       catch (e) { return R(502, { reason: 'rp_unreachable', detail: e?.message ?? null }); }
-      return settleEndAnswer(rsKey, s, account, res, body);
+      const out = await settleEndAnswer(rsKey, s, account, res, body);
+      // 보낸 거래를 세어 c 가 체인의 nonce 보다 커졌으면 그 nonce 를 싣는다(D3 — 결과 칸이 "아직 실리지 않은 거래(nonce n)까지 셌습니다" 를 말한다)
+      if (counted !== null && out.body && typeof out.body === 'object') out.body.countedNonce = counted.toString();
+      return out;
     },
     /** 거래와 끝내기를 함께 보내기(2026-12-23 스펙 attacks-counter-multinode §3.3, 래퍼만): 계정의 nonce n 을 읽고 거래(nonce n — prepareTx 그대로)와
      *  끝내기(c = n + 1 'next' 또는 n 'now')에 한 번의 패스키로 서명해 **두 요청을 동시에** 그 서비스에 보낸다(둘 다 race: true). 둘이 끝나면
@@ -2303,13 +2330,14 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 경합 길 하나가 내려가 내지 않았다(G3 — race_lane_unavailable): 그 길 이름을 싣는다(낸 길이 아니므로 lane 은 비운다)
         if ((body?.ok !== true && !sentUnread) || !txHash) return { ok: false, sent: body?.ok === true ? 'unknown' : unsentOrUnknown(body), reason: typeof body?.reason === 'string' ? body.reason : 'relay_unavailable', detail: body?.detail ?? `HTTP ${res.status}`, ...none, ...(body?.reason === 'race_lane_unavailable' && typeof body.lane === 'string' ? { laneDown: body.lane } : {}) };
         const lane = typeof body.lane === 'string' ? body.lane : null;
-        await ops.noteSentTx({ r_s: rsKey, txHash, wallet: b.walletAddr, to, value: String(value) });
+        const met = typeof body.met === 'boolean' ? { met: body.met } : {};   // 서비스가 끝내기와 같은 순간에 냈는가(D2)
+        await ops.noteSentTx({ r_s: rsKey, txHash, wallet: b.walletAddr, to, value: String(value), nonce: b.nonce });
         // 결과는 지갑이 체인에서 읽는다(recordTx — 영수증이 아직 없으면 202). 서비스의 rejected 는 쓰지 않는다
         let rec = { status: 202 };
         for (let i = 0; i < 40 && rec.status === 202; i++) { rec = await ops.recordTx({ r_s: rsKey, txHash }); if (rec.status === 202) await new Promise((ok) => setTimeout(ok, 500)); }
-        if (rec.status !== 200) return { ok: null, sent: 'yes', reason: rec.status === 202 ? 'tx_pending' : 'tx_record_failed', txHash, blockNumber: null, txIndex: null, lane, rejected: null };
+        if (rec.status !== 200) return { ok: null, sent: 'yes', reason: rec.status === 202 ? 'tx_pending' : 'tx_record_failed', txHash, blockNumber: null, txIndex: null, lane, rejected: null, ...met };
         const x = rec.body;
-        return { ok: x.status !== 0 && x.ok === true, sent: 'yes', status: x.status ?? null, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null,
+        return { ok: x.status !== 0 && x.ok === true, sent: 'yes', status: x.status ?? null, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null, ...met,
           ...(x.atNonce !== undefined ? { atNonce: x.atNonce } : {}), ...(x.rejectedUnconfirmed ? { rejectedUnconfirmed: x.rejectedUnconfirmed } : {}), ...(x.staleRaced ? { staleRaced: true } : {}), ...(x.inner ? { inner: x.inner, innerText: x.innerText ?? null } : {}) };
       };
       const endSide = async () => {
@@ -2323,12 +2351,15 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         const hex = (v) => typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
         const sent = body?.ok === true || hex(body?.txHash) || (body?.reason === 'session_end_timeout' && hex(body?.detail)) ? 'yes' : unsentOrUnknown(body);
         const lane = body?.ok === true && typeof body?.lane === 'string' ? body.lane : null;
-        return { ok: r.status === 200, status: r.status, ...x, sent, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null, ...(body?.reason === 'race_lane_unavailable' && typeof body.lane === 'string' ? { laneDown: body.lane } : {}) };
+        return { ok: r.status === 200, status: r.status, ...x, sent, txHash, ...(await receiptPos(txHash)), lane, rejected: x.rejected ?? null, ...(typeof body?.met === 'boolean' ? { met: body.met } : {}), ...(body?.reason === 'race_lane_unavailable' && typeof body.lane === 'string' ? { laneDown: body.lane } : {}) };
       };
       const [tx, end] = await Promise.all([txSide(), endSide()]);
       const mined = (y) => Number.isInteger(y.blockNumber) && Number.isInteger(y.txIndex);
       const first = mined(tx) && mined(end) ? (tx.blockNumber < end.blockNumber || (tx.blockNumber === end.blockNumber && tx.txIndex < end.txIndex) ? 'tx' : 'end') : null;
-      return R(200, { n: n.toString(), c: c.toString(), cMode, tx, end, first, endedBefore });
+      const result = { n: n.toString(), c: c.toString(), cMode, tx, end, first, endedBefore };
+      // 판 기록(2026-12-24 사용자 결정 D2): 한 판마다 한 줄 — 가장 최근 20판(저장소 raceLog, "모두 지우기" 가 지운다). 다음 판은 새 로그인이라 세션이 아니라 이 브라우저에 둔다
+      try { const line = raceRecordOf(result, { at: new Date(now()).toISOString(), svc: s.serviceName ?? (() => { try { return new URL(s.origin).host; } catch { return null; } })(), arid: String(s.arid) }); await kvUpdate('raceLog', (v) => [...(Array.isArray(v) ? v : []), line].slice(-RACE_LOG_MAX)); } catch { /* 기록을 못 남겨도 결과는 돌려준다 */ }
+      return R(200, result);
     },
     /** 래퍼 방식의 계정 자기 폐기(2026-11-24 스펙 home-and-account-recovery 2부): Google 을 다녀오는 왕복 — 1회용 요청 키에 묶인 Google 토큰 + "계정 폐기" 에 대한
      *  서명으로 /cia/account/self_revoke 를 부른다. 패스키는 쓰지 않는다(A2 — 기기를 잃었을 때 쓰는 기능이다). 토큰의 계정이 이 브라우저의 등록 계정과 다르면

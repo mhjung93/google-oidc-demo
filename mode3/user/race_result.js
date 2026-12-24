@@ -84,6 +84,37 @@ export function raceLines(b) {
   ];
   // 끝내기는 적혔고 거래는 나가지 않았는데 nonce n 이 c 보다 작다(c = n + 1): 그 자리가 이 세션 키에 아직 열려 있다(스펙 §8 의 한계 — 참인 범위에서 말한다)
   if (end.ok === true && st === 'no') { const c = String(end.atNonce ?? b.c); if (BigInt(b.n) < BigInt(c)) out.push({ key: 'wallet_race_open_slot', vars: { n: b.n, c } }); }
-  if (tx.lane || end.lane) out.push({ key: 'wallet_race_lanes', vars: { tx: { lane: tx.lane ?? null }, end: { lane: end.lane ?? null } } });
+  // 2026-12-24 사용자 결정 D2: 서비스가 두 거래를 같은 순간에 냈는가(met — 만나는 자리). 두 쪽이 다 나갔고 서비스가 met 을 실었을 때만 말한다(옛 서비스·한쪽이 나가지 않은 판은 낸 길 줄)
+  const lanes = { tx: { lane: tx.lane ?? null }, end: { lane: end.lane ?? null } };
+  if (st === 'yes' && se === 'yes' && (typeof tx.met === 'boolean' || typeof end.met === 'boolean')) out.push({ key: tx.met === true && end.met === true ? 'wallet_race_met' : 'wallet_race_not_met', vars: lanes });
+  else if (tx.lane || end.lane) out.push({ key: 'wallet_race_lanes', vars: lanes });
+  return out;
+}
+
+// ---- 판 기록(2026-12-24 사용자 결정 D2 — "같은 순간에 내기 + 판 표") ----
+// 한 판을 마치면 그 세션이 끝나 다음 판은 새 로그인이므로, 기록은 세션이 아니라 /user "연결된 서비스" 카드 수준에 둔다(코어가 저장소 raceLog 에 가장 최근 20판).
+/** 한 판(sendWithEnd 의 답 본문 b) → 기록 한 줄. meta = { at, svc, arid }. 거래 outcome: passed(계정이 받음) · inner(받았지만 안쪽 호출 실패) · rejected(체인에서 거절 — 확인한 이름만) ·
+ *  unsent(서비스가 내지 않았다) · unknown(나갔는지·결과를 모름). 끝내기 outcome: recorded(적힘 — c) · rejected(체인에서 확인한 거절) · unsent · unknown. met: 두 쪽 다 같은 순간이면 true, 한쪽이라도 아니면 false, 모르면 null. */
+export function raceRecordOf(b, { at, svc, arid }) {
+  const { tx, end } = b, st = sentOf(tx), se = sentOf(end);
+  const txOut = tx.ok === true ? 'passed' : tx.status === 0 ? 'rejected' : tx.status === 1 ? 'inner' : st === 'no' ? 'unsent' : 'unknown';
+  const endOut = end.ok === true ? 'recorded' : end.rejected && end.txHash ? 'rejected' : se === 'no' ? 'unsent' : 'unknown';
+  const named = (x) => (typeof x.rejected === 'string' && x.rejected && x.rejected !== 'unknown' ? x.rejected : null);
+  const met = tx.met === true && end.met === true ? true : tx.met === false || end.met === false ? false : null;
+  return { at, svc, arid, n: b.n, c: b.c, cMode: b.cMode, first: b.first ?? null, met,
+    tx: { outcome: txOut, name: txOut === 'rejected' ? named(tx) : null, hash: tx.txHash ?? null },
+    end: { outcome: endOut, name: endOut === 'rejected' ? named(end) : null, hash: end.txHash ?? null, c: endOut === 'recorded' ? String(end.atNonce ?? b.c) : null } };
+}
+/** 기록 → 고른 c 마다 { total, passed(passed + inner — 계정이 받은 거래), rejected, unsent, unknown }. 기록에서 센 값만 쓴다. */
+export function raceSummary(records) {
+  const zero = () => ({ total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 });
+  const out = { now: zero(), next: zero() };
+  for (const r of Array.isArray(records) ? records : []) {
+    const g = r?.cMode === 'now' ? out.now : r?.cMode === 'next' ? out.next : null;
+    if (!g) continue;
+    g.total++;
+    const o = r.tx?.outcome;
+    if (o === 'passed' || o === 'inner') g.passed++; else if (o === 'rejected') g.rejected++; else if (o === 'unsent') g.unsent++; else g.unknown++;
+  }
   return out;
 }
