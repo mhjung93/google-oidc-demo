@@ -138,7 +138,7 @@ function endSession(uint256 pk_i, uint256 c, bytes calldata sig) external {
 
 - 새 도우미 `lib/mode3_receipt.js` `waitReceipt(provider, hash, { timeoutMs, pollMs })` — 영수증을 짧은 간격으로 직접 묻는다. 제품 코드의 `.wait(`·`waitForTransaction`(서비스 7 · zkIdP 4 · 스크립트 2 · 콘솔 1)을 이것으로 바꾼다. 까닭: ethers 의 기다림은 첫 확인에서 영수증이 없으면 다음 블록이 와야 다시 보는데, 주기 0 체인은 다음 거래가 없으면 블록이 없다(실험에서 30초 시간 초과로 멈췄다). hardhat 에서도 같은 값을 낸다.
 - 읽기는 모두 n1 이다(쓰고 바로 읽어도 옛 상태가 나오지 않는다). n2·n3 으로 낸 거래의 영수증도 n1 에서 기다린다.
-- (2026-12-24 셀프 피드백 고치기 G1) 가스 추정도 한 블록에 고정한다 — 새 도우미 `lib/mode3_estimate.js` `estimateGasPinned(provider, tx)` 가 블록 번호를 먼저 읽고 `eth_estimateGas(거래, 그 번호)` 로 묻는다. 서비스의 추정 세 곳(중계·세션 끝내기·보관 출금)이 이것을 쓴다. 까닭: ethers 6.16 의 `provider.estimateGas` 는 블록 인자를 싣지 않고, geth 1.10.21 은 그러면 pending 상태에서 이분 탐색의 **시도마다 상태를 다시 읽는다** — 탐색 도중 세션 끝내기가 실리면 앞의 시도는 성공·뒤의 시도는 `SessionBounded` 로 실패해 엉뚱한 값(3,768,374 = (20999 + 7,515,749) / 2)이 나왔다. 그 값이 중계 상한(1,200,000)을 넘어 c = n 의 함께 보내기가 서비스를 거친 12번 중 9번 거래 없이 `relay_gas`(cap) 로 끝났다. hardhat 은 한 번에 답해 드러나지 않았다.
+- (2026-12-24 셀프 피드백 고치기 G1) 가스 추정도 한 블록에 고정한다 — 새 도우미 `lib/mode3_estimate.js` `estimateGasPinned(provider, tx)` 가 되돌림은 다음 블록의 문맥(`eth_call` 'pending') 한 번의 실행으로 가리고, 가스는 블록 번호를 먼저 읽어 `eth_estimateGas(거래, 그 번호)` 로 묻는다(둘째 걸음만 쓴 처음 판은 block.number 가 실제보다 하나 작아 root 유효 창 0 의 정직한 경합을 체인 실패 거래로 만들었다 — 끝 확인의 화면 시험·`test_mode3_session_end` N3(나)가 잡아 같은 날 고쳤다). 서비스의 추정 세 곳(중계·세션 끝내기·보관 출금)이 이것을 쓴다. 까닭: ethers 6.16 의 `provider.estimateGas` 는 블록 인자를 싣지 않고, geth 1.10.21 은 그러면 pending 상태에서 이분 탐색의 **시도마다 상태를 다시 읽는다** — 탐색 도중 세션 끝내기가 실리면 앞의 시도는 성공·뒤의 시도는 `SessionBounded` 로 실패해 엉뚱한 값(3,768,374 = (20999 + 7,515,749) / 2)이 나왔다. 그 값이 중계 상한(1,200,000)을 넘어 c = n 의 함께 보내기가 서비스를 거친 12번 중 9번 거래 없이 `relay_gas`(cap) 로 끝났다. hardhat 은 한 번에 답해 드러나지 않았다.
 
 ### 4.4 경합 시연의 두 길
 
