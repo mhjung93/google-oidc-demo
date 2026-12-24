@@ -10,7 +10,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
+import { createHash, timingSafeEqual, randomBytes, randomInt } from 'node:crypto';
 import { ethers } from 'ethers';
 import { createRpVerifier, verifySessionRequest, canonicalProof, proofFromCalldata, verifyCalldataProof, uniqueMembers } from './lib/mode3_rp.js';
 import { VKEY_PATH } from './lib/mode3_wallet.js';
@@ -1265,8 +1265,10 @@ const rejectNameOf = (e) => {
 const chainFailed = (e) => rejectNameOf(e) === null && (typeof e?.code === 'string' || e?.message === 'timeout');
 /** 체인 실패의 답 — 503 chain_unavailable, 이미 낸 거래가 있으면 그 해시. 거래를 보내는 중에 실패해 해시가 없으면 maybeSent: true(나갔는지 모른다 — 2026-12-24 셀프 피드백 고치기 G2:
  *  지갑의 결과 칸이 "보내지 않았습니다" 라고 하지 않게). */
-const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : sent.sending ? { maybeSent: true } : {}), ...(typeof sent.met === 'boolean' ? { met: sent.met } : {}) } });
+const chainDown = (e, sent) => ({ status: 503, body: { ok: false, reason: 'chain_unavailable', detail: e?.shortMessage ?? e?.message ?? null, ...(sent.deployTxHash ? { deployTxHash: sent.deployTxHash } : {}), ...(sent.txHash ? { txHash: sent.txHash } : sent.sending ? { maybeSent: true } : {}), ...metFields(sent) } });
 /** 경합 길의 노드에 닿지 못한 답(G3) — 거래를 내지 않았다. lane = 'n2' | 'n3'. */
+/** 경합 응답의 만남 칸 — met(짝과 같은 순간에 냈는가)과, 만났으면 meetFirst(동전이 고른 먼저 건넨 쪽 'tx' | 'end' — 2026-12-25). 만나는 자리에 닿기 전에 끝났으면 칸이 없다. */
+const metFields = (sent) => (typeof sent.met === 'boolean' ? { met: sent.met, ...(sent.met ? { meetFirst: sent.meetFirst } : {}) } : {});
 const laneDownBody = (e) => ({ ok: false, reason: 'race_lane_unavailable', lane: e.laneDown, detail: e?.shortMessage ?? e?.message ?? null });
 /** to 가 이 서비스 팩토리가 배포한 계정인가(2026-12-21 결정 ③) — 코드가 있고, 그 계정의 ppid() 로 팩토리가 계산한 주소가 to 다. ppid() 를 읽지 못하는 컨트랙트(되돌림·모르는 답)는
  *  아니다. 되돌림이 아닌 체인 실패는 던진다(relayOnce 가 503 chain_unavailable). */
@@ -1326,7 +1328,7 @@ async function relayOnce(args) {
   // 경합 시연(D2): (PPID, pk_i) 의 만나는 자리 — 거래를 내기 전에 끝나면(어느 갈래든) 기다리는 짝을 곧바로 풀어 준다
   const meetKey = args.race ? raceKey(args.dec.pub[PUB_INDEX.PPID], args.dec.pub[PUB_INDEX.PK_I]) : null;
   try { return await relayOnceRun({ ...args, meetKey }, sent); } catch (e) { if (chainFailed(e)) return chainDown(e, sent); throw e; }
-  finally { if (meetKey && typeof sent.met !== 'boolean') raceLeave(meetKey, 'tx'); sent.txIssued?.(); }   // 만난 뒤 거래를 내기 전에 던졌어도 끝내기를 붙잡아 두지 않는다
+  finally { if (meetKey && typeof sent.met !== 'boolean') raceLeave(meetKey, 'tx'); sent.issued?.(); }   // 만난 뒤 거래를 내기 전에 던졌어도 짝을 붙잡아 두지 않는다
 }
 async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey = null }, sent) {
   const factory = new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider);
@@ -1373,12 +1375,12 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
   // 거절될 거래의 한도가 상한을 넘으면(본문이 크다 — 판정 N1) 거래 없이 같은 relay_gas(cap) 이고, 보내지 않았으므로 자리를 돌려준다
   if (rejected && gasLimit > RELAY_GAS_CAP) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_gas', detail: `gas ${gasLimit} > cap ${RELAY_GAS_CAP}` }); }
   // 경합 시연(2026-12-24 사용자 결정 D2 — "같은 순간에 내기"): 준비(검사·배포·고정된 가스 추정·한도)를 다 마친 뒤 끝내기와 만나는 자리에서 기다렸다가 같은 틱에 낸다(짝이 RACE_MEET_MS 안에 오지 않으면 혼자)
-  if (meetKey) { const m = await raceMeet(meetKey, 'tx'); sent.met = m.met; sent.txIssued = m.txIssued ?? null; }
+  if (meetKey) await raceMeetInto(sent, meetKey, 'tx');
   let txHash;
   sent.sending = true;   // 보내는 중의 체인 실패는 거래가 나갔는지 모른다 — chainDown 이 maybeSent 를 싣는다(G2)
-  // 만났으면 거래를 먼저 건네고, 그 sendTransaction 을 부른 바로 그 틱에 끝내기 쪽을 푼다(2026-12-24 지시문 3 H1)
+  // 만났으면 동전이 고른 쪽이 먼저 건네고, 그 전송을 부른 바로 그 틱에 짝을 푼다(sent.issued — 2026-12-25. 그전 12-24 지시문 3 H1 은 늘 거래를 먼저 건넸다)
   // race 는 sendUncheckedTransaction — sendTransaction 은 eth_sendTransaction 앞에 블록 번호를 한 번 더 물어(그 왕복이 길마다 달라) 건넨 순서가 뒤바뀔 수 있다. 해시만 받는다(영수증은 아래에서 따로 묻는다)
-  try { const p = meetKey ? relayer.sendUncheckedTransaction({ to, data, gasLimit }) : relayer.sendTransaction({ to, data, gasLimit }).then((x) => x.hash); sent.txIssued?.(); txHash = await p; }
+  try { const p = meetKey ? relayer.sendUncheckedTransaction({ to, data, gasLimit }) : relayer.sendTransaction({ to, data, gasLimit }).then((x) => x.hash); sent.issued?.(); txHash = await p; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
   sent.txHash = txHash;   // 이 뒤에 체인 실패로 끝나도 응답(chainDown)에 낸 해시가 간다(2026-12-24 고치기 F3)
   const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
@@ -1405,10 +1407,10 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
     // 영수증을 못 읽으면(RPC 불통) 거래가 들어갔는지 모른다 — 끝내기 길처럼 503 chain_unavailable 에 낸 해시·길을 싣고, 기록은 영수증이 오는 대로 채운다(2026-12-24 고치기 F3)
     let rc;
     try { rc = await receiptWithin(txHash, RACE_WAIT_MS); }
-    catch { settleWhenMined(txHash, settle, rec); return out(503, { ok: false, reason: 'chain_unavailable', txHash, lane: lane.name, met: sent.met }); }
+    catch { settleWhenMined(txHash, settle, rec); return out(503, { ok: false, reason: 'chain_unavailable', txHash, lane: lane.name, ...metFields(sent) }); }
     if (rc) await settle(rc); else settleWhenMined(txHash, settle, rec);
     const named = rc ? rec.rejected : rejected;
-    return out(200, { ok: true, txHash, ...(named ? { rejected: named } : {}), deployed: Boolean(deployTxHash), deployTxHash, blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null, lane: lane.name, met: sent.met });
+    return out(200, { ok: true, txHash, ...(named ? { rejected: named } : {}), deployed: Boolean(deployTxHash), deployTxHash, blockNumber: rc?.blockNumber ?? null, txIndex: rc?.index ?? null, lane: lane.name, ...metFields(sent) });
   }
   settleWhenMined(txHash, settle, rec);
   return out(200, { ok: true, txHash, ...(rejected ? { rejected } : {}), deployed: Boolean(deployTxHash), deployTxHash });
@@ -1439,7 +1441,7 @@ async function laneFor(race, kind) {
 const RACE_WAIT_MS = 30_000;
 // ---- 경합 시연의 만나는 자리(2026-12-24 사용자 결정 D2 — "같은 순간에 내기") ----
 // 그전에는 두 요청이 각자 준비를 마치는 대로 냈다 — 중계 쪽은 추적 기록 확인·가스 추정이 더 길어 서비스를 거치면 끝내기가 거의 늘 먼저였다(노드 셋에서 12번 중 11번).
-// race: true 인 중계와 끝내기는 (PPID, pk_i) 를 열쇠로 이 자리에서 기다리고, 짝이 오면 거래를 먼저 건네고 같은 틱에 끝내기를 건넨다(각자의 길로 — 지시문 3 H1). 짝이 RACE_MEET_MS 안에 오지 않으면 혼자 낸다(막지 않는다).
+// race: true 인 중계와 끝내기는 (PPID, pk_i) 를 열쇠로 이 자리에서 기다리고, 짝이 오면 동전으로 고른 쪽을 먼저 건네고 같은 틱에 다른 쪽을 건넨다(각자의 길로). 짝이 RACE_MEET_MS 안에 오지 않으면 혼자 낸다(막지 않는다).
 // 한쪽이 거래를 내기 전에 끝나면(raceLeave — 한도·relay_gas·모르는 키 등) 기다리는 짝을 곧바로 풀고, 아직 오지 않은 짝을 위해 "떠났다" 표시를 상한 동안 남긴다. 답의 met 은 짝과 같은 순간에 냈는가
 const RACE_MEET_MS = (() => {
   const raw = process.env.MODE3_RACE_MEET_MS || '3000';
@@ -1450,24 +1452,32 @@ const RACE_MEET_MS = (() => {
 const raceRooms = new Map();   // 열쇠 → { side, resolve, timer }(기다리는 쪽) | { gone: side, until }(거래 없이 떠난 쪽)
 const raceKey = (PPID, pk_i) => `${BigInt(PPID)}|${BigInt(pk_i)}`;
 /** 만나는 자리 → { met } — 짝을 만나면 met true, 상한을 넘기거나 짝이 이미 떠났으면 false(그때 혼자 낸다).
- *  만났으면 누가 기다렸든 거래를 먼저 건넨다(2026-12-24 지시문 3 H1 — 그전에는 기다리던 쪽을 먼저 풀어, 늘 먼저 와 기다리는 끝내기를 먼저 건넸다. 조정자가 시험 노드 셋에서 잰 값:
- *  순서는 먼저 건넨 쪽과 본문 크기가 정한다 — 끝내기를 먼저 건네면 큰 거래 쪽 먼저 채굴 5 · 끝내기 25, 거래를 먼저 건네면 13 · 17):
- *  거래 쪽은 { met: true, txIssued }(sendTransaction 을 부른 뒤 부른다), 끝내기 쪽은 { met: true, afterTx }(그것이 풀린 뒤 건넨다 — 같은 틱). */
+ *  만났으면 먼저 건넬 쪽을 판마다 동전으로 고른다(2026-12-25 사용자 지시 "순서는 랜덤이어야" — 서비스가 순서를 정해 두지 않는다. 그전: 12-24 지시문 3 H1 은 누가 기다렸든 늘 거래를 먼저,
+ *  그 전에는 기다리던 쪽을 먼저 풀어 늘 먼저 와 기다리는 끝내기를 먼저 건넸다). 조정자가 시험 노드 셋에서 잰 값: 채굴 순서는 먼저 건넨 쪽과 본문 크기가 정한다 —
+ *  끝내기를 먼저 건네면 큰 거래 쪽 먼저 채굴 5 · 끝내기 25, 거래를 먼저 건네면 13 · 17.
+ *  두 쪽 모두 { met: true, first }(first = 'tx' | 'end' — 답의 meetFirst)를 받고, 먼저 건넬 쪽은 issued(전송을 부른 뒤 부른다)를, 다른 쪽은 after(그것이 풀린 뒤 건넨다 — 같은 틱)를 더 받는다. */
 function raceMeet(key, side) {
   const r = raceRooms.get(key);
   if (r && 'gone' in r) { raceRooms.delete(key); if (r.gone !== side && Date.now() < r.until) return Promise.resolve({ met: false }); }
   else if (r && r.side !== side) {
     raceRooms.delete(key); clearTimeout(r.timer);
-    let txIssued; const afterTx = new Promise((ok) => { txIssued = ok; });
-    const forTx = { met: true, txIssued }, forEnd = { met: true, afterTx };
-    r.resolve(r.side === 'tx' ? forTx : forEnd);
-    return Promise.resolve(side === 'tx' ? forTx : forEnd);
+    const first = randomInt(2) === 0 ? 'tx' : 'end';
+    let issued; const after = new Promise((ok) => { issued = ok; });
+    const forFirst = { met: true, first, issued }, forSecond = { met: true, first, after };
+    r.resolve(r.side === first ? forFirst : forSecond);
+    return Promise.resolve(side === first ? forFirst : forSecond);
   }
   else if (r) { raceRooms.delete(key); clearTimeout(r.timer); r.resolve({ met: false }); }   // 같은 쪽이 다시 왔다(겹친 본문이 아닌 두 번째 요청) — 앞의 것을 혼자 보낸다
   return new Promise((resolve) => {
     const timer = setTimeout(() => { if (raceRooms.get(key)?.resolve === resolve) raceRooms.delete(key); resolve({ met: false }); }, RACE_MEET_MS);
     raceRooms.set(key, { side, resolve, timer });
   });
+}
+/** 만나는 자리에서 기다린 뒤 sent 에 만남을 적는다(met · meetFirst · issued) — 나중에 건넬 쪽이면 먼저 건넬 쪽이 전송을 부를 때까지(상한 RACE_MEET_MS) 더 기다린다. */
+async function raceMeetInto(sent, key, side) {
+  const m = await raceMeet(key, side);
+  sent.met = m.met; sent.meetFirst = m.first ?? null; sent.issued = m.issued ?? null;
+  if (m.after) await Promise.race([m.after, new Promise((ok) => setTimeout(ok, RACE_MEET_MS))]);
 }
 /** 거래를 내지 않고 끝난 쪽 — 기다리는 짝을 곧바로 풀고(혼자 낸다), 아직 오지 않은 짝을 위해 상한 동안 떠났다고 남긴다. */
 function raceLeave(key, side) {
@@ -1527,7 +1537,7 @@ async function sessionEndOnce(args) {
   const sent = { deployTxHash: null, txHash: null };
   const meetKey = args.race ? raceKey(args.PPID, args.pk_i) : null;   // 경합 시연(D2)의 만나는 자리 — 중계와 같은 열쇠
   try { return await sessionEndOnceRun({ ...args, meetKey }, sent); } catch (e) { if (chainFailed(e)) return chainDown(e, sent); throw e; }
-  finally { if (meetKey && typeof sent.met !== 'boolean') raceLeave(meetKey, 'end'); }
+  finally { if (meetKey && typeof sent.met !== 'boolean') raceLeave(meetKey, 'end'); sent.issued?.(); }   // 만난 뒤 끝내기를 내기 전에 던졌어도 짝을 붙잡아 두지 않는다
 }
 async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false, meetKey = null }, sent) {
   const out = (status, body) => ({ status, body });
@@ -1541,7 +1551,7 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false, meetKey = n
   try { lane = await laneFor(race, 'end'); } catch (e) { giveBackRelaySlot(account); if (e?.laneDown) return out(503, laneDownBody(e)); throw e; }   // 거래를 내지 않았다 — 자리를 돌려준다(고치기 F4), 사유는 G3
   const relayer = lane.signer;
   /** 경합 시연(race)의 응답 칸 — 그 끝내기 거래의 블록·블록 안 순번·낸 길. */
-  const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name, met: sent.met } : {});
+  const raceFields = (r) => (race ? { blockNumber: r.blockNumber, txIndex: r.index, lane: lane.name, ...metFields(sent) } : {});
   let deployTxHash = null;
   if ((await provider.getCode(account)) === '0x') { const dtx = await factoryAt(reg.factoryAddress, relayer).deploy(BigInt(PPID)); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash; }   // 상한(판정 S11)
   const data = walletInterface.encodeFunctionData('endSession', [BigInt(pk_i), BigInt(c), sig]);
@@ -1555,11 +1565,11 @@ async function sessionEndOnceRun({ PPID, pk_i, c, sig, race = false, meetKey = n
   // 거절될 끝내기의 한도는 중계와 같은 식(2차 판정 Q1 — rejectGasLimit). 끝내기 본문은 196바이트로 고정이라 상한 비교는 두지 않는다
   const gasLimit = rejected ? rejectGasLimit(data) : (gas * 12n) / 10n;
   const relayerAddr = await relayer.getAddress();
-  // 중계와 만나 같은 틱에 낸다(D2) — 만났으면 거래가 건네진 뒤에 건넨다(지시문 3 H1: 순서는 먼저 건넨 쪽이 앞서므로, 11-13 자료의 장면 "거래를 낸 직후 폐기를 내서" 대로)
-  if (meetKey) { const m = await raceMeet(meetKey, 'end'); sent.met = m.met; if (m.afterTx) await Promise.race([m.afterTx, new Promise((ok) => setTimeout(ok, RACE_MEET_MS))]); }
+  // 중계와 만나 같은 틱에 낸다(D2) — 먼저 건넬 쪽은 동전이 고른다(2026-12-25. 그전 12-24 지시문 3 H1 은 늘 거래가 건네진 뒤에 건넸다)
+  if (meetKey) await raceMeetInto(sent, meetKey, 'end');
   let txHash;
   sent.sending = true;   // 보내는 중의 체인 실패는 나갔는지 모른다 — chainDown 이 maybeSent(G2)
-  try { txHash = meetKey ? await relayer.sendUncheckedTransaction({ to: account, data, gasLimit }) : (await relayer.sendTransaction({ to: account, data, gasLimit })).hash; }   // race: 중계와 같은 까닭으로 unchecked(H1)
+  try { const p = meetKey ? relayer.sendUncheckedTransaction({ to: account, data, gasLimit }) : relayer.sendTransaction({ to: account, data, gasLimit }).then((x) => x.hash); sent.issued?.(); txHash = await p; }   // race: 중계와 같은 까닭으로 unchecked(H1)
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }   // hardhat 노드는 되돌려진 거래를 채굴하고도 오류로 답한다(중계와 같다)
   // 관리자 거래 목록(relayedTxs)에 남긴다 — 중계 거래와 같은 모양, 받는 쪽은 계정 자신(값 0). 그것이 부른 계정 배포는 deployTxHash 로.
   const rec = { at: new Date().toISOString(), txHash, account, PPID, kind: 'session_end', target: account, value: '0', deployTxHash, status: 'pending', blockNumber: null, rejected };
