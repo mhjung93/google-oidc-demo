@@ -1505,8 +1505,12 @@ t('2026-12-23(스펙 attacks-counter-multinode §3.3): "거래와 끝내기를 �
   { const uiSrc2 = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8'); const line = uiSrc2.split('\n').find((l) => l.includes("'confirm_end_session_prior'")) ?? ''; assert.ok(line.includes('window.confirm(') && line.includes("'confirm_end_session'"), `끝내기 확인 창 줄: ${line}`); }
   // 끝낸 세션의 "이 세션 끝내기" 도 빨간 버튼이다(2026-12-24 셀프 피드백 — 확인 창이 뜨는 되돌릴 수 없는 동작은 빨강: 화면 규칙. 그전에는 끝낸 세션이면 테두리 버튼이었다)
   { const uiSrc3 = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8'); const line = uiSrc3.split('\n').find((l) => l.includes('btn.className =') && l.includes("'danger'")) ?? ''; assert.ok(line && !line.includes('btn-ghost'), `끝내기 버튼의 모양 줄: ${line.trim()}`); }
-  for (const k of ['wallet_race_met', 'wallet_race_not_met', 'wallet_race_log_title', 'wallet_race_log_sum_now', 'wallet_race_log_sum_next', 'wallet_session_end_counted']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, k); }
+  for (const k of ['wallet_race_met', 'wallet_race_not_met', 'wallet_race_log_title', 'wallet_race_log_sum_now', 'wallet_race_log_sum_next', 'wallet_session_end_counted', 'wallet_race_log_prior', 'wallet_race_log_prior_sum']) for (const l of ['ko', 'en']) { assert.ok(S.ui[k]?.[l], `${k}.${l}`); if (l === 'en') assert.equal(/['’]/.test(S.ui[k][l]), false, k); }
   assert.equal(S.ui.wallet_session_end_counted.ko, '아직 실리지 않은 거래(nonce {n})까지 이 세션의 것으로 셌습니다 — c = {c}.');
+  // 끝난 세션에서 낸 판은 요약에 넣지 않고 따로 센다(2026-12-24 셀프 피드백 — 화면이 그 두 문구를 쓴다)
+  assert.equal(S.ui.wallet_race_log_prior_sum.ko, ' · 이미 끝난 세션에서 낸 판 {p}(위 수에 넣지 않음)');
+  assert.equal(S.ui.wallet_race_log_prior.ko, ' — 이미 끝난 세션(적힌 c = {c0})');
+  { const uiSrc4 = fs.readFileSync(new URL('../mode3/user/ui.js', import.meta.url), 'utf8'); for (const k of ['wallet_race_log_prior', 'wallet_race_log_prior_sum']) assert.ok(uiSrc4.includes(`'${k}'`), `화면이 ${k} 를 쓰지 않는다`); }
   assert.equal(S.ui.wallet_race_send.ko, '함께 보내기');
   assert.ok(S.ui.confirm_race_end.ko.includes('{svc}') && S.ui.confirm_race_end.ko.includes('되돌릴 수 없습니다'), S.ui.confirm_race_end.ko);
   assert.equal(S.ui.console_session_at.ko, '끝내기의 c');

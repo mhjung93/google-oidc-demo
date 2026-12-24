@@ -1117,6 +1117,8 @@ try {
     assert.deepEqual([x1.svc, x1.arid, x1.n, x1.c, x1.cMode, x1.first, x1.tx.outcome, x1.end.outcome, x1.tx.hash, x1.end.hash], [s.serviceName ?? new URL(s.origin).host, String(s.arid), r1.body.n, r1.body.c, 'next', r1.body.first, 'passed', 'recorded', r1.body.tx.txHash, r1.body.end.txHash], j(x1));
     assert.ok(x1.met === true || x1.met === false || x1.met === null, j(x1)); assert.ok(Math.abs(Date.parse(x1.at) - Date.now()) < 120_000, x1.at);
     assert.deepEqual([x2.cMode, x2.tx.outcome, x2.tx.hash, x2.first], ['now', 'unsent', null, null], j(x2));
+    // 둘째 판은 첫 판이 끝낸 세션에서 냈다 — 기록이 그때 적혀 있던 c 를 싣는다(prior, 2026-12-24 셀프 피드백: 요약이 그 판을 따로 센다). 첫 판은 살아 있던 세션
+    assert.deepEqual([x1.prior, x2.prior], [null, x1.end.c], j([x1, x2]));
     assert.deepEqual(await F.kv.get('raceLog'), log, '저장소의 기록과 다르다');
     // 가장 최근 20판만
     await F.kv.set('raceLog', Array.from({ length: 25 }, (_, i) => ({ ...x1, n: String(i) })));

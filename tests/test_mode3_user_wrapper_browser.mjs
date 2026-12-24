@@ -1204,7 +1204,10 @@ try {
         assert.deepEqual(L1.rows.map((r) => r.c), ['next', 'next', 'now'], j(L1));
         assert.deepEqual(L1.rows.slice(0, 2).map((r) => r.tx), ['passed', 'rejected'], j(L1));
         assert.ok(L1.rows[1].cells[4].startsWith('거절 — SessionBounded'), j(L1.rows[1]));
-        assert.equal(L1.sum.next, 'c = n + 1: 2판 — 거래 통과 1 · 거절 1', j(L1.sum));
+        // 둘째 판은 이미 끝난 세션에서 냈다 — 요약의 판 수·통과·거절에 넣지 않고 따로 세고, 표의 c 칸이 그때 적혀 있던 c 를 말한다(2026-12-24 셀프 피드백. 그전에는 "2판 — 거래 통과 1 · 거절 1")
+        assert.equal(L1.sum.next, 'c = n + 1: 1판 — 거래 통과 1 · 거절 0 · 이미 끝난 세션에서 낸 판 1(위 수에 넣지 않음)', j(L1.sum));
+        assert.match(L1.rows[1].cells[2], /^c = n \+ 1 \(\d+\) — 이미 끝난 세션\(적힌 c = \d+\)$/, j(L1.rows[1]));
+        assert.ok(!L1.rows[0].cells[2].includes('이미 끝난') && !L1.rows[2].cells[2].includes('이미 끝난'), j(L1.rows));
         assert.match(L1.sum.now, /^c = n: 1판 — 거래 통과 [01] · 거절 [01]$/, j(L1.sum));
         assert.equal(await up.$$eval('#raceLog tbody a', (as) => as.length) >= 5, true, '판 기록의 해시 링크');
         await up.reload(); await openUser(up);

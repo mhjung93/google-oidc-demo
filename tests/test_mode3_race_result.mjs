@@ -142,7 +142,7 @@ t('D2 — 두 쪽이 다 met: true 면 "같은 순간에 냈습니다" 줄(낸 �
 t('D2 — 판 기록 한 줄(raceRecordOf): 시각·서비스·n·c·고른 c·먼저 채굴된 것·만남·두 쪽의 결과(통과/거절+이름/보내지 않음/모름)·해시', () => {
   const at = '2026-12-24T01:00:00.000Z', meta = { at, svc: 'zkONE', arid: '77' };
   const r1 = raceRecordOf({ n: '5', c: '5', cMode: 'now', first: 'end', tx: minedTx({ ok: false, status: 0, rejected: 'SessionBounded', met: true }), end: minedEnd({ atNonce: '5', met: true }) }, meta);
-  assert.deepEqual(r1, { at, svc: 'zkONE', arid: '77', n: '5', c: '5', cMode: 'now', first: 'end', met: true,
+  assert.deepEqual(r1, { at, svc: 'zkONE', arid: '77', n: '5', c: '5', cMode: 'now', first: 'end', met: true, prior: null,
     tx: { outcome: 'rejected', name: 'SessionBounded', hash: H1 }, end: { outcome: 'recorded', name: null, hash: H2, c: '5' } });
   const r2 = raceRecordOf({ n: '5', c: '6', cMode: 'next', first: 'tx', tx: minedTx({ met: true }), end: minedEnd({ met: false }) }, meta);
   assert.deepEqual([r2.tx.outcome, r2.end.outcome, r2.met, r2.first], ['passed', 'recorded', false, 'tx']);
@@ -157,9 +157,24 @@ t('D2 — 판 기록 한 줄(raceRecordOf): 시각·서비스·n·c·고른 c·�
 t('D2 — 요약(raceSummary): 고른 c 마다 판 수·거래 통과(계정이 받음 — 안쪽 호출 실패 포함)·거절·보내지 않음·모름을 기록에서 센 값으로', () => {
   const rec = (cMode, outcome) => ({ cMode, tx: { outcome } });
   const s = raceSummary([rec('now', 'passed'), rec('now', 'rejected'), rec('now', 'rejected'), rec('now', 'unknown'), rec('next', 'passed'), rec('next', 'inner'), rec('next', 'unsent')]);
-  assert.deepEqual(s, { now: { total: 4, passed: 1, rejected: 2, unsent: 0, unknown: 1 }, next: { total: 3, passed: 2, rejected: 0, unsent: 1, unknown: 0 } });
-  assert.deepEqual(raceSummary([]), { now: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 }, next: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 } });
+  assert.deepEqual(s, { now: { total: 4, passed: 1, rejected: 2, unsent: 0, unknown: 1, prior: 0 }, next: { total: 3, passed: 2, rejected: 0, unsent: 1, unknown: 0, prior: 0 } });
+  assert.deepEqual(raceSummary([]), { now: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0, prior: 0 }, next: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0, prior: 0 } });
   assert.deepEqual(raceSummary(null), raceSummary([]));
+});
+// 2026-12-24 셀프 피드백(화면 갈무리 확인): 누르기 전에 이미 끝나 있던 세션에서 낸 판은 거래의 결과를 그때 적혀 있던 c 가 정한다(고른 c 의 경합이 아니다) —
+// 기록에 그 c 를 싣고(prior), 요약의 판 수·통과·거절에 넣지 않고 따로 센다. 그전에는 "c = n + 1: 2판 — 거래 통과 1 · 거절 1" 처럼 섞여 "c = n + 1 은 늘 통과" 가 흐려졌다.
+t('끝난 세션의 판 — 기록은 그때 적혀 있던 c(prior)를 싣는다: endedBefore 가 글자열일 때만, 살아 있었거나(false)·못 읽었으면(null) null', () => {
+  const meta = { at: '2026-12-24T01:00:00.000Z', svc: 'zkONE', arid: '77' };
+  const of = (endedBefore) => raceRecordOf({ n: '1', c: '2', cMode: 'next', first: 'end', endedBefore, tx: minedTx({ ok: false, status: 0, rejected: 'SessionBounded' }), end: minedEnd({ ok: false, status: 409, rejected: 'SessionAlreadyEnded' }) }, meta);
+  assert.equal(of('1').prior, '1');
+  assert.equal(of(false).prior, null);
+  assert.equal(of(null).prior, null);
+  assert.equal(of(undefined).prior, null);
+});
+t('끝난 세션의 판 — 요약은 그 판을 판 수·통과·거절에 넣지 않고 prior 로 따로 센다(prior 가 없는 옛 기록은 그대로 센다)', () => {
+  const rec = (cMode, outcome, prior) => ({ cMode, tx: { outcome }, ...(prior === undefined ? {} : { prior }) });
+  const s = raceSummary([rec('next', 'passed', null), rec('next', 'rejected', '1'), rec('next', 'passed', '9'), rec('now', 'rejected', null), rec('now', 'unsent', '3'), rec('now', 'passed')]);
+  assert.deepEqual(s, { now: { total: 2, passed: 1, rejected: 1, unsent: 0, unknown: 0, prior: 1 }, next: { total: 1, passed: 1, rejected: 0, unsent: 0, unknown: 0, prior: 2 } });
 });
 
 console.log(fails ? `\n${fails} FAIL` : '\nall ok');
