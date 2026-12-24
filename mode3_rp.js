@@ -10,7 +10,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, timingSafeEqual, randomBytes, randomInt } from 'node:crypto';
+import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
 import { createRpVerifier, verifySessionRequest, canonicalProof, proofFromCalldata, verifyCalldataProof, uniqueMembers } from './lib/mode3_rp.js';
 import { VKEY_PATH } from './lib/mode3_wallet.js';
@@ -35,6 +35,7 @@ import { mountRpZkl, createZklTokenVerifier, tokenKind } from './lib/mode3_rp_zk
 import { MODE3_ROOTS_ABI } from './lib/mode3_log.js';
 import { readInnerFailure, revertTextOf } from './lib/mode3_inner_call.js';
 import { waitReceipt, waitMined } from './lib/mode3_receipt.js';
+import { createRaceMeet } from './lib/mode3_race_meet.js';   // 경합 시연의 만나는 자리 — 먼저 건넬 쪽은 판마다 동전(2026-12-25)
 import { estimateGasPinned } from './lib/mode3_estimate.js';   // 가스 추정을 한 블록에 고정한다(2026-12-24 셀프 피드백 고치기 G1 — geth 의 pending 추정이 이분 탐색 도중 상태가 바뀌어 엉뚱한 값을 냈다)
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1439,52 +1440,17 @@ async function laneFor(race, kind) {
   catch (e) { const m = `경합 길 ${l.name} 의 노드에 닿지 못했다: ${e?.shortMessage ?? e?.message ?? e}`; throw Object.assign(new Error(m), { code: typeof e?.code === 'string' ? e.code : 'LANE_UNAVAILABLE', shortMessage: m, laneDown: l.name }); }
 }
 const RACE_WAIT_MS = 30_000;
-// ---- 경합 시연의 만나는 자리(2026-12-24 사용자 결정 D2 — "같은 순간에 내기") ----
-// 그전에는 두 요청이 각자 준비를 마치는 대로 냈다 — 중계 쪽은 추적 기록 확인·가스 추정이 더 길어 서비스를 거치면 끝내기가 거의 늘 먼저였다(노드 셋에서 12번 중 11번).
-// race: true 인 중계와 끝내기는 (PPID, pk_i) 를 열쇠로 이 자리에서 기다리고, 짝이 오면 동전으로 고른 쪽을 먼저 건네고 같은 틱에 다른 쪽을 건넨다(각자의 길로). 짝이 RACE_MEET_MS 안에 오지 않으면 혼자 낸다(막지 않는다).
-// 한쪽이 거래를 내기 전에 끝나면(raceLeave — 한도·relay_gas·모르는 키 등) 기다리는 짝을 곧바로 풀고, 아직 오지 않은 짝을 위해 "떠났다" 표시를 상한 동안 남긴다. 답의 met 은 짝과 같은 순간에 냈는가
+// ---- 경합 시연의 만나는 자리(2026-12-24 사용자 결정 D2 — "같은 순간에 내기") — lib/mode3_race_meet.js ----
+// race: true 인 중계와 끝내기는 (PPID, pk_i) 를 열쇠로 그 자리에서 기다리고, 짝이 오면 동전으로 고른 쪽을 먼저 건네고 같은 틱에 다른 쪽을 건넨다(각자의 길로 — 2026-12-25 사용자 지시 "순서는 랜덤이어야").
+// 짝이 RACE_MEET_MS 안에 오지 않으면 혼자 낸다(막지 않는다). 한쪽이 거래를 내기 전에 끝나면(raceLeave — 한도·relay_gas·모르는 키 등) 기다리는 짝을 곧바로 푼다. 답의 met 은 짝과 같은 순간에 냈는가
 const RACE_MEET_MS = (() => {
   const raw = process.env.MODE3_RACE_MEET_MS || '3000';
   const v = /^[0-9]{1,6}$/.test(raw) ? Number(raw) : NaN;
   if (!(v <= 60_000)) { console.error(`[rp] MODE3_RACE_MEET_MS(${raw}) 는 0 이상 60000 이하의 정수(ms)여야 한다`); process.exit(1); }
   return v;
 })();
-const raceRooms = new Map();   // 열쇠 → { side, resolve, timer }(기다리는 쪽) | { gone: side, until }(거래 없이 떠난 쪽)
 const raceKey = (PPID, pk_i) => `${BigInt(PPID)}|${BigInt(pk_i)}`;
-/** 만나는 자리 → { met } — 짝을 만나면 met true, 상한을 넘기거나 짝이 이미 떠났으면 false(그때 혼자 낸다).
- *  만났으면 먼저 건넬 쪽을 판마다 동전으로 고른다(2026-12-25 사용자 지시 "순서는 랜덤이어야" — 서비스가 순서를 정해 두지 않는다. 그전: 12-24 지시문 3 H1 은 누가 기다렸든 늘 거래를 먼저,
- *  그 전에는 기다리던 쪽을 먼저 풀어 늘 먼저 와 기다리는 끝내기를 먼저 건넸다). 조정자가 시험 노드 셋에서 잰 값: 채굴 순서는 먼저 건넨 쪽과 본문 크기가 정한다 —
- *  끝내기를 먼저 건네면 큰 거래 쪽 먼저 채굴 5 · 끝내기 25, 거래를 먼저 건네면 13 · 17.
- *  두 쪽 모두 { met: true, first }(first = 'tx' | 'end' — 답의 meetFirst)를 받고, 먼저 건넬 쪽은 issued(전송을 부른 뒤 부른다)를, 다른 쪽은 after(그것이 풀린 뒤 건넨다 — 같은 틱)를 더 받는다. */
-function raceMeet(key, side) {
-  const r = raceRooms.get(key);
-  if (r && 'gone' in r) { raceRooms.delete(key); if (r.gone !== side && Date.now() < r.until) return Promise.resolve({ met: false }); }
-  else if (r && r.side !== side) {
-    raceRooms.delete(key); clearTimeout(r.timer);
-    const first = randomInt(2) === 0 ? 'tx' : 'end';
-    let issued; const after = new Promise((ok) => { issued = ok; });
-    const forFirst = { met: true, first, issued }, forSecond = { met: true, first, after };
-    r.resolve(r.side === first ? forFirst : forSecond);
-    return Promise.resolve(side === first ? forFirst : forSecond);
-  }
-  else if (r) { raceRooms.delete(key); clearTimeout(r.timer); r.resolve({ met: false }); }   // 같은 쪽이 다시 왔다(겹친 본문이 아닌 두 번째 요청) — 앞의 것을 혼자 보낸다
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => { if (raceRooms.get(key)?.resolve === resolve) raceRooms.delete(key); resolve({ met: false }); }, RACE_MEET_MS);
-    raceRooms.set(key, { side, resolve, timer });
-  });
-}
-/** 만나는 자리에서 기다린 뒤 sent 에 만남을 적는다(met · meetFirst · issued) — 나중에 건넬 쪽이면 먼저 건넬 쪽이 전송을 부를 때까지(상한 RACE_MEET_MS) 더 기다린다. */
-async function raceMeetInto(sent, key, side) {
-  const m = await raceMeet(key, side);
-  sent.met = m.met; sent.meetFirst = m.first ?? null; sent.issued = m.issued ?? null;
-  if (m.after) await Promise.race([m.after, new Promise((ok) => setTimeout(ok, RACE_MEET_MS))]);
-}
-/** 거래를 내지 않고 끝난 쪽 — 기다리는 짝을 곧바로 풀고(혼자 낸다), 아직 오지 않은 짝을 위해 상한 동안 떠났다고 남긴다. */
-function raceLeave(key, side) {
-  const r = raceRooms.get(key);
-  if (r && !('gone' in r) && r.side !== side) { raceRooms.delete(key); clearTimeout(r.timer); r.resolve({ met: false }); return; }
-  if (!r) { raceRooms.set(key, { gone: side, until: Date.now() + RACE_MEET_MS }); setTimeout(() => { const x = raceRooms.get(key); if (x && 'gone' in x && Date.now() >= x.until) raceRooms.delete(key); }, RACE_MEET_MS + 50).unref?.(); }
-}
+const { meetInto: raceMeetInto, leave: raceLeave } = createRaceMeet({ meetMs: RACE_MEET_MS });
 /** 영수증을 ms 안에서 직접 묻는다(300ms 간격, lib/mode3_receipt.js) — 상한 안에 없으면 null. 읽기가 던지면 그대로 던진다(부른 쪽의 chain_unavailable). */
 const receiptWithin = (txHash, ms) => waitReceipt(provider, txHash, { timeoutMs: ms, pollMs: 300 });
 /** 응답 뒤에 영수증이 오는 대로 관리자 목록의 기록을 채운다(그전의 provider.waitForTransaction 자리 — 2026-12-23 스펙 §4.3: 블록 이벤트를 기다리지 않고 직접 묻는다).
