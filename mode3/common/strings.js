@@ -1170,6 +1170,8 @@ window.DemoStrings = {
     wallet_race_log_sum_next: { ko: 'c = n + 1: {k}판 — 거래 통과 {a} · 거절 {b}', en: 'c = n + 1: {k} rounds — transaction accepted {a} · rejected {b}' },
     wallet_race_log_unsent: { ko: ' · 보내지 않음 {u}', en: ' · not sent {u}' },
     wallet_race_log_unknown: { ko: ' · 결과 모름 {x}', en: ' · result unknown {x}' },
+    wallet_race_log_prior_sum: { ko: ' · 이미 끝난 세션에서 낸 판 {p}(위 수에 넣지 않음)', en: ' · rounds on an already ended session {p} (not counted above)' },
+    wallet_race_log_prior: { ko: ' — 이미 끝난 세션(적힌 c = {c0})', en: ' — session already ended (recorded c = {c0})' },
     wallet_race_log_col_round: { ko: '판', en: 'Round' },
     wallet_race_log_col_svc: { ko: '서비스', en: 'Service' },
     wallet_race_log_col_c: { ko: 'c', en: 'c' },

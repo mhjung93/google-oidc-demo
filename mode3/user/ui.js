@@ -825,7 +825,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     dropRacePanels();
     if (had && had.isConnected && document.activeElement !== had) { had.focus({ preventScroll: true }); if (sel0) { try { had.setSelectionRange(...sel0); } catch { /* 선택 범위가 없는 입력(radio) */ } } }
   }
-  /** 함께 보내기의 판 기록(2026-12-24 사용자 결정 D2): "연결된 서비스" 카드 수준의 표 — 코어 status().raceLog(가장 최근 20판, 저장소). 위에 고른 c 마다 요약 한 줄, 기록이 없으면 그리지 않는다. */
+  /** 함께 보내기의 판 기록(2026-12-24 사용자 결정 D2): "연결된 서비스" 카드 수준의 표 — 코어 status().raceLog(가장 최근 20판, 저장소). 위에 고른 c 마다 요약 한 줄, 기록이 없으면 그리지 않는다.
+   *  이미 끝나 있던 세션에서 낸 판(기록의 prior)은 요약의 판 수·통과·거절에 넣지 않고 따로 세며, 표의 c 칸이 그때 적혀 있던 c 를 말한다(셀프 피드백 — 그 판의 거래 결과는 그 c 에 먼저 달려 있다: race_result.js raceRecordOf). */
   function renderRaceLog() {
     const host = $('raceLog'); if (!host) return;
     const log = WRAP && Array.isArray(lastStatus?.raceLog) ? lastStatus.raceLog : null;
@@ -833,7 +834,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     if (!log.length) { host.replaceChildren(); return; }
     const sum = raceSummary(log), mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
     const h = mk('h4', 'race-log-title', tt('wallet_race_log_title'));
-    const line = (k, g, which) => { const p = mk('p', 'race-log-sum', [tt(k, { k: g.total, a: g.passed, b: g.rejected }), g.unsent ? tt('wallet_race_log_unsent', { u: g.unsent }) : '', g.unknown ? tt('wallet_race_log_unknown', { x: g.unknown }) : ''].join('')); p.dataset.sum = which; return p; };
+    const line = (k, g, which) => { const p = mk('p', 'race-log-sum', [tt(k, { k: g.total, a: g.passed, b: g.rejected }), g.unsent ? tt('wallet_race_log_unsent', { u: g.unsent }) : '', g.unknown ? tt('wallet_race_log_unknown', { x: g.unknown }) : '', g.prior ? tt('wallet_race_log_prior_sum', { p: g.prior }) : ''].join('')); p.dataset.sum = which; return p; };
     const table = mk('table', 'list race-log-table'), head = table.createTHead().insertRow();
     for (const k of ['wallet_race_log_col_round', 'wallet_race_log_col_svc', 'wallet_race_log_col_c', 'wallet_race_log_col_first', 'wallet_race_log_col_tx', 'wallet_race_log_col_end']) head.appendChild(mk('th', '', tt(k)));
     const body = table.createTBody();
@@ -842,10 +843,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const txText = (x) => (x.outcome === 'passed' ? tt('wallet_race_log_tx_passed') : x.outcome === 'inner' ? tt('wallet_race_log_tx_inner') : x.outcome === 'rejected' ? (x.name ? tt('wallet_race_log_rejected', { name: x.name }) : tt('wallet_race_log_rejected_unnamed')) : x.outcome === 'unsent' ? tt('wallet_race_log_unsent_cell') : tt('wallet_race_log_unknown_cell'));
     const endText = (x) => (x.outcome === 'recorded' ? tt('wallet_race_log_end_recorded', { c: x.c ?? '-' }) : x.outcome === 'rejected' ? (x.name ? tt('wallet_race_log_rejected', { name: x.name }) : tt('wallet_race_log_rejected_unnamed')) : x.outcome === 'unsent' ? tt('wallet_race_log_unsent_cell') : tt('wallet_race_log_unknown_cell'));
     log.forEach((r, i) => {
-      const row = body.insertRow(); row.dataset.cMode = r.cMode ?? ''; row.dataset.tx = r.tx?.outcome ?? '';
+      const row = body.insertRow(); row.dataset.cMode = r.cMode ?? ''; row.dataset.tx = r.tx?.outcome ?? ''; const prior = typeof r.prior === 'string' ? r.prior : null; row.dataset.prior = prior === null ? '' : '1';
       const at = new Date(r.at); cell(row, String(i + 1)).title = Number.isNaN(at.getTime()) ? String(r.at ?? '') : at.toLocaleString(locale());
       cell(row, r.svc ?? `arid ${Demo.short(String(r.arid ?? '-'))}`);
-      cell(row, tt(r.cMode === 'now' ? 'wallet_race_log_c_now' : 'wallet_race_log_c_next', { c: r.c ?? '-' }));
+      cell(row, tt(r.cMode === 'now' ? 'wallet_race_log_c_now' : 'wallet_race_log_c_next', { c: r.c ?? '-' }) + (prior === null ? '' : tt('wallet_race_log_prior', { c0: prior })));
       cell(row, r.first === 'tx' || r.first === 'end' ? tt(r.first === 'tx' ? 'wallet_race_tx_word' : 'wallet_race_end_word') : '-').title = r.met === true ? tt('wallet_race_log_met') : r.met === false ? tt('wallet_race_log_not_met') : '';
       cell(row, txText(r.tx ?? {}), r.tx?.hash); cell(row, endText(r.end ?? {}), r.end?.hash);
     });

@@ -101,17 +101,21 @@ export function raceRecordOf(b, { at, svc, arid }) {
   const endOut = end.ok === true ? 'recorded' : end.rejected && end.txHash ? 'rejected' : se === 'no' ? 'unsent' : 'unknown';
   const named = (x) => (typeof x.rejected === 'string' && x.rejected && x.rejected !== 'unknown' ? x.rejected : null);
   const met = tx.met === true && end.met === true ? true : tx.met === false || end.met === false ? false : null;
-  return { at, svc, arid, n: b.n, c: b.c, cMode: b.cMode, first: b.first ?? null, met,
+  // prior(2026-12-24 셀프 피드백): 누르기 전에 이미 끝나 있던 세션에서 낸 판이면 그때 계정에 적혀 있던 c0(b.endedBefore 가 글자열일 때) — 그 판의 거래 결과는 c0 에 먼저 달려 있어
+  // (n ≥ c0 이면 고른 c·채굴 순서와 관계없이 거절) 살아 있는 세션에서 고른 c 를 견주는 판이 아니다: 요약이 판 수·통과·거절에 넣지 않고 따로 센다. 살아 있던 세션·못 읽은 때는 null
+  return { at, svc, arid, n: b.n, c: b.c, cMode: b.cMode, first: b.first ?? null, met, prior: typeof b.endedBefore === 'string' ? b.endedBefore : null,
     tx: { outcome: txOut, name: txOut === 'rejected' ? named(tx) : null, hash: tx.txHash ?? null },
     end: { outcome: endOut, name: endOut === 'rejected' ? named(end) : null, hash: end.txHash ?? null, c: endOut === 'recorded' ? String(end.atNonce ?? b.c) : null } };
 }
-/** 기록 → 고른 c 마다 { total, passed(passed + inner — 계정이 받은 거래), rejected, unsent, unknown }. 기록에서 센 값만 쓴다. */
+/** 기록 → 고른 c 마다 { total, passed(passed + inner — 계정이 받은 거래), rejected, unsent, unknown, prior }. 기록에서 센 값만 쓴다.
+ *  prior = 이미 끝나 있던 세션에서 낸 판의 수 — total·passed·rejected·unsent·unknown 에 넣지 않는다(위 raceRecordOf 의 prior). */
 export function raceSummary(records) {
-  const zero = () => ({ total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0 });
+  const zero = () => ({ total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0, prior: 0 });
   const out = { now: zero(), next: zero() };
   for (const r of Array.isArray(records) ? records : []) {
     const g = r?.cMode === 'now' ? out.now : r?.cMode === 'next' ? out.next : null;
     if (!g) continue;
+    if (typeof r.prior === 'string') { g.prior++; continue; }
     g.total++;
     const o = r.tx?.outcome;
     if (o === 'passed' || o === 'inner') g.passed++; else if (o === 'rejected') g.rejected++; else if (o === 'unsent') g.unsent++; else g.unknown++;

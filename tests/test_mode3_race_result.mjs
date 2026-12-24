@@ -161,7 +161,7 @@ t('D2 — 요약(raceSummary): 고른 c 마다 판 수·거래 통과(계정이 
   assert.deepEqual(raceSummary([]), { now: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0, prior: 0 }, next: { total: 0, passed: 0, rejected: 0, unsent: 0, unknown: 0, prior: 0 } });
   assert.deepEqual(raceSummary(null), raceSummary([]));
 });
-// 2026-12-24 셀프 피드백(화면 갈무리 확인): 누르기 전에 이미 끝나 있던 세션에서 낸 판은 거래의 결과를 그때 적혀 있던 c 가 정한다(고른 c 의 경합이 아니다) —
+// 2026-12-24 셀프 피드백(화면 갈무리 확인): 누르기 전에 이미 끝나 있던 세션에서 낸 판은 거래의 결과가 그때 적혀 있던 c0 에 먼저 달려 있다(n ≥ c0 이면 고른 c·채굴 순서와 관계없이 거절) —
 // 기록에 그 c 를 싣고(prior), 요약의 판 수·통과·거절에 넣지 않고 따로 센다. 그전에는 "c = n + 1: 2판 — 거래 통과 1 · 거절 1" 처럼 섞여 "c = n + 1 은 늘 통과" 가 흐려졌다.
 t('끝난 세션의 판 — 기록은 그때 적혀 있던 c(prior)를 싣는다: endedBefore 가 글자열일 때만, 살아 있었거나(false)·못 읽었으면(null) null', () => {
   const meta = { at: '2026-12-24T01:00:00.000Z', svc: 'zkONE', arid: '77' };
