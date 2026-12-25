@@ -250,6 +250,14 @@ fi
 [ "$APP_NODES" = 3 ] && { appchain_precheck || exit 1; }
 # 컨트랙트 컴파일은 1단계 VM 동기화보다 먼저(2026-12-08 최종 검토 I-1). artifacts/ 는 git 이 무시해서, 전에는 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보내
 # 서비스가 옛 검증기·팩토리를 배포했다(첫 컴파일이 5단계 배포 때였다). 출력(dotenv 줄 포함)은 로그 파일로만 — 화면에는 실패 한 줄만.
+# 사전 검사(2026-12-25 — 거래용 회로 pi_tx): 체인에 나가는 증명의 산출물 셋과 그 짝인 검증기 소스. build/ 는 git 이 무시해서 새 커밋을 합친 직후에는 이 폴더에 없을 수 있다 —
+# 없거나 짝이 안 맞으면 아무것도 내리기 전에 멈춘다(서비스가 기동에서 죽거나, 체인의 검증이 전부 InvalidProof 가 된다). 만든 곳의 build/mode3/pi_tx* 를 그대로 복사하거나(같은 키라야 저장소의 PiTxVerifier.sol 과 맞는다)
+# bash scripts/build_mode3_circuit.sh pi_tx 로 다시 만든다(그러면 PiTxVerifier.sol 도 바뀐다 — 커밋해야 한다).
+for f in build/mode3/pi_tx_final.zkey build/mode3/pi_tx_vkey.json build/mode3/pi_tx_js/pi_tx.wasm; do
+  [ -f "$f" ] || { echo "BLOCKED: $f 가 없다 — 거래 증명(pi_tx)의 산출물을 build/mode3/ 에 둔다(만든 폴더에서 복사하거나 bash scripts/build_mode3_circuit.sh pi_tx)"; exit 1; }
+done
+node -e 'const fs = require("fs"); const v = JSON.parse(fs.readFileSync("build/mode3/pi_tx_vkey.json", "utf8")); const s = fs.readFileSync("contracts/PiTxVerifier.sol", "utf8"); process.exit(v.nPublic === 9 && s.includes(v.vk_delta_2[0][0]) && s.includes(v.vk_delta_2[0][1]) ? 0 : 1);' \
+  || { echo "BLOCKED: contracts/PiTxVerifier.sol 이 build/mode3/pi_tx_vkey.json 과 짝이 아니다 — 같은 빌드의 것을 한 세트로 둔다"; exit 1; }
 npx hardhat compile > "$LOGS/hardhat_compile.log" 2>&1 || { echo "BLOCKED: 컨트랙트 컴파일 실패 — $LOGS/hardhat_compile.log"; exit 1; }
 echo "SPLIT_START $(date '+%H:%M:%S')  (logs: $LOGS)"
 
@@ -261,7 +269,7 @@ if [ "$SPLIT_RP_TUNNEL" != 0 ]; then for p in $RP1_PORT $RP2_PORT; do ss -ltn | 
 
 # 1. (선택) 코드·의존성·Node 다시 보내기 — 서버가 읽는 것만. 비밀·상태 파일, .env, ptau, 문서는 보내지 않는다.
 if [ "${SYNC:-0}" = "1" ]; then
-  FILES="package.json package-lock.json cia.js mode3_rp.js lib mode3 artifacts build/mode3/pi_cred_vkey.json build/mode3/pi_idp_vkey.json build/mode3/pi_cred_final.zkey build/mode3/pi_idp_final.zkey build/mode3/pi_cred_js/pi_cred.wasm build/mode3/pi_idp_js/pi_idp.wasm node_modules"
+  FILES="package.json package-lock.json cia.js mode3_rp.js lib mode3 artifacts build/mode3/pi_cred_vkey.json build/mode3/pi_idp_vkey.json build/mode3/pi_cred_final.zkey build/mode3/pi_idp_final.zkey build/mode3/pi_cred_js/pi_cred.wasm build/mode3/pi_idp_js/pi_idp.wasm build/mode3/pi_tx_vkey.json build/mode3/pi_tx_final.zkey build/mode3/pi_tx_js/pi_tx.wasm node_modules"
   # zkLogin 비교 로그인(2026-12-10): 서비스는 검증 키와 회로 크기(제약 수)만 받는다 — 증명 키·wasm 은 이 PC 의 zkIdP 서버가 낸다(보내지 않는다)
   for f in build/zklogin/zklogin_like_vkey.json build/zklogin/zklogin_like_info.json; do [ -f "$f" ] && FILES="$FILES $f"; done
   NODE_BIN="$(command -v node)"
@@ -359,7 +367,7 @@ fi
 if [ "${BLOCKSCOUT_RESET:-1}" != 0 ] && [ "${BLOCKSCOUT_RCL:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ]; then
   if bash scripts/blockscout_rcl.sh reset > "$LOGS/blockscout_rcl_reset.log" 2>&1; then BS_RCL_OK=1; echo "Blockscout(등록부 체인) 초기화: 등록부 체인 색인을 비우고 다시 띄웠다(http://127.0.0.1:4001)"; else echo "WARN Blockscout(등록부 체인) 초기화 실패 — $LOGS/blockscout_rcl_reset.log (데모는 계속 진행)"; fi
 fi
-# 3c. 컨트랙트 자동 검증(2026-11-18): 감시자 하나가 응용 체인을 0번 블록부터 따라가며 올라오는 컨트랙트(거울·검증기·팩토리·AttrGate·계정마다의 지갑)를
+# 3c. 컨트랙트 자동 검증(2026-11-18): 감시자 하나가 응용 체인을 0번 블록부터 따라가며 올라오는 컨트랙트(거울·검증기·팩토리·계정마다의 지갑)를
 #     Blockscout 에 소스 검증으로 올린다. 서비스(VM)·에이전트가 실행 중에 배포하는 것까지 체인에서 잡는다. BLOCKSCOUT_VERIFY=0 이면 띄우지 않는다.
 #     Blockscout 가 없으면(compose·docker 없음, 또는 초기화를 건너뛰었는데 :4000 응답 없음) 띄우지 않는다. 데모 기동은 이 감시자를 기다리지 않는다.
 if [ "${BLOCKSCOUT_VERIFY:-1}" != 0 ] && [ -f "$BS_DIR/compose.yml" ] && command -v docker >/dev/null 2>&1 \

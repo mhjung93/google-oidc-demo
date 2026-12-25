@@ -2,6 +2,7 @@
 import * as snarkjs from 'snarkjs';
 import { loadSet, loadJson } from '../../lib/browser/zk_assets.js';
 const ASSETS = { pi_idp: { wasm: '/zk/pi_idp.wasm', zkey: '/zk/pi_idp_final.zkey', vkey: '/zk/pi_idp_vkey.json' }, pi_cred: { wasm: '/zk/pi_cred.wasm', zkey: '/zk/pi_cred_final.zkey', vkey: '/zk/pi_cred_vkey.json' },
+  pi_tx: { wasm: '/zk/pi_tx.wasm', zkey: '/zk/pi_tx_final.zkey', vkey: '/zk/pi_tx_vkey.json' },   // 거래 증명(2026-12-25) — 체인에 나가는 것. 로그인 때 한 번 만들어 그 세션의 거래에 쓴다
   pi_trace: { wasm: '/zk/pi_trace.wasm', zkey: '/zk/pi_trace_final.zkey', vkey: '/zk/pi_trace_vkey.json' } };   // 추적 기록(2026-11-26) — 서비스마다 첫 로그인에 한 번
 const loaded = {}, verified = {}, vkeys = {};
 function assets(kind) {
@@ -23,7 +24,7 @@ self.onmessage = async ({ data }) => {
       try { ok = (await snarkjs.groth16.verify(vkey, data.publicSignals, data.proof)) === true; } catch { ok = false; }
       return self.postMessage({ id, ok, ms: Date.now() - t });
     }
-    if (kind === 'warm') { await Promise.all((which ?? ['pi_idp', 'pi_cred']).map(assets)); return self.postMessage({ id, warmed: true }); }
+    if (kind === 'warm') { await Promise.all((which ?? ['pi_idp', 'pi_cred', 'pi_tx']).map(assets)); return self.postMessage({ id, warmed: true }); }
     const a = await assets(kind);
     const t = Date.now();
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(input, a.wasm, a.zkey);

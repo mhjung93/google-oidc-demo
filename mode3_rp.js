@@ -12,15 +12,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual, randomBytes } from 'node:crypto';
 import { ethers } from 'ethers';
-import { createRpVerifier, verifySessionRequest, canonicalProof, proofFromCalldata, verifyCalldataProof, uniqueMembers } from './lib/mode3_rp.js';
-import { VKEY_PATH } from './lib/mode3_wallet.js';
+import { createRpVerifier, verifySessionRequest, canonicalProof, verifyCalldataProof, uniqueMembers } from './lib/mode3_rp.js';
+import { VKEY_PATH, TX_VKEY_PATH } from './lib/mode3_wallet.js';
 import { readJson, writeJsonAtomic } from './lib/mode3_state.js';
 import { verifyRpCert } from './lib/mode3_rp_cert.js';
 import { randomScalar } from './lib/mode3_credential.js';
 import { createShare, combinePublicKey, verifyShare } from './lib/mode3_trace.js';
 import { traceRegistryAt, listOpenRequests } from './lib/mode3_trace_chain.js';
 import { signOpenRequest, signOpenResult, signTraceResult } from './lib/mode3_opening.js';
-import { deployVerifier, deployFactory, deployAttrGate, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX } from './lib/mode3_onchain.js';
+import { deployVerifier, deployFactory, decodeExecuteCalldata, parseExecuteReceipt, walletInterface, factoryAt, walletAt, FACTORY_ABI, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT, ALLOWED_COUNTRIES_DEFAULT, MIN_AGE_DEFAULT, PUB_INDEX, TX_PUB_INDEX } from './lib/mode3_onchain.js';
 import { setRoot } from './lib/mode3_set_tree.js';
 import { buildRpHealth, applyHealthHeaders, bounded, originList } from './lib/mode3_health.js';
 import { DEFAULT_ATTR_SCHEMA, loadSchema, slotIndexOf, encodeMembers, schemaInfo } from './lib/mode3_attr_schema.js';
@@ -185,9 +185,7 @@ if (reg && (reg.version !== REG_VERSION || reg.origin !== PUBLIC_ORIGIN)) {
 if (!reg) {
   const w = ethers.Wallet.createRandom();
   const share = await createShare();
-  // attrGateAddress: 배포된 AttrGate 주소. attrGateFactory: 그 배포에 실제로 쓰인 factoryAddress — 팩토리가
-  // 바뀌면(재배포로 factoryAddress 가 달라지면) ensureAttrGate() 가 이 값과 비교해 다시 배포할지 정한다(2026-09-22 리뷰).
-  reg = { version: REG_VERSION, origin: PUBLIC_ORIGIN, pk_service: w.address, sk_service: w.privateKey, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() }, x_svc: share.x.toString(), status: 'pending', arid: null, pk_trace: null, cert_s: null, issuedAt: null, factoryAddress: null, verifierAddress: null, attrGateAddress: null, attrGateFactory: null };
+  reg = { version: REG_VERSION, origin: PUBLIC_ORIGIN, pk_service: w.address, sk_service: w.privateKey, X_svc: { x: share.X.x.toString(), y: share.X.y.toString() }, x_svc: share.x.toString(), status: 'pending', arid: null, pk_trace: null, cert_s: null, issuedAt: null, factoryAddress: null, verifierAddress: null };
   writeJsonAtomic(REG_FILE, reg, 0o600);
 }
 const serviceWallet = new ethers.Wallet(reg.sk_service);
@@ -229,6 +227,10 @@ async function registerOnce({ quiet = false } = {}) {   // quiet: 활성 중 재
 }
 
 const vkey = JSON.parse(fs.readFileSync(VKEY_PATH, 'utf8'));
+// 거래 증명 π_tx 의 검증 키(2026-12-25 — circuits/pi_tx.circom). 중계가 미배포 계정에 온 처음 보는 세션 키의 거래를 배포 전에 확인하는 데 쓴다(verifyCalldataProof).
+// 로그인은 위 vkey(pi_cred), 체인에 나가는 거래는 이것 — 둘은 다른 회로다.
+if (!fs.existsSync(TX_VKEY_PATH)) { console.error(`[rp] ${TX_VKEY_PATH} 가 없다 — bash scripts/build_mode3_circuit.sh pi_tx (그리고 npx hardhat compile)`); process.exit(1); }
+const txVkey = JSON.parse(fs.readFileSync(TX_VKEY_PATH, 'utf8'));
 const provider = new ethers.JsonRpcProvider(RPC_URL, undefined, { cacheTimeout: -1 });
 const chainId = (await provider.getNetwork()).chainId;
 // 캐노니컬 등록부 읽기(2026-12-15 후속 G1, 사용자 결정 "스크립트 바꾸고, 반영을 기다렸다 판정"): MODE3_REV_CHAIN_RPC(등록부 체인)가 있으면 움직이는 요청(입금·구매)은
@@ -256,7 +258,7 @@ const MAX_ROOT_AGE = BigInt(process.env.MODE3_MAX_ROOT_AGE || MAX_ROOT_AGE_DEFAU
 const MAX_LIFETIME = BigInt(process.env.MODE3_MAX_LIFETIME_BLOCKS || MAX_LIFETIME_DEFAULT);
 // 2026-10-25 root 유효 창 §6: 계정 컨트랙트가 대체된 root 를 더 받는 블록 수 G. 팩토리 immutable 이라 바꾸려면 팩토리를 재배포한다.
 const ROOT_WINDOW = BigInt(process.env.MODE3_ROOT_WINDOW || ROOT_WINDOW_DEFAULT);
-// V7 술어 정책(설계 2026-09-23 §4.3·§6): AttrGate 배포와 오프체인 로그인 정책이 같은 값을 쓴다.
+// V7 술어 정책(설계 2026-09-23 §4.3·§6): 서비스의 로그인 조건(오프체인). 2026-12-25 전에는 같은 값으로 체인의 데모 대상 AttrGate 도 배포했다 — 체인 위 속성 공개를 빼면서 없앴다.
 // 스펙 2: MODE3_ALLOWED_COUNTRIES 는 이름(KR,JP)과 코드(410,392)를 모두 받아 country 슬롯의 인코더로 바꾼다. 표에 없으면 기동 실패.
 const ALLOWED_COUNTRY_TOKENS = (process.env.MODE3_ALLOWED_COUNTRIES ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 let ALLOWED_COUNTRIES = [];
@@ -321,7 +323,7 @@ async function syncFactoryConstantsAndVerifier() {
     factoryConstantsFailed = false;
     // policySetRoot: 집합 술어를 실은 성명은 **이 RP 의 정책 집합**이어야 한다(2026-09-25 리뷰 I-2).
     // 회로는 "어떤 트리에 속한다" 만 증명하므로, 대조하지 않으면 자기 국가만 든 집합의 root 로 "허용 집합 소속" 을
-    // 주장할 수 있다. AttrGate(온체인)는 이미 같은 대조를 한다 — 로그인·재검증에도 같은 선을 긋는다.
+    // 주장할 수 있다 — 로그인·재검증에 같은 선을 긋는다.
     // V10: 검증기는 캐노니컬(LOG_ADDRESS)이 아니라 이 체인의 거울(MIRROR_ADDRESS)을 읽는다(설계 §2·§5).
     verifier = createRpVerifier({ provider, logAddress: MIRROR_ADDRESS, vkey, pkCIA, arid: BigInt(reg.arid), chainId, pkTrace: { x: BigInt(reg.pk_trace.x), y: BigInt(reg.pk_trace.y) }, maxLifetimeBlocks: EFFECTIVE_MAX_LIFETIME, maxRootAge: EFFECTIVE_MAX_ROOT_AGE, policySetRoot: ALLOWED_COUNTRIES_ROOT });
     // 하트비트 주기가 상한 이상이면 폐기가 없어도 root 나이가 상한을 넘는 창이 생겨 **전원**이 root_too_old(온체인 RootTooOld)로
@@ -342,29 +344,12 @@ function startFactoryConstantsRetry() {
   }, FACTORY_CONSTANTS_RETRY_MS);
   constantsRetryTimer.unref();
 }
-// AttrGate(설계 2026-09-22 §5.3): 팩토리 다음에 한 번 배포하는 데모 대상. 정책은 국가 ∈ MODE3_ALLOWED_COUNTRIES, 올해 − 출생연도 ≥ MODE3_MIN_AGE.
-// reg.attrGateFactory(그 배포가 물린 팩토리)가 지금의 reg.factoryAddress 와 다르면 다시 배포한다 — factoryAddress 가
-// 파일에 없는 채 env(MODE3_RP_FACTORY_ADDRESS)로만 매번 정해지는 경로에서도, factoryAddress 자체는 안 바뀌었는데
-// attrGateAddress 유무만으로 리셋하던 옛 방식(재기동마다 불필요하게 재배포)과 달리 실제로 팩토리가 바뀐 경우에만 걸린다.
-// 정책(root·minAge)이 바뀌어도 다시 배포한다 — AttrGate 는 immutable 이라 env 를 바꾼 뒤 재기동만으로는 온체인이 안 바뀐다.
-async function ensureAttrGate() {
-  // AttrGate(불변)는 "출생연도 = 슬롯 0, 국가 = set_sel 2(슬롯 1)" 을 코드에 박고 있다(스펙 2 §3.2) — 스키마가 다르면 배포하지 않는다.
-  if (BIRTH_SLOT !== 0 || COUNTRY_SLOT !== 1) { console.warn(`[rp] 속성 스키마의 birthYear(${BIRTH_SLOT})·country(${COUNTRY_SLOT}) 슬롯이 AttrGate 의 전제(0·1)와 달라 AttrGate 배포를 건너뛴다`); return; }
-  if (!reg.factoryAddress) { console.warn('[rp] 팩토리가 없어 AttrGate 배포를 건너뛴다'); return; }
-  if (reg.attrGateAddress && reg.attrGateFactory === reg.factoryAddress && reg.attrGatePolicy?.root === ALLOWED_COUNTRIES_ROOT.toString() && reg.attrGatePolicy?.minAge === MIN_AGE.toString()) return;
-  const signer = await provider.getSigner(RELAYER_INDEX);
-  const attrGateAddress = await deployAttrGate(signer, { factoryAddress: reg.factoryAddress, allowedCountries: ALLOWED_COUNTRIES_EFFECTIVE, minAge: MIN_AGE });
-  reg = { ...reg, attrGateAddress, attrGateFactory: reg.factoryAddress, attrGatePolicy: { root: ALLOWED_COUNTRIES_ROOT.toString(), minAge: MIN_AGE.toString() } };
-  writeJsonAtomic(REG_FILE, reg, 0o600);
-  console.log(`[rp] AttrGate 배포: ${attrGateAddress} (factory ${reg.factoryAddress}, 국가∈{${ALLOWED_COUNTRY_NAMES.join(',')}}, minAge ${MIN_AGE}) → ${REG_FILE}`);
-}
 async function activate() {
   // 팩토리를 먼저 본다(2026-09-23 점검 D-I2): 이미 배포된 팩토리가 있으면 그 immutable 이 오프체인 검증기의 상한이 된다.
   // 팩토리를 **배포하지 못한** 경우(주소 자체가 없다)는 오프체인 로그인만 된다 — 대조할 온체인 상수가 없으니
   // env 값이 곧 상한이고 /wallet/tx 만 no_factory 가 된다. 팩토리는 있는데 상수를 못 읽는 경우는 다르다(아래 fail-closed).
   try { await ensureFactory(); } catch (e) { console.warn(`[rp] 팩토리 배포 실패(오프체인 로그인만 가능): ${e.message}`); }
   await syncFactoryConstantsAndVerifier();
-  try { await ensureAttrGate(); } catch (e) { console.warn(`[rp] AttrGate 배포 실패: ${e.message}`); }
 }
 // 활성 중 등록 재확인 주기(2026-11-06, 아래 startRecheck). 기동 블록이 startRecheck() 를 바로 부르므로 선언이 그보다 앞에 있어야 한다(TDZ).
 const RECHECK_MS = Number(process.env.MODE3_RP_RECHECK_MS ?? 30000);
@@ -660,7 +645,7 @@ mountRpZkl(app, { enabled: ZKL_ENABLED, inactive: () => (verifier ? null : inact
 if (SOCIAL.google.enabled || SOCIAL.naver.enabled) console.log(`[rp] 소셜 로그인: Google ${SOCIAL.google.enabled ? '켜짐' : '꺼짐'} · 네이버 ${SOCIAL.naver.enabled ? `켜짐(콜백 ${SOCIAL.naver.redirectUri})` : '꺼짐'}`);
 app.get('/api/mode3/rp_info', (req, res) => {
   res.json({ name: RP_NAME, requireDisclosure: REQUIRE_DISCLOSURE,   // 2026-10-15: 페이지 브랜드(zkONE/zkTWO) 표기용
-       status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null, predicates: currentPredicates(),
+       status: reg.status, arid: reg.arid, origin: reg.origin, cert_s: reg.cert_s, pk_trace: reg.pk_trace, logAddress: LOG_ADDRESS, mirrorAddress: MIRROR_ADDRESS, walletAgentOrigin: WALLET_ORIGIN, walletKind: WALLET_KIND, explorerUrl: EXPLORER_URL, trace: TRACE_REGISTRY ? { registry: TRACE_REGISTRY } : null, ciaUrl: CIA_BROWSER_URL, pkCiaSource: pkCIA.source, chainId: chainId.toString(), active: Boolean(verifier), factoryAddress: reg.factoryAddress ?? null, verifierAddress: reg.verifierAddress ?? null, predicates: currentPredicates(),
        social: { google: { enabled: SOCIAL.google.enabled, clientId: SOCIAL.google.clientId, authorizeUrl: SOCIAL.google.authorizeUrl, redirectUri: SOCIAL.google.redirectUri }, naver: { enabled: SOCIAL.naver.enabled }, zkoidc: { enabled: ZKOIDC.enabled && ZKOIDC.clientId() !== null } },   // zkoidc: zkIdP 일반 OIDC(비교용, 2026-11-19)   // 2026-11-10 RP 소셜 버튼
        zkl: { enabled: ZKL_ENABLED },   // 2026-12-13 zkLogin 방식(스펙 zkl-style-login §7). 2026-12-21(T6): 조건 서비스도 세션을 만든다 — 세션 표시(session)를 없앴다
        zklogin: ZKLOGIN.public,   // 2026-12-10 zkLogin 비교 로그인(스펙 zklogin-comparison-login §6) — enabled·reason·클라이언트 ID·돌아올 주소·증명 자료 오리진·회로 크기
@@ -683,7 +668,7 @@ app.get('/mode3/health', async (req, res) => {
 app.post('/api/mode3/challenge', (req, res) => {
   // 봉투를 다른 라우트와 같은 { ok, reason } 으로 맞춘다 — 페이지가 상태 코드가 아니라 본문으로 사유를 읽는다(2026-09-23 최종 리뷰 M3).
   if (!verifier) return res.status(503).json({ ok: false, reason: inactiveReason() });
-  res.json({ ok: true, ...issueChallenge(), factoryAddress: reg.factoryAddress ?? null, attrGateAddress: reg.attrGateAddress ?? null });
+  res.json({ ok: true, ...issueChallenge(), factoryAddress: reg.factoryAddress ?? null });
 });
 
 async function verifyBody(req, res, r_s, r_rp) {
@@ -705,7 +690,7 @@ function requiredPredicateReason(d, requireP) {
   if (requireP.minAge) {
     if (BIRTH_SLOT < 0) return 'predicate_unavailable';
     // lo ≥ 스키마 min(최종 리뷰 I1): 출생연도 0 은 "값 없음"인데 hi 만 보면 [0, 올해 − minAge] 가 통과한다. 지갑이 lo ≤ a₀ 를
-    // 강제하므로 0 인 계정은 이 술어를 만들 수 없다. 온체인 AttrGate(불변)는 hi 만 본다 — 런북 "수용한 한계".
+    // 강제하므로 0 인 계정은 이 술어를 만들 수 없다.
     if (!(((d.mask >> BigInt(BIRTH_SLOT)) & 1n) === 1n && d.lo[BIRTH_SLOT] >= BIRTH_MIN && d.hi[BIRTH_SLOT] + MIN_AGE <= BigInt(new Date().getUTCFullYear()))) return 'predicate_unmet';
   }
   return null;
@@ -1315,7 +1300,8 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
     if (value !== undefined && String(value) !== '0') return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'value' });
     if (!isAddr(to) || typeof data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(data)) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'format' });
     const dec = decodeExecuteCalldata(data);
-    if (!dec || dec.pub.length !== PUB_INDEX.COUNT) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'selector' });
+    // 거래의 공개 입력은 거래 증명 π_tx 의 아홉 칸이다(2026-12-25) — 로그인용 증명(27칸)을 실은 호출 데이터는 execute 의 모양이 아니라 여기서 selector 로 끝난다
+    if (!dec || dec.pub.length !== TX_PUB_INDEX.COUNT) return res.status(400).json({ ok: false, reason: 'relay_bad_calldata', detail: 'selector' });
     // to 는 소문자로 받아 체크섬 표기로 다룬다(판정 N5 (나)·2차 Q6): isAddr 는 대소문자를 가리지 않는 40자리 hex 다 — 체크섬이 틀린 대소문자 섞인 주소를 ethers 가 받지 않아 500 이 되던 것을
     // 같은 주소로 받고, 관리자 목록의 계정은 다른 줄(끝내기·구매)처럼 체크섬으로 남긴다. 겹친 요청의 열쇠는 소문자다
     const account = ethers.getAddress(to.toLowerCase());
@@ -1329,13 +1315,13 @@ app.post('/api/mode3/relay', relayCors, async (req, res) => {
 async function relayOnce(args) {
   const sent = { deployTxHash: null, txHash: null };
   // 경합 시연(D2): (PPID, pk_i) 의 만나는 자리 — 거래를 내기 전에 끝나면(어느 갈래든) 기다리는 짝을 곧바로 풀어 준다
-  const meetKey = args.race ? raceKey(args.dec.pub[PUB_INDEX.PPID], args.dec.pub[PUB_INDEX.PK_I]) : null;
+  const meetKey = args.race ? raceKey(args.dec.pub[TX_PUB_INDEX.PPID], args.dec.pub[TX_PUB_INDEX.PK_I]) : null;
   try { return await relayOnceRun({ ...args, meetKey }, sent); } catch (e) { if (chainFailed(e)) return chainDown(e, sent); throw e; }
   finally { if (meetKey && typeof sent.met !== 'boolean') raceLeave(meetKey, 'tx'); sent.issued?.(); }   // 만난 뒤 거래를 내기 전에 던졌어도 짝을 붙잡아 두지 않는다
 }
 async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey = null }, sent) {
   const factory = new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider);
-  const ppid = BigInt(dec.pub[PUB_INDEX.PPID]);
+  const ppid = BigInt(dec.pub[TX_PUB_INDEX.PPID]);
   const expected = await factory.computeAddress(ppid);   // 보낸 쪽 계정 — 증명의 PPID 로 정해진다
   const out = (status, body) => ({ status, body, sender: expected });   // sender: 거절한 요청 목록(O10)의 계정 — 답에는 싣지 않는다
   // 남의 계정(2026-12-21 사용자 결정 ③ — "남의 계정 주소로 보낸 거래만 체인에 내서 거절당하게"): to 가 이 팩토리가 배포한 다른 계정이면(코드가 있고, 그 계정의 ppid() 로 계산한
@@ -1346,7 +1332,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
   // 추적 기록(2026-11-26 검토 M-1): 로그인을 건너뛰고 릴레이만 불러 기록 없는 계정으로 거래하지 못하게 — 로그인과 같은 검사
   if (TRACE_REGISTRY && !(await traceRegistryAt(TRACE_REGISTRY, provider).has(expected))) return out(409, { ok: false, reason: 'trace_required' });   // 2026-12-04: 키는 계정 주소
   if (!takeRelaySlot(expected)) return out(429, { ok: false, reason: 'relay_rate_limited' });
-  const known = knownSessionKey(ppid.toString(), dec.pub[PUB_INDEX.PK_I]);
+  const known = knownSessionKey(ppid.toString(), dec.pub[TX_PUB_INDEX.PK_I]);
   // 길의 노드에 닿지 못하면 거래를 내지 않았다 — 잡은 자리를 돌려준다(2026-12-24 고치기 F4). 답은 503 race_lane_unavailable + 그 길 이름(셀프 피드백 고치기 G3 — 그전에는
   // chain_unavailable 이라 화면이 "체인에 연결할 수 없습니다" 라고 했다. 다른 길·평소 길은 닿는다)
   let lane;
@@ -1355,7 +1341,7 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
   let deployTxHash = null;
   if (!foreign && (await provider.getCode(to)) === '0x') {
     // 로그인한 적 없는 키가 미배포 계정에(위 머리말): 증명이 틀리면 거절될 거래가 분명하다 — 배포하지 않고 끝낸다(남의 한도를 깎지 않게 자리를 돌려준다)
-    if (!known && !(await verifyCalldataProof({ vkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
+    if (!known && !(await verifyCalldataProof({ vkey: txVkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }
     // 배포 대기에 상한(판정 S11): 블록이 실리지 않으면 TX_WAIT_MS 뒤 ethers 의 TIMEOUT — relayOnce 가 그 해시를 실은 503 으로 끝내고, 겹친 요청의 자리(relayInflight)가 풀린다
     const dtx = await factory.connect(relayer).deploy(ppid); sent.deployTxHash = dtx.hash; await waitMined(provider, dtx.hash, { timeoutMs: TX_WAIT_MS }); deployTxHash = dtx.hash;
   }
@@ -1386,9 +1372,8 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
   try { const p = meetKey ? relayer.sendUncheckedTransaction({ to, data, gasLimit }) : relayer.sendTransaction({ to, data, gasLimit }).then((x) => x.hash); sent.issued?.(); txHash = await p; }
   catch (e) { txHash = sentTxHashOf(e); if (!txHash) throw e; }
   sent.txHash = txHash;   // 이 뒤에 체인 실패로 끝나도 응답(chainDown)에 낸 해시가 간다(2026-12-24 고치기 F3)
-  const gate = reg.attrGateAddress ? String(reg.attrGateAddress).toLowerCase() : null;
   // 남의 계정으로 보낸 거래(결정 ③): 기록의 계정·PPID 는 보낸 쪽이고, 실제로 거래를 보낸 계정은 sentTo 에 둔다
-  const rec = { at: new Date().toISOString(), txHash, account: expected, PPID: ppid.toString(), kind: gate && String(dec.payload.to).toLowerCase() === gate ? 'claim' : 'transfer',
+  const rec = { at: new Date().toISOString(), txHash, account: expected, PPID: ppid.toString(), kind: 'transfer',
     target: dec.payload.to, value: dec.payload.value.toString(), deployTxHash, status: 'pending', blockNumber: null, rejected, ...(foreign ? { sentTo: to } : {}) };
   recordRelayedTx(rec);
   // 영수증이 오면 상태를 채운다. 계정 안 호출이 실패했으면(Executed.success=false) 트랜잭션이 들어갔어도 실패로 본다. 거절된 거래(rejected)는 되돌려져 status 0 이다.
@@ -1600,16 +1585,16 @@ async function ppidOfAccount(address) {
   for (const PPID of seen) { const a = await accountOfCached(PPID); if (a && a.toLowerCase() === want) return PPID; }
   return null;
 }
-/** 트랜잭션 해시에서 개봉 재료(§6.2): calldata 의 (a, b, c, pub) 을 snarkjs 증명 형식으로 되돌린다. 성공한 execute 만 받는다. */
+/** 트랜잭션 해시에서 개봉 재료(§6.2): 성공한 execute 만 받는다. 2026-12-25: 거래의 호출 데이터에는 거래 증명 π_tx 가 실린다 — 그 공개 입력에 auid_s 가 없어
+ *  (zkIdP 가 거래를 발급 기록과 잇지 못하게) 거래 자체로는 열 수 없다. 거래가 가리키는 것은 계정(PPID)이고, 개봉 재료는 그 계정의 가장 최근 로그인 증명이다. */
 async function transcriptFromTx(txHash) {
   const tx = await provider.getTransaction(txHash);
   if (!tx) return { error: 'no_tx' };
   const d = decodeExecuteCalldata(tx.data);
-  if (!d) return { error: 'not_execute' };
+  if (!d || d.pub.length !== TX_PUB_INDEX.COUNT) return { error: 'not_execute' };
   const receipt = await provider.getTransactionReceipt(txHash);
   if (!receipt || receipt.status !== 1 || !parseExecuteReceipt(receipt, tx.to).auth) return { error: 'tx_failed' };
-  // exportSolidityCallData 는 b 의 각 행을 (y, x) 로 뒤집는다 — proofFromCalldata 가 되돌린다(릴레이의 증명 확인과 같은 변환).
-  return { publicSignals: d.pub, proof: proofFromCalldata(d), PPID: d.pub[0] };
+  return lastTranscriptOf(d.pub[TX_PUB_INDEX.PPID]) ?? { error: 'no_transcript' };
 }
 app.post('/api/mode3/open', requireRpAdmin, async (req, res) => {
   try {
@@ -1633,7 +1618,7 @@ app.post('/api/mode3/open', requireRpAdmin, async (req, res) => {
       T = lastTranscriptOf(PPID);
       if (!T) return res.status(404).json({ ok: false, reason: 'no_transcript' });
     } else return res.status(400).json({ ok: false, reason: 'malformed' });
-    // 2026-11-19(스펙 trace-without-tag T7·T9): 태그를 열지 않는다 — 그 PPID 의 가장 최신 로그인(또는 그 거래)의 증명 한 벌을 낸다. 공개 입력의 auid_s 를 zkIdP 가 발급 기록에서 찾는다.
+    // 2026-11-19(스펙 trace-without-tag T7·T9): 태그를 열지 않는다 — 그 PPID 의 가장 최신 로그인의 증명 한 벌을 낸다(거래 해시로 요청해도 그 계정의 로그인 증명 — 2026-12-25). 공개 입력의 auid_s 를 zkIdP 가 발급 기록에서 찾는다.
     const auid_s = T.publicSignals[PUB_INDEX.AUID_S];
     const ts = Math.floor(Date.now() / 1000).toString();
     const sig = await signOpenRequest(serviceWallet, { arid: reg.arid, PPID: T.PPID, auid_s, ts });
