@@ -34,7 +34,7 @@ try {
   const L = await loginAtService(stack, u, { provider });
   assert.equal(L.r.body.ok, true, j(L.r.body));
   const PPID = L.r.body.PPID, account = await factory.computeAddress(BigInt(PPID));
-  const tx = async () => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session });
+  const tx = async () => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.tx.proof, publicSignals: L.tx.publicSignals, session: L.session });
   const nonceOf = async () => ((await provider.getCode(account)) === '0x' ? 0n : await walletAt(account, provider).nonce());
   /** 끝내기 본문 — c 는 지금 nonce + 20(뒤의 거래가 계속 이 세션의 것이게). */
   const endBody = async () => { const c = (await nonceOf()) + 20n; return { PPID: String(PPID), pk_i: L.session.pk_i.toString(), c: c.toString(), sig: signSessionEnd(L.session.wallet, { chainId, wallet: account, pk_i: L.session.pk_i, c }) }; };

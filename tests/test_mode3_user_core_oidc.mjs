@@ -17,11 +17,11 @@ const j = (o) => JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? v.toString
 try {
   const config = (await wallet.get('/user/config')).body;
   const kv = createMemKv();
-  const fullProve = { idp: (i, w, z) => snarkjs.groth16.fullProve(i, w, z), cred: (i, w, z) => snarkjs.groth16.fullProve(i, w, z) };
+  const fullProve = { idp: (i, w, z) => snarkjs.groth16.fullProve(i, w, z), cred: (i, w, z) => snarkjs.groth16.fullProve(i, w, z), tx: (i, w, z) => snarkjs.groth16.fullProve(i, w, z) };
   const core = createUserCore({ kv, config, provider, canonProvider: provider, fullProve });
   let info = (await rp.get('/api/mode3/rp_info')).body;
-  for (let i = 0; i < 50 && !info.attrGateAddress; i++) { await new Promise((r) => setTimeout(r, 200)); info = (await rp.get('/api/mode3/rp_info')).body; }   // RP 등록 승인·팩토리 배포를 기다린다(test_mode3_user_core.mjs 와 같다)
-  assert.ok(info.attrGateAddress, 'RP 의 AttrGate 가 배포되지 않았다');
+  for (let i = 0; i < 50 && !(info.active && info.factoryAddress); i++) { await new Promise((r) => setTimeout(r, 200)); info = (await rp.get('/api/mode3/rp_info')).body; }   // RP 등록 승인·팩토리 배포를 기다린다
+  assert.ok(info.active && info.factoryAddress, 'RP 가 팩토리를 배포하지 않았다');
   const PW = 'vault-oidc';
   const SUB = 'google-user-77';
   await t('prepareRegistration: nonce 가 "reg:"+hex64, 등록 키는 돌려주지 않는다; 다시 부르면 새 재료', async () => {
@@ -61,7 +61,7 @@ try {
     const ch = (await rp.post('/api/mode3/challenge')).body;
     // 2026-10-16: Google 로 만든 계정은 로그인(발급)마다 그 로그인에 묶인 토큰이 필요하다 — loginPrepare 의 nonce 로 받는다.
     const prep = await core.loginPrepare({ arid: info.arid, r_rp: ch.r_rp, allowAgent: '0' });
-    const lg = await core.login({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress }, { verifiedOrigin: info.origin, idToken: await stub.mint({ sub: 'google-user-78', nonce: prep.body.nonce }), n: prep.body.n });
+    const lg = await core.login({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress }, { verifiedOrigin: info.origin, idToken: await stub.mint({ sub: 'google-user-78', nonce: prep.body.nonce }), n: prep.body.n });
     assert.equal(lg.status, 200, j(lg.body));
     assert.equal((await rp.post('/api/mode3/login', { proof: lg.body.proof, publicSignals: lg.body.publicSignals, sig: lg.body.sig, r_s: ch.r_s })).body.ok, true);
   });
@@ -82,7 +82,7 @@ try {
     const r = await core.selfRevokeWithIdToken({ idToken: await stub.mint({ sub: 'google-user-78', nonce: newRevokeNonce() }) });
     assert.equal(r.status, 200, j(r.body));
     const ch = (await rp.post('/api/mode3/challenge')).body;
-    const lg = await core.login({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress }, { verifiedOrigin: info.origin });
+    const lg = await core.login({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress }, { verifiedOrigin: info.origin });
     assert.equal(lg.status, 403, j(lg.body)); assert.equal(lg.body.reason, 'account_disabled');
   });
   await t('데모 계정 register 는 그대로이고 provider demo 를 저장한다', async () => {
@@ -94,7 +94,7 @@ try {
     await core.wipe();
     const SUBG = 'g-login-77';
     const ch1 = (await rp.post('/api/mode3/challenge')).body;
-    const body1 = { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch1.r_s, r_rp: ch1.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress };
+    const body1 = { arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch1.r_s, r_rp: ch1.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress };
     const prep = await core.loginPrepare({ arid: info.arid, r_rp: ch1.r_rp, allowAgent: '0' });
     assert.equal(prep.status, 200, j(prep.body)); assert.equal(prep.body.registered, false); assert.match(prep.body.nonce, /^issue:[0-9a-f]{64}$/); assert.match(prep.body.n, /^[0-9]+$/);
     const tok = await stub.mint({ sub: SUBG, nonce: prep.body.nonce });

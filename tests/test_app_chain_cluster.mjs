@@ -59,10 +59,11 @@ async function caseReceiptHelper(P) {
 
 // ---- 2) 계정 컨트랙트 위의 경합 ----
 async function caseAccountRace(P) {
-  const WASM = path.join(ROOT, 'build/mode3/pi_cred_js/pi_cred.wasm'), ZKEY = path.join(ROOT, 'build/mode3/pi_cred_final.zkey');
-  if (!fs.existsSync(WASM) || !fs.existsSync(ZKEY)) return { skip: 'build/mode3 의 pi_cred 산출물이 없다' };
+  // 계정이 받는 증명은 거래용 pi_tx 다(2026-12-25)
+  const WASM = path.join(ROOT, 'build/mode3/pi_tx_js/pi_tx.wasm'), ZKEY = path.join(ROOT, 'build/mode3/pi_tx_final.zkey');
+  if (!fs.existsSync(WASM) || !fs.existsSync(ZKEY)) return { skip: 'build/mode3 의 pi_tx 산출물이 없다' };
   const on = await import('../lib/mode3_onchain.js');
-  const { buildValidInput } = await import('./helpers/mode3_fixture.mjs');
+  const { buildValidInput, txInputOf } = await import('./helpers/mode3_fixture.mjs');
   const { rootToBytes32 } = await import('../lib/mode3_log.js');
   const snarkjs = await import('snarkjs');
   const deployer = await P[0].getSigner(15);
@@ -70,7 +71,7 @@ async function caseAccountRace(P) {
   const maxHeight = BigInt(await P[0].getBlockNumber()) + 350n;
   const fx0 = await buildValidInput({ pk_i: 1n, chainid: BigInt(CHAIN_ID), maxHeight });
   const log = await deploy('Mode3Log', [await deployer.getAddress(), rootToBytes32(BigInt(fx0.input.regRoot))]);
-  const verifier = await deploy('PiCredVerifier', []);
+  const verifier = await deploy('PiTxVerifier', []);
   const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx0.arid, fx0.ciaPub.x, fx0.ciaPub.y, fx0.pk_trace.x, fx0.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT]);
   const ppid = BigInt(fx0.input.PPID), walletAddr = await factory.computeAddress(ppid);
   await waitMined(P[0], (await deployer.sendTransaction({ to: walletAddr, value: ethers.parseEther('1') })).hash, { timeoutMs: 30_000 });
@@ -85,7 +86,7 @@ async function caseAccountRace(P) {
     for (let i = 0; i < TRIALS; i++) {
       const session = ethers.Wallet.createRandom(), pk_i = BigInt(session.address);   // 세션 키는 시도마다 새로
       const fx = await buildValidInput({ pk_i, chainid: BigInt(CHAIN_ID), maxHeight });
-      const { proof, publicSignals } = await snarkjs.groth16.fullProve(fx.input, WASM, ZKEY);
+      const { proof, publicSignals } = await snarkjs.groth16.fullProve(txInputOf(fx), WASM, ZKEY);
       const { a, b, c: pc, pub } = await on.proofToCalldata(proof, publicSignals);
       const n = await wallet.nonce();
       const c = mode === 'next' ? n + 1n : n;
@@ -125,7 +126,7 @@ async function caseAccountRace(P) {
 // ---- 3) 서비스까지(격리 스택) ----
 async function caseService() {
   const WASM = path.join(ROOT, 'build/mode3/pi_cred_js/pi_cred.wasm');
-  if (!fs.existsSync(WASM)) return { skip: 'build/mode3 의 pi_cred 산출물이 없다' };
+  if (!fs.existsSync(WASM) || !fs.existsSync(path.join(ROOT, 'build/mode3/pi_tx_final.zkey'))) return { skip: 'build/mode3 의 pi_cred(로그인)·pi_tx(거래) 산출물이 없다' };
   // 격리 스택의 도우미·자식은 CIA_RPC_URL 을 체인 주소로 읽는다 — 가져오기 전에 n1 으로
   process.env.CIA_RPC_URL = URLS[0];
   const { startIsolatedMode3Stack } = await import('./helpers/isolated_mode3_stack.mjs');
@@ -145,7 +146,7 @@ async function caseService() {
     const PPID = L.r.body.PPID, account = await factory.computeAddress(BigInt(PPID));
     const relay = (body) => rp.post('/api/mode3/relay', body, { Origin: wallet.origin });
     const end = (body) => rp.post('/api/mode3/session/end', body, { Origin: wallet.origin });
-    const tx = (nonce = null) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.proof, publicSignals: L.publicSignals, session: L.session, ...(nonce === null ? {} : { nonce }) });
+    const tx = (nonce = null) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: L.tx.proof, publicSignals: L.tx.publicSignals, session: L.session, ...(nonce === null ? {} : { nonce }) });
     // 계정을 먼저 배포해 둔다(평소 길) — 배포 전 계정에 두 요청이 동시에 오면 둘 다 배포를 내 하나가 되돌려진다(노드 수와 무관한 지금의 동작)
     const x0 = await tx(); const r0 = await relay({ to: x0.walletAddr, data: x0.calldata });
     assert.equal(r0.status, 200, j(r0.body)); assert.equal((await waitReceipt(provider, r0.body.txHash, { timeoutMs: 30_000 }))?.status, 1);
@@ -162,7 +163,7 @@ async function caseService() {
       for (let i = 0; i < SERVICE_TRIALS; i++) {
         const tag = `시도 ${mode === 'next' ? 'c = n + 1' : 'c = n'}#${i}`;
         if (!(mode === 'next' && i === 0)) { S = await loginAtService(stack, u, { provider }); assert.equal(S.r.body.ok, true, `${tag}: 로그인 ${j(S.r.body)}`); assert.equal(S.r.body.PPID, PPID); }
-        const txOf = (nonce) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: S.proof, publicSignals: S.publicSignals, session: S.session, nonce });
+        const txOf = (nonce) => executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: S.tx.proof, publicSignals: S.tx.publicSignals, session: S.session, nonce });
         const n = await on.walletAt(account, provider).nonce(), c = mode === 'next' ? n + 1n : n;
         const x = await txOf(n);
         const endBody = { PPID: String(PPID), pk_i: S.session.pk_i.toString(), c: c.toString(), sig: on.signSessionEnd(S.session.wallet, { chainId: BigInt(CHAIN_ID), wallet: account, pk_i: S.session.pk_i, c }), race: true };

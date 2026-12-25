@@ -35,6 +35,19 @@ await t('L3 답하지 않는 워커: 상한(짧게 50ms)을 넘기면 기다리�
   made[1].onmessage({ data: { id: msg.id, proof: { y: 1 }, publicSignals: ['2'] } });
   assert.deepEqual(await within(c, 1000), { proof: { y: 1 }, publicSignals: ['2'] });
 });
+await t('거래 증명(2026-12-25): fullProve.tx 는 워커에 kind pi_tx 로 가고, 기록 검증도 pi_tx 를 고를 수 있다 — 로그인 증명(pi_cred)과 다른 종류다', async () => {
+  made.length = 0;
+  const p = createProver();
+  assert.deepEqual(Object.keys(p.fullProve).sort(), ['cred', 'idp', 'trace', 'tx']);
+  const a = p.fullProve.tx({ s_u: '1' });
+  const msg = made[0].sent.at(-1); assert.equal(msg.kind, 'pi_tx'); assert.deepEqual(msg.input, { s_u: '1' });
+  made[0].onmessage({ data: { id: msg.id, proof: { z: 1 }, publicSignals: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] } });
+  assert.deepEqual((await within(a, 1000)).publicSignals.length, 9);
+  const v = p.verify('pi_tx', { z: 1 }, ['1']);
+  const vm = made[0].sent.at(-1); assert.equal(vm.kind, 'verify'); assert.equal(vm.which, 'pi_tx');
+  made[0].onmessage({ data: { id: vm.id, ok: true, ms: 3 } });
+  assert.deepEqual(await within(v, 1000), { ok: true, ms: 3 });
+});
 await t('L3 상한의 기본값은 120초이고, 제때 온 답은 타이머를 남기지 않는다(프로세스가 바로 끝난다)', async () => {
   made.length = 0;
   const { CALL_TIMEOUT_MS } = await import('../mode3/user/prover_client.js');

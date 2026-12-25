@@ -7,7 +7,7 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { ethers } from 'ethers';
 import { createShare } from '../lib/mode3_trace.js';
-import { PUB_INDEX, walletInterface } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, TX_PUB_INDEX, walletInterface } from '../lib/mode3_onchain.js';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { proveV11, TESTUSER_ATTRS } from './helpers/mode3_flow.mjs';
@@ -220,7 +220,7 @@ try {
   /** 이 세션(PPID·pk_i)의 execute 본문 — nonce 가 틀렸다(계정이 맨 먼저 NonceMismatch 로 거절할 거래 — 증명·서명도 틀렸다). */
   const accountAt = (PPID) => new ethers.Contract(A.factoryAddress, ['function computeAddress(uint256) view returns (address)'], provider).computeAddress(BigInt(PPID));
   const junkExecute = (PPID, pk_i) => {
-    const pub = Array.from({ length: PUB_INDEX.COUNT }, () => 1n); pub[PUB_INDEX.PPID] = BigInt(PPID); pub[PUB_INDEX.PK_I] = BigInt(pk_i);
+    const pub = Array.from({ length: TX_PUB_INDEX.COUNT }, () => 1n); pub[TX_PUB_INDEX.PPID] = BigInt(PPID); pub[TX_PUB_INDEX.PK_I] = BigInt(pk_i);   // 거래 증명의 아홉 칸(2026-12-25)
     return walletInterface.encodeFunctionData('execute', [{ to: ethers.Wallet.createRandom().address, value: 0n, data: '0x', nonce: 5n }, `0x${'11'.repeat(65)}`, [1n, 2n], [[1n, 2n], [3n, 4n]], [1n, 2n], pub]);
   };
   await t('S9 체인 RPC 가 끊기면 중계는 500 internal 이 아니라 503 chain_unavailable', async () => {

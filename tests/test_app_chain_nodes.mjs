@@ -146,12 +146,12 @@ async function caseRevertData(P) {
 }
 
 /** 계정 컨트랙트(Mode3Wallet)를 올려 execute 성공 한 건 + 체인에서 거절되는 한 건(같은 서명 재생 → NonceMismatch). 재료가 없으면 { skip }.
- *  있는 도우미를 고치지 않고 가져다 쓴다: tests/helpers/mode3_fixture.mjs(buildValidInput), lib/mode3_onchain.js, build/mode3 의 pi_cred. */
+ *  있는 도우미를 고치지 않고 가져다 쓴다: tests/helpers/mode3_fixture.mjs(buildValidInput), lib/mode3_onchain.js, build/mode3 의 pi_tx(계정이 받는 거래 증명 — 2026-12-25). */
 export async function accountContractCase(P) {
-  const WASM = path.join(ROOT, 'build/mode3/pi_cred_js/pi_cred.wasm'), ZKEY = path.join(ROOT, 'build/mode3/pi_cred_final.zkey');
-  if (!fs.existsSync(WASM) || !fs.existsSync(ZKEY)) return { skip: 'build/mode3 의 pi_cred 산출물이 없다' };
+  const WASM = path.join(ROOT, 'build/mode3/pi_tx_js/pi_tx.wasm'), ZKEY = path.join(ROOT, 'build/mode3/pi_tx_final.zkey');
+  if (!fs.existsSync(WASM) || !fs.existsSync(ZKEY)) return { skip: 'build/mode3 의 pi_tx 산출물이 없다' };
   const on = await import('../lib/mode3_onchain.js');
-  const { buildValidInput } = await import('./helpers/mode3_fixture.mjs');
+  const { buildValidInput, txInputOf } = await import('./helpers/mode3_fixture.mjs');
   const snarkjs = await import('snarkjs');
   const fArt = on.readArtifact('Mode3WalletFactory');
   const nArgs = fArt.abi.find((x) => x.type === 'constructor')?.inputs.length;
@@ -167,12 +167,12 @@ export async function accountContractCase(P) {
   const session = ethers.Wallet.createRandom();
   const maxHeight = BigInt(await P[0].getBlockNumber()) + 300n;
   const fx = await buildValidInput({ pk_i: BigInt(session.address), chainid: BigInt(CHAIN_ID), maxHeight });
-  const { proof, publicSignals } = await snarkjs.groth16.fullProve(fx.input, WASM, ZKEY);
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(txInputOf(fx), WASM, ZKEY);   // 거래 증명 pi_tx(2026-12-25)
   const { a, b, c, pub } = await on.proofToCalldata(proof, publicSignals);
 
   const { rootToBytes32 } = await import('../lib/mode3_log.js');
   const log = await deploy('Mode3Log', [await relayer.getAddress(), rootToBytes32(BigInt(fx.input.regRoot))]);
-  const verifier = await deploy('PiCredVerifier', []);
+  const verifier = await deploy('PiTxVerifier', []);
   const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx.arid, fx.ciaPub.x, fx.ciaPub.y, fx.pk_trace.x, fx.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT]);
   const ppid = BigInt(fx.input.PPID);
   const walletAddr = await factory.computeAddress(ppid);

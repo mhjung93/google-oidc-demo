@@ -314,6 +314,21 @@ t('컨트랙트 컴파일은 VM 동기화(rsync)보다 먼저, 모든 방식에�
   assert.match(lines[c], />\s*"\$LOGS\/[^"]+\.log" 2>&1 \|\| \{ echo "BLOCKED: [^"]*\$LOGS\/[^"]+\.log"; exit 1; \}$/);
 });
 
+// 2026-12-25(거래용 회로 pi_tx): build/ 는 git 이 무시한다 — 새 커밋을 합친 직후의 재기동에 거래 증명의 산출물이 없거나 저장소의 검증기 소스와 짝이 아니면, 서비스가 기동에서 죽거나
+// 체인의 검증이 전부 InvalidProof 가 된다. 아무것도 내리기 전에(컴파일보다도 먼저) 멈추고, 서비스 VM 에는 검증 키를 보낸다
+t('거래 증명 pi_tx: 산출물 셋과 PiTxVerifier.sol 의 짝을 내리기 전에 검사한다(없거나 어긋나면 BLOCKED) — 컴파일·동기화보다 먼저, 동기화 목록에 pi_tx 검증 키·증명 키·wasm', () => {
+  const f = idx(/^for f in build\/mode3\/pi_tx_final\.zkey build\/mode3\/pi_tx_vkey\.json build\/mode3\/pi_tx_js\/pi_tx\.wasm; do$/), n = idx(/^node -e '.*pi_tx_vkey\.json.*PiTxVerifier\.sol.*nPublic === 9.*vk_delta_2/);
+  const c = idx(/^npx hardhat compile\b/), r = idx(/rsync -aR /);
+  assert.ok(f >= 0, '산출물 셋을 보는 줄이 없다'); assert.ok(n >= 0, '검증기 소스와 검증 키의 짝을 보는 줄이 없다');
+  assert.match(lines[f + 1], /\[ -f "\$f" \] \|\| \{ echo "BLOCKED: \$f 가 없다[^"]*"; exit 1; \}/);
+  assert.match(lines[n + 1], /\|\| \{ echo "BLOCKED: contracts\/PiTxVerifier\.sol 이 build\/mode3\/pi_tx_vkey\.json 과 짝이 아니다[^"]*"; exit 1; \}/);
+  assert.ok(f < n && n < c && c < r, `순서: 산출물(${f + 1}) → 짝(${n + 1}) → 컴파일(${c + 1}) → 동기화(${r + 1})`);
+  assert.ok(n < firstStop, `짝 검사(${n + 1})가 내림(${firstStop + 1})보다 뒤 — 라이브를 내리기 전에 멈춰야 한다`);
+  const files = lines[idx(/^  FILES="package\.json /)];
+  for (const x of ['build/mode3/pi_tx_vkey.json', 'build/mode3/pi_tx_final.zkey', 'build/mode3/pi_tx_js/pi_tx.wasm', 'build/mode3/pi_cred_vkey.json']) assert.ok(files.includes(x), `동기화 목록에 ${x} 가 없다`);
+  assert.ok(!/AttrGate/.test(src), '시작 스크립트에 AttrGate 가 남아 있다');
+});
+
 // 2026-12-10(스펙 zklogin-comparison-login §7·§8): zkLogin 비교 로그인 — 서비스가 돌아올 주소를 받는다·증명 서버(감사자와 같은 방식)·검증 키만 VM 으로·같은 ID 표시·번들
 t('zkLogin: zkwrapper 에서도 서비스의 role.env 에 돌아올 주소(https://127.0.0.1:$USER_PORT/google-relay)가 간다', () => {
   const m = idx(/^ZW=0; \[ "\$WALLET_MODE" = zkwrapper \]/), g = idx(/^GOOGLE_RELAY=""; /), f = idx(/^rp_google_lines\(\) \{/);

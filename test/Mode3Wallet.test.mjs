@@ -1,31 +1,32 @@
 // Mode3Wallet / Mode3WalletFactory — 설계 2026-09-18 §5. hardhat 인프로세스 체인(contract 그룹).
 // 증명은 tests/helpers/mode3_fixture.mjs 의 픽스처로 실제로 만든다(build/mode3 산출물 필요).
+// 2026-12-25: 계정이 받는 증명은 거래용 pi_tx(공개 입력 9 — circuits/pi_tx.circom)다. 로그인용 pi_cred 는 체인에 가지 않고, 조건 꼬리·Disclosure·BadDisclosure 가 없다.
 import { expect } from 'chai';
 import assert from 'node:assert';
 import hre from 'hardhat';
 import fs from 'node:fs';
 import * as snarkjs from 'snarkjs';
-import { buildValidInput } from '../tests/helpers/mode3_fixture.mjs';
+import { buildValidInput, txInputOf } from '../tests/helpers/mode3_fixture.mjs';
 import { signPublicationV3, rootToBytes32, entryHashes } from '../lib/mode3_log.js';
-import { signPayload, signSessionEnd, SESSION_END_DOMAIN, payloadDigest, statementDigestFields, proofToCalldata, decodeExecuteCalldata, parseExecuteReceipt, PUB_INDEX, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT } from '../lib/mode3_onchain.js';
-import { setRoot } from '../lib/mode3_set_tree.js';
+import { signPayload, signSessionEnd, SESSION_END_DOMAIN, payloadDigest, statementDigestFields, proofToCalldata, decodeExecuteCalldata, parseExecuteReceipt, PUB_INDEX, TX_PUB_INDEX, MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, ROOT_WINDOW_DEFAULT } from '../lib/mode3_onchain.js';
 
 const { ethers } = hre;
-const WASM = 'build/mode3/pi_cred_js/pi_cred.wasm', ZKEY = 'build/mode3/pi_cred_final.zkey';
+const WASM = 'build/mode3/pi_tx_js/pi_tx.wasm', ZKEY = 'build/mode3/pi_tx_final.zkey';
+const CRED_WASM = 'build/mode3/pi_cred_js/pi_cred.wasm', CRED_ZKEY = 'build/mode3/pi_cred_final.zkey';   // 로그인용 — 체인이 받지 않음을 보는 사례에만
 
 describe('Mode3Wallet', function () {
   this.timeout(180_000);
-  before(() => { if (!fs.existsSync(ZKEY)) throw new Error(`${ZKEY} 없음 — bash scripts/build_mode3_circuit.sh`); });
+  before(() => { if (!fs.existsSync(ZKEY)) throw new Error(`${ZKEY} 없음 — bash scripts/build_mode3_circuit.sh pi_tx`); });
 
   const chainId = () => ethers.provider.getNetwork().then((n) => n.chainId);
 
-  /** 세션키 + 픽스처 증명. 옵션은 픽스처로 전달. session 을 주면 그 세션키를 재사용한다(같은 pk_i 의 다른 성명 두 개를 만들 때). */
+  /** 세션키 + 픽스처의 거래 증명(pi_tx). 옵션은 픽스처로 전달. session 을 주면 그 세션키를 재사용한다(같은 pk_i 의 다른 성명 두 개를 만들 때). */
   async function statement({ session: reuse = null, ...opts } = {}) {
     const session = reuse ?? ethers.Wallet.createRandom();
     // 만료는 지갑이 정한다 — 컨트랙트가 head + maxLifetime 상한을 강제하므로 현재 블록 기준으로 정한다
     const maxHeight = opts.maxHeight ?? BigInt(await ethers.provider.getBlockNumber()) + 300n;
     const fx = await buildValidInput({ pk_i: BigInt(session.address), chainid: await chainId(), ...opts, maxHeight });
-    const { proof, publicSignals } = await snarkjs.groth16.fullProve(fx.input, WASM, ZKEY);
+    const { proof, publicSignals } = await snarkjs.groth16.fullProve(txInputOf(fx), WASM, ZKEY);
     const cd = await proofToCalldata(proof, publicSignals);
     return { session, fx, proof, publicSignals, ...cd };
   }
@@ -36,7 +37,7 @@ describe('Mode3Wallet', function () {
     const [deployer, cia] = await ethers.getSigners();
     const Log = await ethers.getContractFactory('Mode3Log');
     const log = await Log.deploy(cia.address, rootToBytes32(BigInt(st.input().regRoot)));
-    const Verifier = await ethers.getContractFactory('PiCredVerifier');
+    const Verifier = await ethers.getContractFactory('PiTxVerifier');
     const verifier = await Verifier.deploy();
     const Factory = await ethers.getContractFactory('Mode3WalletFactory');
     const factory = await Factory.deploy(await verifier.getAddress(), arid, st.fx.ciaPub.x, st.fx.ciaPub.y, st.fx.pk_trace.x, st.fx.pk_trace.y, await log.getAddress(), maxRootAge, maxLifetime, rootWindow);
@@ -60,12 +61,12 @@ describe('Mode3Wallet', function () {
   const STMT_KEYS = ['maxHeight', 'allowAgent'];   // 2026-11-19(스펙 trace-without-tag T4): 다이제스트의 성명 쪽은 이 둘뿐이다 — 트레이스 태그 셋이 빠졌다
 
   async function signedPayload(st, wallet, opts = {}) {
-    const { to = ethers.Wallet.createRandom().address, value = 0n, data = '0x', discMask = 0n, discLo = [0n, 0n, 0n, 0n, 0n, 0n], discHi = [0n, 0n, 0n, 0n, 0n, 0n], setSel = 0n, setRoot = 0n } = opts;
+    const { to = ethers.Wallet.createRandom().address, value = 0n, data = '0x' } = opts;
     const stmt = stmtFields(st);
     for (const k of STMT_KEYS) if (opts[k] !== undefined) stmt[k] = opts[k];
     const nonce = await wallet.nonce();
     const payload = { to, value, data, nonce };
-    const sig = signPayload(st.session, { chainId: await chainId(), wallet: wallet.target, ...payload, discMask, discLo, discHi, setSel, setRoot, ...stmt });
+    const sig = signPayload(st.session, { chainId: await chainId(), wallet: wallet.target, ...payload, ...stmt });
     return { payload, sig };
   }
 
@@ -100,7 +101,7 @@ describe('Mode3Wallet', function () {
     expect(filtered.executed.success).to.equal(true);
     expect(filtered.auth.pk_i).to.equal(BigInt(ST.session.address));
     const wrongTarget = parseExecuteReceipt(receipt, ethers.Wallet.createRandom().address);
-    expect(wrongTarget).to.deep.equal({ executed: null, auth: null, disclosure: null });
+    expect(wrongTarget).to.deep.equal({ executed: null, auth: null });
   });
 
   it('allowAgent = 1 성명은 이벤트에 1 로 남는다', async () => {
@@ -161,11 +162,11 @@ describe('Mode3Wallet', function () {
   it('공개 입력의 PPID·arid·chainid 가 지갑과 다르면 WrongWallet (다른 계정·다른 RP·다른 체인의 성명 재생)', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
-    const otherPpid = [...ST.pub]; otherPpid[PUB_INDEX.PPID] = '0x1';
+    const otherPpid = [...ST.pub]; otherPpid[TX_PUB_INDEX.PPID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherPpid)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
-    const otherArid = [...ST.pub]; otherArid[PUB_INDEX.ARID] = '0x1';
+    const otherArid = [...ST.pub]; otherArid[TX_PUB_INDEX.ARID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherArid)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
-    const otherChain = [...ST.pub]; otherChain[PUB_INDEX.CHAINID] = '0x1';
+    const otherChain = [...ST.pub]; otherChain[TX_PUB_INDEX.CHAINID] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, otherChain)).to.be.revertedWithCustomError(wallet, 'WrongWallet');
   });
 
@@ -178,7 +179,7 @@ describe('Mode3Wallet', function () {
   it('pk_CIA 가 다르면 UntrustedKeys(2026-11-19: pk_trace 는 더 이상 공개 입력이 아니다)', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
-    const p = [...ST.pub]; p[PUB_INDEX.PK_CIA_Y] = '0x1';
+    const p = [...ST.pub]; p[TX_PUB_INDEX.PK_CIA_Y] = '0x1';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'UntrustedKeys');
   });
 
@@ -187,7 +188,7 @@ describe('Mode3Wallet', function () {
     // 다이제스트가 allowAgent 를 덮으므로(2026-09-25 A-2) 그 값으로 서명해야 _checkStatement 까지 간다 —
     // 즉 세션키를 쥔 악의적 지갑이 스스로 2 를 실은 경우다. 남이 바꿔 끼우는 것은 이제 BadSignature 로 먼저 막힌다.
     const { payload, sig } = await signedPayload(ST, wallet, { allowAgent: 2n });
-    const p = [...ST.pub]; p[PUB_INDEX.ALLOW_AGENT] = '0x2';
+    const p = [...ST.pub]; p[TX_PUB_INDEX.ALLOW_AGENT] = '0x2';
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'BadAllowAgent');
   });
 
@@ -239,7 +240,7 @@ describe('Mode3Wallet', function () {
     const canonicalChainId = await chainId();
     const canonicalLogAddress = await log.getAddress();
     const mirror = await (await ethers.getContractFactory('Mode3Mirror')).deploy(cia.address, canonicalChainId, canonicalLogAddress, initReg);
-    const verifier = await (await ethers.getContractFactory('PiCredVerifier')).deploy();
+    const verifier = await (await ethers.getContractFactory('PiTxVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(
       await verifier.getAddress(), ST.fx.arid, ST.fx.ciaPub.x, ST.fx.ciaPub.y, ST.fx.pk_trace.x, ST.fx.pk_trace.y,
       await mirror.getAddress(), MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, 0n);
@@ -267,16 +268,6 @@ describe('Mode3Wallet', function () {
     await (await mirror.publish(newReg, 1n, h.hIdx, h.hSlots, sigCanon)).wait();
     const sp3 = await signedPayload(ST, wallet);
     await expect(wallet.execute(sp3.payload, sp3.sig, ST.a, ST.b, ST.c, ST.pub)).to.be.revertedWithCustomError(wallet, 'StaleRegistryRoot');
-  });
-
-  it('V9: 마스크 6비트·set_sel ≤ 6 — mask 64, set_sel 7 은 BadDisclosure', async () => {
-    const { wallet } = await deployStack(ST);
-    const a = await signedPayload(ST, wallet, { discMask: 64n });
-    const p = [...ST.pub]; p[PUB_INDEX.DISC_MASK] = '0x40';
-    await expect(wallet.execute(a.payload, a.sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'BadDisclosure');
-    const b = await signedPayload(ST, wallet, { setSel: 7n });
-    const q = [...ST.pub]; q[PUB_INDEX.SET_SEL] = '0x7';
-    await expect(wallet.execute(b.payload, b.sig, ST.a, ST.b, ST.c, q)).to.be.revertedWithCustomError(wallet, 'BadDisclosure');
   });
 
   it('max_height 가 block.number + maxLifetime 을 넘으면 TooFarExpiry (지갑이 정한 만료의 상한)', async () => {
@@ -319,14 +310,34 @@ describe('Mode3Wallet', function () {
     await expect(wallet.execute(payload, sig, a, ST.b, ST.c, ST.pub)).to.be.revertedWithCustomError(wallet, 'InvalidProof');
   });
 
-  it('pub[24]/[25]/[26](auid_s·arid_s·r_s) 를 하나씩 바꾸면 InvalidProof — 다이제스트가 덮지 않아 σ 는 그대로지만 증명이 그 공개 입력과 안 맞는다', async () => {
-    const { wallet } = await deployStack(ST);
-    const { payload, sig } = await signedPayload(ST, wallet);
-    for (const i of [PUB_INDEX.AUID_S, PUB_INDEX.ARID_S, PUB_INDEX.R_S]) {
-      const p = [...ST.pub];
-      p[i] = '0x' + (BigInt(ST.pub[i]) + 1n).toString(16);
-      await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'InvalidProof');
-    }
+  it('체인에서 본 남의 증명에 내 세션 키를 끼우면 InvalidProof — 내 키로 서명해 서명·성명 검사를 지나도 증명이 그 공개 입력(pk_i)과 안 맞는다; regRoot 를 받아들여지는 다른 root 로 바꿔도 같다', async () => {
+    const { wallet, log, cia } = await deployStack(ST, { rootWindow: 5n });
+    const mine = ethers.Wallet.createRandom();
+    const p = [...ST.pub]; p[TX_PUB_INDEX.PK_I] = mine.address;
+    const { payload } = await signedPayload(ST, wallet);
+    const sig = signPayload(mine, { chainId: await chainId(), wallet: wallet.target, ...payload, ...stmtFields(ST) });
+    await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'InvalidProof');
+    // regRoot: 새 root 를 게시하면 그것도 받아들여지는 root 다 — 증명의 root 자리를 그것으로 바꾸면 성명 검사는 지나고 증명에서 걸린다
+    const newReg = rootToBytes32(777n);
+    await publishRoots(log, cia, { regRoot: newReg, epoch: 1n, slotIdx: [7], slotLeaves: [rootToBytes32(424242n)] });
+    const q = [...ST.pub]; q[TX_PUB_INDEX.REG_ROOT] = newReg;
+    const own = await signedPayload(ST, wallet);
+    await expect(wallet.execute(own.payload, own.sig, ST.a, ST.b, ST.c, q)).to.be.revertedWithCustomError(wallet, 'InvalidProof');
+    // 대조: 고치지 않은 증명은 통과한다(옛 root 는 창 안)
+    await expect(wallet.execute(own.payload, own.sig, ST.a, ST.b, ST.c, ST.pub)).to.not.be.reverted;
+  });
+
+  it('로그인용 증명(pi_cred)은 계정이 받지 않는다 — execute 의 pub 은 아홉 칸이고, 같은 세션의 로그인 증명 (a, b, c) 를 그 아홉 칸에 붙여도 InvalidProof', async () => {
+    const st = withInput(await statement());
+    const { wallet } = await deployStack(st);
+    expect(wallet.interface.getFunction('execute').inputs.map((x) => x.type)).to.deep.equal(['tuple', 'bytes', 'uint256[2]', 'uint256[2][2]', 'uint256[2]', 'uint256[9]']);
+    const login = await snarkjs.groth16.fullProve(st.fx.input, CRED_WASM, CRED_ZKEY);
+    expect(login.publicSignals.length).to.equal(PUB_INDEX.COUNT);
+    expect(login.publicSignals.slice(0, TX_PUB_INDEX.COUNT)).to.deep.equal(st.publicSignals, '같은 세션의 두 증명은 앞 아홉 칸이 같다');
+    const cd = await proofToCalldata(login.proof, login.publicSignals);
+    const { payload, sig } = await signedPayload(st, wallet);
+    await expect(wallet.execute(payload, sig, cd.a, cd.b, cd.c, st.pub)).to.be.revertedWithCustomError(wallet, 'InvalidProof');
+    await expect(wallet.execute(payload, sig, st.a, st.b, st.c, st.pub)).to.not.be.reverted;
   });
 
   it('내부 호출이 실패해도 revert 하지 않고 nonce 를 소모하며 Executed(success=false)', async () => {
@@ -337,7 +348,7 @@ describe('Mode3Wallet', function () {
     expect(await wallet.nonce()).to.equal(1n);
   });
 
-  it('decodeExecuteCalldata 가 제출한 인자를 그대로 되돌린다 (RP 의 해시 기반 개봉 재료)', async () => {
+  it('decodeExecuteCalldata 가 제출한 인자를 그대로 되돌린다', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
     const tx = await wallet.execute(payload, sig, ST.a, ST.b, ST.c, ST.pub);
@@ -356,50 +367,31 @@ describe('Mode3Wallet', function () {
     expect(await factory.isWallet(walletAddr)).to.equal(true);
   });
 
-  it('pub 은 27개이고 mask = 0 이고 set_sel = 0 이면 꼬리는 항상 붙지만 Disclosure 이벤트는 없음', async () => {
-    const { wallet } = await deployStack(ST);
-    const { payload, sig } = await signedPayload(ST, wallet);
-    const rc = await (await wallet.execute(payload, sig, ST.a, ST.b, ST.c, ST.pub)).wait();
-    assert.equal(ST.pub.length, PUB_INDEX.COUNT);
-    assert.equal(PUB_INDEX.COUNT, 27);
-    const { disclosure } = parseExecuteReceipt(rc, wallet.target);
-    assert.equal(disclosure, null);
+  // 2026-12-25: 거래 증명의 공개 입력은 아홉 칸이다 — zkIdP 가 발급 때 적는 값(auid_s·arid_s)과 서비스의 r_s·조건 칸이 체인에 나가지 않는다(논문 정의 3).
+  it('pub 은 아홉 칸이고 그 안에 auid_s·arid_s·r_s 가 없다; 계정은 조건 꼬리를 붙이지 않는다 — 대상이 받는 호출 데이터는 payload.data 그대로; Disclosure 이벤트·BadDisclosure 오류가 없다', async () => {
+    const st = withInput(await statement());
+    const { wallet } = await deployStack(st);
+    assert.equal(st.pub.length, TX_PUB_INDEX.COUNT);
+    assert.equal(TX_PUB_INDEX.COUNT, 9);
+    const onChain = new Set(st.publicSignals.map(String));
+    for (const k of ['auid_s', 'arid_s', 'r_s']) assert.equal(onChain.has(BigInt(st.fx[k]).toString()), false, `${k} 가 거래의 공개 입력에 있다`);
+    const names = wallet.interface.fragments.map((f) => f.name);
+    for (const n of ['Disclosure', 'BadDisclosure']) expect(names, n).to.not.include(n);
+    // 받은 호출 데이터를 그대로 LOG0 로 내는 대상: CALLDATACOPY(0, 0, size) · LOG0(0, size) · STOP
+    const [deployer] = await ethers.getSigners();
+    const runtime = '3660006000373660' + '00a000';
+    const echo = (await (await deployer.sendTransaction({ data: `0x600b80600b6000396000f3${runtime}` })).wait()).contractAddress;
+    assert.equal(await ethers.provider.getCode(echo), '0x' + runtime);
+    for (const data of ['0x', '0x12345678', '0x' + 'ab'.repeat(100)]) {
+      const { payload, sig } = await signedPayload(st, wallet, { to: echo, data });
+      const rc = await (await wallet.execute(payload, sig, st.a, st.b, st.c, st.pub)).wait();
+      assert.equal(parseExecuteReceipt(rc, wallet.target).executed.success, true);
+      assert.deepEqual(rc.logs.filter((l) => l.address.toLowerCase() === echo.toLowerCase()).map((l) => l.data), [data], `대상이 받은 호출 데이터(${data.length / 2 - 1}바이트)`);
+    }
   });
 
-  // 최종 리뷰 Critical(2026-09-22, Ruling 7) — reviewer PoC(scratchpad/poc_tail_forgery.test.mjs) 를 회귀 테스트로 옮긴 것.
-  // 캐시된 mask = 0, set_sel = 0 의 π 로 payload.data 안에 직접 위조한 꼬리(mask=3, lo/hi, set_sel, set_root)를 실어
-  // AttrGate.claim 을 속일 수 있는지 확인한다. 꼬리를 mask·set_sel 과 무관하게 항상 붙이면(고정 후) 지갑이 실제로 계산한
-  // (mask=0, 0×12, set_sel=0, set_root=0) 꼬리가 위조 꼬리 뒤에 또 붙어 calldata 끝 480바이트는 항상 0 이 되므로
-  // AttrGate 가 "need slot0"(또는 "country")로 거절해야 한다.
-  it('V7(회귀): mask=0·set_sel=0 π + payload.data 안의 위조 꼬리로는 AttrGate.claim 을 속일 수 없다; 진짜 π 는 여전히 통과', async () => {
-    const { wallet, factory } = await deployStack(ST);
-    const Gate = await ethers.getContractFactory('AttrGate');
-    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([840n]), 19n);   // 정책 = 미국(840)만 허용 → ST(국가 410) 는 위조 없이는 통과 못 한다
-    // 위조 꼬리: mask=3, lo=[0,840,0,0,0,0], hi=[2007,840,0,0,0,0], set_sel=2, set_root=FAKE_ROOT — 실제로는 mask=0,set_sel=0 π 라 회로가 이런 값을 검증하지 않았다.
-    const FAKE_ROOT = await setRoot([840n]);
-    const fakeTail = ethers.AbiCoder.defaultAbiCoder().encode(['uint256', 'uint256[6]', 'uint256[6]', 'uint256', 'uint256'], [3n, [0n, 840n, 0n, 0n, 0n, 0n], [2007n, 840n, 0n, 0n, 0n, 0n], 2n, FAKE_ROOT]);
-    const data = gate.interface.encodeFunctionData('claim') + fakeTail.slice(2);
-    const { payload, sig } = await signedPayload(ST, wallet, { to: await gate.getAddress(), data });   // discMask 0, setSel 0 — 진짜 π 와 일치
-    const rc = await (await wallet.execute(payload, sig, ST.a, ST.b, ST.c, ST.pub)).wait();
-    const { executed, disclosure } = parseExecuteReceipt(rc, wallet.target);
-    assert.equal(executed.success, false, '위조 꼬리가 통과하면 안 된다');
-    assert.equal(disclosure, null);
-    assert.equal(await gate.claimed(wallet.target), false, 'claim 이 통과했다 = 위조 성공(회귀)');
-
-    // 대조: 실제 속성(생년 1990, 국가 410 ∈ 허용집합)에 맞는 정책의 게이트에 진짜 π(슬롯0 공개 + 집합 소속)로 보내면 통과한다.
-    const DS = withInput(await statement({ disclosure: { mask: 0b0001n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [1990n, 0n, 0n, 0n, 0n, 0n] }, set: { slot: 1, members: [410, 392, 840, 276, 250] } }));
-    const { wallet: wallet2, factory: factory2 } = await deployStack(DS);
-    const gate2 = await Gate.deploy(await factory2.getAddress(), await setRoot([410, 392, 840, 276, 250]), 19n);
-    const data2 = gate2.interface.encodeFunctionData('claim');
-    const real = await signedPayload(DS, wallet2, { to: await gate2.getAddress(), data: data2, discMask: 1n, discLo: DS.fx.disclosure.lo, discHi: DS.fx.disclosure.hi, setSel: 2n, setRoot: DS.fx.set.root });
-    const rc2 = await (await wallet2.execute(real.payload, real.sig, DS.a, DS.b, DS.c, DS.pub)).wait();
-    assert.equal(parseExecuteReceipt(rc2, wallet2.target).executed.success, true, '진짜 π 는 여전히 통과해야 한다');
-    assert.equal(await gate2.claimed(wallet2.target), true);
-  });
-
-  // 2026-09-22 사용자 결정(Ruling 10): data 가 비어 있고 mask = 0 이면 꼬리를 붙이지 않는다 — receive() 만 있는 컨트랙트로의
-  // 단순 송금이 살아야 한다. 다른 Mode3Wallet(receive() 만 있음)을 수신자로 써서 확인한다. 위조 방어는 위 회귀 테스트가 그대로 지킨다.
-  it('V6: payload.data 가 비어 있고 mask = 0 이면 꼬리 없이 보내 receive()-only 컨트랙트(다른 Mode3Wallet)로 송금이 된다', async () => {
+  // receive() 만 있는 컨트랙트로의 단순 송금 — 다른 Mode3Wallet 을 수신자로 써서 확인한다.
+  it('payload.data 가 비어 있으면 receive()-only 컨트랙트(다른 Mode3Wallet)로 송금이 된다; data 가 있으면 그 대상에 받을 함수가 없어 안쪽 호출만 실패', async () => {
     const { wallet, factory, deployer } = await deployStack(ST);
     const other = await factory.computeAddress(BigInt(ST.input().PPID) + 1n);
     await (await factory.deploy(BigInt(ST.input().PPID) + 1n)).wait();
@@ -409,98 +401,16 @@ describe('Mode3Wallet', function () {
     const rc = await (await wallet.execute(payload, sig, ST.a, ST.b, ST.c, ST.pub)).wait();
     assert.equal(parseExecuteReceipt(rc, wallet.target).executed.success, true, 'receive()-only 대상 송금은 성공해야 한다');
     assert.equal(await deployer.provider.getBalance(other) - before, ethers.parseEther('0.1'));
-    // 같은 대상에 data 가 비어 있지 않으면(꼬리가 붙어) receive() 가 실행되지 않아 실패한다 — 예외의 경계 확인(같은 π, 다음 nonce)
+    // 같은 대상에 data 가 비어 있지 않으면 receive() 가 실행되지 않아 실패한다(같은 π, 다음 nonce)
     const withData = await signedPayload(ST, wallet, { to: other, value: 0n, data: '0x01' });
     const rc2 = await (await wallet.execute(withData.payload, withData.sig, ST.a, ST.b, ST.c, ST.pub)).wait();
     assert.equal(parseExecuteReceipt(rc2, wallet.target).executed.success, false);
   });
 
-  it('V7: mask ≠ 0 이면 대상이 꼬리 15워드를 읽고 AttrGate.claim 이 통과한다; Disclosure 이벤트; 두 번째 claim 은 already claimed', async () => {
-    const discOpts = { mask: 0b0001n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [1990n, 0n, 0n, 0n, 0n, 0n] };
-    const setOpts = { slot: 1, members: [410, 392, 840, 276, 250] };
-    const DS = withInput(await statement({ disclosure: discOpts, set: setOpts }));
-    const { wallet, factory } = await deployStack(DS);
-    const Gate = await ethers.getContractFactory('AttrGate');
-    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([410, 392, 840, 276, 250]), 19n);
-    const data = gate.interface.encodeFunctionData('claim');
-    const { payload, sig } = await signedPayload(DS, wallet, { to: await gate.getAddress(), data, discMask: 1n, discLo: DS.fx.disclosure.lo, discHi: DS.fx.disclosure.hi, setSel: 2n, setRoot: DS.fx.set.root });
-    const rc = await (await wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub)).wait();
-    const { executed, disclosure } = parseExecuteReceipt(rc, wallet.target);
-    assert.equal(executed.success, true);
-    assert.equal(disclosure.mask, 1n); assert.equal(disclosure.hi[0], 1990n);
-    assert.equal(disclosure.setSel, 2n); assert.equal(disclosure.setRoot, DS.fx.set.root);
-    assert.equal(await gate.claimed(wallet.target), true);
-    // 두 번째 시도는 같은 π 를 다음 nonce 로 다시 서명해 보낸다.
-    const again = await signedPayload(DS, wallet, { to: await gate.getAddress(), data, discMask: 1n, discLo: DS.fx.disclosure.lo, discHi: DS.fx.disclosure.hi, setSel: 2n, setRoot: DS.fx.set.root });
-    const rc2 = await (await wallet.execute(again.payload, again.sig, DS.a, DS.b, DS.c, DS.pub)).wait();
-    assert.equal(parseExecuteReceipt(rc2, wallet.target).executed.success, false, 'already claimed → 내부 호출 실패, nonce 는 소모');
-  });
-
-  it('V7: 나이가 정책(minAge)보다 어리면 claim 이 실패(success=false)', async () => {
-    // 픽스처 속성은 [1990, 410, 2, 0] 이다. minAge 를 200 으로 잡으면 1990 + 200 은 어떤 현재 연도보다도 크므로
-    // 나이 조건(hi[0] + minAge ≤ yearOf(now))이 성립하지 않는다.
-    const wide = withInput(await statement({ disclosure: { mask: 1n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [1990n, 0n, 0n, 0n, 0n, 0n] }, set: { slot: 1, members: [410, 392, 840, 276, 250] } }));
-    const { wallet, factory } = await deployStack(wide);
-    const Gate = await ethers.getContractFactory('AttrGate');
-    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([410, 392, 840, 276, 250]), 200n);
-    const data = gate.interface.encodeFunctionData('claim');
-    const { payload, sig } = await signedPayload(wide, wallet, { to: await gate.getAddress(), data, discMask: 1n, discLo: wide.fx.disclosure.lo, discHi: wide.fx.disclosure.hi, setSel: 2n, setRoot: wide.fx.set.root });
-    const rc = await (await wallet.execute(payload, sig, wide.a, wide.b, wide.c, wide.pub)).wait();
-    assert.equal(parseExecuteReceipt(rc, wallet.target).executed.success, false);
-    assert.equal(await gate.claimed(wallet.target), false);
-  });
-
-  it('V7: EOA 가 꼬리를 흉내 내 AttrGate.claim 을 직접 부르면 not a mode3 wallet', async () => {
-    const { factory } = await deployStack(ST);
-    const Gate = await ethers.getContractFactory('AttrGate');
-    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([410, 392, 840, 276, 250]), 19n);
-    const [eoa] = await ethers.getSigners();
-    const tail = ethers.AbiCoder.defaultAbiCoder().encode(['uint256', 'uint256[6]', 'uint256[6]', 'uint256', 'uint256'], [1n, [0n, 0n, 0n, 0n, 0n, 0n], [1990n, 0n, 0n, 0n, 0n, 0n], 2n, await setRoot([410, 392, 840, 276, 250])]);
-    await expect(eoa.sendTransaction({ to: await gate.getAddress(), data: gate.interface.encodeFunctionData('claim') + tail.slice(2) })).to.be.revertedWith('not a mode3 wallet');
-  });
-
-  it('V6: 다이제스트가 mask 를 덮는다 — mask 0 으로 서명한 σ 로 mask 3 의 π 를 붙이면 BadSignature', async () => {
-    const DS = withInput(await statement({ disclosure: { mask: 0b0011n, lo: [0n, 410n, 0n, 0n, 0n, 0n], hi: [2007n, 410n, 0n, 0n, 0n, 0n] } }));
-    const { wallet } = await deployStack(DS);
-    const { payload, sig } = await signedPayload(DS, wallet, { discMask: 0n });
-    await assert.rejects(wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub), /BadSignature/);
-  });
-
-  it('V6: 다이제스트가 lo/hi 를 덮는다 — 같은 mask 로 서명하되 hi[0] 만 다르게 서명한 σ 는 BadSignature', async () => {
-    const DS = withInput(await statement({ disclosure: { mask: 0b0011n, lo: [0n, 410n, 0n, 0n, 0n, 0n], hi: [2007n, 410n, 0n, 0n, 0n, 0n] } }));
-    const { wallet } = await deployStack(DS);
-    const wrongHi = [9999n, ...DS.fx.disclosure.hi.slice(1)];
-    const { payload, sig } = await signedPayload(DS, wallet, { discMask: 0b0011n, discLo: DS.fx.disclosure.lo, discHi: wrongHi });
-    await assert.rejects(wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub), /BadSignature/);
-  });
-
-  it('V6: pub[9](disc_mask) ≥ 64 는 BadDisclosure (증명 검증 전에 걸린다)', async () => {
-    const { wallet } = await deployStack(ST);
-    const { payload, sig } = await signedPayload(ST, wallet, { discMask: 64n });
-    const pub = [...ST.pub]; pub[PUB_INDEX.DISC_MASK] = 64n;
-    await assert.rejects(wallet.execute(payload, sig, ST.a, ST.b, ST.c, pub), /BadDisclosure/);
-  });
-
-  it('V6: factory.isWallet 은 배포한 지갑만 true', async () => {
+  it('factory.isWallet 은 배포한 지갑만 true', async () => {
     const { factory, walletAddr } = await deployStack(ST);
     assert.equal(await factory.isWallet(walletAddr), true);
     assert.equal(await factory.isWallet(ethers.Wallet.createRandom().address), false);
-  });
-
-  it('V7: 다이제스트가 set_sel·set_root 를 덮는다 — 서명은 sel 0 인데 π 는 sel 2 면 BadSignature', async () => {
-    const DS = withInput(await statement({ set: { slot: 1, members: [410, 392, 840, 276, 250] } }));
-    const { wallet } = await deployStack(DS);
-    const { payload, sig } = await signedPayload(DS, wallet);   // setSel 0, setRoot 0 으로 서명
-    await expect(wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub)).to.be.revertedWithCustomError(wallet, 'BadSignature');
-  });
-  it('V7: 단순 송금 예외는 mask = 0 이고 set_sel = 0 일 때만 — set_sel ≠ 0 이면 data 가 비어도 꼬리가 붙어 receive()-only 대상은 실패', async () => {
-    const DS = withInput(await statement({ set: { slot: 1, members: [410, 392, 840, 276, 250] } }));
-    const { wallet, factory } = await deployStack(DS);
-    const other = await factory.computeAddress(BigInt(DS.input().PPID) + 1n);
-    await (await factory.deploy(BigInt(DS.input().PPID) + 1n)).wait();
-    const { payload, sig } = await signedPayload(DS, wallet, { to: other, value: 0n, data: '0x', setSel: 2n, setRoot: DS.fx.set.root });
-    const rc = await (await wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub)).wait();
-    assert.equal(parseExecuteReceipt(rc, wallet.target).executed.success, false);
   });
 
   // ── 2026-09-25 리뷰 ────────────────────────────────────────────────────────────────────────────
@@ -520,31 +430,14 @@ describe('Mode3Wallet', function () {
     await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, ST.pub)).to.not.be.reverted;
   });
 
-  it('I-4: 마스크 비트가 0 인 슬롯의 lo/hi 가 0 이 아니면 BadDisclosure (회로가 제약하지 않는 값이라 꼬리·이벤트로 내보내지 않는다)', async () => {
-    // mask = 0b0001 이라 회로가 검사하는 것은 슬롯 0 뿐이다(0 ≤ 1990 ≤ 2007). 슬롯 1 의 hi 에 1990 을 실어도
-    // 회로는 64비트 범위 말고 아무 제약도 걸지 않아 π 는 정상적으로 만들어진다 — 즉 증명자가 고른 값이다.
-    const DS = withInput(await statement({ disclosure: { mask: 0b0001n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [2007n, 1990n, 0n, 0n, 0n, 0n] } }));
-    assert.equal(DS.publicSignals[PUB_INDEX.DISC_HI + 1], '1990', '픽스처가 마스크 밖 슬롯(pub[17] = disc_hi[1])에 값을 싣지 못했다 — 전제가 깨졌다');
-    const { wallet } = await deployStack(DS);
-    const { payload, sig } = await signedPayload(DS, wallet, { discMask: 0b0001n, discLo: [0n, 0n, 0n, 0n, 0n, 0n], discHi: [2007n, 1990n, 0n, 0n, 0n, 0n] });
-    await expect(wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub)).to.be.revertedWithCustomError(wallet, 'BadDisclosure');
-  });
-
-  it('I-4: 마스크 밖 슬롯이 0 이면 그대로 통과한다 (정직한 지갑 normalizeDisclosure 의 출력)', async () => {
-    const DS = withInput(await statement({ disclosure: { mask: 0b0001n, lo: [0n, 0n, 0n, 0n, 0n, 0n], hi: [2007n, 0n, 0n, 0n, 0n, 0n] } }));
-    const { wallet } = await deployStack(DS);
-    const { payload, sig } = await signedPayload(DS, wallet, { discMask: 0b0001n, discLo: [0n, 0n, 0n, 0n, 0n, 0n], discHi: [2007n, 0n, 0n, 0n, 0n, 0n] });
-    await expect(wallet.execute(payload, sig, DS.a, DS.b, DS.c, DS.pub)).to.not.be.reverted;
-  });
-
   it('A-2: 다이제스트가 allowAgent 를 덮는다 — 같은 사용자·같은 세션키의 다른 π 로 바꿔 끼우면 BadSignature', async () => {
     const S0 = withInput(await statement({ allowAgent: 0n }));
     const { wallet } = await deployStack(S0);
     // 같은 pk_i·같은 max_height 인데 allowAgent 만 1 인 두 번째 성명. PPID 가 같으니 같은 지갑에 들어간다.
     const S1 = withInput(await statement({ allowAgent: 1n, session: S0.session, maxHeight: BigInt(S0.fx.input.max_height) }));
-    assert.equal(S1.publicSignals[PUB_INDEX.PPID], S0.publicSignals[PUB_INDEX.PPID], '같은 지갑이어야 바꿔 끼우기가 성립한다');
-    assert.equal(S1.publicSignals[PUB_INDEX.ALLOW_AGENT], '1');
-    assert.equal(S0.publicSignals[PUB_INDEX.ALLOW_AGENT], '0');
+    assert.equal(S1.publicSignals[TX_PUB_INDEX.PPID], S0.publicSignals[TX_PUB_INDEX.PPID], '같은 지갑이어야 바꿔 끼우기가 성립한다');
+    assert.equal(S1.publicSignals[TX_PUB_INDEX.ALLOW_AGENT], '1');
+    assert.equal(S0.publicSignals[TX_PUB_INDEX.ALLOW_AGENT], '0');
     const { payload, sig } = await signedPayload(S0, wallet);
     // 릴레이어가 σ 는 그대로 두고 π 만 바꾼다 — Mode3Auth 가 허가받지 않은 allowAgent = 1 을 남기게 된다.
     await expect(wallet.execute(payload, sig, S1.a, S1.b, S1.c, S1.pub)).to.be.revertedWithCustomError(wallet, 'BadSignature');
@@ -555,7 +448,7 @@ describe('Mode3Wallet', function () {
   it('A-2: 다이제스트가 max_height·allowAgent 를 각각 덮는다 — pub 한 워드만 바꿔도 BadSignature(2026-11-19: 태그 세 워드는 없다)', async () => {
     const { wallet } = await deployStack(ST);
     const { payload, sig } = await signedPayload(ST, wallet);
-    for (const i of [PUB_INDEX.MAX_HEIGHT, PUB_INDEX.ALLOW_AGENT]) {
+    for (const i of [TX_PUB_INDEX.MAX_HEIGHT, TX_PUB_INDEX.ALLOW_AGENT]) {
       const p = [...ST.pub];
       p[i] = '0x' + (BigInt(ST.pub[i]) + 1n).toString(16);
       await expect(wallet.execute(payload, sig, ST.a, ST.b, ST.c, p)).to.be.revertedWithCustomError(wallet, 'BadSignature');
@@ -746,17 +639,16 @@ describe('Mode3Wallet', function () {
   it('안쪽 호출: Error(string) 으로 되돌리는 대상 → InnerCallReverted(nonce, 그 글자, 되돌림 값); 글자 없는 되돌림 → reason 빈 글자; 성공이면 두 이벤트 모두 없음', async () => {
     const S = withInput(await statement());
     const { wallet, factory } = await deployStack(S);
-    const Gate = await ethers.getContractFactory('AttrGate');
-    const gate = await Gate.deploy(await factory.getAddress(), await setRoot([410n]), 19n);
-    // (가) AttrGate.claim — 이 성명은 mask 0 이라 "need slot0"
-    let p = await signedPayload(S, wallet, { to: await gate.getAddress(), data: gate.interface.encodeFunctionData('claim') });
+    // (가) Error("need slot0") 으로 되돌리는 대상(시험 안에서 바이트코드로 배포 — deployRevertWith)
+    const errBlob = '0x08c379a0' + ethers.AbiCoder.defaultAbiCoder().encode(['string'], ['need slot0']).slice(2);
+    let p = await signedPayload(S, wallet, { to: await deployRevertWith(errBlob), data: '0x4e71d92d' });
     let rc = await (await wallet.execute(p.payload, p.sig, S.a, S.b, S.c, S.pub)).wait();
     expect(parseExecuteReceipt(rc, wallet.target).executed.success).to.equal(false);
     let ev = eventsOf(wallet, rc, 'InnerCallReverted');
     expect(ev).to.have.length(1);
     expect(ev[0].args.nonceUsed).to.equal(0n);
     expect(ev[0].args.reason).to.equal('need slot0');
-    expect(ev[0].args.returnData).to.equal('0x08c379a0' + ethers.AbiCoder.defaultAbiCoder().encode(['string'], ['need slot0']).slice(2));
+    expect(ev[0].args.returnData).to.equal(errBlob);
     expect(eventsOf(wallet, rc, 'InnerCallInsufficientBalance')).to.have.length(0);
     // (나) receive() 만 있는 다른 계정에 data 를 실으면 글자 없이 되돌린다 → reason 빈 글자, returnData 0x
     const otherPpid = BigInt(S.input().PPID) + 1n;

@@ -202,7 +202,7 @@ try {
     // 지갑 코어(브라우저의 /user 가 10초마다 부르는 것): 지켜볼 계정은 kv 의 tracePpids
     const { createUserCore } = await import('../mode3/user/core/user_core.js'), { createMemKv } = await import('../mode3/user/core/kv_mem.js');
     const kv = createMemKv(); await kv.set('tracePpids', { [alice.w.PPID.toString()]: { account: alice.account, serviceName: 'zkONE', origin: 'https://one.test' } });
-    const core = createUserCore({ kv, config: { trace: { registry: REG3 } }, provider, fullProve: { idp: async () => { throw new Error('없음'); }, cred: async () => { throw new Error('없음'); } } });
+    const core = createUserCore({ kv, config: { trace: { registry: REG3 } }, provider, fullProve: { idp: async () => { throw new Error('없음'); }, cred: async () => { throw new Error('없음'); }, tx: async () => { throw new Error('없음'); } } });
     const r = await core.traceAlerts();
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(r.body.alerts.map((q) => q.id), [0], `내 계정의 요청이 보이지 않는다: ${JSON.stringify(r.body.alerts.map((q) => q.id))}`);

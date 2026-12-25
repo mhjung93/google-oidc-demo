@@ -22,7 +22,7 @@ function delayedKv(base, ms = 15) {
 }
 const provider = { getBlockNumber: async () => 1, getTransactionReceipt: async () => null, getTransaction: async () => null };
 const config = { secrets: 'passkey-web', wrapper: true, ciaUrl: 'http://cia.test', rpOrigins: [] };
-const fullProve = { idp: () => { throw new Error('없음'); }, cred: () => { throw new Error('없음'); } };
+const fullProve = { idp: () => { throw new Error('없음'); }, cred: () => { throw new Error('없음'); }, tx: () => { throw new Error('없음'); } };
 const passkey = { derive: async () => { throw Object.assign(new Error('없음'), { reason: 'passkey_cancelled' }); } };
 /** 탭 하나의 코어 — dead: 이 탭이 sessions/check 에 "지웠다"(false) 로 답받는 세션 키들. */
 const tab = (kv, dead = []) => createUserCore({ kv, config, provider, fullProve, passkey, now: Date.now,

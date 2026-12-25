@@ -16,26 +16,26 @@ describe('verifyReferenceCode', function () {
     log = await (await ethers.getContractFactory('Mode3Log')).deploy(deployer.address, ethers.ZeroHash);
   });
 
-  it('진짜 PiCredVerifier 를 가리키는 진짜 팩토리는 ok', async () => {
-    const verifier = await (await ethers.getContractFactory('PiCredVerifier')).deploy();
+  it('진짜 PiTxVerifier 를 가리키는 진짜 팩토리는 ok', async () => {
+    const verifier = await (await ethers.getContractFactory('PiTxVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(...ARGS(await verifier.getAddress(), await log.getAddress()));
     assert.deepEqual(await verifyReferenceCode(ethers.provider, await factory.getAddress()), { ok: true });
   });
 
   it('immutable 값이 달라도(다른 arid·키·상한) 팩토리 코드 자체는 같으므로 ok — 값 대조는 checkService 의 몫', async () => {
-    const verifier = await (await ethers.getContractFactory('PiCredVerifier')).deploy();
+    const verifier = await (await ethers.getContractFactory('PiTxVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(await verifier.getAddress(), 99n, 98n, 97n, 96n, 95n, await log.getAddress(), 7n, 8n, 9n);
     assert.deepEqual(await verifyReferenceCode(ethers.provider, await factory.getAddress()), { ok: true });
   });
 
   it('무엇이든 통과시키는 검증자를 가리키는 팩토리는 verifier_code_mismatch', async () => {
-    const fake = await (await ethers.getContractFactory('AcceptAllPiCredVerifier')).deploy();
+    const fake = await (await ethers.getContractFactory('AcceptAllPiTxVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(...ARGS(await fake.getAddress(), await log.getAddress()));
     assert.deepEqual(await verifyReferenceCode(ethers.provider, await factory.getAddress()), { ok: false, reason: 'verifier_code_mismatch' });
   });
 
   it('팩토리 자리에 다른 컨트랙트(검증자)가 있으면 factory_code_mismatch', async () => {
-    const verifier = await (await ethers.getContractFactory('PiCredVerifier')).deploy();
+    const verifier = await (await ethers.getContractFactory('PiTxVerifier')).deploy();
     assert.deepEqual(await verifyReferenceCode(ethers.provider, await verifier.getAddress()), { ok: false, reason: 'factory_code_mismatch' });
   });
 

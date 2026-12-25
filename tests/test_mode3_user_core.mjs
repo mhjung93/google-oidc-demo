@@ -1,5 +1,5 @@
 // tests/test_mode3_user_core.mjs — 브라우저 사용자 코어를 Node 에서(메모리 kv·진짜 snarkjs) 격리 IdP·RP 에 대고 돌린다. 등록 → 로그인(RP 검증) → 재검증 →
-// 세션 요청 → 트랜잭션(RP 릴레이) → Selective disclosure proof(AttrGate) → 세션 끝내기(서비스 중계, 2026-12-07 RCL 제거) → 잠금·해제 → 시연 가짜 증명·서명.
+// 세션 요청 → 트랜잭션(RP 릴레이 — 거래 증명 π_tx, 2026-12-25) → 조건을 실은 거래의 거절 → 세션 끝내기(서비스 중계, 2026-12-07 RCL 제거) → 잠금·해제 → 시연 가짜 증명·서명.
 // :8545·build/mode3 필요. (chain)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -7,7 +7,7 @@ import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
 import { createMemKv } from '../mode3/user/core/kv_mem.js';
 import { createUserCore } from '../mode3/user/core/user_core.js';
-import { attrGateAt, walletAt, PUB_INDEX } from '../lib/mode3_onchain.js';
+import { walletAt, PUB_INDEX, TX_PUB_INDEX, decodeExecuteCalldata } from '../lib/mode3_onchain.js';
 import * as snarkjs from 'snarkjs';
 
 // 정적 서버는 dist 가 없으면 기동을 거부한다 — 단독 실행도 되게 여기서 만든다.
@@ -21,13 +21,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
   const config = (await wallet.get('/user/config')).body;
   const kv = createMemKv();
-  const fullProve = { idp: (input, w, z) => snarkjs.groth16.fullProve(input, w, z), cred: (input, w, z) => snarkjs.groth16.fullProve(input, w, z) };
+  const fullProve = { idp: (input, w, z) => snarkjs.groth16.fullProve(input, w, z), cred: (input, w, z) => snarkjs.groth16.fullProve(input, w, z), tx: (input, w, z) => snarkjs.groth16.fullProve(input, w, z) };
   const core = createUserCore({ kv, config, provider, canonProvider: provider, fullProve });
-  // RP 는 active 가 된 뒤에 AttrGate 를 배포한다(mode3_rp.js activate(): 검증기 → ensureAttrGate) — 기동 직후 ~100ms 동안 attrGateAddress 가 null 이다.
+  // RP 가 팩토리를 배포하고 검증기를 켤 때까지 기다린다(2026-12-25 전에는 맨 끝에 배포되던 AttrGate 주소를 기다렸다 — 없앴다)
   let info = (await rp.get('/api/mode3/rp_info')).body;
-  for (let i = 0; i < 50 && !info.attrGateAddress; i++) { await sleep(200); info = (await rp.get('/api/mode3/rp_info')).body; }
+  for (let i = 0; i < 50 && !(info.active && info.factoryAddress); i++) { await sleep(200); info = (await rp.get('/api/mode3/rp_info')).body; }
   const PW = 'vault-pw-1';
-  const loginBody = (ch, extra = {}) => ({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress, attrGateAddress: info.attrGateAddress, ...extra });
+  const loginBody = (ch, extra = {}) => ({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, r_s: ch.r_s, r_rp: ch.r_rp, allowAgent: '0', factoryAddress: info.factoryAddress, ...extra });
   const challenge = async () => (await rp.post('/api/mode3/challenge')).body;
   async function relayAndRecord(r_s, p) {
     const r = await rp.post(config.relayPath, { to: p.walletAddr, data: p.calldata }, { Origin: wallet.origin });
@@ -111,7 +111,7 @@ try {
     }
     // 태그 오류를 던지는 증명기가 정말 불렸는지 센다 — 다른 이유의 500(예: 증명 전 단계의 오류)으로 통과하지 않게, detail 도 그 오류의 메시지여야 한다.
     let idpCalls = 0;
-    const tagged = { idp: async () => { idpCalls++; throw Object.assign(new Error('시험: 태그 오류'), { reason: 'passkey_cancelled' }); }, cred: fullProve.cred };
+    const tagged = { idp: async () => { idpCalls++; throw Object.assign(new Error('시험: 태그 오류'), { reason: 'passkey_cancelled' }); }, cred: fullProve.cred, tx: fullProve.tx };
     const w2 = createUserCore({ kv, config, provider, canonProvider: provider, fullProve: tagged, log: () => {} });
     const r2 = await w2.login(loginBody(await challenge()), { verifiedOrigin: info.origin });
     assert.equal(idpCalls, 1, '태그 오류를 던지는 증명기가 한 번 불렸다');
@@ -185,28 +185,34 @@ try {
     assert.equal((await kv.get('txs')).length, 1); assert.equal((await core.health()).txs, 1);
     const tx = (await core.status()).body.txs[0]; assert.equal(tx.txHash, relay.txHash); assert.equal(tx.to.toLowerCase(), '0x000000000000000000000000000000000000dead'); assert.equal(tx.value, '0'); assert.equal(tx.serviceName, 'zkONE'); assert.equal(tx.ok, true);   // 보낸 트랜잭션 목록(2026-10-16)
   });
-  // 2026-12-07(RCL 제거): 증명에 counter 가 없다 — 거래는 로그인 때의 π 를 그대로 다시 쓰고(등록부 root 가 같은 동안), 새 증명 기록이 생기지 않는다.
-  // recordTx 는 그 증명 기록에 거래 해시를 txHashes(여럿)로 단다.
-  await t('증명 기록: 거래는 로그인 때의 증명을 다시 쓴다(용도 tx 기록 없음) — recordTx 뒤 그 기록의 txHashes 에 거래 해시가 붙는다', async () => {
+  // 2026-12-25(거래용 회로): 거래에는 로그인 증명(π_RP)이 아니라 거래 증명 π_tx 가 실린다 — 이 방식(web)은 첫 거래 준비가 만들고(용도 tx 기록 하나), 등록부 root 가 같은 동안 다시 쓴다.
+  // recordTx 는 그 기록에 거래 해시를 txHashes(여럿)로 단다. 로그인 증명의 기록에는 붙지 않는다.
+  await t('증명 기록: 거래는 거래 증명(pi_tx, 공개 입력 아홉 칸 — auid_s·arid_s 없음)을 싣는다 — 앞 사례의 두 번의 준비가 기록 하나를 만들었고, recordTx 뒤 그 기록의 txHashes 에 거래 해시가 붙는다', async () => {
     const ps = (await core.proofs()).body.proofs;
     const tx = (await core.status()).body.txs[0];
     const hit = ps.filter((x) => (x.txHashes ?? []).includes(tx.txHash));
-    assert.equal(hit.length, 1, `거래 해시가 붙은 증명: ${j(ps.map((x) => [x.purpose, x.txHashes ?? null]))}`);
-    assert.equal(hit[0].kind, 'pi_cred'); assert.equal(hit[0].purpose, 'login', '같은 root 이면 로그인 때의 π 를 그대로 쓴다'); assert.equal(hit[0].r_s, rs1);
-    assert.equal(hit[0].publicSignals.length, PUB_INDEX.COUNT); assert.equal('txHash' in hit[0], false, '옛 칸(txHash 하나)은 쓰지 않는다');
-    assert.equal(ps.filter((x) => x.purpose === 'tx').length, 0, '거래가 새 증명을 만들지 않았다');
+    assert.equal(hit.length, 1, `거래 해시가 붙은 증명: ${j(ps.map((x) => [x.kind, x.purpose, x.txHashes ?? null]))}`);
+    assert.equal(hit[0].kind, 'pi_tx'); assert.equal(hit[0].purpose, 'tx'); assert.equal(hit[0].r_s, rs1);
+    assert.equal(hit[0].publicSignals.length, TX_PUB_INDEX.COUNT); assert.equal('txHash' in hit[0], false, '옛 칸(txHash 하나)은 쓰지 않는다');
+    assert.equal(ps.filter((x) => x.kind === 'pi_tx').length, 1, '같은 root 의 두 번째 준비가 거래 증명을 새로 만들었다');
+    const lg = ps.find((x) => x.kind === 'pi_cred' && x.purpose === 'login' && x.r_s === rs1);
+    assert.deepEqual(hit[0].publicSignals, lg.publicSignals.slice(0, TX_PUB_INDEX.COUNT), '같은 세션의 두 증명은 앞 아홉 칸이 같다');
+    for (const k of ['AUID_S', 'ARID_S', 'R_S']) assert.equal(hit[0].publicSignals.includes(lg.publicSignals[PUB_INDEX[k]]), false, `${k} 가 거래 증명의 공개 입력에 있다`);
+    assert.deepEqual(ps.filter((x) => x.kind === 'pi_cred' && (x.txHashes ?? []).length), [], '로그인 증명의 기록에 거래 해시가 붙었다');
+    const onChain = decodeExecuteCalldata((await provider.getTransaction(tx.txHash)).data).pub.map(String);
+    assert.deepEqual(onChain, hit[0].publicSignals, '체인에 실린 공개 입력이 거래 증명의 것이 아니다');
   });
-  await t('Selective disclosure proof: 나이·국가 집합 조건을 실어 AttrGate.claim → claimed(account) true, disclosedTxs 1', async () => {
-    const year = new Date().getUTCFullYear();
-    const p = await core.prepareTx({ r_s: rs1, to: info.attrGateAddress, value: '0', data: '0x4e71d92d', disclose: [{ lo: '1900', hi: String(year - Number(info.predicates.minAge)) }], set: { slot: 1, members: info.predicates.allowedCountries } });
-    assert.equal(p.status, 200, j(p.body)); assert.equal(p.body.cacheHit, false, '술어가 있으면 새 증명');
-    const { rec } = await relayAndRecord(rs1, p.body); assert.equal(rec.body.ok, true);
-    assert.equal(await attrGateAt(info.attrGateAddress, provider).claimed(p.body.walletAddr), true);
-    assert.equal((await core.health()).disclosedTxs, 1);
-  });
-  await t('불만족 조건은 증명 전에 400 disclosure_unsatisfiable; 모르는 세션은 404', async () => {
-    assert.equal((await core.prepareTx({ r_s: rs1, to: '0x000000000000000000000000000000000000dEaD', disclose: [{ lo: '2000', hi: '2001' }] })).body.reason, 'disclosure_unsatisfiable');
-    assert.equal((await core.prepareTx({ r_s: '7', to: '0x000000000000000000000000000000000000dEaD' })).status, 404);
+  // 2026-12-25: 체인 위 속성 공개를 뺐다(사용자 결정) — 거래에 조건을 실은 요청은 증명·거래 없이 사유로 끝난다. 그전에는 AttrGate.claim 으로 조건 증명을 보냈다
+  await t('조건을 실은 거래 요청: 400 tx_disclosure_removed — 만족하는 조건이든 아니든·범위든 집합이든 같다, 증명 기록·보낸 거래가 늘지 않고 disclosedTxs 는 0; 모르는 세션은 404', async () => {
+    const year = new Date().getUTCFullYear(), to = '0x000000000000000000000000000000000000dEaD';
+    const n0 = (await core.proofs()).body.proofs.length, t0 = (await core.health()).txs;
+    for (const extra of [{ disclose: [{ lo: '1900', hi: String(year - Number(info.predicates.minAge)) }] }, { disclose: [{ lo: '2000', hi: '2001' }] }, { set: { slot: 1, members: info.predicates.allowedCountries } }]) {
+      const p = await core.prepareTx({ r_s: rs1, to, value: '0', ...extra });
+      assert.equal(p.status, 400, j(p.body)); assert.equal(p.body.reason, 'tx_disclosure_removed', j(p.body)); assert.equal('calldata' in p.body, false);
+    }
+    assert.equal((await core.proofs()).body.proofs.length, n0); assert.equal((await core.health()).txs, t0); assert.equal((await core.health()).disclosedTxs, 0);
+    assert.equal('attrGateAddress' in info, false); assert.equal('attrGateAddress' in ((await core.status()).body.sessions[rs1] ?? {}), false);
+    assert.equal((await core.prepareTx({ r_s: '7', to })).status, 404);
   });
   await t('시연 fake_proof: 다음 로그인의 증명만 바꿔친다 → RP bad_proof, demo 플래그; 그 다음 로그인은 정상', async () => {
     assert.equal((await core.demoOverride({ scope: 'fake_proof' })).status, 200);

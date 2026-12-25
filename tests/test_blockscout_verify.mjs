@@ -16,13 +16,13 @@ const by = Object.fromEntries(arts.map((a) => [a.name, a]));
 /** immutable 자리에 0 이 아닌 값을 채운 런타임 코드 — 체인에 올라간 모습을 흉내 낸다. */
 const filled = (a, byte = 0xab) => { const b = Buffer.from(a.deployedBytecode.slice(2), 'hex'); for (const { start, length } of a.immutableRefs) b.fill(byte, start, start + length); return '0x' + b.toString('hex'); };
 
-t('대상 여섯 개를 모두 읽는다(2026-11-25: 폐기 체인의 Mode3Log)', () => {
+t('대상을 모두 읽는다(2026-11-25: 폐기 체인의 Mode3Log · 2026-12-25: 계정의 검증기는 PiTxVerifier, AttrGate 는 없다)', () => {
   assert.deepEqual(arts.map((a) => a.name), TARGETS);
-  assert.deepEqual(TARGETS, ['Mode3Mirror', 'PiCredVerifier', 'Mode3WalletFactory', 'AttrGate', 'Mode3Wallet', 'Mode3Log', 'TraceRegistry', 'TraceVerifier']);
+  assert.deepEqual(TARGETS, ['Mode3Mirror', 'PiTxVerifier', 'Mode3WalletFactory', 'Mode3Wallet', 'Mode3Log', 'TraceRegistry', 'TraceVerifier']);
   for (const a of arts) { assert.match(a.solcLongVersion, /^0\.8\.24\+commit\./, a.name); assert.ok(a.standardInput.sources[a.sourceName], `${a.name}: 표준 입력에 자기 소스`); }
 });
 
-// §2: build-info 는 <이름>.dbg.json 이 가리키는 파일 하나다 — PiCredVerifier 는 build-info 여럿에 들어 있고 대부분 배포되는 것과 다른 코드를 낸다.
+// §2: build-info 는 <이름>.dbg.json 이 가리키는 파일 하나다 — PiTxVerifier 는 build-info 여럿에 들어 있고 대부분 배포되는 것과 다른 코드를 낸다.
 t('고른 build-info 의 런타임 코드가 artifact 와 같다(여섯 대상 모두)', () => {
   for (const a of arts) {
     const bi = JSON.parse(fs.readFileSync(a.buildInfoPath, 'utf8'));
@@ -37,8 +37,8 @@ t('immutable 자리를 채운 런타임 코드가 자기 이름으로 판별되�
 });
 
 t('immutable 가림은 그 자리만 가린다 — 다른 바이트가 바뀌면 판별되지 않는다', () => {
-  assert.equal(by.Mode3Wallet.immutableRefs.length > 0 && by.Mode3WalletFactory.immutableRefs.length > 0 && by.AttrGate.immutableRefs.length > 0 && by.Mode3Mirror.immutableRefs.length > 0, true);
-  assert.equal(by.PiCredVerifier.immutableRefs.length, 0, 'PiCredVerifier 는 immutable 이 없다');
+  assert.equal(by.Mode3Wallet.immutableRefs.length > 0 && by.Mode3WalletFactory.immutableRefs.length > 0 && by.Mode3Mirror.immutableRefs.length > 0, true);
+  assert.equal(by.PiTxVerifier.immutableRefs.length, 0, 'PiTxVerifier 는 immutable 이 없다');
   for (const a of arts) {
     const masked = new Set(); for (const { start, length } of a.immutableRefs) for (let i = start; i < start + length; i++) masked.add(i);
     const b = Buffer.from(filled(a).slice(2), 'hex');
@@ -49,9 +49,12 @@ t('immutable 가림은 그 자리만 가린다 — 다른 바이트가 바뀌면
 });
 
 t('ctorArgsFromCreation: 생성 tx 입력에서 생성자 인자를 되돌린다', () => {
-  const args = ethers.AbiCoder.defaultAbiCoder().encode(['address', 'uint256', 'uint256'], ['0x' + '11'.repeat(20), 7n, 19n]);
-  assert.equal(ctorArgsFromCreation(by.AttrGate.bytecode + args.slice(2), by.AttrGate), args.slice(2));
-  assert.equal(ctorArgsFromCreation(by.PiCredVerifier.bytecode, by.PiCredVerifier), '', '인자 없는 생성자');
+  // 팩토리: constructor(address verifier, uint256 arid, uint256 pkCIAX, uint256 pkCIAY, uint256 pkTraceX, uint256 pkTraceY, address log, uint64 maxRootAge, uint64 maxLifetime, uint64 rootWindow)
+  const facCtor = by.Mode3WalletFactory.abi.find((x) => x.type === 'constructor').inputs;
+  assert.deepEqual(facCtor.map((i) => i.type), ['address', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'address', 'uint64', 'uint64', 'uint64']);
+  const args = ethers.AbiCoder.defaultAbiCoder().encode(facCtor.map((i) => i.type), ['0x' + '11'.repeat(20), 7n, 1n, 2n, 3n, 4n, '0x' + '22'.repeat(20), 100n, 400n, 20n]);
+  assert.equal(ctorArgsFromCreation(by.Mode3WalletFactory.bytecode + args.slice(2), by.Mode3WalletFactory), args.slice(2));
+  assert.equal(ctorArgsFromCreation(by.PiTxVerifier.bytecode, by.PiTxVerifier), '', '인자 없는 생성자');
   // 등록부 체인의 로그: constructor(address cia, bytes32 emptyRegRoot) — 2026-12-07(스펙 no-rcl §5) 폐기 root 가 빠졌다
   const logCtor = by.Mode3Log.abi.find((x) => x.type === 'constructor').inputs;
   assert.deepEqual(logCtor.map((i) => [i.name, i.type]), [['cia_', 'address'], ['emptyRegRoot', 'bytes32']]);
@@ -62,7 +65,7 @@ t('ctorArgsFromCreation: 생성 tx 입력에서 생성자 인자를 되돌린다
   assert.deepEqual(mirCtor.map((i) => i.type), ['address', 'uint256', 'address', 'bytes32']);
   const ma = ethers.AbiCoder.defaultAbiCoder().encode(mirCtor.map((i) => i.type), ['0x' + '11'.repeat(20), 31338n, '0x' + '44'.repeat(20), '0x' + '33'.repeat(32)]);
   assert.equal(ctorArgsFromCreation(by.Mode3Mirror.bytecode + ma.slice(2), by.Mode3Mirror), ma.slice(2));
-  assert.equal(ctorArgsFromCreation('0x6080' + args.slice(2), by.AttrGate), null, '이 artifact 의 생성 코드가 아니다');
+  assert.equal(ctorArgsFromCreation('0x6080' + args.slice(2), by.Mode3WalletFactory), null, '이 artifact 의 생성 코드가 아니다');
 });
 
 t('walletCtorArgs: Mode3Wallet 생성자 ABI 로 풀면 순서가 맞다(ppid 가 맨 앞, 나머지는 팩토리 값)', () => {
