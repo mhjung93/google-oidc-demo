@@ -10,7 +10,10 @@ include "lib/mode3_commit.circom";
 //
 // 왜 따로 두는가(논문 정의 3 — AA 측 세션 익명성, 체인 채널): 거래의 공개 입력은 체인에 영구히 남고 zkIdP 도 읽는다. 로그인용 회로의 공개 입력
 // auid_s·arid_s 는 zkIdP 가 발급 때 받아 적는 값이라, 같은 증명을 체인에 내면 zkIdP 가 그 거래를 발급 기록 하나로 정확히 고른다(2026-12-25 점검에서 재현).
-// 여기서는 그 값들이 회로 안에서만 쓰인다 — 공개 입력 가운데 zkIdP 가 발급 때 본 값은 chainid·allowAgent·max_height 뿐이다(max_height 는 지갑이 격자로 고른다).
+// 여기서는 그 값들이 회로 안에서만 쓰인다 — 공개 입력 가운데 zkIdP 가 발급 요청에서 받은 값은 chainid·allowAgent·max_height 뿐이다(max_height 는 지갑이 격자로 고른다).
+// regRoot 는 zkIdP 가 게시하는 공개 값이다: 정직한 거래는 그때의 최신 root(또는 창 안의 직전 root)를 실어 사용자를 가르지 않는다. 다만 자격증명이 내려간 세션이 일부러 내는
+// 옛 증명 거래(지갑 코어 staleSessionProof — 체인이 StaleRegistryRoot 로 거절한다)는 옛 root 를 싣고, 내린 것은 zkIdP 자신이라 "그 root 뒤에 잎이 빠진 계정" 으로 좁혀진다 — 값이 아니라
+// 사건으로 생기는 단서이고 이 회로가 닫지 못한다(docs/MODE3_DEMO.md "수용한 한계").
 //
 // 여섯 가지를 함께 증명한다. 하나라도 빠지면 뚫린다:
 //   ① 토큰: zkIdP 가 (auid_s, arid_s, Cf_u, Cf_s, chainid, allowAgent) 에 서명했다 — 없으면 아무나 세션을 만든다

@@ -1585,16 +1585,28 @@ async function ppidOfAccount(address) {
   for (const PPID of seen) { const a = await accountOfCached(PPID); if (a && a.toLowerCase() === want) return PPID; }
   return null;
 }
+/** 그 PPID 의 로그인 기록 가운데 세션 키(pk_i)가 같은 가장 최근 줄 — 없으면 null. 공개 입력 수가 지금 회로와 다른 줄은 건너뛴다(lastTranscriptOf 와 같다). */
+function transcriptOfSession(PPID, pk_i) {
+  return readLoginLog().reverse().find((l) => l.r_s && l.PPID === PPID && Array.isArray(l.publicSignals) && l.publicSignals.length === Number(PUB_INDEX.COUNT) && String(l.publicSignals[PUB_INDEX.PK_I]) === pk_i) ?? null;
+}
 /** 트랜잭션 해시에서 개봉 재료(§6.2): 성공한 execute 만 받는다. 2026-12-25: 거래의 호출 데이터에는 거래 증명 π_tx 가 실린다 — 그 공개 입력에 auid_s 가 없어
- *  (zkIdP 가 거래를 발급 기록과 잇지 못하게) 거래 자체로는 열 수 없다. 거래가 가리키는 것은 계정(PPID)이고, 개봉 재료는 그 계정의 가장 최근 로그인 증명이다. */
+ *  (zkIdP 가 거래를 발급 기록과 잇지 못하게) 거래 자체로는 열 수 없다. 거래가 가리키는 것은 계정(PPID)과 세션 키(pk_i)이고, 개봉 재료는 그 세션의 로그인 증명이다. */
 async function transcriptFromTx(txHash) {
   const tx = await provider.getTransaction(txHash);
   if (!tx) return { error: 'no_tx' };
   const d = decodeExecuteCalldata(tx.data);
   if (!d || d.pub.length !== TX_PUB_INDEX.COUNT) return { error: 'not_execute' };
+  // 그 거래를 받은 주소가 이 서비스의 팩토리가 그 PPID 로 만든 계정이어야 한다(2026-12-25 보안 검토 지적): 호출 데이터의 PPID 칸은 보낸 쪽이 적는 값이다 —
+  // 받는 주소를 보지 않으면, execute 와 같은 모양의 호출을 받고 같은 이름의 이벤트를 내는 남의 컨트랙트로 간 거래의 해시로 남의 PPID 의 개봉을 요청하게 만들 수 있다.
+  // 이 서비스의 계정이면 영수증 status 1 + 그 계정의 Mode3Auth 가 "체인이 그 거래 증명을 검증했다" 는 뜻이다.
+  const ppid = String(d.pub[TX_PUB_INDEX.PPID]);
+  const account = await accountOfCached(ppid);
+  if (!account || !tx.to || account.toLowerCase() !== tx.to.toLowerCase()) return { error: 'not_execute' };
   const receipt = await provider.getTransactionReceipt(txHash);
   if (!receipt || receipt.status !== 1 || !parseExecuteReceipt(receipt, tx.to).auth) return { error: 'tx_failed' };
-  return lastTranscriptOf(d.pub[TX_PUB_INDEX.PPID]) ?? { error: 'no_transcript' };
+  // 그 거래를 낸 바로 그 세션의 로그인 증명(세션 키 pk_i 가 같은 것)으로 요청한다(2026-12-25 검토 지적): 가장 최근 로그인을 쓰면 같은 계정의 다른 세션 —
+  // 한 신원에 Google 계정이 여럿이면 다른 계정으로 한 로그인 — 의 증명으로 요청하게 된다. 서비스에 로그인한 적 없는 세션 키의 거래(체인에 직접 낸 것)는 이 길로 열 수 없다(no_transcript)
+  return transcriptOfSession(ppid, String(d.pub[TX_PUB_INDEX.PK_I])) ?? { error: 'no_transcript' };
 }
 app.post('/api/mode3/open', requireRpAdmin, async (req, res) => {
   try {
@@ -1618,7 +1630,7 @@ app.post('/api/mode3/open', requireRpAdmin, async (req, res) => {
       T = lastTranscriptOf(PPID);
       if (!T) return res.status(404).json({ ok: false, reason: 'no_transcript' });
     } else return res.status(400).json({ ok: false, reason: 'malformed' });
-    // 2026-11-19(스펙 trace-without-tag T7·T9): 태그를 열지 않는다 — 그 PPID 의 가장 최신 로그인의 증명 한 벌을 낸다(거래 해시로 요청해도 그 계정의 로그인 증명 — 2026-12-25). 공개 입력의 auid_s 를 zkIdP 가 발급 기록에서 찾는다.
+    // 2026-11-19(스펙 trace-without-tag T7·T9): 태그를 열지 않는다 — 그 PPID 의 가장 최신 로그인의 증명 한 벌을 낸다(거래 해시로 요청하면 그 거래를 낸 세션의 로그인 증명 — 2026-12-25). 공개 입력의 auid_s 를 zkIdP 가 발급 기록에서 찾는다.
     const auid_s = T.publicSignals[PUB_INDEX.AUID_S];
     const ts = Math.floor(Date.now() / 1000).toString();
     const sig = await signOpenRequest(serviceWallet, { arid: reg.arid, PPID: T.PPID, auid_s, ts });

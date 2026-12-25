@@ -892,7 +892,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         origin, account, sessionAddress: session.wallet.address, proofCaches: {},
         // 2026-10-16: 화면 표기용 서비스 이름(RP 가 보낸 값 — 팝업이 오리진 대조 뒤 48자로 다듬어 넘긴다). 검증에 쓰지 않는다.
         serviceName: typeof serviceName === 'string' && serviceName ? serviceName.slice(0, 48) : null,
-        // RP 가 알린 AttrGate 정책(2026-10-16) — 선택 공개 폼의 기본값용(허용 국가·최소 나이). 검증은 체인의 AttrGate 가 한다.
+        // RP 가 알린 로그인 조건(허용 국가·최소 나이, 2026-10-16) — 화면 표시용. 2026-12-25 전에는 거래의 선택 공개 폼 기본값이었고 체인의 AttrGate 가 검증했다(둘 다 없앴다).
         policy: sanitizePolicy(policy),
         // 래퍼(2026-12-12 후속 — 등록부가 바뀌어 거절된 입금·구매를 다시 확인): 이 로그인이 증명한 술어(요청 그대로의 disclose·set — 승인 창이 보인 조건). 재검증은 이것을 다시 싣는다(revalidate).
         // 서비스 화면이 재검증 때 술어를 다시 주지 않는다 — 재검증에는 동의 화면이 없어, 서비스가 더 좁은 술어를 청하면 사용자가 승인한 것보다 많이 알게 된다(조정자 결정)
@@ -977,7 +977,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
    *  π 는 nonce 를 묶지 않으므로 등록부 root 가 같은 동안 같은 π 를 다시 쓴다.
    *  2026-12-25: purpose 'tx' 는 **다른 증명**을 만든다 — 거래 증명 π_tx(buildTxProof·fullProve.tx, 공개 입력 9, 캐시는 세션의 txProof 한 칸). 술어(disclosure)는 쓰지 않는다.
    *  그 밖('login' — 로그인·재검증)은 로그인용 π_RP(buildCredentialProof·fullProve.cred, 술어별 칸)다. 두 증명은 서로의 자리에 쓰이지 않는다. */
-  async function proveSession(rsKey, synced, timings, disclosure = null, src, purpose = 'login') {
+  async function proveSession(rsKey, synced, timings, disclosure = null, src, purpose = 'login', notePurpose = purpose) {   // notePurpose: 증명 기록의 용도 꼬리표(로그인 때 만들어 두는 거래 증명은 'tx_prepared')
     const s = (await getSessions())[rsKey];
     if (!s) throw tag('no_session');
     const priv = await sessionKeyOf(rsKey, src.keys);
@@ -1031,7 +1031,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         try {
           const common = { arid: BigInt(s.arid), s_u: BigInt(ov?.s_u ?? reg.s_u), auid: BigInt(reg.auid), r_rp: BigInt(s.r_rp), r_s: BigInt(rsKey), pk_i: BigInt(s.pk_i),
             credential: s.credential, pk_CIA: { x: BigInt(s.credential.pk_CIA.x), y: BigInt(s.credential.pk_CIA.y) }, registry, slot: reg.slot };
-          return await noted({ purpose, arid: s.arid ?? null, origin: s.origin ?? null, serviceName: s.serviceName ?? null, r_s: rsKey }, () => (TX
+          return await noted({ purpose: notePurpose, arid: s.arid ?? null, origin: s.origin ?? null, serviceName: s.serviceName ?? null, r_s: rsKey }, () => (TX
             ? buildTxProof({ ...common, fullProve: provers.tx })
             : buildCredentialProof({ ...common, uid: BigInt(ov?.uid ?? reg.uid), blind_u: BigInt(uc.blind_u), attrs: (reg.attrs ?? []).map(BigInt), disclosure, fullProve: provers.cred })));
         } catch (e) {
@@ -1349,7 +1349,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       });
     },
     /** 에이전트 GET /wallet/attr_schema 의 등가 — 지갑 화면이 이름 ↔ 코드를 바꾸는 데 쓰는 전체 스키마. */
-    /** 증명 기록(최신이 앞) — { id, at, kind: 'pi_idp'|'pi_cred'|'pi_tx'(거래 증명 — 2026-12-25), ms, purpose, arid?, origin?, serviceName?, r_s?, txHashes?(옛 기록은 txHash), proof, publicSignals }. 공개값뿐이다. */
+    /** 증명 기록(최신이 앞) — { id, at, kind: 'pi_idp'|'pi_cred'|'pi_tx'(거래 증명 — 2026-12-25. 용도 'tx_prepared' = 로그인 때 만들어 둔 것, 'tx' = 거래 때 만든 것), ms, purpose, arid?, origin?, serviceName?, r_s?, txHashes?(옛 기록은 txHash), proof, publicSignals }. 공개값뿐이다. */
     async proofs() { return R(200, { proofs: ((await kv.get('proofs')) ?? []).slice().reverse() }); },
     async attrSchema() {
       try { const s = await schemaFor(); return R(200, { schema: s.schema, hash: s.hash, source: s.source }); }
@@ -1648,10 +1648,16 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       // 거래 증명 π_tx(2026-12-25, 래퍼만): 로그인 때 함께 만들어 세션에 둔다 — 출금이 증명을 기다리지 않고, 이 세션의 자격증명이 뒤에 내려가도(속성 저장) 그 옛 증명을 실은 거래가
       // 체인에서 StaleRegistryRoot 로 거절되는 길이 남는다(내려간 뒤에는 새로 만들 수 없다). 서비스에는 보내지 않는다. 만들지 못해도 로그인은 그대로다 — 거래 때 다시 만든다(그때의 사유가 화면에 보인다).
       // 시연 덮어쓰기(가짜 증명·가짜 서명)가 걸린 로그인에서는 만들지 않는다 — 덮어쓰기는 한 번만 쓰이는 값이라 다음 거래의 몫으로 남긴다
+      // 기록(2026-12-25 검토 지적): 이 증명의 시간은 로그인 증명의 단계(prove_session·sign)에 더하지 않고 제 단계(prove_tx)로 적는다 — 흐름 카드의 π_RP 시간이 실제보다 길어 보이지 않게.
+      // 증명 기록의 용도는 'tx_prepared'(만들어 두었고 아직 체인에 내지 않았다 — 거래를 보내면 그 기록에 거래 해시가 붙는다). 거래 때 새로 만든 증명은 'tx' 다
       if (WRAP && factoryAddress && !out.demo) {
-        const ttx = now();
-        try { await proveSession(rs.toString(), synced, { syncMs: 0, issueMs: 0, proveMs: 0, txMs: 0 }, null, src, 'tx'); timings.txProveMs = now() - ttx; }
+        const ttx = now(), tfx = tick(), keepFlow = flowRec;
+        let made = false;
+        flowRec = null;
+        try { await proveSession(rs.toString(), synced, { syncMs: 0, issueMs: 0, proveMs: 0, txMs: 0 }, null, src, 'tx', 'tx_prepared'); made = true; timings.txProveMs = now() - ttx; }
         catch (e) { log(`[user-core] 거래 증명을 로그인 때 만들지 못했다(${e?.reason ?? e?.message ?? e}) — 거래 때 다시 만든다`); }
+        finally { flowRec = keepFlow; }
+        if (made) flowStep('prove_tx', tick() - tfx);
       }
       // id_token(2026-11-19 스펙 oidc-comparison): IdP 가 발급 때 준 zkIdP ID 토큰(sub = auid_s·aud = arid_s — 공개값뿐이다)을 서비스에 그대로 넘긴다. 에이전트 /wallet/login 과 같다 —
       // 서비스가 증명의 공개 신호와 맞춰 보고, 화면이 "서비스가 받은 토큰" 으로 보인다. 없으면 null(서비스는 토큰 없이도 로그인을 받는다).
@@ -1956,7 +1962,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       const timings = { syncMs: 0, issueMs: 0, proveMs: 0 };
       // 시연용: 동기화를 건너뛰고 이 세션의 마지막 π 를 그 regRoot 그대로 재제출한다(RP 의 stale_registry_root 거절을 보이기 위해).
       // 에이전트는 프로세스 메모리의 lastSync 로 캐시 항목을 찾았지만, web 모드에서는 RP 동작마다 새 팝업 페이지가 열려 lastSync 가 늘 비어 있다 —
-      // 그래서 kv(IndexedDB)에 남은 세션의 π 캐시를 쓴다. 술어별 칸 가운데 가장 최근에 만든 것 — 술어 π(tx 의 선택 공개)일 수도 있다(한 칸이던 때와 같은 뜻).
+      // 그래서 kv(IndexedDB)에 남은 세션의 π 캐시를 쓴다. 술어별 칸 가운데 가장 최근에 만든 것(로그인 증명의 칸만 — 거래 증명의 칸 txProof 는 서비스에 내지 않는다, 2026-12-25).
       if (skipSync) {
         const pc = latestProofCache(s);
         if (!pc) return R(409, { reason: 'no_cached_proof' });

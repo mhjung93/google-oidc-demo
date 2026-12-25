@@ -520,7 +520,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const fmtMs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : ms >= 10 ? `${Math.round(ms)}ms` : ms < 0.005 ? '<0.01ms' : `${Number(ms).toFixed(2)}ms`);   // 0.00ms 는 재지 못한 것처럼 보인다
   // [단계, 보내는 쪽, 받는 쪽, 왕복] — 받는 쪽이 같으면 혼자 하는 계산. request·respond 는 코어 밖(서비스와 승인 창 사이)이라 시간이 없다.
   const FLOW_STEPS = [['request', 'rp', 'user'], ['check_service', 'user', 'user'], ['google', 'user', 'user'], ['passkey', 'user', 'user'], ['vault', 'user', 'idp', true], ['sync', 'user', 'user'], ['random', 'user', 'user'], ['session_key', 'user', 'user'],
-    ['commit', 'user', 'user'], ['pseudonym', 'user', 'user'], ['prove_idp', 'user', 'user'], ['issue', 'user', 'idp', true], ['publish_wait', 'user', 'user'], ['trace', 'user', 'user'], ['prove_session', 'user', 'user'], ['sign', 'user', 'user'], ['respond', 'user', 'rp']];
+    ['commit', 'user', 'user'], ['pseudonym', 'user', 'user'], ['prove_idp', 'user', 'user'], ['issue', 'user', 'idp', true], ['publish_wait', 'user', 'user'], ['trace', 'user', 'user'], ['prove_session', 'user', 'user'], ['sign', 'user', 'user'], ['prove_tx', 'user', 'user'], ['respond', 'user', 'rp']];   // prove_tx(2026-12-25, 래퍼만): 그 세션의 거래에 실을 π_tx 를 만들어 둔다
   /** 플로우 카드의 π_IdP 줄 → 그 로그인의 증명(공개 입력에 그 auid_s 가 있는 π_IdP 기록)을 "영지식 증명" 카드의 창으로 연다. 기록이 밀려났으면 그 카드에 π_IdP 목록을 펴고 그리로 간다. */
   async function openFlowProof(auidS) {
     await loadProofs();
@@ -549,6 +549,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       commit: [it('C_u', v.Cf_u), it('C_s', v.Cf_s), it('max_height', v.max_height)],
       pseudonym: [it('auid_s', v.auid_s), it('arid_s', v.arid_s)],
       prove_session: [it('PPID', v.PPID), it('auid_s', v.auid_s), it('arid_s', v.arid_s), it('pk_i', v.pk_i)],
+      prove_tx: [it('PPID', v.PPID), it('pk_i', v.pk_i), it('max_height', v.max_height)],
       respond: [it('PPID', v.PPID), it('auid_s', v.auid_s), it('arid_s', v.arid_s)],
     };
     // 왕복 단계(발급)는 보낸 것과 돌려받은 것을 나눠 적는다. 서명·증명은 값 대신 무엇인지만 적는다(값은 '영지식 증명' 카드에 있다).
@@ -568,7 +569,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const pkRest = pkSplit && Number.isFinite(pkRec.ms) ? Math.max(0, pkRec.ms - pkRec.waitMs - pkRec.calcMs) : 0;
     // trace(추적 기록 만들기, 2026-11-26)는 등록부가 켜진 래퍼 방식에서만 — 이미 기록이 있는 로그인에서는 "건너뜀" 으로 보인다
     // 래퍼 방식의 로그인에는 π_IdP·난수 n 이 없고(발급에 Google 토큰이 간다) Google 확인·사본 읽기가 있다 — 한 장 그림(/common/flow.html)과 같은 단계만 그린다(2026-11-29)
-    const WRAP_ONLY = ['google', 'vault'], NOT_WRAP = ['prove_idp', 'random'];
+    const WRAP_ONLY = ['google', 'vault', 'prove_tx'], NOT_WRAP = ['prove_idp', 'random'];
     const steps = FLOW_STEPS.filter(([k]) => (PK || k !== 'passkey') && (k !== 'trace' || (WRAP && Boolean(config.trace?.registry))) && (WRAP ? !NOT_WRAP.includes(k) : !WRAP_ONLY.includes(k))).map(([k, from, to, both]) => {
       const rec = ms[k] ?? null, timed = k !== 'request' && k !== 'respond';
       const note = !f ? null : !timed ? (k === 'respond' ? tt('user_flow_no_time') : null) : !rec ? tt('user_flow_skipped') : (k === 'google' && rec.before) ? tt('user_flow_before_google') : (k === 'passkey' && rec.before) ? tt('user_flow_before') : (k === 'passkey' && pkSplit) ? pkSplit : null;
@@ -583,9 +584,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       { key: 'idp', name: tt('user_flow_lane_idp') || 'zkIdP', sub: tt('user_flow_lane_idp_sub') }], steps });
     const sum = $('flowSummary');
     sum.dataset.flowAt = f ? String(f.at) : '';
-    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: Demo.fmtAt(f.at), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0)), passkey: pkSplit ? `${pkSplit}${pkRest >= 0.01 ? ` · ${tt('user_flow_passkey_rest', { ms: fmtMs(pkRest) }) || `그 밖 ${fmtMs(pkRest)}`}` : ''}` : fmtMs(ms.passkey?.ms ?? 0),
+    sum.textContent = f ? (tt(ms.passkey?.before ? 'user_flow_last_before' : 'user_flow_last', { service: svc, time: Demo.fmtAt(f.at), total: fmtMs(f.totalMs), prove: fmtMs((ms.prove_idp?.ms ?? 0) + (ms.prove_session?.ms ?? 0) + (ms.prove_tx?.ms ?? 0)), passkey: pkSplit ? `${pkSplit}${pkRest >= 0.01 ? ` · ${tt('user_flow_passkey_rest', { ms: fmtMs(pkRest) }) || `그 밖 ${fmtMs(pkRest)}`}` : ''}` : fmtMs(ms.passkey?.ms ?? 0),
       // 잰 나머지 단계(서비스 확인·체인 읽기 등)의 합 — 증명·패스키와 "재지 않은 나머지" 만 보이면 합이 전체와 맞지 않았다(2026-12-01)
-      steps: fmtMs(Math.max(0, (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0) - (ms.prove_idp?.ms ?? 0) - (ms.prove_session?.ms ?? 0) - (ms.passkey?.before ? 0 : (ms.passkey?.ms ?? 0)))),
+      steps: fmtMs(Math.max(0, (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0) - (ms.prove_idp?.ms ?? 0) - (ms.prove_session?.ms ?? 0) - (ms.prove_tx?.ms ?? 0) - (ms.passkey?.before ? 0 : (ms.passkey?.ms ?? 0)))),
       other: fmtMs(Math.max(0, f.totalMs - (f.steps ?? []).reduce((a, x) => a + (x.before ? 0 : x.ms), 0))) }) || '')
       : (tt('user_flow_none') || '');
   }

@@ -220,6 +220,15 @@ if [ "$ZW" = 1 ]; then
   ZW_DENY="$(printf '%s\n' "${RP1_GOOGLE_CLIENT_ID:-$_shared}" "${RP2_GOOGLE_CLIENT_ID:-$_shared}" | awk 'NF' | sort -u | paste -sd, -)"; unset _shared
   printf '%s\n' "${ZW_DENY//,/$'\n'}" | grep -qxF -- "$ZKWRAPPER_GOOGLE_CLIENT_ID" && { echo "BLOCKED: ZKWRAPPER_GOOGLE_CLIENT_ID 가 서비스(zkONE·zkTWO)의 Google 클라이언트 ID 와 같다 — 래퍼 전용 ID 를 따로 만든다"; exit 1; }
 fi
+# 사전 검사(2026-12-25 — 거래용 회로 pi_tx): 체인에 나가는 증명의 산출물 셋과 그 짝인 검증기 소스. build/ 는 git 이 무시해서 새 커밋을 합친 직후에는 이 폴더에 없을 수 있다 —
+# 없거나 짝이 안 맞으면 아무것도 내리기 전에 멈춘다(서비스가 기동에서 죽거나, 체인의 검증이 전부 InvalidProof 가 된다). 만든 곳의 build/mode3/pi_tx* 를 그대로 복사하거나(같은 키라야 저장소의 PiTxVerifier.sol 과 맞는다)
+# bash scripts/build_mode3_circuit.sh pi_tx 로 다시 만든다(그러면 PiTxVerifier.sol 도 바뀐다 — 커밋해야 한다).
+# 번들 빌드보다도 먼저 본다(2026-12-25 검토 지적): 라이브 지갑은 이 폴더의 번들(mode3/user/dist)을 그대로 내보낸다 — 번들을 새로 만든 뒤에 멈추면 새 화면과 옛 서버가 섞인 채로 남는다.
+for f in build/mode3/pi_tx_final.zkey build/mode3/pi_tx_vkey.json build/mode3/pi_tx_js/pi_tx.wasm; do
+  [ -f "$f" ] || { echo "BLOCKED: $f 가 없다 — 거래 증명(pi_tx)의 산출물을 build/mode3/ 에 둔다(만든 폴더에서 복사하거나 bash scripts/build_mode3_circuit.sh pi_tx)"; exit 1; }
+done
+node -e 'const fs = require("fs"); const v = JSON.parse(fs.readFileSync("build/mode3/pi_tx_vkey.json", "utf8")); const s = fs.readFileSync("contracts/PiTxVerifier.sol", "utf8"); process.exit(v.nPublic === 9 && s.includes(v.vk_delta_2[0][0]) && s.includes(v.vk_delta_2[0][1]) ? 0 : 1);' \
+  || { echo "BLOCKED: contracts/PiTxVerifier.sol 이 build/mode3/pi_tx_vkey.json 과 짝이 아니다 — 같은 빌드의 것을 한 세트로 둔다"; exit 1; }
 # 사전 검사(passkey-web, 2026-11-17): 데모 CA·hosts 가 없으면 아무것도 내리기 전에 멈춘다 — 라이브 데모를 건드리지 않는다. 번들도 여기서 만든다(R-14, 옛 번들로 뜨는 것이 가장 흔한 실패).
 if [ "$WALLET_MODE" = passkey-web ]; then
   [ -f "$ZKD_CA_DIR/ca.crt" ] && [ -f "$ZKD_CA_DIR/ca.key" ] \
@@ -250,14 +259,6 @@ fi
 [ "$APP_NODES" = 3 ] && { appchain_precheck || exit 1; }
 # 컨트랙트 컴파일은 1단계 VM 동기화보다 먼저(2026-12-08 최종 검토 I-1). artifacts/ 는 git 이 무시해서, 전에는 새 커밋 직후의 SYNC 재기동이 옛 artifacts 를 VM 에 보내
 # 서비스가 옛 검증기·팩토리를 배포했다(첫 컴파일이 5단계 배포 때였다). 출력(dotenv 줄 포함)은 로그 파일로만 — 화면에는 실패 한 줄만.
-# 사전 검사(2026-12-25 — 거래용 회로 pi_tx): 체인에 나가는 증명의 산출물 셋과 그 짝인 검증기 소스. build/ 는 git 이 무시해서 새 커밋을 합친 직후에는 이 폴더에 없을 수 있다 —
-# 없거나 짝이 안 맞으면 아무것도 내리기 전에 멈춘다(서비스가 기동에서 죽거나, 체인의 검증이 전부 InvalidProof 가 된다). 만든 곳의 build/mode3/pi_tx* 를 그대로 복사하거나(같은 키라야 저장소의 PiTxVerifier.sol 과 맞는다)
-# bash scripts/build_mode3_circuit.sh pi_tx 로 다시 만든다(그러면 PiTxVerifier.sol 도 바뀐다 — 커밋해야 한다).
-for f in build/mode3/pi_tx_final.zkey build/mode3/pi_tx_vkey.json build/mode3/pi_tx_js/pi_tx.wasm; do
-  [ -f "$f" ] || { echo "BLOCKED: $f 가 없다 — 거래 증명(pi_tx)의 산출물을 build/mode3/ 에 둔다(만든 폴더에서 복사하거나 bash scripts/build_mode3_circuit.sh pi_tx)"; exit 1; }
-done
-node -e 'const fs = require("fs"); const v = JSON.parse(fs.readFileSync("build/mode3/pi_tx_vkey.json", "utf8")); const s = fs.readFileSync("contracts/PiTxVerifier.sol", "utf8"); process.exit(v.nPublic === 9 && s.includes(v.vk_delta_2[0][0]) && s.includes(v.vk_delta_2[0][1]) ? 0 : 1);' \
-  || { echo "BLOCKED: contracts/PiTxVerifier.sol 이 build/mode3/pi_tx_vkey.json 과 짝이 아니다 — 같은 빌드의 것을 한 세트로 둔다"; exit 1; }
 npx hardhat compile > "$LOGS/hardhat_compile.log" 2>&1 || { echo "BLOCKED: 컨트랙트 컴파일 실패 — $LOGS/hardhat_compile.log"; exit 1; }
 echo "SPLIT_START $(date '+%H:%M:%S')  (logs: $LOGS)"
 

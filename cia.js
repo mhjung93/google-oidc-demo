@@ -225,7 +225,8 @@ const TRACE_CHAIN = MIRROR_SPECS[0]?.chainStr ?? null;
 // 추적 기록 전용(2026-11-26 사용자 결정): 래퍼 방식이고 등록부가 켜져 있으면 개봉은 추적 기록(체인의 요청 + 감사자 2-of-3)으로만 한다 —
 // 발급 기록 방식의 개봉(/cia/open/*·/cia/openings)을 끄고, 발급 때 본 가명(auid_s·arid_s)을 계정에 남기지 않는다(기록 auidSLog 도, 화면 표시용 최신 값 lastAuidS·lastAridS·lastIssue 도).
 // 남기면 이 서버가 체인의 거래(공개 입력의 auid_s)와 맞춰 혼자 열 수 있다. 등록부 없이 띄우면(TRACE=0) 2026-11-19 의 방식 그대로다.
-// 한계: 이 서버는 발급 요청에서 uid 와 auid_s 를 함께 **본다** — 남기지 않는 것은 규칙이지 암호가 아니다(π_RP 의 공개 입력에서 auid_s 를 빼야 닫힌다 — 스펙 ppid-account-trace §7).
+// 한계: 이 서버는 발급 요청에서 uid 와 auid_s 를 함께 **본다** — 남기지 않는 것은 규칙이지 암호가 아니다(스펙 ppid-account-trace §7).
+// 2026-12-25: 체인 쪽은 닫았다 — 거래에는 거래용 증명 π_tx 가 실리고 그 공개 입력에 auid_s·arid_s 가 없다(circuits/pi_tx.circom). 남겨도 체인의 거래와 값으로 맞출 수 없다.
 const TRACE_ONLY = WRAPPER && Boolean(TRACE_REGISTRY);
 const AUDITOR_URL = envStr('MODE3_AUDITOR_URL', 'http://127.0.0.1:5300').replace(/\/+$/, '');
 const AUDITOR_TOKEN = envStr('MODE3_AUDITOR_TOKEN', '');   // 감사자와 나눠 갖는 토큰(없으면 감사자가 답하지 않는다 — 2026-11-26 검토 I-3). 값은 로그·응답에 내지 않는다
@@ -1593,8 +1594,9 @@ async function finishIssueInner(res, { uid, acct, cupt, cspt, auidS, aridS, mh, 
   // TRACE_ONLY(2026-11-26): 아래 넷(lastAuidS·lastAridS·auidSLog·lastIssue)을 남기지 않는다 — 개봉은 추적 기록으로만 하고, 이 서버가 가명으로 거래를 잇지 못하게
   if (!TRACE_ONLY) acct.lastAuidS = { value: auidS.toString(), at: issuedAt };
   // 2026-11-19(스펙 oidc-comparison C5, 사용자 결정 — D1 의 두 번째 예외): 가장 최신 arid_s 하나도 같은 모양으로 덮어쓴다 — 관리자 화면이 "zk-Delegation 에서 zkIdP 가 본 서비스" 로
-  // 보인다. 가려진 값이라 발급 때는 어느 서비스인지 모른다. 기록(이력)은 없다. 다만 그 로그인이 온체인 거래로 이어지면 거래의 공개 입력에 arid 와 auid_s 가 함께 있어,
-  // 아래 auidSLog 로 "이 uid 가 그 서비스(arid)의 그 계정(PPID)을 쓴다" 까지 zkIdP 가 혼자 이을 수 있다(스펙 trace-without-tag §3 — T6 의 대가).
+  // 보인다. 가려진 값이라 발급 때는 어느 서비스인지 모른다. 기록(이력)은 없다. 2026-12-25 전에는 그 로그인이 온체인 거래로 이어지면 거래의 공개 입력에 arid 와 auid_s 가 함께 있어
+  // 아래 auidSLog 로 "이 uid 가 그 서비스(arid)의 그 계정(PPID)을 쓴다" 까지 zkIdP 가 혼자 이을 수 있었다(스펙 trace-without-tag §3 — T6 의 대가). 이제 거래의 공개 입력(π_tx)에 auid_s 가 없다 —
+  // auidSLog 로 이을 수 있는 것은 서비스가 건넨 로그인 증명(개봉 요청)뿐이다.
   if (!TRACE_ONLY) acct.lastAridS = { value: aridS.toString(), at: issuedAt };
   // 2026-11-19(데모 시나리오 6 — "IdP 가 무엇을 받아 검증하는지" 그림): 가장 최근 발급 요청에서 받은 공개값 한 벌. 이력이 아니다(덮어쓴다) — 전부 이 요청으로 zkIdP 가 원래 받는 값이고
   // 비밀은 없다(tag·증명·난수 n 은 남기지 않는다 — 요청을 묶는 값이라 화면에 둘 이유가 없다).

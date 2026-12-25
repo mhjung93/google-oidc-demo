@@ -46,7 +46,7 @@ const HELP_TRACE = [
 ];
 const HELP_MARK = Object.freeze({ help: true });
 
-// ---- 공개 입력의 이름: 범위로 된 칸(DISC_LO 11~16 등)은 시작 이름에 번호를 붙인다 ----
+// ---- 공개 입력의 이름: 시작 색인이 다음 이름까지 여러 칸이면 번호를 붙인다(거래 증명 π_tx 의 아홉 칸은 모두 한 칸씩이다 — 2026-12-25) ----
 const PUB_STARTS = Object.entries(TX_PUB_INDEX).filter(([k]) => k !== 'COUNT').map(([k, v]) => [v, k]).sort((a, b) => a[0] - b[0]);
 const pubName = (i) => { let hit = null; for (const [start, name] of PUB_STARTS) if (start <= i) hit = [start, name]; if (!hit) return ''; return hit[0] === i ? hit[1] : `${hit[1]}[${i - hit[0]}]`; };
 
