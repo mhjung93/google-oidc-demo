@@ -10,6 +10,7 @@ import { $, textKit, createUnlocker, postPresence, errText, RELAY_MS } from './u
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
+import { setMembersView } from './cond_set.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login', 'mode3-zkl'];
 /** 동의 창에 보이는 서비스 이름 위생(2026-09-25 리뷰 D-2, wallet.html 과 같다) — 인증서가 덮는 것은 origin 뿐이고 이름은 임의 문자열이다. */
@@ -47,6 +48,10 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   let idpLoginOk = false;    // mode3-idp-login 이 zkIdP 오리진 대조를 통과했는가 — 그 뒤에만 제목·요약을 그린다(리뷰 M5)
   let signupMode = false;    // 패스키 가입 중인가(2026-11-20) — 제목이 "zkIdP 계정 만들기" 가 된다
   let fixedTitle = null;     // 백업 더하기 귀로(salt 봉투, 2026-11-24)의 제목 [키, 기본 문구] — 서비스 요청이 아니라 언어 전환 때도 이 제목을 그린다
+  // 속성 스키마(2026-12-25, 논문 G5): 집합 조건의 원소를 이름으로 보이려고 받는다. 서비스 로그인 요청이 오면 **조건이 있든 없든 한 번** 받는다(loadAttrSchema) —
+  // 조건이 있는 요청에서만 받으면 zkIdP 가 그 요청(/cia/attr_schema)의 유무로 조건 서비스의 로그인을 가려낸다. 못 받으면 원소는 #코드 로 보인다.
+  // (로그인 안의 스키마 읽기 — 조건 검사·보관 사본 — 는 같은 보관값을 쓴다. 창이 먼저 받아 두므로 두 서비스의 요청 순서도 같아진다.)
+  let attrSchema = null, attrSchemaAsked = false;
   const step = (s) => { $('authStep').textContent = s; };
   const log = (s) => { $('authLog').textContent += `${s}\n`; };
 
@@ -61,9 +66,27 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
       const attr = Demo.term(`attr${i}`);
       out.push(String(s.lo ?? '0') === '0' ? tt('wallet_cond_le', { attr, hi: s.hi }) : tt('wallet_cond_range', { attr, lo: s.lo, hi: s.hi }));
     }
-    if (req.set && req.set.slot !== undefined && req.set.slot !== null) out.push(tt('wallet_cond_set', { attr: Demo.term(`attr${Number(req.set.slot)}`) }));
+    if (req.set && req.set.slot !== undefined && req.set.slot !== null) {
+      // 원소와 개수를 보인다(2026-12-25, G5) — 원소가 하나면 정확한 값을 묻는 요청이다. 목록을 읽지 못하면 원소를 말하지 않는 옛 문장(그 요청은 증명 단계가 거절한다).
+      // 슬롯은 받은 그대로 넘긴다(글자 "1" 은 증명 단계가 받지 않는다 — 목록을 보이지 않는다). 가질 수 없는 값(스키마에 없는 코드 등)은 개수에서 빼고 뺐다고 말한다.
+      const attr = Demo.term(`attr${Number(req.set.slot)}`), v = setMembersView({ slot: req.set.slot, members: req.set.members }, attrSchema);
+      const values = v ? (v.rest ? tt('wallet_cond_set_rest', { values: v.shown.join(', '), k: v.rest }) : v.shown.join(', ')) : null;
+      const line = !v ? tt('wallet_cond_set', { attr }) : v.n === 1 ? tt('wallet_cond_set_one', { attr, values }) : tt('wallet_cond_set_list', { attr, values, n: v.n });
+      out.push(v?.impossible ? tt('wallet_cond_set_impossible', { text: line, k: v.impossible }) : line);
+    }
     if (req.allowAgent === '1' || req.allowAgent === true) out.push(tt('wallet_cond_agent'));
     return out.filter(Boolean);
+  }
+  /** 속성 스키마를 한 번 받아 요약을 다시 그린다(집합 조건의 원소 이름). 서비스 로그인 요청마다 똑같이 부른다 — 위 attrSchema 머리말. 실패는 조용히(원소는 #코드). */
+  function loadAttrSchema() {
+    if (attrSchemaAsked) return;
+    attrSchemaAsked = true;
+    Promise.resolve().then(() => core.attrSchema()).then((r) => {
+      // zkIdP 에서 받은 스키마만 쓴다 — 못 받았을 때 코어가 돌려주는 기본 스키마(source 'default')의 이름은 zkIdP 의 실제 스키마와 다를 수 있다(그때는 #코드 로 둔다)
+      if (r?.status !== 200 || !r.body?.schema || r.body.source !== 'cia') return;
+      attrSchema = r.body.schema;
+      if (lastReq && lastReq.origin && lastReq.type === 'mode3-authorize') { renderAuthSummary(lastReq); if (lastIdentity) renderAuthIdentity(lastIdentity); }
+    }).catch(() => {});
   }
   /** 요약 표(#authSummary)에 한 줄을 더한다. 값은 서비스가 보낸 것일 수 있어 textContent 로만 들어간다. */
   function row(labelKey, value) {
@@ -80,6 +103,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     row('wallet_auth_service', cleanServiceName(req.serviceName) || req.origin);
     row('wallet_auth_origin', req.origin);
     if (req.type === 'mode3-authorize') {
+      loadAttrSchema();
       const conds = requestConditions(req);
       row('wallet_auth_conditions', conds.length ? conds.join(' · ') : tt('wallet_cond_none'));
     }

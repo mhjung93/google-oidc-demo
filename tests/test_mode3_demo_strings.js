@@ -1633,4 +1633,30 @@ t('거래의 조건 공개를 뺐다: tx_disclosure_removed 는 세 방식 모�
   for (const [k, r] of Object.entries(S.reasons)) assert.equal(/AttrGate/.test(JSON.stringify(r)), false, `AttrGate 가 남은 사유 ${k}`);
 });
 
+// 2026-12-25(논문 G5 "사용자가 고른 범위만"): 승인 창의 집합 조건 줄이 원소와 개수를 말한다 — 원소 하나짜리 집합은 "정확한 값" 이라고 말한다. 세 방식·두 언어에서 값이 그대로 들어가고 빈칸({…})이 남지 않는다
+t('승인 창의 집합 조건 줄: 원소·개수(wallet_cond_set_list)·원소 하나(wallet_cond_set_one)·나머지 수(wallet_cond_set_rest)·가질 수 없는 값(wallet_cond_set_impossible)이 세 방식·두 언어에서 문장으로 풀린다', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    for (const [wrapper, noSnap] of [[false, false], [false, true], [true, true]]) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper, noSnap, page: 'wallet' });
+      const at = `(wrapper=${wrapper} noSnap=${noSnap} ${l})`;
+      const list = Demo_t(S.ui.wallet_cond_set_list, { attr: '국가', values: 'KR, JP, US', n: 3 }, l);
+      assert.ok(list.includes('국가') && list.includes('KR, JP, US') && list.includes('3'), `${list} ${at}`); assert.equal(/[{}]/.test(list), false, `${list} ${at}`);
+      const one = Demo_t(S.ui.wallet_cond_set_one, { attr: '국가', values: 'KR' }, l);
+      assert.ok(one.includes('국가') && one.includes('KR'), `${one} ${at}`); assert.equal(/[{}]/.test(one), false, `${one} ${at}`);
+      assert.match(one, l === 'ko' ? /정확한 값/ : /exact value/, `${one} ${at}`);
+      const rest = Demo_t(S.ui.wallet_cond_set_rest, { values: 'KR, JP', k: 5 }, l);
+      assert.ok(rest.includes('KR, JP') && rest.includes('5'), `${rest} ${at}`); assert.equal(/[{}]/.test(rest), false, `${rest} ${at}`);
+      // 가질 수 없는 값(스키마에 없는 코드 등)을 뺐다는 말이 앞 문장 뒤에 붙는다
+      const imp = Demo_t(S.ui.wallet_cond_set_impossible, { text: one, k: 2 }, l);
+      assert.ok(imp.startsWith(one) && imp.includes('2'), `${imp} ${at}`); assert.equal(/[{}]/.test(imp), false, `${imp} ${at}`);
+      assert.match(imp, l === 'ko' ? /가질 수 없는 값 2개는 세지 않았습니다/ : /can never be this attribute and are not counted/, `${imp} ${at}`);
+      // 원소 하나 문장은 "통과하면" 을 말한다(실패하면 그 값이 아님만 드러난다)
+      assert.match(one, l === 'ko' ? /통과하면/ : /if the proof passes/, `${one} ${at}`);
+      if (l === 'en') assert.equal(/['’]/.test(list + one + rest + imp), false, `en 에 아포스트로피 ${at}`);
+      if (wrapper) assert.equal(/∈|집합|\bset\b/.test(list + one), false, `래퍼 화면의 문장에 기호·집합: ${list} / ${one}`);
+    }
+  } finally { Object.assign(S, keep); }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

@@ -3957,6 +3957,58 @@ try {
       });
     } finally { await Z.ctx.close().catch(() => {}); await cia.adminPost('/cia/account/delete', { uid: uidZ }).catch(() => {}); }
   }
+  // 2026-12-25(논문 G5 "사용자가 고른 범위만"): 승인 창의 "요청한 조건" 칸이 집합 조건의 원소와 개수를 보인다(mode3/user/cond_set.js). 그전에는 "국가: 서비스가 정한 값 중 하나" 한 줄이라
+  // 좁은 요청과 넓은 요청이 똑같이 보였다. 원소의 이름은 zkIdP 의 속성 스키마(/cia/attr_schema)로 바꾸는데, 그 요청은 조건이 있든 없든 승인 창마다 똑같이 나가야 한다 —
+  // 조건 있는 요청에서만 받으면 zkIdP 가 그 요청의 유무로 조건 서비스의 로그인을 가려낸다. 같은 사용자·같은 상태(계정·패스키 있음)로 zkONE 한 번, zkTWO 한 번을 잰다.
+  // 자리: 아래 "특이한 상황 3" 보다 앞 — 그 사례가 zkTWO 의 인증서를 회수해 그 뒤에는 zkTWO 의 승인 창이 열리지 않는다(첫 전체 실행에서 그 자리에 두었다가 창을 기다리다 끝났다)
+  await t('승인 창의 "요청한 조건"(G5): zkTWO 는 "국가: KR, JP 중 하나(2개)" 를 나이 줄과 함께 보이고(옛 "서비스가 정한 값 중 하나" 없음), zkONE 은 "없음 — 조건을 공개하지 않고 로그인합니다." — 두 승인 창이 zkIdP 에 낸 속성 스키마 요청(/cia/attr_schema) 수가 같다', async () => {
+    const G = await newBrowserWith('5c'.repeat(32)), subG = 'google-user-g5';
+    const schemaReqs = () => G.reqs.filter((r) => r.url.includes('/cia/attr_schema'));
+    /** 승인 창 요약의 "요청한 조건" 칸 — 창이 Google 을 다녀오는 동안에도 다시 본다. ready(값)가 참이 될 때까지(상한 ms). 스키마가 늦으면 처음에는 #코드로 보였다가 이름으로 바뀐다 */
+    const condCell = async (popup, ready, ms = 60_000) => {
+      const t0 = Date.now(); let last = null;
+      for (;;) {
+        const v = await popup.evaluate(() => {
+          const els = [...document.querySelectorAll('#authSummary dt, #authSummary dd')];
+          const i = els.findIndex((e) => e.tagName === 'DT' && e.textContent.trim() === '요청한 조건');
+          return i >= 0 && els[i + 1]?.tagName === 'DD' ? els[i + 1].textContent.trim() : null;
+        }).catch(() => undefined);
+        if (v !== undefined) last = v;
+        if (typeof v === 'string' && ready(v)) return v;
+        if (Date.now() - t0 > ms) throw new Error(`승인 창의 "요청한 조건" 칸이 기다린 모양이 되지 않았다(${ms}ms) — 지금: ${j(last)} · ${popup.isClosed() ? '창이 닫혔다' : popup.url()}`);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    };
+    /** 한 서비스에 로그인하며 잰다 — 조건 칸, 그 로그인 동안 이 브라우저가 낸 속성 스키마 요청 수(창이 닫힌 뒤에 센다). */
+    const measure = async (svc, ready, verdict, shotName = null) => {
+      const n0 = schemaReqs().length;
+      asNew(subG)();
+      const { rpPage, popup } = await startLogin(G.ctx, svc);
+      const cond = await condCell(popup, ready);
+      await waitText(rpPage, '#verdict', verdict, 120_000);
+      if (shotName && !popup.isClosed()) await shot(popup, shotName).catch(() => {});
+      if (!popup.isClosed()) await popup.close().catch(() => {});
+      await new Promise((r) => setTimeout(r, 500));
+      const got = schemaReqs().slice(n0);
+      await rpPage.close();
+      return { cond, n: got.length, from: got.map((r) => r.from) };
+    };
+    try {
+      // 계정·패스키를 먼저 만든다 — 아래 두 번은 같은 상태에서 잰다(처음 로그인의 패스키 만들기 걸음이 끼지 않게)
+      asNew(subG)();
+      { const { rpPage, popup } = await startLogin(G.ctx, rp); await waitText(rpPage, '#verdict', '로그인 성공', 120_000); await popup.close().catch(() => {}); await rpPage.close(); }
+      const one = await measure(rp, () => true, '로그인 성공');
+      // 속성이 없는 사용자라 zkTWO 로그인은 조건 증명에서 실패한다 — 승인 창의 요약은 그 전에 보인다(이 사례는 요약만 본다)
+      const two = await measure(rp2, (v) => v.includes('국가') && !/#\d/.test(v), PROOF_FAIL, 'g5_popup_zktwo');
+      assert.equal(one.cond, '없음 — 조건을 공개하지 않고 로그인합니다.', `zkONE 의 조건 칸: ${j(one.cond)}`);
+      assert.ok(two.cond.includes('국가: KR, JP 중 하나(2개)'), `zkTWO 의 집합 조건 줄: ${j(two.cond)}`);
+      assert.equal(two.cond.includes('서비스가 정한 값 중 하나'), false, `옛 문장이 남았다: ${j(two.cond)}`);
+      assert.match(two.cond, /출생연도 (≤ \d+|\d+–\d+) · /, `나이 조건 줄(출생연도 ≤ hi 또는 lo–hi)이 집합 줄 앞에 없다: ${j(two.cond)}`);
+      console.log(`       · 속성 스키마 요청: zkONE ${one.n}번(${j(one.from)}) · zkTWO ${two.n}번(${j(two.from)})`);
+      assert.ok(one.n > 0, `조건 없는 서비스의 승인 창이 속성 스키마를 받지 않았다: ${j(one)}`);
+      assert.equal(two.n, one.n, `두 승인 창의 속성 스키마 요청 수가 다르다 — zkIdP 가 조건 서비스의 로그인을 가려낼 수 있다: ${j({ zkONE: one.n, zkTWO: two.n })}`);
+    } finally { await G.ctx.close(); await cia.adminPost('/cia/account/delete', { uid: uidOf(google.provider, subG) }).catch(() => {}); }
+  });
   await t('특이한 상황 3(관리자·만료): 관리자 비밀번호 틀림; 로그인한 사용자의 계정을 관리자가 삭제; 블록이 흘러 세션이 만료 → 거절(로그인 그대로) → "로그아웃" → 다시 로그인; 서비스의 인증서를 회수 → 서비스 화면', async () => {
     const M = await newBrowserWith('e3'.repeat(32)), uidM = uidOf(google.provider, 'google-user-M');
     const N = await newBrowserWith('e4'.repeat(32)), uidN = uidOf(google.provider, 'google-user-N');

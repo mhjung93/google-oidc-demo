@@ -87,6 +87,8 @@ UNIT=(
   tests/test_mode3_race_result.mjs
   # 경합 시연의 만나는 자리(2026-12-25 사용자 지시 — 먼저 건넬 쪽은 판마다 동전, 기다린 쪽과 무관) — 체인·서버 없이
   tests/test_mode3_race_meet.mjs
+  # 승인 창의 집합 조건 줄(2026-12-25, 논문 G5 — 서비스가 보낸 집합의 원소·개수를 이름으로) — 순수 함수
+  tests/test_mode3_cond_set.mjs
   # 서비스가 zkIdP 의 발급자 정보·공개키를 받아 두는 자리(2026-12-25 — 기동 때와 고정 주기에만, 검증은 요청을 내지 않는다) — 가짜 fetch
   tests/test_mode3_idp_keys.mjs
   # 영수증을 직접 묻는 도우미(2026-12-23 스펙 attacks-counter-multinode §4.3 — 블록 주기 0 체인에서 다음 블록을 기다리지 않는다) — 대역 provider
