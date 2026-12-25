@@ -14,7 +14,7 @@ import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { attrCommit } from '../lib/mode3_attr_commit.js';
 import { ethers } from 'ethers';
 import { createConsoleHelpers } from '../lib/mode3_console.mjs';
-import { PUB_INDEX, walletInterface } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, TX_PUB_INDEX, walletInterface, decodeExecuteCalldata } from '../lib/mode3_onchain.js';
 import { zklSub, zklSalt, zklPpid } from '../lib/mode3_zkl.js';
 
 const DEBUG = process.env.MODE3_BROWSER_DEBUG === '1';
@@ -338,10 +338,20 @@ try {
   // 2026-11-26(피드백 "버튼 딸깍 말고 콘솔에서"): 옛 증명 시연 버튼(①·②)을 없앴다 — 같은 장면은 체인 콘솔(scripts/mode3_console.mjs, lib/mode3_console.mjs)로 보인다.
   // 여기서는 일반 출금 거래 하나를 만들고(그 증명을 콘솔이 복사한다), 관리자 폐기·게시로 root 를 바꾼 뒤, 콘솔 도우미로 같은 장면을 확인한다.
   let execHash = null;
-  await t('서비스 일반 출금(0 ETH) — 거래 기록에 서비스 이름·오리진, 옛 증명 시연 버튼은 없다', async () => {
+  // 2026-12-25: 체인에 나가는 증명이 거래용 회로 π_tx(공개 입력 9칸)로 바뀌었다 — 로그인 한 번이 π_RP 하나와 π_tx 하나를 남기고, 출금의 거래 해시는 π_tx 기록에 붙는다
+  await t('서비스 일반 출금 — 거래 기록에 서비스 이름·오리진, 옛 증명 시연 버튼은 없다; 로그인이 π_RP 하나·π_tx 하나를 남기고 "영지식 증명" 카드의 π_tx(받는 쪽 "체인(계정 컨트랙트)")는 공개 입력 9칸·검증 통과, 거래 링크는 π_tx 에만 붙고 체인에 실린 호출 데이터의 pub 은 9칸이며 그 세션의 auid_s·arid_s 가 없다', async () => {
     google.setNextSub('google-user-A'); google.setNextClaims({ email: 'jihoo@example.com', email_verified: true });
+    const proofIds0 = new Set(((await idbDump(userPage)).proofs ?? []).map((x) => x.id));
     const { rpPage } = await startLogin(A.ctx, rp);
+    // 승인 창이 서비스 화면에 돌려주는 로그인 답의 걸린 시간(timings — 거래 증명 txProveMs)을 엿본다. 보고용 한 줄이고 단언하지 않는다
+    await rpPage.evaluate(() => { window.__loginTimings = null; window.addEventListener('message', (e) => { if (e.data?.type === 'mode3-authorize-result' && e.data.result?.timings) window.__loginTimings = e.data.result.timings; }); });
     await waitText(rpPage, '#verdict', '로그인 성공', 120_000);
+    { const tm = await rpPage.evaluate(() => window.__loginTimings); console.log(`       · 로그인 timings: ${tm ? j(tm) : '(읽지 못함)'}`); }
+    const newProofs = ((await idbDump(userPage)).proofs ?? []).filter((x) => !proofIds0.has(x.id));
+    // 로그인 때 만들어 두는 π_tx 의 용도는 tx_prepared(화면 "거래용(로그인 때 만들어 둠)") — 거래 준비 때 새로 만든 π_tx 만 tx
+    assert.deepEqual(newProofs.map((x) => `${x.kind}:${x.purpose}`).sort(), ['pi_cred:login', 'pi_tx:tx_prepared'], `로그인 한 번이 남긴 증명: ${j(newProofs.map((x) => [x.kind, x.purpose]))}`);
+    const credNew = newProofs.find((x) => x.kind === 'pi_cred'), txNew = newProofs.find((x) => x.kind === 'pi_tx');
+    assert.equal(credNew.publicSignals.length, PUB_INDEX.COUNT); assert.equal(txNew.publicSignals.length, TX_PUB_INDEX.COUNT);
     assert.equal(await rpPage.$$eval('#txHoldBtn, #txReplayBtn, #txReplayRow, #raceRegBuilt', (l) => l.length), 0, '옛 증명 시연 칸이 남았다');   // #raceRoots 는 다른 방식의 Race (2) 가 쓴다 — 숨어 있기만 하다
     assert.equal(await rpPage.$eval('#raceRoots', (e) => e.hidden), true);
     await rpPage.fill('#txValue', TX_AMT); await fundShown(rpPage);
@@ -351,17 +361,52 @@ try {
     { const x = (await idbDump(userPage)).txs.at(-1); const ss = Object.values((await idbDump(userPage)).sessions).find((y) => String(y.arid) === String(x.arid)); assert.ok(x.serviceName, j(x)); assert.equal(x.serviceName, ss?.serviceName); assert.equal(x.origin, info1.origin); }
     execHash = await rpPage.$eval('#txHashCode', (e) => e.title); assert.match(execHash, /^0x[0-9a-f]{64}$/);
     await rpPage.close();
-    // 2026-12-07(스펙 no-rcl): 출금은 로그인 때의 증명을 그대로 싣는다 — 그 증명 기록에 거래 해시가 붙고, /user 의 증명 창이 탐색기 링크로 보인다
-    const recs = ((await idbDump(userPage)).proofs ?? []).filter((x) => x.kind === 'pi_cred');
-    const hit = recs.find((x) => (x.txHashes ?? []).includes(execHash)); assert.ok(hit, `거래가 붙은 증명 기록이 없다: ${j(recs.map((x) => x.txHashes ?? x.txHash ?? null))}`);
+    // 2026-12-07(스펙 no-rcl): 출금은 로그인 때 만든 증명을 그대로 싣는다 — 그 증명 기록에 거래 해시가 붙고, /user 의 증명 창이 탐색기 링크로 보인다.
+    // 2026-12-25: 그 증명은 거래용 π_tx 다 — 해시는 이 로그인의 π_tx 기록에 붙고 π_RP(서비스에 낸 것) 기록에는 붙지 않는다
+    const dump = await idbDump(userPage), all = dump.proofs ?? [];
+    const hit = all.find((x) => x.kind === 'pi_tx' && (x.txHashes ?? []).includes(execHash)); assert.ok(hit, `거래가 붙은 π_tx 기록이 없다: ${j(all.map((x) => [x.kind, x.txHashes ?? x.txHash ?? null]))}`);
+    assert.equal(hit.id, txNew.id, '거래 해시가 이 로그인의 π_tx 가 아닌 기록에 붙었다');
+    assert.deepEqual(all.filter((x) => x.kind === 'pi_cred' && (x.txHashes ?? []).includes(execHash)).map((x) => x.id), [], 'π_RP 기록에 거래 해시가 붙었다');
+    // 체인에 실린 호출 데이터: pub 은 아홉 칸이고 그 세션의 auid_s·arid_s 가 없다(π_RP 에는 있다 — 값이 맞는 것을 먼저 본다)
+    { const xt = dump.txs.find((x) => x.txHash === execHash), sess = dump.sessions?.[String(xt?.r_s)];
+      assert.ok(sess && sess.auid_s !== undefined && sess.arid_s !== undefined, `시험 전제: 그 거래의 세션 레코드(auid_s·arid_s): ${j(Object.keys(sess ?? {}))}`);
+      assert.equal(String(credNew.publicSignals[PUB_INDEX.AUID_S]), String(sess.auid_s), '시험 전제: π_RP 의 auid_s 가 세션 레코드의 값이다'); assert.equal(String(credNew.publicSignals[PUB_INDEX.ARID_S]), String(sess.arid_s));
+      const dec = decodeExecuteCalldata((await chainRead.getTransaction(execHash)).data);
+      assert.equal(dec?.pub?.length, TX_PUB_INDEX.COUNT, `호출 데이터의 pub: ${j(dec?.pub)}`);
+      for (const [name, v] of [['auid_s', sess.auid_s], ['arid_s', sess.arid_s]]) { assert.ok(!dec.pub.includes(String(v)), `체인에 실린 pub 에 ${name} 가 있다`); assert.ok(!hit.publicSignals.map(String).includes(String(v)), `π_tx 기록의 공개 입력에 ${name} 가 있다`); }
+      assert.deepEqual(dec.pub, hit.publicSignals.map(String), '체인에 실린 pub 이 π_tx 기록의 공개 입력과 다르다'); }
     const up = await openUser(await A.ctx.newPage());
     await up.evaluate(() => { const f = document.getElementById('proofsFold'); if (f) f.open = true; });
-    const idx = recs.slice().reverse().findIndex((x) => x.id === hit.id);   // 화면의 목록은 최신이 위
-    await up.waitForFunction((n) => document.querySelectorAll('#proofsList .proof-view').length > n, idx, { timeout: 15_000 });
-    await up.evaluate((n) => document.querySelectorAll('#proofsList .proof-view')[n].click(), idx);
+    // 화면의 목록은 π_RP·π_tx 를 최신이 위로(π_IdP 는 래퍼에 없다)
+    const shownList = all.filter((x) => x.kind === 'pi_cred' || x.kind === 'pi_tx').reverse();
+    const rowOf = (id) => shownList.findIndex((x) => x.id === id);
+    const openRow = async (n) => {
+      await up.waitForFunction((k) => document.querySelectorAll('#proofsList .proof-view').length > k, n, { timeout: 15_000 });
+      await up.evaluate((k) => document.querySelectorAll('#proofsList .proof-view')[k].click(), n);
+      await up.waitForSelector('#proofModal:not([hidden])', { timeout: 15_000 });
+    };
+    const want = await up.evaluate(() => ({ kind: Demo.t('user_proof_kind_pi_tx'), chain: Demo.t('user_proof_target_chain'), purpose: Demo.t('user_proof_purpose_tx_prepared') }));
+    assert.equal(want.chain, '체인(계정 컨트랙트)', j(want)); assert.equal(want.purpose, '거래용(로그인 때 만들어 둠)', j(want));
+    { const n = rowOf(hit.id), cells = await up.$$eval('#proofsList tbody tr', (trs, k) => [...trs[k].cells].map((c) => c.textContent), n);
+      assert.equal(await up.$$eval('#proofsList tbody tr', (trs, k) => trs[k].dataset.proofKind, n), 'pi_tx');
+      assert.equal(cells[1], want.kind, j(cells)); assert.equal(cells[2], want.purpose, `용도 칸: ${j(cells)}`); assert.ok(cells[3].startsWith(want.chain), `받는 쪽 칸: ${j(cells)}`); }
+    await openRow(rowOf(hit.id));
     await up.waitForSelector('#proofTxRow:not([hidden])', { timeout: 15_000 });
     assert.ok((await up.$$eval('#proofTxList a.proof-tx-link', (l) => l.map((a) => a.href))).includes(`${EXPLORER}/tx/${execHash}`), await text(up, '#proofTxRow'));
     assert.ok((await up.$$eval('#proofTxList code', (l) => l.map((c) => c.title))).includes(execHash));
+    assert.ok((await text(up, '#proofTitle')).startsWith(want.kind), await text(up, '#proofTitle'));
+    if (await up.$eval('#proofMoreBtn', (b) => !b.hidden)) await up.click('#proofMoreBtn');   // 숨긴 칸까지 펴서 센다
+    assert.equal(await up.$$eval('#proofInputs tbody td.pv code', (l) => l.length), TX_PUB_INDEX.COUNT, '공개 입력이 아홉 칸이 아니다');
+    assert.equal(await up.$('#proofOldNote:not([hidden])'), null, '지금 회로의 π_tx 를 옛 형식으로 보였다');
+    await up.click('#proofVerifyBtn');
+    await up.waitForFunction(() => { const v = document.getElementById('proofVerdict'); return v.classList.contains('ok') || v.classList.contains('bad'); }, null, { timeout: 60_000 });
+    assert.equal(await up.$eval('#proofVerdict', (v) => v.classList.contains('ok')), true, `π_tx 검증: ${await text(up, '#proofVerdict')}`);
+    await shot(up, 'user_proof_pi_tx');
+    // 같은 로그인의 π_RP 기록에는 거래 줄이 없다
+    await up.click('#proofCloseBtn'); await up.waitForSelector('#proofModal', { state: 'hidden', timeout: 5_000 });
+    await openRow(rowOf(credNew.id));
+    assert.equal(await up.$eval('#proofTxRow', (e) => e.hidden), true, `π_RP 기록에 거래 줄이 보인다: ${await text(up, '#proofTxRow')}`);
+    await up.click('#proofCloseBtn');
     await up.close();
   });
   // 2026-11-23(사용자 요청): zkWrapper 의 관리자 화면에는 폐기할 곳이 없었다(계정 카드는 11-11 에 숨겼다) — zkWrapper 일 때만 계정 카드를 다시 보인다.
@@ -426,11 +471,12 @@ try {
     const x = await H.tx(execHash);
     assert.equal(x.account.toLowerCase(), (await accountAddr(info1.factoryAddress, ppid1)).toLowerCase(), '내 계정으로 간 거래가 아니다');
     assert.equal((await H.last({ account: x.account }))?.hash, execHash, 'last() 가 그 거래를 찾지 못했다');
-    assert.ok(H.show(x).includes('REG_ROOT') && !H.show(x).includes('REV_ROOT') && H.show(x).split('\n').length === PUB_INDEX.COUNT, H.show(x).slice(0, 200));
+    // 2026-12-25: execute 의 pub 은 거래 증명 π_tx 의 아홉 칸(TX_PUB_INDEX) — 그전에는 로그인용 π_RP 의 27칸이었다
+    assert.ok(H.show(x).includes('REG_ROOT') && !H.show(x).includes('REV_ROOT') && H.show(x).split('\n').length === TX_PUB_INDEX.COUNT, H.show(x).slice(0, 200));
     assert.equal(await H.verify(x), true, '증명 그대로면 true');
     // roots() 의 regRootNow 는 응용 체인 거울의 값이다 — 게시한 root 가 아직 중계되지 않았으면 증명 안의 값과 같을 수 있다. 그래서 게시된 root(등록부 체인 — zkIdP 의 상태)를 넣는다.
     const logAddr = (await wallet.get('/user/config')).body.logAddress;   // 테스트 스택은 등록부 로그(Mode3Log)도 같은 체인에 있다 — /mode3/health 의 root 는 화면용으로 잘린 값이다
-    const R = PUB_INDEX.REG_ROOT, r = await H.roots(x), published = BigInt(await new ethers.Contract(logAddr, ['function regRoot() view returns (bytes32)'], chainRead).regRoot()).toString();
+    const R = TX_PUB_INDEX.REG_ROOT, r = await H.roots(x), published = BigInt(await new ethers.Contract(logAddr, ['function regRoot() view returns (bytes32)'], chainRead).regRoot()).toString();
     assert.deepEqual(Object.keys(r).sort(), ['epoch', 'regRootInProof', 'regRootNow'], '폐기 root 칸이 없다'); assert.match(r.epoch, /^[0-9]+$/);
     assert.equal(r.regRootInProof, x.pub[R]); assert.notEqual(published, r.regRootInProof, '앞 사례의 가입으로 등록부 root 가 바뀌었어야 한다');
     const y = H.withRoot(x, published);
@@ -446,9 +492,9 @@ try {
     // 2026-12-07(스펙 no-rcl §9): session(x) — 그 거래의 계정 nonce 와 세션 키의 counter. 끝내지 않았으면 counter 0
     const ss = await H.session(x);
     assert.deepEqual(Object.keys(ss).sort(), ['account', 'bound', 'c', 'ended', 'nonce', 'pk_i']);   // 2026-12-23: endedAtNonce → c(세션 키가 서명한 값)
-    assert.equal(ss.account, x.account); assert.equal(ss.pk_i, x.pub[PUB_INDEX.PK_I]); assert.equal(ss.bound, '0'); assert.equal(ss.ended, false); assert.equal(ss.c, null);
+    assert.equal(ss.account, x.account); assert.equal(ss.pk_i, x.pub[TX_PUB_INDEX.PK_I]); assert.equal(ss.bound, '0'); assert.equal(ss.ended, false); assert.equal(ss.c, null);
     assert.ok(BigInt(ss.nonce) > BigInt(x.payload.nonce), `계정 nonce 가 그 거래 뒤로 오르지 않았다: ${ss.nonce}`);
-    assert.deepEqual(await H.session({ account: x.account, pk_i: x.pub[PUB_INDEX.PK_I] }), ss, '{ account, pk_i } 로도 같은 값');
+    assert.deepEqual(await H.session({ account: x.account, pk_i: x.pub[TX_PUB_INDEX.PK_I] }), ss, '{ account, pk_i } 로도 같은 값');
   });
   // 2026-12-04(사용자 요청 "브라우저에서 버튼 누르면 콘솔 뜨게"): 같은 도우미를 브라우저의 콘솔 페이지(/common/console.html)에서 쓴다 — 왼쪽의 줄은 입력 칸에 넣기만 하고 실행은 Enter 다.
   // 입력한 줄은 eval 하지 않는다(지갑 오리진의 CSP 그대로 — 페이지 오류·콘솔 오류가 없어야 한다).
@@ -473,14 +519,14 @@ try {
     assert.deepEqual(await p.$$eval('.con-var b', (l) => l.map((e) => e.textContent)), ['x']);
     // 왼쪽의 줄: 넣고 Enter
     const step = async (id) => { await p.click(`.con-step[data-step="${id}"] .con-put`); assert.notEqual(await p.inputValue('#cmd'), ''); await p.press('#cmd', 'Enter'); await idle(); return last(); };
-    { const v = await step('show'); assert.ok(v.includes(`[${String(PUB_INDEX.REG_ROOT).padStart(2)}] REG_ROOT`) && !v.includes('REV_ROOT'), v.slice(0, 300)); }
+    { const v = await step('show'); assert.ok(v.includes(`[${String(TX_PUB_INDEX.REG_ROOT).padStart(2)}] REG_ROOT`) && !v.includes('REV_ROOT'), v.slice(0, 300)); }
     assert.equal(await p.$$eval('.con-entry:last-child .con-pre .hl', (l) => l.length), 1, 'REG_ROOT 줄을 짚지 않았다');
     { const v = await step('roots'); assert.ok(v.includes('등록부 root') && v.includes('거울의 판(epoch)') && !v.includes('폐기'), v); }
     { const v = await step('verify'); assert.match(v, /^zkd›\s*await verify\(x\)\s*true/); assert.ok(v.includes('검증 컨트랙트가 이 증명을 받았습니다')); }
     // root 만 바꾼다 — 거울이 아직 옛 root 일 수 있으므로(위 사례의 주석) 게시된 root 를 직접 넣는다(시연 문서의 대안 줄과 같다)
     const published = '0x' + BigInt(await new ethers.Contract(c.logAddress, ['function regRoot() view returns (bytes32)'], chainRead).regRoot()).toString(16);
     await p.fill('#cmd', `y = withRoot(x, '${published}')   // 증명은 그대로`); await p.press('#cmd', 'Enter'); await idle();
-    { const v = await last(); assert.ok(v.includes('x 와 견주면 증명 a·b·c 는 같습니다') && v.includes(`[${PUB_INDEX.REG_ROOT}] REG_ROOT`) && v.includes('바뀜'), v); }
+    { const v = await last(); assert.ok(v.includes('x 와 견주면 증명 a·b·c 는 같습니다') && v.includes(`[${TX_PUB_INDEX.REG_ROOT}] REG_ROOT`) && v.includes('바뀜'), v); }
     { const v = await step('verify2'); assert.match(v, /await verify\(y\)\s*false/); assert.ok(v.includes('검증 컨트랙트가 거절했습니다')); }
     { const v = await step('send'); assert.ok(v.includes('되돌려졌습니다') && v.includes('NonceMismatch(') && v.includes('nonce 를 먼저 봅니다'), v); }
     assert.deepEqual(await p.$$eval('#steps .con-step.done', (l) => l.map((e) => e.dataset.step)), ['tx', 'show', 'roots', 'verify', 'swap', 'verify2', 'send']);
@@ -675,16 +721,18 @@ try {
     await page.close();
   });
   // 2026-11-24(화면 점검 5번): 홈이 길다 — 영지식 증명 표·시연 버튼·공개할 속성 조건은 처음에 접어 두고, 편 상태만 이 브라우저에 기억한다.
-  await t('래퍼 방식의 홈: 영지식 증명 표·시연 버튼·공개할 속성 조건은 처음에 접혀 있고, 편 상태는 새로고침해도 남는다', async () => {
-    const KEYS = ['mode3_proofs_open', 'mode3_demo_open', 'mode3_disclose_open'];
+  // 2026-12-25: "공개할 속성 조건" 상자는 없어졌다(체인 위 속성 공개를 뺐다) — 남은 둘의 접힘만 보고, 그 상자·"Selective disclosure proof 보내기" 가 문서에 없는지 본다
+  await t('래퍼 방식의 홈: 영지식 증명 표·시연 버튼은 처음에 접혀 있고 편 상태는 새로고침해도 남는다 — "트랜잭션 보내기" 카드에 공개할 속성 조건 상자·조건 증명 버튼이 없다', async () => {
+    const KEYS = ['mode3_proofs_open', 'mode3_demo_open'];
     const page = await openUser(await A.ctx.newPage(), '?demo=1');
     await page.evaluate((ks) => { for (const k of ks) localStorage.removeItem(k); }, KEYS);
     await page.reload(); await page.waitForSelector('#sessionsCard', { state: 'visible', timeout: 15_000 });
     await page.waitForFunction(() => /\d+개/.test(document.querySelector('#proofsFold > summary')?.textContent ?? ''), null, { timeout: 15_000 });
     const st = await page.evaluate(() => { const vis = (id) => document.getElementById(id)?.checkVisibility() === true;   // 닫힌 <details> 안도 offsetParent 는 있다(Chrome) — checkVisibility 로 본다
-      return { proofs: document.getElementById('proofsFold').open, demo: document.getElementById('demoFold').open, disc: document.getElementById('discloseBox').open,
-        list: vis('proofsList'), fake: vis('demoFakeProofBtn'), lo: vis('discLo0') }; });
-    assert.deepEqual(st, { proofs: false, demo: false, disc: false, list: false, fake: false, lo: false }, j(st));
+      return { proofs: document.getElementById('proofsFold').open, demo: document.getElementById('demoFold').open, list: vis('proofsList'), fake: vis('demoFakeProofBtn'),
+        gone: ['discloseBox', 'claimBtn', 'discLo0', 'dk0', 'setSlot', 'setMembers'].filter((id) => document.getElementById(id) !== null) }; });
+    assert.deepEqual(st, { proofs: false, demo: false, list: false, fake: false, gone: [] }, j(st));
+    { const card = await text(page, '#txCard'); assert.ok(!/Selective disclosure|공개할 속성 조건/.test(card), `거래 카드에 조건 공개의 글자가 남았다: ${card.replace(/\s+/g, ' ').slice(0, 200)}`); }
     await page.click('#proofsFold > summary'); await page.click('#demoFold > summary');
     // toggle 이벤트는 비동기라 클릭 직후 새로고침하면 저장 전일 수 있다 — 기억된 뒤에 새로고침한다
     await page.waitForFunction(() => localStorage.getItem('mode3_proofs_open') === '1' && localStorage.getItem('mode3_demo_open') === '1', null, { timeout: 5_000 });
@@ -1390,7 +1438,8 @@ try {
       noteSessions(await idbDump(userPage)); const sess = [...seenSessions.values()];
       assert.ok(sess.length >= 3 && new Set(sess.map((x) => String(x.arid))).size === 2, `두 서비스의 세션이 모여 있어야 한다: ${sess.length}`);
       const secrets = new Set();
-      for (const svc of [info1, info2]) for (const v of [svc.arid, svc.origin, svc.factoryAddress, svc.attrGateAddress]) if (v) secrets.add(String(v));
+      // 2026-12-25: 서비스 정보에 attrGateAddress 가 없다(AttrGate 를 지웠다)
+      for (const svc of [info1, info2]) for (const v of [svc.arid, svc.origin, svc.factoryAddress]) if (v) secrets.add(String(v));
       for (const x of sess) for (const v of [x.PPID, x.account, x.sessionAddress]) if (v) secrets.add(String(v));
       const seen = toWrapper(); assert.ok(seen.some((r) => new URL(r.url).pathname === '/cia/issue'), '발급 요청이 기록되지 않았다');
       for (const r of seen) for (const v of secrets) {

@@ -414,6 +414,37 @@ try {
     const o = await rp.post('/api/mode3/open', { PPID: r.body.PPID }, rp.adminHeaders);
     assert.notEqual(o.status, 413, JSON.stringify(o.body)); assert.ok(o.status < 300, JSON.stringify(o.body)); assert.ok(o.body.id, JSON.stringify(o.body));
   });
+  // 2026-12-25(거래용 회로 + 보안 검토 지적): 해시로 개봉 요청 — 거래의 호출 데이터에는 auid_s 가 없어(거래 증명 π_tx) 그 거래의 계정(PPID)의 가장 최근 로그인 증명으로 요청한다.
+  // 호출 데이터의 PPID 칸은 보낸 쪽이 적는 값이다 — 받는 주소가 이 서비스의 팩토리가 그 PPID 로 만든 계정이 아니면 받지 않는다
+  await t('해시로 개봉 요청: 이 서비스의 계정이 실행한 거래의 해시는 그 거래를 낸 세션의 로그인 증명으로 요청된다(2xx·id); 같은 호출 데이터를 Mode3Auth 를 흉내 내는 남의 컨트랙트로 보낸 거래의 해시는 404 not_execute(남의 PPID 의 개봉을 요청하지 않는다); 서비스에 로그인하지 않은 세션이 체인에 직접 낸 거래는 no_transcript(다른 세션의 로그인 증명으로 요청하지 않는다); execute 가 아닌 거래·없는 해시도 사유로 끝난다', async () => {
+    const ok = (await rp.get('/api/mode3/txs', rp.adminHeaders)).body.txs.find((x) => x.status === 'success' && x.kind === 'transfer' && !x.sentTo);
+    assert.ok(ok, '시험 전제: 앞 사례가 성공한 거래를 남겼다');
+    const good = await rp.post('/api/mode3/open', { txHash: ok.txHash }, rp.adminHeaders);
+    assert.ok(good.status < 300 && good.body.id, JSON.stringify(good.body));
+    // 흉내 내는 컨트랙트: 무엇을 받든 LOG2(Mode3Auth 의 topic0, nonceUsed = 0, 데이터 0 세 워드)를 내고 끝난다 — 런타임 72바이트, 생성 머리 11바이트
+    const topic0 = walletInterface.getEvent('Mode3Auth').topicHash.slice(2);
+    const runtime = '7f' + '00'.repeat(32) + '7f' + topic0 + '60606000a200';
+    assert.equal(runtime.length / 2, 0x48);
+    const other = await provider.getSigner(1);
+    const mimic = (await (await other.sendTransaction({ data: '0x604880600b6000396000f3' + runtime })).wait()).contractAddress;
+    const tx0 = await provider.getTransaction(ok.txHash);
+    const fake = await (await other.sendTransaction({ to: mimic, data: tx0.data, gasLimit: 300_000n })).wait();
+    assert.equal(fake.status, 1); assert.ok(parseExecuteReceipt(fake, mimic).auth, '시험 전제: 흉내 낸 이벤트가 그 주소의 Mode3Auth 로 읽힌다');
+    const bad = await rp.post('/api/mode3/open', { txHash: fake.hash }, rp.adminHeaders);
+    assert.equal(bad.status, 404, JSON.stringify(bad.body)); assert.equal(bad.body.reason, 'not_execute', JSON.stringify(bad.body));
+    const plain = await (await other.sendTransaction({ to: '0x000000000000000000000000000000000000dEaD', value: 1n })).wait();
+    assert.equal((await rp.post('/api/mode3/open', { txHash: plain.hash }, rp.adminHeaders)).body.reason, 'not_execute');
+    assert.equal((await rp.post('/api/mode3/open', { txHash: '0x' + 'ab'.repeat(32) }, rp.adminHeaders)).body.reason, 'no_tx');
+    // 같은 사용자(같은 계정)의 다른 세션: 토큰만 받고 서비스에는 로그인하지 않은 채(submit: false) 체인에 직접 낸다 — 계정은 받지만(이 스택에는 추적 기록 등록부가 없다)
+    // 서비스에는 그 세션 키의 로그인 증명이 없다. 같은 PPID 의 다른 로그인(L0)의 증명으로 요청하지 않는다
+    const T2 = await loginAtService(stack, u, { provider, submit: false });
+    const x2 = await executeCalldata({ provider, factoryAddress: info.factoryAddress, proof: T2.tx.proof, publicSignals: T2.tx.publicSignals, session: T2.session });
+    assert.equal(x2.deployNeeded, false, '시험 전제: 앞 사례가 이 계정을 배포했다');
+    const direct = await (await other.sendTransaction({ to: x2.walletAddr, data: x2.calldata, gasLimit: 900_000n })).wait();
+    assert.equal(direct.status, 1); assert.equal(parseExecuteReceipt(direct, x2.walletAddr).executed?.success, true, '시험 전제: 체인은 그 거래를 실행했다');
+    const none = await rp.post('/api/mode3/open', { txHash: direct.hash }, rp.adminHeaders);
+    assert.equal(none.status, 404, JSON.stringify(none.body)); assert.equal(none.body.reason, 'no_transcript', JSON.stringify(none.body));
+  });
   await t('E1: 비정규 숫자 문자열(앞자리 0)·원소를 덧붙인 좌표·필드 밖 좌표가 든 proof 는 400 malformed', async () => {
     const q = 21888242871839275222246405745257275088696311157297823662689037894645226208583n;
     const variants = [

@@ -1559,6 +1559,16 @@ try {
     const r = await E.core.wrapperLogin({ ...loginBody(ch), disclose: D }, { idToken: await mint('g-end', bg.body.googleNonce), verifiedOrigin: info.origin, profile: rec.body.profile, recordAuid: rec.body.auid });
     assert.equal(r.status, 200, j(r.body)); assert.equal(E.proves - p, 2, '로그인 하나에 증명 둘(π_RP·π_tx)'); assert.equal(E.txProves - q, 1);
     assert.equal(typeof r.body.timings.txProveMs, 'number', j(r.body.timings));
+    // 기록(검토 지적 — 문장이 참이도록): 로그인 때 만들어 둔 거래 증명의 용도는 'tx_prepared'(아직 체인에 내지 않았다)이고, 로그인 흐름에서는 제 단계 prove_tx 로 적힌다 —
+    // 로그인 증명의 단계(prove_session)에 그 시간이 더해지지 않는다(더해지면 흐름 카드의 π_RP 시간이 두 증명의 합으로 보인다)
+    { const recs = (await E.core.proofs()).body.proofs.filter((x) => x.r_s === rs);
+      assert.deepEqual(recs.map((x) => `${x.kind}:${x.purpose}`).sort(), ['pi_cred:login', 'pi_tx:tx_prepared'], j(recs.map((x) => [x.kind, x.purpose])));
+      const recCred = recs.find((x) => x.kind === 'pi_cred'), recTx = recs.find((x) => x.kind === 'pi_tx');
+      assert.deepEqual(recTx.txHashes ?? [], [], '보내지 않은 거래 증명의 기록에 거래 해시가 있다');
+      const steps = Object.fromEntries((await E.core.loginFlow()).body.flow.steps.map((x) => [x.key, x.ms]));
+      assert.ok('prove_session' in steps && 'prove_tx' in steps, j(Object.keys(steps)));
+      assert.ok(steps.prove_tx >= recTx.ms * 0.8, `prove_tx ${steps.prove_tx}ms · 기록 ${recTx.ms}ms`);
+      assert.ok(steps.prove_session < recCred.ms + recTx.ms * 0.6, `prove_session ${steps.prove_session}ms 에 거래 증명의 시간이 더해진 것 같다(π_RP ${recCred.ms}ms · π_tx ${recTx.ms}ms)`); }
     assert.equal(r.body.publicSignals.length, PUB_INDEX.COUNT, '서비스에 내는 것은 로그인 증명이다');
     assert.notEqual(String(r.body.publicSignals[PUB_INDEX.DISC_MASK]), '0', '시험 전제: 로그인 증명에 술어가 있다');
     let s = await sessionOf(E, ch); const dk = Object.keys(s.proofCaches).find((k) => k !== '0');
@@ -1592,6 +1602,8 @@ try {
     assert.equal(s.txProof.regRoot, r.body.regRoot, '재검증이 거래 증명의 칸을 건드렸다');
     p = E.proves; q = E.txProves; const tx3 = await E.core.prepareTx({ r_s: rs, to, value: '0' }); assert.equal(tx3.status, 200, j(tx3.body)); assert.equal(E.txProves - q, 1, '등록부 root 가 바뀌었는데 옛 거래 증명을 썼다'); assert.equal(E.proves - p, 1); assert.equal(tx3.body.regRoot, o.r.body.regRoot); assert.equal(tx3.body.cacheHit, false);
     s = await sessionOf(E, ch); assert.equal(s.txProof.regRoot, o.r.body.regRoot); assert.deepEqual(Object.keys(s.proofCaches), [dk], '거래 준비가 로그인 증명의 칸을 건드렸다');
+    // 거래 준비 때 새로 만든 거래 증명의 용도는 'tx' 다(로그인 때 만들어 둔 것과 구별된다)
+    assert.deepEqual((await E.core.proofs()).body.proofs.filter((x) => x.r_s === rs && x.kind === 'pi_tx').map((x) => x.purpose).sort(), ['tx', 'tx_prepared']);
     for (const e of Object.values(s.proofCaches)) assert.equal(e.regRoot, o.r.body.regRoot, '옛 root 의 칸이 남았다');
     // 시연의 "마지막 증명 그대로 다시 내기"(재검증): 서비스에 내는 것이므로 가장 최근 로그인 증명이다 — 거래 증명이 아니다
     const sk = await E.core.revalidate({ r_s: rs, skipSync: true, arid: info.arid, origin: info.origin });

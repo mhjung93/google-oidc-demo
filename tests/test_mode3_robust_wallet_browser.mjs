@@ -8,7 +8,7 @@ import { chromium } from '@playwright/test';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { buildWebAuthnStub } from './helpers/webauthn_stub.js';
-import { walletInterface } from '../lib/mode3_onchain.js';
+import { walletInterface, TX_PUB_INDEX } from '../lib/mode3_onchain.js';
 import { uidOf } from '../lib/mode3_oidc_nonce.js';
 import { newRecoveryCode } from '../lib/mode3_salt_envelope.js';
 
@@ -645,14 +645,31 @@ try {
   });
   // ---- 셀프 피드백 4차(2026-12-21) O2·O3·O4: 블록에 실렸지만 계정 안 호출만 실패한 거래 · "보낸 트랜잭션" 표의 링크·까닭 ----
   const INNER_NOTE = 'Executed 이벤트의 success 가 false';
+  /** 부르면 늘 Error(REVERT_TEXT) 로 되돌리는 컨트랙트를 배포하고 주소를 돌려준다(2026-12-25 — AttrGate 대신). 실행 코드는 되돌림 데이터를 코드에서 복사해 REVERT 한다:
+   *  PUSH1 n PUSH1 0x0c PUSH1 0 CODECOPY PUSH1 n PUSH1 0 REVERT ‖ 데이터, 배포 코드는 같은 꼴로 실행 코드를 RETURN 한다. */
+  const REVERT_TEXT = 'test: always reverts';
+  async function deployReverter() {
+    const b1 = (v) => v.toString(16).padStart(2, '0');
+    const data = ethers.concat(['0x08c379a0', ethers.AbiCoder.defaultAbiCoder().encode(['string'], [REVERT_TEXT])]), n = ethers.getBytes(data).length;
+    const runtime = ethers.concat([`0x60${b1(n)}600c60003960${b1(n)}6000fd`, data]), rl = ethers.getBytes(runtime).length;
+    const init = ethers.concat([`0x60${b1(rl)}600c60003960${b1(rl)}6000f3`, runtime]);
+    const sent = await (await chainRead.getSigner(19)).sendTransaction({ data: init });
+    let rc = null;
+    for (let i = 0; i < 60 && !rc; i++) { rc = await chainRead.getTransactionReceipt(sent.hash); if (!rc) await new Promise((r) => setTimeout(r, 250)); }
+    assert.ok(rc?.status === 1 && rc.contractAddress, `시험 전제: 되돌리는 컨트랙트를 배포하지 못했다 ${j(rc)}`);
+    assert.equal(await chainRead.getCode(rc.contractAddress), ethers.hexlify(runtime), '시험 전제: 배포된 코드가 다르다');
+    return rc.contractAddress;
+  }
   const clearV = (up) => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
-  await t('O2·O3 /user "트랜잭션 보내기": 계정 안 호출 실패 — AttrGate 에 공개 없이 claim 은 "출생연도 조건이 빠졌습니다"(need slot0), 잔액보다 큰 금액은 "계정 안 송금이 실패했습니다" — 결과 칸에 거래 링크와 탐색기 안내 한 줄, 표는 "계정 안 호출 실패" + 같은 문장 + 링크; 성공한 줄·거절된 줄에도 링크, 거절된 줄은 이름과 까닭 문장', async () => {
+  // 2026-12-25: AttrGate 를 지웠다(체인 위 속성 공개를 뺐다) — 글자로 되돌리는 받는 쪽은 시험이 바이트코드로 배포한 컨트랙트다. 사유는 inner_reverted + 그 글자
+  await t('O2·O3 /user "트랜잭션 보내기": 계정 안 호출 실패 — 글자로 되돌리는 컨트랙트로 보내면 inner_reverted 의 제목과 그 글자, 잔액보다 큰 금액은 "계정 안 송금이 실패했습니다" — 결과 칸에 거래 링크와 탐색기 안내 한 줄, 표는 "계정 안 호출 실패" + 같은 문장 + 링크; 성공한 줄·거절된 줄에도 링크, 거절된 줄은 이름과 까닭 문장', async () => {
     // 따로 브라우저(계정)를 쓴다 — 이 사례의 거래 넷이 A 계정의 분당 중계 한도(10)를 먹어 뒤 사례(L7)의 중계가 relay_rate_limited 로 끝났다
     const OA = await newBrowserWith('e2'.repeat(32));
     await (await freshLogin(OA)).close();
-    const gate = (await rp.get('/api/mode3/rp_info')).body.attrGateAddress; assert.ok(gate, '시험 전제: AttrGate');
+    const reverter = await deployReverter();
     const up = await openUser(OA.ctx);
-    const cases = [['AttrGate need slot0', async () => { await up.fill('#txData', '0x4e71d92d'); await userSend(up, '0', gate); }, '출생연도 조건이 빠졌습니다', 'need slot0'],
+    const revTitle = await up.evaluate(() => Demo.reason('inner_reverted')?.title ?? null); assert.ok(revTitle, '시험 전제: 사유 inner_reverted 의 제목');
+    const cases = [['글자로 되돌리는 받는 쪽', async () => { await up.fill('#txData', '0x12345678'); await userSend(up, '0', reverter); }, revTitle, REVERT_TEXT],
       ['잔액보다 큰 금액', async () => { await up.fill('#txData', ''); await userSend(up, '5', TO); }, '계정 안 송금이 실패했습니다', '보내려는 금액이 내 계정의 ETH 잔액보다 클 때']];
     const hashes = [];
     for (const [what, go, title, cause] of cases) {
@@ -687,16 +704,18 @@ try {
     await up.close(); await OA.ctx.close();
   });
   // 셀프 피드백 4차 O16: 보내는 중에 누른 "조건 증명 보내기"·엔터는 칸을 바꾸지 않고 "진행 중" 한 줄
-  await t('O16 /user 보내는 중에 "조건 증명 보내기"·받는 주소 칸의 엔터 — 칸(받는 주소·데이터)을 바꾸지 않고 결과 칸 아래에 "진행 중입니다 — 이번 누름은 보내지 않았습니다"', async () => {
+  // 2026-12-25: "조건 증명 보내기"(#claimBtn)는 없어졌다 — 보내는 중의 "트랜잭션 보내기" 다시 누름과 받는 주소 칸의 엔터를 본다
+  await t('O16 /user 보내는 중에 "트랜잭션 보내기" 다시 누름·받는 주소 칸의 엔터 — 칸(받는 주소·데이터)을 바꾸지 않고 결과 칸 아래에 "진행 중입니다 — 이번 누름은 보내지 않았습니다"', async () => {
     const OB = await newBrowserWith('e3'.repeat(32));   // 따로 계정(A 계정의 분당 중계 한도를 쓰지 않게 — 위 O2·O3 와 같은 까닭)
     await (await freshLogin(OB)).close();
     const up = await openUser(OB.ctx);
     const hold = await holdRoute(OB, (u) => u.pathname.endsWith('/api/mode3/relay'));
+    const n0 = OB.reqs.length;
     try {
       await up.fill('#txData', ''); await userSend(up, '0', TO);
       await hold.came;
       const before = await up.evaluate(() => [document.getElementById('txTo').value, document.getElementById('txData').value]);
-      await up.click('#claimBtn');
+      await up.click('#txBtn');
       await waitText(up, '.busy-note', '이번 누름은 보내지 않았습니다', 10_000);
       assert.deepEqual(await up.evaluate(() => [document.getElementById('txTo').value, document.getElementById('txData').value]), before, '진행 중에 칸을 바꿨다');
       await up.evaluate(() => document.querySelector('.busy-note')?.remove());
@@ -704,6 +723,7 @@ try {
       await waitText(up, '.busy-note', '이번 누름은 보내지 않았습니다', 10_000);
     } finally { await hold.release(); }
     await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 60_000 });
+    assert.equal(posts(OB, n0, '/api/mode3/relay'), 1, '진행 중의 다시 누름·엔터가 거래를 또 보냈다');
     await up.close(); await OB.ctx.close();
   });
   // 셀프 피드백 4차 O19: 저장소가 막혀 Google 왕복의 대기분을 쓰지 못하면 internal 이 아니라 저장소 사유
@@ -885,21 +905,20 @@ try {
   });
 
   // ---- 무반응 자리(B#6) ----
-  await t('B#6 세션 없는 /user: "조건 증명 보내기"·받는 주소 칸의 엔터는 "보낼 세션이 없습니다", "출생연도를 내 값으로" 는 까닭 한 줄(체크 안 함·값 없음)', async () => {
+  // 2026-12-25: "조건 증명 보내기"·"출생연도를 내 값으로"(공개할 속성 조건 상자)는 없어졌다 — "트랜잭션 보내기" 와 받는 주소 칸의 엔터만 본다
+  await t('B#6 세션 없는 /user: "트랜잭션 보내기"·받는 주소 칸의 엔터는 "보낼 세션이 없습니다" — 요청을 보내지 않는다', async () => {
     const X = await newBrowserWith('d6'.repeat(32));
     try {
       const up = await X.ctx.newPage();
       await up.goto(`${wallet.base}/user`); await lockConnect(X, up);
       const reset = () => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
-      await up.evaluate(() => document.getElementById('claimBtn').click());
+      const n0 = X.reqs.length;
+      await up.evaluate(() => document.getElementById('txBtn').click());
       await waitText(up, '#txVerdict', '보낼 세션이 없습니다', 10_000);
       await reset();
       await up.fill('#txTo', TO); await up.focus('#txTo'); await up.keyboard.press('Enter');
       await waitText(up, '#txVerdict', '보낼 세션이 없습니다', 10_000);
-      await up.evaluate(() => { document.getElementById('dk0').checked = false; document.getElementById('discExactBtn').click(); });
-      await waitText(up, '#discNote0', '체크하세요', 5_000);
-      await up.evaluate(() => { document.getElementById('dk0').checked = true; document.getElementById('discExactBtn').click(); });
-      await waitText(up, '#discNote0', '넣어 둔 출생연도가 없습니다', 5_000);
+      assert.equal(posts(X, n0, '/api/mode3/relay'), 0, '세션이 없는데 중계로 보냈다');
       await up.close();
     } finally { await X.ctx.close(); }
   });
@@ -926,65 +945,9 @@ try {
   });
 
   // ---- 요구 반영 점검 3차(2026-12-20) 판정 S1·S4·S2·S7: /user 의 조건 공개·폐기 뒤의 보내기 카드·"내 계정 폐기" ----
-  const UNSAT = '내 속성으로 증명할 수 없습니다';   // disclosure_unsatisfiable 의 까닭(래퍼) — 빈 속성·조건 불만족을 가르지 않는 한 문장
-  const relayPosts = (B, n0) => posts(B, n0, '/api/mode3/relay');
+  // 2026-12-25: S1·S4(거래의 조건 공개 — "조건 증명 보내기"·공개할 속성 조건 상자)는 그 기능이 없어져 지웠다. 거래 카드에 그것이 없는지는 아래 T4 자리의 사례가 본다
   /** /user 의 결과 칸을 비운다(다음 동작의 결과만 보려고). */
   const clearTxVerdict = (up) => up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; });
-  await t('S1 /user "조건 증명 보내기": 속성이 하나도 없으면 조건을 빼고 보내지 않고 "속성 증명을 만들지 못했습니다" 한 사유 — 줄 옆에 "제외했습니다" 가 없고 거래 0건', async () => {
-    const E = await newBrowserWith('d1'.repeat(32));
-    try {
-      await (await freshLogin(E)).close();
-      const up = await openUser(E.ctx);
-      await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
-      const n0 = E.reqs.length;
-      await up.click('#claimBtn');
-      const v = await settled(up, '#txVerdict', 60_000);
-      assert.ok(v.includes(UNSAT), v);
-      const notes = await up.evaluate(() => [document.getElementById('discNote0').textContent, document.getElementById('discNote1').textContent].join('|'));
-      assert.ok(!/제외/.test(notes), `빈 속성과 조건 불만족을 나눠 말했다: ${notes}`);
-      assert.equal(relayPosts(E, n0), 0, '거래를 냈다');
-      await up.close();
-    } finally { await E.ctx.close(); }
-  });
-  await t('S1 /user "트랜잭션 보내기": 범위 밖 출생연도·다른 국가를 체크하면 조건을 빼고 보내지 않고(전에는 조건 없이 성공) "속성 증명을 만들지 못했습니다" — 거래 0건; S4 허용 국가를 짐작으로 채우면 결과 칸에 한 줄', async () => {
-    const F = await newBrowserWith('d2'.repeat(32));
-    try {
-      await (await freshLogin(F)).close();
-      { const u = await openUser(F.ctx); await u.fill('#wa_birthYear', '1990'); await u.selectOption('#wa_country', 'KR'); await u.click('#attrSaveBtn'); await waitText(u, '#attrCardVerdict', '저장했습니다', 150_000); await u.close(); }
-      await (await freshLogin(F)).close();   // 저장이 자격증명을 내렸다 — 새 값의 세션
-      const up = await openUser(F.ctx);
-      await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
-      // 조건 칸은 접힌 절 안에 있다 — 값은 스크립트로 넣는다(사용자가 펼쳐 넣은 것과 같은 상태)
-      for (const [what, set] of [['범위 밖 출생연도', () => up.evaluate(() => { document.getElementById('dk0').checked = true; document.getElementById('discLo0').value = '2000'; document.getElementById('discHi0').value = '2005'; })],
-        // 국가는 집합 조건(허용 국가)으로 건다 — "조건 증명 보내기" 가 쓰는 길. 국가 줄(dk1)의 정확한 값 조건은 스키마가 범위 조건으로 받지 않는다(predicate_type — 이 판정 밖, 보고서 걱정)
-        ['허용 국가 밖', () => up.evaluate(() => { document.getElementById('setSlot').value = '1'; document.getElementById('setMembers').value = 'JP,US'; })]]) {
-        await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setSlot').value = ''; });
-        await set(); await clearTxVerdict(up);
-        const n0 = F.reqs.length;
-        await userSend(up);
-        const v = await settled(up, '#txVerdict', 60_000);
-        assert.ok(v.includes(UNSAT), `${what}: ${v}`);
-        assert.equal(relayPosts(F, n0), 0, `${what}: 거래를 냈다`);
-        const notes = await up.evaluate(() => [document.getElementById('discNote0').textContent, document.getElementById('discNote1').textContent].join('|'));
-        assert.ok(!/제외/.test(notes), `${what}: ${notes}`);
-        await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
-      }
-      // S4: 서비스의 허용 국가를 모르고 허용 원소 칸이 비어 있으면 내 국가로 채우고 보내지 않는다 — 그 사실과 할 일을 결과 칸에 한 줄.
-      // 이 서비스는 로그인 때 허용 국가를 준다 — 저장된 세션 기록의 정책만 지워 "모르는" 세션을 만든다(옛 기록·정책 없는 서비스와 같다)
-      await up.evaluate(() => new Promise((ok, no) => { const o = indexedDB.open('mode3-user', 1); o.onerror = () => no(o.error); o.onsuccess = () => { const st = o.result.transaction('kv', 'readwrite').objectStore('kv'); const g = st.get('sessions'); g.onsuccess = () => { const v = g.result ?? {}; for (const x of Object.values(v)) x.policy = null; st.put(v, 'sessions').onsuccess = () => ok(); }; g.onerror = () => no(g.error); }; }));
-      await up.waitForTimeout(3000);   // 2초 주기 새로고침이 세션 목록을 다시 읽는다
-      await up.evaluate(() => { for (const id of ['dk0', 'dk1']) document.getElementById(id).checked = false; document.getElementById('setMembers').value = ''; });
-      await clearTxVerdict(up);
-      const n1 = F.reqs.length;
-      await up.click('#claimBtn');
-      await waitText(up, '#txVerdict', '허용 국가', 10_000);
-      const g = await flat(up, '#txVerdict'), filled = await up.$eval('#setMembers', (e) => e.value);
-      assert.ok(filled && g.includes(filled) && /허용 국가/.test(g), `${filled}: ${g}`);
-      await up.waitForTimeout(1000);
-      assert.equal(relayPosts(F, n1), 0, '짐작으로 채운 조건을 보냈다');
-      await up.close();
-    } finally { await F.ctx.close(); }
-  });
   await t('S7 /user "내 계정 폐기" 는 등록이 없는 브라우저에서도 보이고, 누르면 Google 로 떠나지 않고 "폐기할 계정의 등록이 없습니다" 한 사유', async () => {
     const X = await newBrowserWith('d3'.repeat(32));
     try {
@@ -1383,26 +1346,24 @@ try {
   });
 
   // ---- 2026-12-21 사용자 결정 ④(T4): /user 조건 칸에 늘 실패하던 범위 줄(국가·예비)이 없다 — 국가는 집합 소속 조건("조건 증명 보내기")으로 건다 ----
-  await t('T4 /user 조건 칸: 국가·예비 1·2 의 범위 줄이 보이지 않고, 숨은 체크가 남아도 조건에 실리지 않는다(전송 성공) — "조건 증명 보내기" 는 맞는 국가에서 성공한다', async () => {
+  // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx) — 조건 칸(#discloseBox)과 "조건 증명 보내기"(#claimBtn)가 통째로 없어졌다. 그 자리에서 없어진 것과 조건 없는 거래의 끝을 본다
+  await t('T4 /user "트랜잭션 보내기" 카드에 공개할 속성 조건 상자·"Selective disclosure proof 보내기" 가 없고(버튼은 "트랜잭션 보내기" 하나) 조건 없이 보낸 거래가 "전송 성공" 으로 끝난다 — 중계 본문의 execute pub 은 거래 증명 π_tx 의 9칸', async () => {
     const F = await newBrowserWith('ea'.repeat(32), 'google-user-t4');
     try {
       await (await freshLogin(F)).close();
-      { const u = await openUser(F.ctx); await u.fill('#wa_birthYear', '1990'); await u.selectOption('#wa_country', 'KR'); await u.click('#attrSaveBtn'); await waitText(u, '#attrCardVerdict', '저장했습니다', 150_000); await u.close(); }
-      await (await freshLogin(F)).close();
       const up = await openUser(F.ctx);
       await up.waitForFunction(() => (document.getElementById('txSession')?.value ?? '') !== '', null, { timeout: 15_000 });
-      const rows = await up.evaluate(() => { for (const d of document.querySelectorAll('#txCard details')) d.open = true; return [0, 1, 2, 3].map((k) => document.getElementById(`dk${k}`).closest('div').checkVisibility()); });   // 조건 칸은 접힌 절 안이다 — 펼쳐 본다
-      assert.deepEqual(rows, [true, false, false, false], `조건 칸의 줄(출생연도·국가·예비 1·예비 2): ${j(rows)}`);
-      const desc = await flat(up, '#discloseBox'); assert.ok(!/국가는 선택|예비는 공개 여부|자동으로 빠집니다/.test(desc), desc);
-      // 숨은 국가 줄의 체크가 남아 있어도(스크립트로) 조건에 싣지 않는다 — 그전에는 predicate_type 으로 끝났다
-      await up.evaluate(() => { document.getElementById('dk0').checked = false; document.getElementById('dk1').checked = true; document.getElementById('setSlot').value = ''; });
-      await userSend(up, '0');   // 0 ETH — 계정에 잔액이 없어도 안쪽 호출이 실패하지 않는다
+      const left = await up.evaluate(() => ['discloseBox', 'claimBtn', 'dk0', 'discLo0', 'discHi0', 'discCountry', 'setSlot', 'setMembers', 'minAgeIn', 'ageBtn', 'discExactBtn'].filter((id) => document.getElementById(id) !== null));
+      assert.deepEqual(left, [], `거래 카드에 없어진 칸이 남았다: ${j(left)}`);
+      { const card = await flat(up, '#txCard'); assert.ok(!/Selective disclosure|공개할 속성 조건/.test(card), card); }
+      assert.deepEqual(await up.$$eval('#txCard button', (bs) => bs.filter((b) => b.checkVisibility()).map((b) => b.id)), ['txBtn'], '거래 카드의 버튼이 "트랜잭션 보내기" 하나가 아니다');
+      const relayed = F.ctx.waitForEvent('request', { predicate: (r) => r.url().endsWith('/api/mode3/relay') && r.method() === 'POST', timeout: 120_000 });
+      await up.fill('#txData', ''); await userSend(up, '0');   // 0 ETH — 계정에 잔액이 없어도 안쪽 호출이 실패하지 않는다
+      const body = JSON.parse((await relayed).postData() ?? '{}');
+      const pub = walletInterface.decodeFunctionData('execute', body.data)[5];
+      assert.equal(pub.length, TX_PUB_INDEX.COUNT, `중계 본문의 pub 이 ${pub.length}칸이다`);
       const v = await settled(up, '#txVerdict', 120_000); assert.ok(v.includes('전송 성공'), v);
       await up.waitForFunction(() => document.getElementById('txBtn').dataset.busy !== '1', null, { timeout: 10_000 });
-      await up.evaluate(() => { const e = document.getElementById('txVerdict'); e.textContent = ''; e.className = ''; document.getElementById('dk1').checked = false; document.getElementById('setMembers').value = ''; });
-      await up.click('#claimBtn');
-      const c = await settled(up, '#txVerdict', 120_000); assert.ok(c.includes('전송 성공'), `조건 증명(허용 국가) — ${c}`);
-      assert.equal(await up.$eval('#setSlot', (e) => e.value), '1', '국가 조건이 집합 소속 칸으로 걸리지 않았다');
       await up.close();
     } finally { await F.ctx.close(); }
   });

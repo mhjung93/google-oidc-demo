@@ -324,6 +324,9 @@ t('거래 증명 pi_tx: 산출물 셋과 PiTxVerifier.sol 의 짝을 내리기 �
   assert.match(lines[n + 1], /\|\| \{ echo "BLOCKED: contracts\/PiTxVerifier\.sol 이 build\/mode3\/pi_tx_vkey\.json 과 짝이 아니다[^"]*"; exit 1; \}/);
   assert.ok(f < n && n < c && c < r, `순서: 산출물(${f + 1}) → 짝(${n + 1}) → 컴파일(${c + 1}) → 동기화(${r + 1})`);
   assert.ok(n < firstStop, `짝 검사(${n + 1})가 내림(${firstStop + 1})보다 뒤 — 라이브를 내리기 전에 멈춰야 한다`);
+  // 번들 빌드보다도 먼저(검토 지적): 라이브 지갑은 작업 트리의 번들을 내보낸다 — 번들을 바꾼 뒤에 멈추면 새 화면과 옛 서버가 섞인다
+  const bundle = idx(/node scripts\/build_user_app\.mjs/);
+  assert.ok(bundle >= 0 && n < bundle, `짝 검사(${n + 1})가 번들 빌드(${bundle + 1})보다 뒤`);
   const files = lines[idx(/^  FILES="package\.json /)];
   for (const x of ['build/mode3/pi_tx_vkey.json', 'build/mode3/pi_tx_final.zkey', 'build/mode3/pi_tx_js/pi_tx.wasm', 'build/mode3/pi_cred_vkey.json']) assert.ok(files.includes(x), `동기화 목록에 ${x} 가 없다`);
   assert.ok(!/AttrGate/.test(src), '시작 스크립트에 AttrGate 가 남아 있다');

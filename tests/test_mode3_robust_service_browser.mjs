@@ -482,8 +482,9 @@ try {
     await p.fill('#adminGate .gate-pwd', RP_ADMIN_SECRET); await p.click('#adminGate .gate-form button[type=submit]');
     await p.waitForSelector('#adminGate', { state: 'hidden', timeout: 20_000 });
     const at = new Date().toISOString(), acct = '0x' + '11'.repeat(20), h = (b) => '0x' + b.repeat(32);
+    // 2026-12-25: 중계 기록의 kind 는 늘 transfer(claim 없음), AttrGate 전용 사유(inner_need_slot0 …)는 없어졌다 — 받는 쪽이 글자로 되돌리면 inner_reverted + 그 글자(innerText)
     const txs = [
-      { at, txHash: h('a1'), account: acct, PPID: '1', kind: 'claim', target: TO, value: '0', deployTxHash: null, status: 'failed', blockNumber: 1, rejected: null, inner: 'inner_need_slot0', innerText: 'need slot0' },
+      { at, txHash: h('a1'), account: acct, PPID: '1', kind: 'transfer', target: TO, value: '0', deployTxHash: null, status: 'failed', blockNumber: 1, rejected: null, inner: 'inner_reverted', innerText: 'test: always reverts' },
       { at, txHash: h('a2'), account: acct, PPID: null, kind: 'custody_withdraw', target: TO, value: '1000000000000000', deployTxHash: null, status: 'success', blockNumber: 2 },
       { at, txHash: h('a3'), account: acct, PPID: '1', kind: 'trace_register', target: TO, value: '0', deployTxHash: null, status: 'success', blockNumber: 3 },
       { at, txHash: h('a4'), account: acct, PPID: '1', kind: 'trace_request', target: TO, value: '0', deployTxHash: null, status: 'success', blockNumber: 4 },
@@ -497,7 +498,8 @@ try {
       await p.waitForFunction((x) => [...document.querySelectorAll('#txs code')].some((c) => c.title === x), h('a5'), { timeout: 15_000 });
       const rowOf = (x) => p.evaluate((y) => { const tr = [...document.querySelectorAll('#txs tbody tr')].find((r) => [...r.querySelectorAll('code')].some((c) => c.title === y)); return tr ? { text: tr.textContent.replace(/\s+/g, ' '), href: tr.querySelector('a')?.getAttribute('href') ?? null } : null; }, x);
       for (const x of txs) { const r = await rowOf(x.txHash); assert.equal(r?.href, `${EXPLORER}/tx/${x.txHash}`, `해시가 탐색기 링크가 아니다: ${j(r)}`); }
-      { const r = await rowOf(h('a1')); assert.ok(r.text.includes('출생연도 조건이 빠졌습니다'), `계정 안 호출 실패의 사유 제목이 없다: ${r.text}`); }
+      { const r = await rowOf(h('a1')), title = await p.evaluate(() => Demo.reason('inner_reverted')?.title ?? null);
+        assert.ok(title && r.text.includes(title) && r.text.includes('test: always reverts'), `계정 안 호출 실패의 사유 제목(${title})·되돌림 글자가 없다: ${r.text}`); }
       { const r = await rowOf(h('a2')); assert.ok(r.text.includes('보관 계정의 출금') && !r.text.includes('Google') && r.text.includes('RP 가 서명'), r.text); }
       { const r = await rowOf(h('a3')); assert.ok(r.text.includes('추적 기록 등록'), r.text); }
       { const r = await rowOf(h('a4')); assert.ok(r.text.includes('추적 기록 개봉 요청'), r.text); }
@@ -695,6 +697,49 @@ try {
     assert.ok(v.startsWith('✓') && v.includes('0 ETH 를 보냈습니다'), `0 ETH 출금: ${v}`);
     assert.equal(relayPosts(A, n0), 1, '0 ETH 출금이 중계로 가지 않았다');
     await page.close();
+  });
+
+  // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx) — 서비스 화면이 출금 요청(mode3-tx)에 속성 조건(disclose)을 실어 보내면 지갑이 받지 않는다(사유 tx_disclosure_removed).
+  // 이 서비스 화면의 출금 버튼은 조건을 싣지 않는다(화면의 요청 만들기는 모듈 안이라 바꿀 수 없다) — 승인 창이 받는 mode3-tx 메시지에 조건을 덧붙인다(옛 화면·남의 화면이 보낼 수 있는 요청과 같다).
+  // 이 장치가 이 파일의 다른 사례에 닿지 않게 따로 브라우저(계정)를 쓴다
+  await t('D-tx 서비스 화면이 출금 요청에 속성 조건(disclose)을 실어 보내면 승인 창에 "거래에는 속성 조건을 실을 수 없습니다"(tx_disclosure_removed) 가 보이고 서비스 화면의 출금 칸도 같은 사유 — 중계 0번, 그 계정으로 간 거래 없음, 로그인 그대로', async () => {
+    const D = await newBrowserWith('d3'.repeat(32));
+    const seen = { tx: 0 };
+    await D.ctx.exposeFunction('__sawTxRequest', () => { seen.tx++; });
+    await D.ctx.addInitScript((origin) => {
+      if (location.origin !== origin) return;
+      const add = window.addEventListener.bind(window), remove = window.removeEventListener.bind(window), wrapped = new WeakMap();
+      window.addEventListener = (type, fn, opts) => {
+        if (type !== 'message' || typeof fn !== 'function') return add(type, fn, opts);
+        const w = function (ev) {
+          if (ev.data?.type !== 'mode3-tx') return fn.call(this, ev);
+          try { window.__sawTxRequest(); } catch { /* 하네스 없음 */ }
+          const data = { ...ev.data, disclose: [{ lo: '0', hi: '2005' }, null, null, null, null, null] };
+          return fn.call(this, new MessageEvent('message', { data, origin: ev.origin, source: ev.source, lastEventId: ev.lastEventId, ports: [...ev.ports] }));
+        };
+        wrapped.set(fn, w); return add(type, w, opts);
+      };
+      window.removeEventListener = (type, fn, opts) => remove(type, (type === 'message' && wrapped.get(fn)) || fn, opts);
+    }, new URL(wallet.base).origin);
+    const page = await openPage(D.ctx); await loginOn(D, page, 'google-user-dtx');
+    const title = await page.evaluate(() => Demo.reason('tx_disclosure_removed')?.title ?? null);
+    assert.equal(title, '거래에는 속성 조건을 실을 수 없습니다', `사유 tx_disclosure_removed 의 제목: ${title}`);
+    await page.waitForFunction(() => /^0x[0-9a-fA-F]{40}$/.test(document.getElementById('accountPPID')?.title ?? ''), null, { timeout: 15_000 });
+    const acct = await page.$eval('#accountPPID', (e) => e.title);   // 화면의 내 계정 주소(PPID 스마트 계정)
+    const n0 = D.reqs.length, b0 = await chainRead.getBlockNumber();
+    const popup = await clickTx(D, page, '0.0001');
+    await popupSays(popup, title, 60_000);
+    assert.equal(seen.tx, 1, '시험 전제: 승인 창이 받은 mode3-tx 에 조건을 덧붙이지 못했다');
+    const v = await settled(page, '#txVerdict', 60_000);
+    assert.ok(v.includes(title) && !v.includes('보냈습니다'), `서비스 화면의 출금 칸: ${v}`);
+    assert.ok(!/예상치 못한|요청을 끝내지 못했습니다/.test(v), v);
+    assert.equal(relayPosts(D, n0), 0, '조건을 실은 출금이 중계로 갔다');
+    { const toAcct = [];
+      for (let b = b0 + 1; b <= (await chainRead.getBlockNumber()); b++) { const blk = await chainRead.getBlock(b, true); for (const x of blk?.prefetchedTransactions ?? []) if (String(x.to ?? '').toLowerCase() === acct.toLowerCase()) toAcct.push(x.hash); }
+      assert.deepEqual(toAcct, [], `그 계정(${acct})으로 거래가 나갔다`); }
+    assert.equal(await loggedIn(page), true, '로그아웃됐다');
+    await popup.close().catch(() => {});
+    await D.ctx.close();
   });
 
   // 2026-12-22(사용자 결정 D2): 승인 창이 열려 있어도 입금·구매·잔액은 보낸다(창이 필요 없는 동작) — 결과는 자기 칸에, 출금 칸의 진행 표시는 그대로다.
