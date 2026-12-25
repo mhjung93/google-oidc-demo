@@ -1,14 +1,14 @@
-// 배포용 산출물(build/mode3)이 지금의 회로 소스에서 나온 것인가 — pi_cred(V11, 공개 33)·pi_idp(공개 10). (circuit 그룹)
+// 배포용 산출물(build/mode3)이 지금의 회로 소스에서 나온 것인가 — pi_cred(로그인용, 공개 27)·pi_idp(공개 10)·pi_tx(거래용, 공개 9 — 2026-12-25). (circuit 그룹)
 //   node tests/test_mode3_artifacts.mjs
 // 2026-09-25 리뷰 E-3: 회로를 고쳐도 `bash scripts/build_mode3_circuit.sh` 를 안 돌리면 zkey·vkey·wasm 은 옛 회로의 것으로 남는데,
 // 테스트는 대부분 배포용 산출물로 증명을 만들어 검증하므로 전부 초록색이다. 여기서 둘을 잇는다.
-// 컴파일 결과는 tests/test_pi_cred_witness.mjs·test_pi_idp_witness.mjs 가 build/mode3/witness_test/ 에 둔 것을 재사용하고, 없거나 소스보다 오래됐으면 여기서 컴파일한다.
+// 컴파일 결과는 tests/test_pi_cred_witness.mjs·test_pi_idp_witness.mjs·test_pi_tx_witness.mjs 가 build/mode3/witness_test/ 에 둔 것을 재사용하고, 없거나 소스보다 오래됐으면 여기서 컴파일한다.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PUB_INDEX } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, TX_PUB_INDEX } from '../lib/mode3_onchain.js';
 import { IDP_PUB_INDEX } from '../lib/mode3_idp_proof.js';
 
 const ROOT_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -65,8 +65,8 @@ function publicSignalNames(symFile, nPublic) {
 
 // 회로가 정한 공개 입력 순서. 2026-11-19(스펙 trace-without-tag T3): 29개 — pk_trace·tag 다섯 칸이 빠졌다.
 // 2026-12-07(스펙 no-rcl §4): 27개 — revRoot·counter 가 빠졌다.
-// contracts/Mode3Wallet.sol(pub[3]·pub[5]·pub[6]·pub[9..23]), lib/mode3_rp.js(구조분해),
-// lib/mode3_onchain.js(PUB_INDEX), cia.js(개봉)가 이 자리를 번호로 읽는다.
+// lib/mode3_rp.js(구조분해), lib/mode3_onchain.js(PUB_INDEX), cia.js(개봉)가 이 자리를 번호로 읽는다.
+// 2026-12-25: 계정 컨트랙트(contracts/Mode3Wallet.sol)는 pi_cred 가 아니라 거래용 pi_tx 의 아홉 칸을 읽는다(TX_PUB_INDEX) — pi_cred 는 체인에 가지 않는다.
 const CIRCUITS = {
   pi_cred: {
     publicInputs: [
@@ -76,8 +76,10 @@ const CIRCUITS = {
       'disc_hi[0]', 'disc_hi[1]', 'disc_hi[2]', 'disc_hi[3]', 'disc_hi[4]', 'disc_hi[5]',
       'set_sel', 'set_root', 'auid_s', 'arid_s', 'r_s',
     ],
-    indexNote: 'contracts/Mode3Wallet.sol·lib/mode3_rp.js·lib/mode3_onchain.js·cia.js',
+    indexNote: 'lib/mode3_rp.js·lib/mode3_onchain.js·cia.js',
   },
+  // 거래용(2026-12-25) — 앞 아홉 칸이 pi_cred 의 앞 아홉 칸과 같은 이름·순서다. 조건 칸과 auid_s·arid_s·r_s 가 없다
+  pi_tx: { publicInputs: ['PPID', 'arid', 'pk_i', 'max_height', 'chainid', 'allowAgent', 'regRoot', 'pk_CIA_x', 'pk_CIA_y'], indexNote: 'contracts/Mode3Wallet.sol·lib/mode3_onchain.js(TX_PUB_INDEX)' },
   // lib/mode3_idp_proof.js IDP_PUB_INDEX·cia.js 의 공개 입력 조립 순서
   pi_idp: { publicInputs: ['uid', 'auid', 'auid_s', 'C_u_x', 'C_u_y', 'C_s_x', 'C_s_y', 'max_height', 'ctx', 'tag'], indexNote: 'lib/mode3_idp_proof.js·cia.js' },
 };
@@ -121,6 +123,22 @@ for (const [name, spec] of Object.entries(CIRCUITS)) {
 // 가 .sym 과 대조한다")을 실제로 만든다.
 await t('E-3 PUB_INDEX.COUNT 는 pi_cred 공개 입력 수와 같다', () => {
   assert.equal(PUB_INDEX.COUNT, CIRCUITS.pi_cred.publicInputs.length);
+});
+await t('TX_PUB_INDEX 는 pi_tx 회로의 공개 입력 이름을 정확히 가리키고, 그 아홉 칸은 PUB_INDEX 의 앞 아홉 칸과 같다 — zkIdP 가 발급 때 보는 값의 칸(AUID_S·ARID_S)이 없다', () => {
+  const names = CIRCUITS.pi_tx.publicInputs;
+  assert.equal(TX_PUB_INDEX.COUNT, names.length);
+  const expect = { PPID: 'PPID', ARID: 'arid', PK_I: 'pk_i', MAX_HEIGHT: 'max_height', CHAINID: 'chainid', ALLOW_AGENT: 'allowAgent', REG_ROOT: 'regRoot', PK_CIA_X: 'pk_CIA_x', PK_CIA_Y: 'pk_CIA_y' };
+  for (const [key, name] of Object.entries(expect)) { assert.equal(names[TX_PUB_INDEX[key]], name, `TX_PUB_INDEX.${key}`); assert.equal(TX_PUB_INDEX[key], PUB_INDEX[key], `TX_PUB_INDEX.${key} = PUB_INDEX.${key}`); }
+  assert.deepEqual(Object.keys(TX_PUB_INDEX).filter((k) => k !== 'COUNT').sort(), Object.keys(expect).sort());
+  assert.deepEqual(CIRCUITS.pi_cred.publicInputs.slice(0, names.length), names);
+  for (const hidden of ['auid_s', 'arid_s', 'r_s']) assert.ok(!names.includes(hidden), `${hidden} 가 거래 증명의 공개 입력에 있다`);
+});
+await t('체인 검증기 contracts/PiTxVerifier.sol 은 배포용 pi_tx 검증 키에서 나온 것이다(공개 입력 9 · 델타 값이 같다)', () => {
+  const sol = fs.readFileSync(path.join(ROOT_DIR, 'contracts', 'PiTxVerifier.sol'), 'utf8');
+  assert.ok(/contract PiTxVerifier /.test(sol) && /uint\[9\] calldata _pubSignals/.test(sol));
+  const vkey = JSON.parse(fs.readFileSync(path.join(BUILD_DIR, 'pi_tx_vkey.json'), 'utf8'));
+  assert.ok(sol.includes(vkey.vk_delta_2[0][1]) && sol.includes(vkey.vk_delta_2[0][0]), 'PiTxVerifier.sol 의 delta 가 build/mode3/pi_tx_vkey.json 과 다르다 — bash scripts/build_mode3_circuit.sh pi_tx 를 다시 돌려 한 세트로 맞춘다');
+  assert.ok(!fs.existsSync(path.join(ROOT_DIR, 'contracts', 'PiCredVerifier.sol')), '로그인용 회로의 체인 검증기(PiCredVerifier.sol)가 남아 있다 — pi_cred 는 체인에 가지 않는다');
 });
 await t('E-3 IDP_PUB_INDEX.COUNT 는 pi_idp 공개 입력 수와 같다', () => {
   assert.equal(IDP_PUB_INDEX.COUNT, CIRCUITS.pi_idp.publicInputs.length);

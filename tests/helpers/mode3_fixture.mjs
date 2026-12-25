@@ -1,4 +1,4 @@
-// pi_cred 회로용 공유 입력 픽스처 (V11 — 스펙 2026-10-12 §5.3).
+// pi_cred 회로용 공유 입력 픽스처 (V11 — 스펙 2026-10-12 §5.3). 거래용 회로 pi_tx 의 입력은 같은 세션에서 고른다(txInputOf — 2026-12-25).
 // tests/test_pi_cred_witness.mjs, scripts/bench_pi_cred.mjs, test/Mode3Wallet.test.mjs 가 같은 입력 생성기를 쓴다.
 import { buildPoseidon, buildEddsa, buildBabyjub } from 'circomlibjs';
 import { userCommit, sessionCommit, credMessageV11, ppid as computePpid, auidOf, auidSOf, aridSOf } from '../../lib/mode3_credential.js';
@@ -77,4 +77,16 @@ export async function buildValidInput({ uid: uidOpt, pk_i: pkIOpt, maxHeight = 1
   };
 
   return { input, Cf_u, Cf_s, pk_trace, shares, ciaPub, arid, uid, registry, slot: registrySlot, auid, auid_s, arid_s, r_rp, r_s, attrs, disclosure: disc, set: st };
+}
+
+/** 거래용 회로 pi_tx 의 입력(2026-12-25) — 같은 세션의 pi_cred 입력에서 고른다. 공개 9: PPID·arid·pk_i·max_height·chainid·allowAgent·regRoot·pk_CIA_x·pk_CIA_y,
+ *  비공개: s_u·r_rp·r_s·Cf_u·서명(S·R8x·R8y)·등록부 경로. uid·blind_u·attrs·조건 칸과 auid_s·arid_s 는 입력이 아니다(회로가 안에서 계산하거나 쓰지 않는다). */
+export const TX_INPUT_KEYS = Object.freeze(['s_u', 'r_rp', 'r_s', 'S', 'R8x', 'R8y', 'reg_pathElements', 'reg_pathIndices', 'PPID', 'arid', 'pk_i', 'max_height', 'chainid', 'allowAgent', 'regRoot', 'pk_CIA_x', 'pk_CIA_y']);
+export function txInputOf(fx) {
+  return { ...Object.fromEntries(TX_INPUT_KEYS.map((k) => [k, fx.input[k]])), Cf_u: fx.Cf_u.toString() };
+}
+/** buildValidInput 과 같은 옵션 — { input(pi_tx 용), fx(그 세션의 pi_cred 픽스처 전부) }. */
+export async function buildValidTxInput(opts = {}) {
+  const fx = await buildValidInput(opts);
+  return { input: txInputOf(fx), fx };
 }

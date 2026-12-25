@@ -132,8 +132,10 @@ CIRCUIT=(
   # pi_trace(2026-11-26): witness_test/ 에 컴파일해 양성·음성을 본다. 배포용 키(build/mode3/pi_trace_*)가 있으면 증명도 만든다
   tests/test_pi_trace_witness.mjs
   tests/test_pi_cred_witness.mjs
+  # 거래용 회로 pi_tx(2026-12-25 — 체인에 나가는 증명. 공개 입력 9, C_u 를 열지 않는다): 양성·음성 witness, 배포용 키가 있으면 증명도 만든다
+  tests/test_pi_tx_witness.mjs
   # 배포용 build/mode3 산출물이 지금의 회로 소스에서 나온 것인지(2026-09-25 리뷰 E-3).
-  # 바로 위 test_pi_cred_witness.mjs 가 witness_test/ 에 해 둔 컴파일을 재사용하므로 그 뒤에 둔다.
+  # 바로 위 두 witness 시험이 witness_test/ 에 해 둔 컴파일을 재사용하므로 그 뒤에 둔다.
   tests/test_mode3_artifacts.mjs
 )
 
