@@ -3,11 +3,10 @@
 // MetaMask·Snap 코드는 없다. 비밀(s_u·blind_u·세션 개인키·금고 비밀번호·secrets 암호문)은 DOM·localStorage·로그·postMessage 에
 // 넣지 않는다 — 코어 응답은 에이전트와 같은 모양이라 비밀이 실리지 않고, safeDetail 이 한 번 더 거른다. 비밀번호 입력칸은 읽자마자 비운다.
 import { ZK_CACHE_NAME } from '../../lib/browser/zk_assets.js';
-import { PUB_INDEX } from '../../lib/mode3_onchain.js';
+import { PUB_INDEX, TX_PUB_INDEX } from '../../lib/mode3_onchain.js';   // 2026-12-25: 거래 증명 π_tx(회로 pi_tx)의 아홉 칸
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 import { raceLines, raceSummary } from './race_result.js';
-import { allowedPredicates } from '../../lib/mode3_attr_schema.js';
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
 // 승인 창의 출금 중계(popup.js sendRelay)도 같은 값을 쓴다(L15)
@@ -117,7 +116,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       svcHost.append(' ', label);
       svcs.forEach((x, i) => { const a = document.createElement('a'); a.href = `${x.origin}/`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = typeof x.name === 'string' && x.name ? x.name : new URL(x.origin).host; svcHost.append(i ? ' · ' : ' ', a); });
     }
-    // 2026-11-24(화면 점검 5번): 홈이 길다 — 영지식 증명 표·시연 버튼·공개할 속성 조건은 처음에 접어 두고, 편 상태만 이 브라우저에 기억한다(로그인 전체 플로우 카드와 같은 방식).
+    // 2026-11-24(화면 점검 5번): 홈이 길다 — 영지식 증명 표·시연 버튼은 처음에 접어 두고, 편 상태만 이 브라우저에 기억한다(로그인 전체 플로우 카드와 같은 방식).
     // 카드 제목·설명은 그대로 보이고, 설명 아래 내용만 <details> 로 옮긴다(id·이벤트는 그대로 따라간다).
     const remember = (d, key) => {
       try { d.open = localStorage.getItem(key) === '1'; } catch { d.open = false; }
@@ -135,28 +134,25 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       desc.after(d);
       remember(d, key);
     }
-    const disc = document.getElementById('discloseBox');
-    if (disc) remember(disc, 'mode3_disclose_open');
+    // 2026-12-25: "공개할 속성 조건" 상자는 없다(체인 위 속성 공개를 뺐다 — 거래용 회로 pi_tx)
   }
   const WRAP = config.wrapper === true;
   const { withUnlock } = createUnlocker({ core, Demo });
-  // /wallet/config 대신 /user/config(같은 오리진). minAge·allowedCountries 는 없다 — claim 버튼이 기본값으로 대신한다(에이전트와 같다).
+  // /wallet/config 대신 /user/config(같은 오리진).
   const cfg = { ...config, secrets: config.secrets ?? 'web' };
   // passkey-web(2026-11-17 계획 Task 7): salt 는 패스키 — 설정 카드·salt 보기·연결 끊기·계정 복구 카드를 보이고, 등록 폼·복구 코드는 숨긴다.
   const PK = cfg.secrets === 'passkey-web';
   // 패스키는 설정의 사용자 오리진 호스트(RP ID)에서만 쓸 수 있다 — 다른 호스트(127.0.0.1 등)로 열면 WebAuthn 을 부르지 않고 안내만 한다.
   const pkOriginOk = PK && (() => { try { return location.hostname === new URL(cfg.walletOrigin).hostname; } catch { return false; } })();
   let pkState = null;        // core.passkeyState() 본문 { credentialId, createdAt, info } — 공개값만(salt 없음)
-  let lastAttrs = null;      // core.status() 가 준 값 — "정확히 공개" 버튼이 쓴다
-  let lastSessions = {};     // core.status() 의 sessions — 선택된 세션의 attrGateAddress 로 claim 버튼이 폼을 채운다(스펙 §6.1)
+  let lastAttrs = null;      // core.status() 가 준 값 — 속성이 비었는지 알린다
+  let lastSessions = {};     // core.status() 의 sessions — 함께 보내기 칸을 세션이 없어지면 지운다
   let lastStatus = null;     // 마지막 core.status() 본문(언어·전문가 전환 때 다시 그린다)
   let lastProof = null;      // 마지막 트랜잭션 증명 시간·캐시 히트(전문가 줄)
   let statusError = null;    // 상태를 못 읽었을 때의 원문
   let serverAttrSeen = false;   // 이 화면이 서버의 저장값(R3)을 맞춰 봤는가 — 패스키로 열거나 저장한 뒤 참(새로 고침으로 열린 화면은 거짓 — 2026-12-19 점검 B#4)
-  const progress = { txOk: false, disclosed: false, revoked: false };   // 이 페이지가 아는 완료 신호(세션 중 메모리)
+  const progress = { txOk: false, revoked: false };   // 이 페이지가 아는 완료 신호(세션 중 메모리) — 2026-12-25: 거래의 조건 공개(disclosed)는 없다
   let attrSchema = null;     // core.attrSchema() — 이름 ↔ 코드, 슬롯 타입(스펙 2)
-  // U2: #discCountry 의 기본값은 내 국가다. 한 번이라도 사용자가 손대면 5초 주기 refresh() 가 다시 되돌리지 않는다.
-  let countryTouched = false;
   // 등록 전·"속성 저장" 전에 입력 중인 attrN 값을 5초 주기 refresh() 가 지우지 않게 막는 플래그(wallet.html 과 같다).
   let profileDirty = false;
   let zk = { kind: 'idle' };  // 증명 키 내려받기 상태(#zkProgress): idle | loading{name,pct} | ready | fail{detail}
@@ -194,30 +190,15 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     (attrSchema?.slots ?? []).forEach((slot, k) => { if (slot.type !== 'unused') out[slot.name] = $('attr' + k).value.trim(); });
     return out;
   }
-  /** 국가 선택(#discCountry)의 옵션을 스키마의 이름→코드로 채운다(U2). */
-  function populateCountrySelect() {
-    const sel = $('discCountry');
-    sel.textContent = '';
-    const none = document.createElement('option'); none.value = '';
-    tte(none, 'wallet_disc_country_none'); if (!none.textContent) none.textContent = '공개 안 함';
-    sel.appendChild(none);
-    const slot1 = attrSchema?.slots?.[1];
-    if (slot1?.type === 'enum') {
-      for (const [name, code] of Object.entries(slot1.values)) { const o = document.createElement('option'); o.value = String(code); o.textContent = name; sel.appendChild(o); }
-    }
-  }
   /** zkIdP 의 속성 스키마(코어가 받아 둔다). unused 행과 예비 슬롯(W5)은 숨긴다. */
+  // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx) — 공개 조건 줄(dk*)·집합 소속 슬롯·국가 선택을 채우고 숨기던 일이 없다
   async function loadAttrSchema() {
     try { const r = await core.attrSchema(); attrSchema = r.status === 200 ? r.body.schema : null; } catch { attrSchema = null; }
     if (!attrSchema) return;
     attrSchema.slots.forEach((slot, k) => {
-      // 래퍼(2026-12-21 사용자 결정 ④): 범위 조건을 받지 않는 슬롯(국가 enum·예비 string)의 범위 줄은 늘 predicate_type 으로 끝났다 — 그 줄만 없앤다(국가는 "집합 소속 조건" 으로 건다)
-      if (WRAP && slot.type !== 'unused' && !allowedPredicates(attrSchema, k).range) { const r = $('dk' + k)?.closest('div'); if (r) { r.hidden = true; $('dk' + k).checked = false; } }
       if (slot.type !== 'unused' && !isSpareSlot(slot)) return;
-      const row = $('dk' + k).closest('div');
-      row.hidden = true; $('attr' + k).closest('dd').previousElementSibling.hidden = true; $('attr' + k).closest('dd').hidden = true; $('setSlot').querySelector(`option[value="${k}"]`).hidden = true;
+      $('attr' + k).closest('dd').previousElementSibling.hidden = true; $('attr' + k).closest('dd').hidden = true;
     });
-    populateCountrySelect();
     renderAttrsForm();
     if (WRAP) { drawAttrCard(); await loadAttrRec(); }
   }
@@ -323,12 +304,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     } catch (e) { setVerdict(outEl, false, 'user_attr_save_failed', { reason: e?.name === 'QuotaExceededError' || e?.name === 'SecurityError' ? 'storage_unavailable' : 'internal', detail: e?.message }); }
     finally { attrSaving = false; delete btn.dataset.busy; btn.removeAttribute('aria-busy'); }
   });
-  /** 집합 원소를 이름으로 적었으면 코드로(enum 슬롯). 그 밖은 그대로 — 코어가 형식을 검사한다. */
-  function encodeMember(slot, token) {
-    const s = attrSchema?.slots?.[slot];
-    if (s?.type === 'enum' && Object.prototype.hasOwnProperty.call(s.values, token)) return String(s.values[token]);
-    return token;
-  }
   const profileText = (profile) => Object.entries(profile ?? {}).filter(([k, v]) => v !== '' && !isSpareSlot({ name: k })).map(([k, v]) => `${k}=${v}`).join(', ');
 
   // ---- 안내 바·작은 그리기 도우미 ----
@@ -337,14 +312,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const sessions = s ? Object.keys(s.sessions ?? {}).length : 0;
     // 안내 바 링크(2026-10-16 복원): 에이전트 페이지처럼 RP1·RP2 도 넣는다 — 설정의 rpOrigins(첫 RP, 두 번째 RP).
     const links = { rp: cfg.rpOrigins?.[0] ?? null, rp2: cfg.rpOrigins?.[1] ?? null, admin: s?.ciaUrl ? `${s.ciaUrl}/admin` : null, account: s?.ciaUrl ? `${s.ciaUrl}/account` : null };
-    if (Demo.tour?.enabled) { Demo.tour.evaluate({ progress: { registered: !!s?.registered, login: sessions > 0, used: progress.txOk, disclosed: progress.disclosed, revoked: progress.revoked }, links }); return; }
+    // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx) — "공개·조건" 단계는 서비스 로그인의 조건 증명뿐이라 이 화면은 그 단계를 채우지 않는다. 이용 뒤의 단계는 세션 끝내기다
+    if (Demo.tour?.enabled) { Demo.tour.evaluate({ progress: { registered: !!s?.registered, login: sessions > 0, used: progress.txOk, revoked: progress.revoked }, links }); return; }
     const done = [];
     if (s?.registered) done.push('register');
     if (sessions) done.push('login');
     if (progress.txOk) done.push('use');
-    if (progress.disclosed) done.push('disclose');
     if (progress.revoked) done.push('revoke');
-    const current = !s?.registered ? 'register' : !sessions ? 'login' : !progress.txOk ? 'use' : 'disclose';
+    const current = !s?.registered ? 'register' : !sessions ? 'login' : !progress.txOk ? 'use' : 'revoke';
     Demo.guide({ done, current, links });
   }
   /** 짧게 줄인 값 + 전체 값은 title 로(둘 다 공개 값이다 — 비밀은 status 에 실리지 않는다). */
@@ -366,26 +341,9 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   const termEl = (name) => { const s = document.createElement('span'); s.dataset.term = name; s.textContent = Demo.term(name); return s; };
 
   // ---- 신원 카드 ----
-  /** 국가 선택 기본값(내 국가) + 슬롯 2·3 체크박스의 "값 없음" 비활성화(U2). */
-  function updateDiscloseForAttrs() {
-    if (!countryTouched) {
-      const sel = $('discCountry');
-      const mine = lastAttrs ? String(lastAttrs[1]) : '';
-      sel.value = mine !== '' && mine !== '0' && sel.querySelector(`option[value="${mine}"]`) ? mine : '';
-    }
-    for (const k of [2, 3]) {
-      if (attrSchema?.slots?.[k]?.type === 'unused') continue;
-      const noValue = !lastAttrs || String(lastAttrs[k]) === '0';
-      $('dk' + k).disabled = noValue;
-      if (noValue) $('dk' + k).checked = false;
-      const note = $('discNoValue' + k);
-      if (note) note.hidden = !noValue;
-    }
-  }
   function renderIdentity() {
     const s = lastStatus;
     lastAttrs = s?.attrs ?? null;
-    updateDiscloseForAttrs();
     if (!profileDirty) {
       if (attrSchema) attrSchema.slots.forEach((slot, k) => { if (slot.type !== 'unused') $('attr' + k).value = s?.profile?.[slot.name] ?? ''; });
       else for (let k = 0; k < 6; k++) $('attr' + k).value = s?.attrsView?.[k]?.display ?? (lastAttrs ? lastAttrs[k] : '');
@@ -491,7 +449,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (why) { b.title = why; const w = document.createElement('div'); w.className = 'muted tx-why'; w.textContent = why; res.appendChild(w); }
       // 탐색기 링크는 결과가 나온 줄에도(O3 — 그전에는 확인 전 줄에만). 다른 방식은 지금처럼 확인 전 줄에만
       if ((x.pending === true || WRAP) && cfg.explorerUrl) { const a = document.createElement('a'); a.href = `${cfg.explorerUrl}/tx/${x.txHash}`; a.target = '_blank'; a.rel = 'noopener'; a.title = x.txHash; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; res.append(' ', a); }
-      if (x.disclosed) { const d = document.createElement('span'); d.className = 'badge muted'; d.textContent = tt('wallet_tx_disclosed') || '조건 공개'; res.append(' ', d); }
     }
     host.appendChild(table);
   }
@@ -502,24 +459,32 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   // [PUB_INDEX 의 이름, 화면의 이름] — 개수는 다음 묶음의 시작까지(PK_CIA_Y 는 pk_CIA 묶음 안).
   const PUB_CRED = [['PPID', 'PPID'], ['ARID', 'arid'], ['PK_I', 'pk_i'], ['MAX_HEIGHT', 'max_height'], ['CHAINID', 'chainid'], ['ALLOW_AGENT', 'allowAgent'], ['REG_ROOT', 'regRoot'], ['PK_CIA_X', 'pk_CIA'],
     ['DISC_MASK', 'disc_mask'], ['DISC_LO', 'disc_lo'], ['DISC_HI', 'disc_hi'], ['SET_SEL', 'set_sel'], ['SET_ROOT', 'set_root'], ['AUID_S', 'auid_s'], ['ARID_S', 'arid_s'], ['R_S', 'r_s']];
+  // 2026-12-25: 거래 증명 π_tx(회로 pi_tx — 체인의 계정 컨트랙트가 검증한다)는 TX_PUB_INDEX 의 아홉 칸이다. 조건 칸과 auid_s·arid_s·r_s 가 없다.
+  const PUB_TX = [['PPID', 'PPID'], ['ARID', 'arid'], ['PK_I', 'pk_i'], ['MAX_HEIGHT', 'max_height'], ['CHAINID', 'chainid'], ['ALLOW_AGENT', 'allowAgent'], ['REG_ROOT', 'regRoot'], ['PK_CIA_X', 'pk_CIA']];
+  const rowsOf = (list, IDX) => list.map(([k, name], i) => [IDX[k], (i + 1 < list.length ? IDX[list[i + 1][0]] : IDX.COUNT) - IDX[k], name]);
   const PUB_ROWS = {
-    pi_cred: PUB_CRED.map(([k, name], i) => [PUB_INDEX[k], (i + 1 < PUB_CRED.length ? PUB_INDEX[PUB_CRED[i + 1][0]] : PUB_INDEX.COUNT) - PUB_INDEX[k], name]),
+    pi_cred: rowsOf(PUB_CRED, PUB_INDEX),
+    pi_tx: rowsOf(PUB_TX, TX_PUB_INDEX),
     pi_idp: [[0, 1, 'uid'], [1, 1, 'auid'], [2, 1, 'auid_s'], [3, 2, 'C_u'], [5, 2, 'C_s'], [7, 1, 'max_height'], [8, 1, 'ctx'], [9, 1, 'tag']],
   };
-  /** 버튼을 누르지 않아도 보이는 줄(사용자 결정): π_RP 은 arid … regRoot 만. π_IdP 는 목록에서 이미 버튼 뒤에 있으므로 전부. */
-  const pubDefault = (kind, first) => kind !== 'pi_cred' || (first >= PUB_INDEX.ARID && first <= PUB_INDEX.REG_ROOT);
-  const pubDescKey = (kind, name) => `user_pub_${kind === 'pi_cred' ? 's' : 'idp'}_${name}`;
+  /** 종류마다 지금 회로의 공개 입력 수 — 다르면 옛 회로의 기록이다(칸 이름을 붙이지 않는다). π_IdP 는 따지지 않는다. */
+  const PUB_COUNT = { pi_cred: PUB_INDEX.COUNT, pi_tx: TX_PUB_INDEX.COUNT };
+  /** 버튼을 누르지 않아도 보이는 줄(사용자 결정): π_RP·π_tx 는 arid … regRoot 만. π_IdP 는 목록에서 이미 버튼 뒤에 있으므로 전부. */
+  const pubDefault = (kind, first) => (kind === 'pi_cred' ? first >= PUB_INDEX.ARID && first <= PUB_INDEX.REG_ROOT : kind === 'pi_tx' ? first >= TX_PUB_INDEX.ARID && first <= TX_PUB_INDEX.REG_ROOT : true);
+  // π_tx 의 칸 아홉은 π_RP 의 앞 아홉 칸과 뜻이 같다(lib/mode3_onchain.js TX_PUB_INDEX) — 설명은 같은 user_pub_s_* 를 쓴다
+  const pubDescKey = (kind, name) => `user_pub_${kind === 'pi_cred' || kind === 'pi_tx' ? 's' : 'idp'}_${name}`;
   const locale = () => (Demo.lang === 'en' ? 'en-US' : 'ko-KR');
   let lastProofs = [], proofsShowIdp = false, lastProofsKey = null;
   let proofOpen = null;   // 보기 창의 상태 { rec, all(전체 보기), edit(값 바꿔 보기), values(검증에 넣을 공개 입력 — 고친 값 포함) }
   const proofKindLabel = (kind) => tt(`user_proof_kind_${kind}`) || kind;
   const proofPurposeLabel = (x) => tt(`user_proof_purpose_${x.purpose}`) || x.purpose || '-';
-  const proofTarget = (x) => (x.kind === 'pi_idp' ? [tt('user_proof_target_idp') || 'zkIdP', x.arid ? rpLabel(x) : null].filter(Boolean).join(' · ') : rpLabel(x));
+  const proofTarget = (x) => (x.kind === 'pi_idp' ? [tt('user_proof_target_idp') || 'zkIdP', x.arid ? rpLabel(x) : null].filter(Boolean).join(' · ')
+    : x.kind === 'pi_tx' ? [tt('user_proof_target_chain') || '체인(계정 컨트랙트)', rpLabel(x)].join(' · ') : rpLabel(x));   // 2026-12-25: π_tx 는 체인의 계정 컨트랙트가 받는다
   /** 그 증명이 실린 거래들(2026-12-07 — 한 증명이 등록부 root 가 같은 동안 여러 거래에 실린다). 옛 기록은 txHash 하나다. */
   const proofTxs = (x) => (Array.isArray(x?.txHashes) ? x.txHashes : x?.txHash ? [x.txHash] : []);
   function renderProofs() {
     const host = $('proofsList'); if (!host) return;
-    const list = lastProofs.filter((x) => proofsShowIdp || x.kind === 'pi_cred');
+    const list = lastProofs.filter((x) => proofsShowIdp || x.kind === 'pi_cred' || x.kind === 'pi_tx');   // 2026-12-25: 거래 증명 π_tx 도 기본으로 보인다
     const fs = document.querySelector('#proofsFold > summary');
     if (fs) fs.textContent = tt('user_proofs_fold', { n: String(list.length) }) || fs.textContent;
     // 0개면 "증명 0개 보기" 라는 빈 접기 대신 "아직 없습니다" 를 바로 보인다 — 생기면 다시 접어 둔다(2026-12-01)
@@ -653,8 +618,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (cfg.explorerUrl) { const a = document.createElement('a'); a.className = 'proof-tx-link'; a.href = `${cfg.explorerUrl}/tx/${h}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = tt('user_proof_tx_link') || 'Blockscout 에서 열기'; txList.append(' ', a); }
     });
     // 옛 형식(2026-12-08): 이 브라우저가 RCL 제거 전의 빌드로 만든 π_RP 기록은 공개 입력이 29개다 — 지금 회로의 칸 이름을 붙이면 틀린 이름이 된다.
-    // 이름을 옮겨 맞추지 않는다: 번호와 값만, 모두 보이고 위에 한 줄 안내.
-    const old = rec.kind === 'pi_cred' && values.length !== PUB_INDEX.COUNT;
+    // 이름을 옮겨 맞추지 않는다: 번호와 값만, 모두 보이고 위에 한 줄 안내. 2026-12-25: 종류마다 지금 회로의 개수로 본다(π_RP 27 · π_tx 9)
+    const old = Object.hasOwn(PUB_COUNT, rec.kind) && values.length !== PUB_COUNT[rec.kind];
     const oldNote = $('proofOldNote');
     oldNote.hidden = !old; oldNote.textContent = old ? (tt('user_proof_old_format', { n: String(values.length) }) || '') : '';
     const rows = old ? values.map((_, i) => [i, 1, null]) : (PUB_ROWS[rec.kind] ?? []);
@@ -1384,62 +1349,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     refresh();
   });
 
-  // "출생연도를 내 값으로"(U2): 슬롯0 이 체크돼 있으면 lo=hi=내 출생연도.
-  $('discExactBtn').addEventListener('click', () => {
-    // 래퍼(2026-12-19 점검 B#6): 채울 수 없으면 조용히 끝내지 않고 그 줄 옆에 까닭을 말한다 — 체크하지 않았다 / 넣어 둔 출생연도가 없다
-    if (WRAP && !$('dk0').checked) { $('discNote0').textContent = tt('wallet_disc_exact_need_check') || '먼저 출생연도 칸을 체크하세요.'; return; }
-    if (WRAP && (!lastAttrs || String(lastAttrs[0] ?? '0') === '0')) { $('discNote0').textContent = tt('wallet_disc_exact_no_value') || '넣어 둔 출생연도가 없습니다 — "내 속성" 에서 먼저 저장하세요.'; return; }
-    if (!lastAttrs || !$('dk0').checked) return;
-    $('discLo0').value = lastAttrs[0]; $('discHi0').value = lastAttrs[0];
-  });
-  // "나이 ≥ N": 슬롯0 을 체크하고 hi = 올해 − N. lo 는 스키마의 min(기본 1900) — 서비스는 lo ≥ min 도 요구한다(최종 리뷰 I1).
-  $('ageBtn').addEventListener('click', () => {
-    $('dk0').checked = true; $('discLo0').value = String(attrSchema?.slots?.[0]?.min ?? 0); $('discHi0').value = String(new Date().getUTCFullYear() - Number($('minAgeIn').value || 19));
-  });
-  $('discCountry').addEventListener('change', () => { countryTouched = true; });
-
-  // U3: 보내기 전에 체크된 조건을 lastAttrs 와 다시 대조한다 — 안 맞으면 체크 해제 + 행 옆에 안내(코어의 disclosure_unsatisfiable 이 페이지 경로에서는 안 나오게).
-  // 래퍼(2026-12-20 판정 S1 — 사용자 결정 "구분하지 말고 속성 증명 만들기 실패로 그냥 실패 처리"): 조건을 풀어 보내지 않는다 — 맞지 않는 조건(빈 속성·범위 밖·국가 불일치)은
-  // 코어가 거래를 만들기 전에 disclosure_unsatisfiable 한 사유로 끝낸다. 다른 방식은 그대로
-  function sanitizeDisclose() {
-    $('discNote0').textContent = ''; $('discNote1').textContent = '';
-    if (WRAP) return;
-    // 래퍼 방식(2026-11-24): 넣지 않은 출생연도(0)는 어떤 범위도 만족시키지 않는다 — 코어가 disclosure_unsatisfiable(2026-12-18 전에는 attrs_unset)로 멈추기 전에 화면에서 뺀다
-    if (WRAP && $('dk0').checked && lastAttrs && String(lastAttrs[0] ?? '0') === '0') {
-      $('dk0').checked = false; $('discNote0').textContent = tt('wallet_disc_unset') || '속성을 넣지 않아 제외했습니다.';
-    }
-    if ($('dk0').checked && lastAttrs) {
-      try {
-        const lo = BigInt($('discLo0').value.trim() || '0'), hi = BigInt($('discHi0').value.trim() || '0'), mine = BigInt(lastAttrs[0] ?? 0);
-        if (mine < lo || mine > hi) {
-          $('dk0').checked = false;
-          $('discNote0').textContent = tt('wallet_disc_excluded', { v: lastAttrs[0] }) || `내 값 ${lastAttrs[0]} 은 범위 밖이라 제외했습니다.`;
-        }
-      } catch { /* 형식이 틀렸으면 그대로 보낸다 — 코어의 bad_disclosure 가 걸러낸다 */ }
-    }
-    if ($('dk1').checked && lastAttrs) {
-      const v = $('discCountry').value;
-      if (v !== '' && v !== String(lastAttrs[1])) {
-        $('dk1').checked = false;
-        $('discNote1').textContent = tt('wallet_disc_excluded', { v: lastAttrs[1] }) || `내 값 ${lastAttrs[1]} 은 범위 밖이라 제외했습니다.`;
-      }
-    }
-  }
-  // 체크된 슬롯만 {lo, hi}, 나머지는 null — normalizeDisclosure(lib/mode3_wallet.js) 가 회로 입력으로 바꾼다.
-  // 래퍼(결정 ④): 범위 조건을 받지 않는 슬롯은 숨은 체크가 남아 있어도 싣지 않는다(스키마를 아직 못 읽었으면 국가·예비 줄 — 기본 스키마와 같다)
-  const rangeOk = (k) => (!WRAP ? true : attrSchema ? allowedPredicates(attrSchema, k).range : k === 0);
-  const readDisclose = () => [0, 1, 2, 3, 4, 5].map((k) => {
-    if (!$('dk' + k).checked || !rangeOk(k)) return null;
-    if (k === 0) return { lo: $('discLo0').value.trim(), hi: $('discHi0').value.trim() };
-    if (k === 1) { const v = $('discCountry').value; return v === '' ? null : { lo: v, hi: v }; }
-    if (k === 2 || k === 3) { const v = lastAttrs ? String(lastAttrs[k]) : '0'; return v === '0' ? null : { lo: v, hi: v }; }
-    return null;
-  });
-  // 집합 소속(V7): 슬롯이 "없음" 이면 null — 코어가 members 로 root 를 계산해 증명에 넣는다(normalizeSet).
-  const readSet = () => { const s = $('setSlot').value; if (s === '') return null; return { slot: Number(s), members: $('setMembers').value.split(',').map((x) => x.trim()).filter(Boolean).map((x) => encodeMember(Number(s), x)) }; };
+  // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx — 공개 입력에 속성 칸이 없다). 거래에 조건(disclose·set)을 싣지 않는다 — 조건은 서비스 로그인 때 증명한다.
   // 금액 단위는 ETH 다(칸 이름·서비스 화면과 같다 — 2026-11-29: 그전에는 칸 이름은 ETH 인데 값을 wei 로 보냈다). 형식이 아니면 그대로 넘겨 코어가 거절한다
   const ethToWei = (str) => { const m = /^([0-9]+)(?:\.([0-9]{1,18}))?$/.exec(str); return m ? (BigInt(m[1]) * 10n ** 18n + BigInt(((m[2] ?? '') + '0'.repeat(18)).slice(0, 18))).toString() : str; };
-  const txForm = () => { sanitizeDisclose(); return { r_s: $('txSession').value, to: $('txTo').value.trim(), value: ethToWei($('txValue').value.trim() || '0'), data: $('txData').value.trim() || '0x', disclose: readDisclose(), set: readSet() }; };
+  const txForm = () => ({ r_s: $('txSession').value, to: $('txTo').value.trim(), value: ethToWei($('txValue').value.trim() || '0'), data: $('txData').value.trim() || '0x' });
   const txLog = (s) => { $('txLog').textContent += `${s}\n`; };
   let txSentHash = null;   // 이번 누름에서 중계가 돌려준 거래 해시(보낸 뒤인지 가른다 — B#2)
   // demo(시연 덮어쓰기)가 실린 실패는 "[시연 모드]" 를 앞에 붙인다(wallet.html 과 같은 규칙).
@@ -1467,7 +1380,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     return [r?.title ?? reason, reason === 'inner_reverted' && text ? tt('tx_inner_text', { text }) : ''].filter(Boolean).join(' — ');
   }
   function showTxResult(b, extra, deployed) {
-    txLog(`${extra}PPID 계정=${b.wallet}  nonce=${b.nonce}  ok(실행 성공)=${b.ok}  gasUsed=${b.gasUsed}\n공개=${JSON.stringify(b.disclosure)}\n온체인 공개(Disclosure 이벤트)=${JSON.stringify(b.onchainDisclosure)}\n실행=${JSON.stringify(b.executed)}`);
+    txLog(`${extra}PPID 계정=${b.wallet}  nonce=${b.nonce}  ok(실행 성공)=${b.ok}  gasUsed=${b.gasUsed}\n실행=${JSON.stringify(b.executed)}`);   // 2026-12-25: 거래의 조건 공개(Disclosure 이벤트)는 없다
     // 영수증은 받았지만 계정 안의 호출이 revert 된 경우에는 성공으로 보이면 안 된다 — 안내 바의 '이용' 완료 신호도 이 값에 달려 있다.
     const okx = b.ok !== false;
     const hash = b.txHash;
@@ -1480,8 +1393,6 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     progress.txOk = true;
     if (!config.trace?.registry) $('txHashHint').hidden = false;   // "이 해시를 …" 는 해시가 나온 뒤에만(2026-12-01)
-    const d = b.disclosure;
-    if (d && (String(d.mask ?? '0') !== '0' || d.set)) progress.disclosed = true;
     lastProof = { ms: b.timings?.proveMs ?? null, cache: b.cacheHit };
     renderProofInfo();
     // 성공에도 거래 링크(O6 — 래퍼, 그전에는 해시 글자만)
@@ -1626,41 +1537,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     showTxResult({ ...rec.body, timings: b.timings, cacheHit: b.cacheHit }, `txHash=${rec.body.txHash}${relay.deployTxHash ? `\n배포 txHash=${relay.deployTxHash}` : ''}\n캐시 히트=${b.cacheHit}  regRoot=${b.regRoot}\n`, Boolean(relay.deployed));
   }
 
-  // "Selective disclosure proof 보내기"(U4): to/data 를 이 세션의 AttrGate 로 채우고, 조건이 비어 있으면 내 속성으로 늘 만족되는 값으로 채운다.
-  $('claimBtn').addEventListener('click', () => {
-    // 보내는 중이면 칸을 바꾸지 않고 "진행 중" 한 줄(셀프 피드백 4차 O16 — 그전에는 칸만 덮고 조용히 끝났다)
-    if (WRAP && $('txBtn').dataset.busy === '1') { busyNote($('txVerdict')); return; }
-    const c = lastSessions[$('txSession').value];
-    // 래퍼(2026-12-19 점검 B#6): 보낼 세션이 없거나 그 서비스에 조건 증명을 받는 곳(AttrGate)이 없으면 결과 칸에 까닭 — 그전에는 아무 일도 없었다
-    if (WRAP && !c) { txFailed(null, 'tx_no_session', null); return; }
-    if (WRAP && !c.attrGateAddress) { txFailed(null, 'claim_no_gate', null); return; }
-    if (!c || !c.attrGateAddress) return;
-    $('txTo').value = c.attrGateAddress;
-    $('txData').value = '0x4e71d92d';
-    if (!$('dk0').checked) {
-      const minAge = Number(c.minAge ?? cfg.minAge ?? 19);
-      $('dk0').checked = true;
-      $('discLo0').value = String(attrSchema?.slots?.[0]?.min ?? 0);
-      $('discHi0').value = String(new Date().getUTCFullYear() - minAge);
-    }
-    $('setSlot').value = '1';
-    const known = Array.isArray(c.allowedCountries) && c.allowedCountries.length ? c.allowedCountries
-      : Array.isArray(cfg.allowedCountries) && cfg.allowedCountries.length ? cfg.allowedCountries : null;
-    let guessed = false;   // 서비스의 허용 집합을 몰라 내 값 하나로 채웠다 — 그대로 보내면 "국가 ∈ {내 국가}" 로 국가를 그대로 알린다
-    if (known) $('setMembers').value = known.join(',');
-    else if (!$('setMembers').value.trim()) {
-      const mine = lastAttrs && String(lastAttrs[1]) !== '0' ? String(lastAttrs[1]) : '';
-      if (mine) { $('setMembers').value = mine; guessed = true; }
-    }
-    // 래퍼 방식(2026-11-30): 이름이 "보내기" 인 버튼이 칸만 채우고 "트랜잭션 보내기" 를 한 번 더 누르게 하지 않는다 — 채우고 바로 보낸다(패스키 확인이 승인이다).
-    // 단 허용 집합을 짐작으로 채웠을 때는 보내지 않는다 — 사용자가 칸을 보고 "보내기" 를 누른다(리뷰 2026-12-01 M-3)
-    if (WRAP && !guessed) $('txBtn').click();
-    // 보내지 않을 때는 결과 칸에 무엇을 채웠고 무엇을 누르면 되는지 한 줄(2026-12-20 판정 S4 — 그전에는 칸만 채우고 아무 말이 없었다)
-    else if (WRAP) setVerdict($('txVerdict'), null, 'wallet_claim_guessed_title', () => ({ summary: tt('wallet_claim_guessed', { m: $('setMembers').value }) }));
-  });
-
-  // 주 동작이 먼저(2026-12-01 — 다른 카드는 채운 버튼이 앞이다: [ETH 구매] [잔액 새로고침]). 래퍼만 — 다른 방식의 화면 순서는 그대로
-  if (WRAP) $('txBtn').after(' ', $('claimBtn'));
+  // 2026-12-25: "Selective disclosure proof 보내기"(AttrGate 로 채워 조건 증명을 싣던 버튼)를 없앴다 — 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx).
   // 엔터 키(래퍼, 2026-12-02): 속성 칸에서 엔터는 저장 — 칸을 채우고 엔터를 눌러도 아무 일이 없었다
   if (WRAP) $('attrCardFields')?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.tagName === 'INPUT') { ev.preventDefault(); $('attrSaveBtn').click(); } });
   // 트랜잭션 칸(받는 주소·금액·데이터)에서 엔터는 보내기(2026-12-19 점검 B#6 — 그전에는 아무 일도 없었다)
@@ -1779,7 +1656,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (r.status === 200) {
         // 스펙 §10 — "모두 지우기" 는 Snap 초기화의 등가물이라 증명 키 캐시까지 비운다(산출물 재생성 뒤 옛 zkey 가 남지 않게).
         if (typeof caches !== 'undefined') { try { await caches.delete(ZK_CACHE_NAME); } catch { /* 캐시 삭제 실패는 무시 — 다음 로드가 다시 받는다 */ } }
-        Object.assign(progress, { txOk: false, disclosed: false, revoked: false });
+        Object.assign(progress, { txOk: false, revoked: false });
         // 래퍼(2026-11-25): 속성 기록도 지운다 — 남기면 이름과 다르고, 다른 패스키로 바꿨을 때 attr_record_salt_mismatch 로 로그인이 막힌다
         if (WRAP) { try { writeAttrRecord(localStorage, null); } catch { /* 저장소 없음 */ } attrCardDirty = false; await loadAttrRec(); clearVerdict($('attrCardVerdict')); }
         setVerdict(storageVerdict(), true, WRAP ? 'user_wipe_done_title' : 'user_wipe_btn', () => ({ summary: tt('user_wipe_done') || '이 브라우저의 등록·비밀·세션을 지웠습니다.' }));

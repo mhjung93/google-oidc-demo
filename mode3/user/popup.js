@@ -349,7 +349,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   const loginBodyOf = (req) => ({
     arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s, r_rp: req.r_rp,
     allowAgent: req.allowAgent === '1' || req.allowAgent === true ? '1' : '0',
-    factoryAddress: req.factoryAddress ?? null, attrGateAddress: req.attrGateAddress ?? null, disclose: req.disclose ?? null, set: req.set ?? null,
+    factoryAddress: req.factoryAddress ?? null, disclose: req.disclose ?? null, set: req.set ?? null,   // 2026-12-25: attrGateAddress 는 싣지 않는다(AttrGate 를 없앴다) — disclose·set 은 로그인 조건이다
   });
   /** zkLogin 방식의 요청에서 코어로 가는 칸(스펙 2026-12-13 §6) — pk_trace 는 서비스 인증서가 덮는 값이라 그 확인에 필요하다. */
   const zklBodyOf = (req) => ({ arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s });
@@ -997,7 +997,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (!(await waitDecision())) { step('거절'); return reply({ ok: false, reason: 'user_denied' }); }
         // 래퍼(2026-11-30 사용자 결정 — 승인 버튼은 두지 않는다): 패스키 확인이 곧 승인이다. 그 사실과 지금 하는 일을 보이는 줄로 말하고(step 은 전문가 칸에만 쓴다),
         // 패스키 창을 닫았으면 창을 닫아 버리지 않고 같은 자리에서 다시 확인하거나 그만둘 수 있게 한다(그전에는 3초 뒤 닫혀 서비스 화면에서 처음부터 다시 눌러야 했다).
-        const txReq = { r_s: req.r_s, to: req.to, value, data: req.data ?? '0x' };
+        // 2026-12-25: 거래에는 속성 조건을 싣지 않는다(거래용 회로 pi_tx). 서비스 화면이 disclose·set 을 실어 보냈으면 자르지 않고 코어에 넘긴다 —
+        // 코어가 tx_disclosure_removed 로 답하고, 그 사유가 이 창과 서비스 화면에 문장으로 보인다
+        const txReq = { r_s: req.r_s, to: req.to, value, data: req.data ?? '0x', ...(req.disclose != null ? { disclose: req.disclose } : {}), ...(req.set != null ? { set: req.set } : {}) };
         /** 거래 준비 한 번(패스키 취소면 같은 자리에서 다시 묻는다). 사용자가 그만두면 null. confirm: 처음 한 번만 "패스키로 확인하면 보냅니다" 를 말한다. */
         const prepareOnce = async (confirm) => {
           for (;;) {
@@ -1044,7 +1046,12 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         if (WRAP && relay?.txHash) await core.noteSentTx({ r_s: req.r_s, txHash: relay.txHash, wallet: p?.body?.walletAddr ?? null, to: req.to, value, nonce: p?.body?.nonce ?? null });   // nonce: 끝내기가 보낸 거래까지 센다(2026-12-24 D3)
         if (outcome === 'denied') { step('출금 그만둠'); return reply({ ok: false, reason: 'user_denied' }, { closeMs: 200 }); }
         if (p.cancelled) { step('잠금 해제 취소'); return reply({ ok: false, reason: 'user_denied' }); }
-        if (p.status !== 200) { step('준비 실패'); log(errText(p.status, p.body)); return reply(fail(p, 'tx_prepare_failed')); }
+        if (p.status !== 200) {
+          step('준비 실패'); log(errText(p.status, p.body));
+          // 조건을 실은 거래(tx_disclosure_removed, 2026-12-25): 이 창에도 사유 문장을 보이고 읽을 시간을 준다 — 아무것도 보내지 않았다
+          if (p.body?.reason === 'tx_disclosure_removed') { statusEl().hidden = true; showHint(null, whyOf(p), null); return reply(fail(p, 'tx_prepare_failed'), { closeMs: 15_000 }); }
+          return reply(fail(p, 'tx_prepare_failed'));
+        }
         // unconfirmed(L15): 상한을 넘겨 끊었다 — 서비스가 그사이 거래를 냈을 수 있다. 서비스 화면이 "전송 실패" 가 아니라 "보냈을 수 있습니다" 로 끝낸다(이 표시를 모르는 옛 화면은 지금처럼 실패로 읽는다)
         if (relay.thrown) { step(relayTimedOut ? '릴레이가 제한 시간 안에 답하지 않았다' : '릴레이 호출 실패'); return reply({ ok: false, reason: 'relay_unavailable', detail: relay.detail, ...(relayTimedOut ? { unconfirmed: true } : {}) }); }
         // 셀프 피드백 4차 O12(래퍼): 중계가 실은 배포·거래 해시(chain_unavailable — 이미 낸 거래)를 서비스 화면까지 넘긴다(그전에는 사유·detail 만)
@@ -1091,7 +1098,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
           if (WRAP) say('user_tx_sent_unrecorded', '거래는 보냈지만 결과를 확인하지 못했습니다 — 서비스 화면의 거래 링크로 확인하세요. 창을 닫습니다.');
           return reply({ ok: false, reason: WRAP ? why : rec.body?.reason ?? why, detail: rec.body, txHash: relay.txHash });
         }
-        const { disclosure, onchainDisclosure, ...pub } = rec.body;
+        const pub = rec.body;   // 2026-12-25: 영수증 기록에 조건 공개(disclosure·onchainDisclosure)가 없다
         // 블록에 실렸지만 되돌려진 거래(status 0, 2026-11-23)는 실패다 — 그전에는 Executed 가 없어 ok 가 null 이라 성공으로 넘어갔다(가스 추정이 막아 보통은 오지 않았다).
         if (rec.body.status === 0) {
           step('거래가 블록에서 되돌려졌다 — 창을 닫는다.');
@@ -1105,7 +1112,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const xferFailed = rec.body.ok === false;
         if (xferFailed) { step('계정 안 송금 실패 — 창을 닫는다.'); if (WRAP) say('user_tx_transfer_failed', '거래는 블록에 실렸지만 계정 안 송금이 실패했습니다 — 까닭은 서비스 화면에 보입니다. 창을 닫습니다.'); }
         else { step('전송 완료 — 창을 닫는다.'); if (WRAP) say('user_tx_done', '보냈습니다 — 창을 닫습니다.'); }
-        // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 선택 공개는 이 요청에 없다(사용자 페이지 쪽).
+        // RP 에는 영수증 사실만(지갑·nonce·gas·ok·txHash). 거래에는 선택 공개가 없다(2026-12-25).
         // 셀프 피드백 4차 O2(래퍼): 사유는 코어가 영수증에서 계정이 남긴 까닭 이벤트로 읽은 것(rec.body.inner — 잔액보다 큰 금액이면 transfer_failed, 받는 쪽의 되돌림이면 그 글자)
         return reply({ ok: !xferFailed, ...(xferFailed ? { reason: WRAP ? rec.body.inner ?? 'inner_unread' : 'transfer_failed' } : {}), ...pub, txHash: relay.txHash, deployTxHash: relay.deployTxHash ?? null });
       }
@@ -1136,7 +1143,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         const body = {
           arid: req.arid, origin: req.origin, cert_s: req.cert_s, pk_trace: req.pk_trace, r_s: req.r_s, r_rp: req.r_rp,
           allowAgent: req.allowAgent === '1' || req.allowAgent === true ? '1' : '0',
-          factoryAddress: req.factoryAddress ?? null, attrGateAddress: req.attrGateAddress ?? null,
+          factoryAddress: req.factoryAddress ?? null,   // 2026-12-25: attrGateAddress 는 싣지 않는다(AttrGate 를 없앴다)
           disclose: req.disclose ?? null, set: req.set ?? null,
         };
         // verifiedOrigin: Origin 헤더 대신 이 창이 확인한 postMessage 의 오리진(스펙 §3.3). 금고가 잠겨 있으면 잠금 해제 창 → 한 번 다시.

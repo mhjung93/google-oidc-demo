@@ -135,7 +135,7 @@ t('이 브랜치가 쓰거나 고친 영어 문구에 아포스트로피가 없�
     'tx_rejected_bounded', 'tx_rejected_bounded_plain', 'tx_rejected_expired', 'tx_rejected_expired_plain', 'tx_rejected_unchanged', 'tx_status_rejected', 'user_tx_rejected',
     // 2026-12-20(9부 M6·M7): 세 사유 밖의 체인 거절 문장·끝내기 거절
     'tx_rejected_chain', 'tx_rejected_chain_action', 'tx_revert_InvalidProof', 'tx_revert_BadSignature', 'tx_revert_NonceMismatch', 'tx_revert_WrongWallet', 'tx_revert_UntrustedKeys', 'tx_revert_BadAllowAgent',
-    'tx_revert_BadDisclosure', 'tx_revert_RootTooOld', 'tx_revert_TooFarExpiry', 'tx_revert_SessionAlreadyEnded', 'tx_revert_SessionAlreadyEnded_plain', 'tx_revert_named', 'tx_revert_unknown',
+    'tx_revert_RootTooOld', 'tx_revert_TooFarExpiry', 'tx_revert_SessionAlreadyEnded', 'tx_revert_SessionAlreadyEnded_plain', 'tx_revert_named', 'tx_revert_unknown',
     'wallet_session_end_rejected_svc', 'wallet_session_end_rejected_unchanged',
     'wallet_session_end_stays', 'wallet_session_ended_state', 'wallet_session_expiry', 'tx_rejected_stale_title', 'tx_rejected_stale', 'tx_rejected_stale_action', 'user_tx_registry_wait', 'user_tx_reproving',
     'user_attr_saving', 'user_attr_saving_plain', 'user_attr_saved_mirror_lag', 'user_attr_saved_not_applied', 'user_attr_saved_not_applied_local', 'user_attr_state_pending']) {
@@ -1349,7 +1349,7 @@ t('요구 반영 3차: 새 사유·바꾼 문장은 래퍼 화면에서 참이�
       assert.match(all, l === 'ko' ? /끝내지 못했습니다/ : /did not finish/, all); assert.match(all, l === 'ko' ? /새로/ : /reload|again/i, all); assert.match(all, l === 'ko' ? /같은 버튼/ : /same button/, all);
       if (l === 'en') assert.equal(/['’]/.test(all), false, `internal.en 에 아포스트로피: ${all}`);
     }
-    for (const k of ['wallet_claim_guessed', 'rp_zklogin_card_busy', 'admin_tamper_summary_unpublished', 'admin_restore_summary_unpublished', 'op_session_lost']) for (const l of ['ko', 'en']) assert.ok(S.ui[k]?.[l], `ui.${k}.${l}`);
+    for (const k of ['rp_zklogin_card_busy', 'admin_tamper_summary_unpublished', 'admin_restore_summary_unpublished', 'op_session_lost']) for (const l of ['ko', 'en']) assert.ok(S.ui[k]?.[l], `ui.${k}.${l}`);
     assert.equal(/게시했습니다/.test(S.ui.admin_tamper_summary_unpublished.ko + S.ui.admin_restore_summary_unpublished.ko), false, '게시하지 못한 문장이 "게시했습니다"');
   } finally { Object.assign(S, keep); }
 });
@@ -1377,8 +1377,8 @@ t('결정 4차: 잠금 카드의 패스키 연결(버튼 하나)·서비스 화�
     for (const [w, v] of Object.entries(S.ui.user_trace_desc)) assert.equal(/셋 중 둘|two of the three/i.test(v), false, `user_trace_desc.${w}: ${v}`);
     assert.match(S.ui.user_trace_desc.ko, /여기에 보입니다\.$/); assert.match(S.ui.user_trace_desc.ko_wr, /그 기록을 남긴 서비스가 물으면 그 서비스에 전달됩니다/);
     assert.equal(S.ui.user_lock_trace.ko.replace('{n}', '2'), '내 계정 주소에 온 개봉 요청이 2건 있습니다 — 패스키로 열면 내용이 보입니다.');
-    // T4: 래퍼 화면의 조건 칸 설명은 없어진 줄(국가 선택·예비)과 "자동으로 빠집니다"(판정 S1 뒤 거짓)를 말하지 않는다
-    for (const l of ['ko', 'en']) { const v = ui('wallet_disclose_desc', l); assert.equal(/국가는 선택|예비|자동으로 빠집니다|country is a selection|spares|dropped/.test(v), false, `wallet_disclose_desc(${l}): ${v}`); assert.match(v, l === 'ko' ? /집합 소속 조건/ : /Set membership/); }
+    // T4(2026-12-25 바뀜): 래퍼 화면에는 조건 칸("공개할 속성 조건")이 없다 — 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx). 그 칸의 설명은 스냅 방식 화면에만 남아 래퍼 변형이 없다
+    for (const k of ['wallet_disclose_desc', 'wallet_tx_claim_hint', 'wallet_disc_excluded']) for (const w of ['ko_wr', 'en_wr']) assert.equal(w in S.ui[k], false, `${k}.${w}`);
     // T2: 로그아웃 상태의 사유 — 서비스 화면(래퍼)에서 참이고 무엇을 누르면 되는지 말한다. no_rp_session 문장을 쓰지 않는다
     Object.assign(S, { page: 'rp' });
     for (const l of ['ko', 'en']) {
@@ -1424,11 +1424,12 @@ t('사용자 지적 2026-12-21: 사용자 화면의 구매 실패·막힌 체인
 t('셀프 피드백 4차: 계정 안 호출 실패(inner_*)·게시·거울·감사자 표시·로그인 값의 새 사유가 ko·en 세 줄을 갖고, 사용자 화면(래퍼)의 문장에 RP·릴레이·아포스트로피가 없다; 탐색기 안내·확인하지 못한 이름·relay_gas 의 세 까닭·관리자 목록 문구가 있다', () => {
   const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
   try {
-    const NEW = ['inner_already_claimed', 'inner_age', 'inner_country', 'inner_need_slot0', 'inner_not_wallet', 'inner_reverted', 'inner_refused', 'inner_unread', 'bad_ppid', 'bad_sub', 'publish_reverted', 'mirror_reverted', 'trace_respond_pending', 'trace_respond_reverted'];
+    const NEW = ['inner_reverted', 'inner_refused', 'inner_unread', 'bad_ppid', 'bad_sub', 'publish_reverted', 'mirror_reverted', 'trace_respond_pending', 'trace_respond_reverted'];
     for (const k of NEW) { const r = S.reasons[k]; assert.ok(r, `사유 ${k} 가 없다`); for (const l of ['ko', 'en']) for (const f of ['title', 'cause', 'action']) assert.ok(r[l]?.[f], `${k}.${l}.${f}`); assert.equal(/['’]/.test(Object.values(r.en).join(' ')), false, `${k}.en 에 아포스트로피`); }
     Object.assign(S, { wrapper: true, noSnap: true, page: 'wallet' });
     for (const k of NEW.filter((x) => x.startsWith('inner_')).concat(['transfer_failed'])) { const all = Object.values(S.reasonText(S.reasons[k], 'ko')).join(' '); assert.equal(/릴레이|\bRP\b/.test(all), false, `${k}(사용자 화면): ${all}`); }
-    assert.ok(S.reasonText(S.reasons.inner_already_claimed, 'ko').cause.includes('"already claimed"'));
+    // 2026-12-25: AttrGate 의 되돌림 글자마다 있던 다섯(inner_already_claimed …)은 없다 — 그 글자는 inner_reverted + 글자로 나온다(lib/mode3_inner_call.js)
+    for (const k of ['inner_already_claimed', 'inner_age', 'inner_country', 'inner_need_slot0', 'inner_not_wallet']) assert.equal(k in S.reasons, false, `없어진 사유가 남았다: ${k}`);
     for (const k of ['tx_inner_explorer_note', 'tx_inner_text', 'wallet_tx_result_inner', 'wallet_tx_result_unknown', 'tx_rejected_name_unconfirmed', 'tx_status_rejected_unconfirmed', 'tx_service_rejected_unseen', 'relay_gas_why_stale', 'relay_gas_why_cap', 'relay_gas_why_chain',
       'wallet_busy_note', 'wallet_session_last_end_try', 'user_trace_tx_link', 'user_trace_registry_link', 'wallet_wrap_account_revoked_unpublished', 'rp_refusals_title', 'rp_refusals_desc', 'rp_tx_content_custody_withdraw', 'rp_tx_content_trace_register', 'rp_tx_content_trace_request', 'rp_tx_content_sent_to',
       'admin_kv_last_publish', 'admin_kv_last_publish_error', 'admin_revoke_summary_none', 'admin_trace_total', 'console_help_why']) {
@@ -1534,7 +1535,7 @@ t('고치기 F1: inner_* 의 까닭(모든 언어·방식·화면)에 "다시 �
   try {
     const BAD = /다시 걸|run again|re-run|블록의 상태|state of that block/i;
     const inner = Object.keys(S.reasons).filter((k) => k.startsWith('inner_'));
-    assert.ok(inner.length >= 8, inner.join(','));
+    assert.deepEqual([...inner].sort(), ['inner_refused', 'inner_reverted', 'inner_unread'], inner.join(','));   // 2026-12-25: AttrGate 의 다섯을 뺐다(transfer_failed 는 inner_ 가 아니다)
     for (const wrapper of [false, true]) for (const noSnap of [false, true]) for (const page of ['wallet', 'rp', 'rp_admin', null]) {
       Object.assign(S, { wrapper, noSnap, page });
       for (const k of inner) for (const l of ['ko', 'en']) {
@@ -1600,6 +1601,36 @@ t('고치기 F13·F14: wallet_race_tx_ok_prior·confirm_race_end_prior 가 글�
   const rrSrc = fs.readFileSync(new URL('../mode3/user/race_result.js', import.meta.url), 'utf8');
   assert.ok(uiSrc.includes('raceLines(b)'), 'ui.js 의 결과 칸이 raceLines 를 쓰지 않는다');
   assert.ok(/if \(tx\.ok === true\) return raceTxOkLine\(b, end\);/.test(rrSrc), 'race_result.js 의 거래 줄이 raceTxOkLine 을 쓰지 않는다');
+});
+
+// 2026-12-25(사용자 결정): 체인 위 속성 공개를 뺐다 — 거래 증명은 회로 pi_tx(공개 입력 9, 속성 칸 없음)이고 AttrGate 는 없다. 거래에 조건을 실으면 코어가 tx_disclosure_removed 로 답한다:
+// 그 사유가 세 방식(기본·passkey-web·래퍼)의 어느 화면(사용자·서비스)에서도 문장으로 풀리고, 조건은 로그인 때 증명한다고 말하며, 없앤 화면의 문구 키가 남지 않는다
+t('거래의 조건 공개를 뺐다: tx_disclosure_removed 는 세 방식 모두에서 문장으로 풀리고, AttrGate·claim 문구 키가 없고, π_tx 의 이름·받는 쪽 문구가 있다', () => {
+  const R = S.reasons.tx_disclosure_removed; assert.ok(R, '사유가 없다');
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page };
+  try {
+    for (const [wrapper, noSnap] of [[false, false], [false, true], [true, true]]) for (const page of ['wallet', 'rp']) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper, noSnap, page });
+      const r = S.reasonText(R, l), all = Object.values(r).join(' '), at = `(wrapper=${wrapper} noSnap=${noSnap} ${page} ${l})`;
+      for (const f of ['title', 'cause', 'action']) assert.ok(r[f], `${f} 없음 ${at}`);
+      assert.match(r.cause, l === 'ko' ? /거래 증명에는 속성 칸이 없습니다/ : /transaction proof has no attribute fields/, `${r.cause} ${at}`);
+      assert.match(all, l === 'ko' ? /로그인할 때 증명합니다/ : /proven when you sign in/, `${all} ${at}`);
+      assert.equal(/AttrGate|스냅|snap|예상치 못한|unexpected/i.test(all), false, `${all} ${at}`);
+      if (l === 'en') assert.equal(/['’]/.test(all), false, `en 에 아포스트로피: ${all}`);
+    }
+  } finally { Object.assign(S, keep); }
+  for (const k of ['claim_no_gate']) assert.equal(k in S.reasons, false, `없앤 사유가 남았다: ${k}`);
+  for (const k of ['wallet_claim_guessed', 'wallet_claim_guessed_title', 'wallet_tx_disclosed', 'wallet_disc_unset', 'wallet_disc_exact_need_check', 'wallet_disc_exact_no_value', 'rp_no_attrgate', 'rp_tx_content_claim', 'tx_revert_BadDisclosure']) assert.equal(k in S.ui, false, `없앤 문구가 남았다: ${k}`);
+  for (const k of ['user_proof_kind_pi_tx', 'user_proof_target_chain', 'rp_policy', 'rp_policy_optional']) for (const l of ['ko', 'en']) assert.ok(S.ui[k]?.[l], `ui.${k}.${l}`);
+  assert.equal(S.ui.user_proof_kind_pi_tx.ko, 'π_tx');
+  for (const [w, v] of Object.entries(S.ui.wallet_tx_desc)) assert.equal(/속성 조건|attribute condition/i.test(v), false, `wallet_tx_desc.${w}: ${v}`);
+  for (const [w, v] of Object.entries(S.ui.user_proofs_desc)) assert.match(v, /π_tx/, `user_proofs_desc.${w}`);
+  // 안내 단계 "공개·조건" 은 서비스 로그인의 조건 증명만 — 사용자 화면의 claim 버튼(없앴다)을 가리키지 않는다
+  const d = S.steps.find((x) => x.key === 'disclose');
+  assert.deepEqual(d.where, ['rp']); assert.equal('wallet' in (d.target ?? {}), false); assert.equal(/claim|선택 공개|selective disclosure/i.test(JSON.stringify(d)), false, JSON.stringify(d));
+  // AttrGate 는 스냅 방식 화면(mode3/wallet.html — 유지하지 않는다)만 쓰는 wallet_tx_claim_hint 에만 남는다
+  for (const [k, e] of Object.entries(S.ui)) if (k !== 'wallet_tx_claim_hint') for (const v of Object.values(e)) if (typeof v === 'string') assert.equal(/AttrGate/.test(v), false, `AttrGate 가 남은 문구 ${k}: ${v.slice(0, 80)}`);
+  for (const [k, r] of Object.entries(S.reasons)) assert.equal(/AttrGate/.test(JSON.stringify(r)), false, `AttrGate 가 남은 사유 ${k}`);
 });
 
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

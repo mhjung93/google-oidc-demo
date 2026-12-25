@@ -387,7 +387,8 @@
         // 2026-11-05: 금액은 wei 가 아니라 ETH 로; 'buy' 는 거래소(릴레이어)가 세션 계정에 넣어 준 구매 입금.
         const ethOf = (wei) => Demo.weiToEth(wei);   // 공용(demo.js)
         // 셀프 피드백 4차 O9: 보관 계정의 출금(그 계정이 낸 거래 — RP 가 서명), 추적 기록 등록·개봉 요청도 같은 목록. 남의 계정으로 보낸 거래는 실제로 받은 계정(sentTo)을 덧붙인다
-        const content = x.kind === 'session_end' ? (tt('rp_tx_content_session_end') || '세션 끝내기') : x.kind === 'claim' ? (tt('rp_tx_content_claim') || '조건 확인(AttrGate)') : x.kind === 'buy' ? (tt('rp_tx_content_buy', { to: shortAddr(x.target), value: ethOf(x.value) }) || `구매 — ${shortAddr(x.target)} 에 ${ethOf(x.value)} ETH 입금`)
+        // 2026-12-25: 중계 거래의 'claim'(AttrGate 의 조건 확인) 종류는 없다 — AttrGate 를 없앴다
+        const content = x.kind === 'session_end' ? (tt('rp_tx_content_session_end') || '세션 끝내기') : x.kind === 'buy' ? (tt('rp_tx_content_buy', { to: shortAddr(x.target), value: ethOf(x.value) }) || `구매 — ${shortAddr(x.target)} 에 ${ethOf(x.value)} ETH 입금`)
           : x.kind === 'custody_withdraw' ? tt('rp_tx_content_custody_withdraw', { to: shortAddr(x.target), value: ethOf(x.value) }) : x.kind === 'trace_register' ? tt('rp_tx_content_trace_register') : x.kind === 'trace_request' ? tt('rp_tx_content_trace_request')
           : (tt('rp_tx_content_transfer', { to: shortAddr(x.target), value: ethOf(x.value) }) || `${shortAddr(x.target)} 로 ${ethOf(x.value)} ETH`);
         { const c = row.insertCell(); c.textContent = content; if (x.sentTo) { const w = document.createElement('div'); w.className = 'muted'; w.textContent = tt('rp_tx_content_sent_to', { to: shortAddr(x.sentTo) }); w.title = x.sentTo; c.appendChild(w); } }
