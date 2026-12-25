@@ -19,7 +19,9 @@ import { signTraceResult } from '../lib/mode3_opening.js';
 import { createShare } from '../lib/mode3_trace.js';
 
 const j = (o) => JSON.stringify(o);
-let fails = 0; async function t(n, f) { try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
+// MODE3_CASES(정규식): 이름이 맞는 사례만 돈다(다른 화면 시험과 같다, 2026-12-25). 앞 사례의 상태(브라우저 A 의 로그인·요청 번호)에 기대는 사례는 혼자 돌지 않는다
+const ONLY = process.env.MODE3_CASES ? new RegExp(process.env.MODE3_CASES) : null;
+let fails = 0; async function t(n, f) { if (ONLY && !ONLY.test(n)) return; try { await f(); console.log('ok  ', n); } catch (e) { fails++; console.log('FAIL', n, '\n    ', e.stack ?? e.message); } }
 if (!fs.existsSync('build/mode3/pi_trace_final.zkey')) { console.log('BLOCKED: build/mode3/pi_trace_* 가 없다 — bash scripts/build_mode3_circuit.sh pi_trace'); process.exit(1); }
 execFileSync('node', ['scripts/build_user_app.mjs'], { stdio: 'inherit' });
 const RPC = 'http://127.0.0.1:8545', AUD_PORT = '5393';
@@ -307,6 +309,32 @@ try {
     assert.notEqual((await accountOf(other, ppidA)).toLowerCase(), acctA.toLowerCase());
     assert.equal((await other.post('/api/mode3/trace/open', { PPID: ppidA, reason: '테스트' }, other.adminHeaders)).body.reason, 'trace_not_registered');
     assert.equal(Number(await registry.requestCount()), n0, '남의 계정의 요청이 체인에 나갔다');
+  });
+  // 2026-12-25(논문 정의 4 — 추적 가능성): 등록부를 쓰는 설정에서 서비스의 팩토리는 그 등록부에 묶인다 — 새 계정은 등록부의 register 안에서만(첫 로그인의 기록과 한 거래로) 생기고,
+  // 등록부를 거치지 않은 deploy 는 OnlyTraceRegistry 로 되돌려진다. 그전에는 아무나 deploy 를 불러 기록 없는 계정을 만들 수 있었다. 자기 브라우저·사용자로 혼자 돈다
+  await t('묶인 팩토리: 서비스 팩토리의 traceRegistry() 가 등록부와 같고, 로그인한 사용자의 계정은 코드와 등록부 기록이 함께 있으며, 등록부를 거치지 않은 deploy(새 PPID) 는 OnlyTraceRegistry 로 되돌려지고 그 주소에는 코드가 없다', async () => {
+    const F = await newBrowser('f6'.repeat(32));
+    try {
+      const r = await login(F, 'google-user-F', 'eff@example.com', { first: true });
+      assert.ok(r.verdict.includes('로그인 성공'), r.verdict); assert.ok(r.PPID, 'PPID');
+      const factory = new ethers.Contract((await rp.get('/api/mode3/rp_info')).body.factoryAddress, FACTORY_ABI, registry.runner);
+      assert.equal((await factory.traceRegistry()).toLowerCase(), REG.toLowerCase(), '서비스의 팩토리가 이 등록부에 묶여 있지 않다');
+      const acct = await factory.computeAddress(BigInt(r.PPID));
+      assert.notEqual(await registry.runner.getCode(acct), '0x', '로그인한 사용자의 계정에 코드가 없다');
+      assert.equal(await registry.has(acct), true, '로그인한 사용자의 계정에 등록부 기록이 없다');
+      // 새 PPID(2^250 미만의 임의 수) — 등록부가 아닌 서명자가 팩토리를 곧바로 부른다(읽기 호출로 되돌림만 본다)
+      const fresh = BigInt(ethers.hexlify(ethers.randomBytes(32))) >> 6n;
+      const outsider = await registry.runner.getSigner(17);
+      let err = null;
+      try { await factory.connect(outsider).deploy.staticCall(fresh); } catch (e) { err = e; }
+      assert.ok(err, '등록부를 거치지 않은 deploy 가 되돌려지지 않았다');
+      const data = String(err.data ?? err.info?.error?.data ?? '');
+      const name = err.revert?.name ?? (() => { try { return factory.interface.parseError(data)?.name ?? null; } catch { return null; } })();
+      assert.ok(name === 'OnlyTraceRegistry' || data.startsWith('0x7b2503fe'), `되돌림 사유가 OnlyTraceRegistry 가 아니다: ${j({ name, data: data.slice(0, 74), msg: String(err.shortMessage ?? err.message).slice(0, 160) })}`);
+      const freshAcct = await factory.computeAddress(fresh);
+      assert.equal(await registry.runner.getCode(freshAcct), '0x', '등록부를 거치지 않은 PPID 의 계정 주소에 코드가 있다');
+      assert.equal(await registry.has(freshAcct), false);
+    } finally { await F.ctx.close(); }
   });
   // 2026-12-17(결과 전달): zkIdP 관리자 화면의 "열기" — 확인 창과 연 뒤의 문장이 결과가 그 계정의 서비스에 전달된다고 말한다(2026-12-18 검토 I-1: "요청한 서비스" 가 아니다)
   await t('zkIdP 관리자 화면에서 "열기": 확인 창이 결과(연결된 Google 계정들)가 이 계정의 서비스가 물으면 전달된다고 말하고, 연 뒤의 결과 문장도 그렇다', async () => {

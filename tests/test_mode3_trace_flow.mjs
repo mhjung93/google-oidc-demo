@@ -39,7 +39,7 @@ try {
   // 2026-12-04(등록부 = 계정 주소 기준): 기록은 그 서비스의 팩토리가 계산한 계정 주소에 붙고, 증명도 그 주소에 묶인다 — 등록 거래가 계정이 없으면 팩토리에 배포를 부탁한다.
   // 팩토리는 실제 컨트랙트다(계정의 검증기·로그 주소는 이 테스트에서 쓰이지 않는다 — 거래를 내지 않는다).
   const dummy = await (await provider.getSigner(6)).getAddress();
-  const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy });
+  const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy, traceRegistry: REG });   // 2026-12-25: 등록부에 묶인 팩토리 — 계정은 register 안에서만 생긴다
   const factory = new ethers.Contract(FACTORY, FACTORY_ABI, provider);
   const NOBODY = '0x000000000000000000000000000000000000dEaD';   // 기록이 없는 주소
   const user = async () => {
@@ -192,6 +192,10 @@ try {
     const again = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { ...process.env, RPC, MODE3_AUDITOR_DIR: dir }, encoding: 'utf8' });
     const REG3 = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(again)[1], reg3 = traceRegistryAt(REG3, provider);
     const carol = await user();
+    // 2026-12-25(논문 정의 4): 이 팩토리는 첫 등록부(REG)에 묶여 있다 — 새 계정은 그 등록부의 register 로만 생긴다. 다른 등록부(REG3)에는 이미 있는 계정만 남길 수 있다
+    // (읽기 호출로 본다 — 같은 거래를 곧바로 다시 내면 ethers 가 0.25초 안의 같은 가스 추정 요청에 앞의 답(되돌림)을 돌려준다)
+    await assert.rejects(() => reg3.connect(relayer).register.staticCall(...carol.args), (e) => e?.data === '0x7b2503fe', '다른 등록부가 이 팩토리의 계정을 만들었다(OnlyTraceRegistry 가 아니다)');
+    await (await registry.connect(relayer).register(...carol.args)).wait();
     await (await reg3.connect(relayer).register(...alice.args)).wait();
     await (await reg3.connect(relayer).register(...carol.args)).wait();
     await (await reg3.connect(service).requestOpen(alice.account, ethers.id('내 계정'))).wait();

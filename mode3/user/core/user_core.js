@@ -88,6 +88,8 @@ export const ISSUE_TIMEOUT_MS = 60_000;
 const CHAIN_READ_MS = 5_000;
 // 개봉 알림의 등록부 읽기 상한(2026-12-20 판정 S3): 요청 최대 200건을 읽는다(요청마다 체인 읽기) — 한 번의 읽기보다 길게 둔다
 const TRACE_READ_MS = 15_000;
+// 등록부를 끈 설정의 팩토리가 말하는 추적 기록 등록부(2026-12-25) — 0 주소. 서비스 확인(checkService)이 팩토리의 traceRegistry() 와 견준다.
+const NO_TRACE_REGISTRY = '0x0000000000000000000000000000000000000000';
 // 세션의 상태로 사유를 가리는 계정의 되돌림 셋(recordTx — 끝낸 세션의 nonce·유효 블록·등록부에서 내려간 자격증명). 그 밖의 되돌림 이름은 이름 그대로 돌려준다(2026-12-20 9부 M7)
 const CHAIN_SESSION_REJECTS = new Set(['SessionBounded', 'Expired', 'StaleRegistryRoot']);
 // 래퍼 서버 요청의 상한(2026-12-19 L14) — 백업·로그인 계정·zkLogin 방식 토큰은 zkIdP 가 체인을 기다리지 않는다(Google 키 받기 5초뿐) → 20초.
@@ -811,7 +813,7 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
     if (factoryAddress !== null) {
       try {
         const f = chain.factory(factoryAddress);
-        const [fa, fl, fx, fy, tx, ty, fra, flt] = await bounded(Promise.all([f.arid(), f.log(), f.pkCIAX(), f.pkCIAY(), f.pkTraceX(), f.pkTraceY(), f.maxRootAge(), f.maxLifetime()]), CHAIN_READ_MS);   // 상한(L9) — 넘기면 아래 catch 가 chain_unavailable
+        const [fa, fl, fx, fy, tx, ty, fra, flt, ftr] = await bounded(Promise.all([f.arid(), f.log(), f.pkCIAX(), f.pkCIAY(), f.pkTraceX(), f.pkTraceY(), f.maxRootAge(), f.maxLifetime(), f.traceRegistry().catch((e) => (e?.code === 'CALL_EXCEPTION' || e?.code === 'BAD_DATA' ? null : Promise.reject(e)))]), CHAIN_READ_MS);   // 상한(L9) — 넘기면 아래 catch 가 chain_unavailable
         // V10(2026-10-02 §5): 계정 컨트랙트는 대상 체인의 거울을 읽는다 — 팩토리의 log() 는 캐노니컬이 아니라 거울이어야 한다.
         if (fa !== BigInt(arid) || fl.toLowerCase() !== config.mirrorAddress.toLowerCase() || fx !== pk.x || fy !== pk.y || tx !== BigInt(pk_trace.x) || ty !== BigInt(pk_trace.y)) {
           return R(409, { reason: 'bad_factory' });
@@ -820,6 +822,10 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
         // 모든 execute 가 revert 해 이미 넣은 자산이 영구 동결된다(주소가 이 인자들로 결정돼 다른 값으로 재배포할 수 없다).
         if (BigInt(fra) < FACTORY_MAX_ROOT_AGE_BAND.min || BigInt(fra) > FACTORY_MAX_ROOT_AGE_BAND.max) return R(409, { reason: 'bad_factory', detail: 'maxRootAge out of band' });
         if (BigInt(flt) < FACTORY_MAX_LIFETIME_BAND.min || BigInt(flt) > FACTORY_MAX_LIFETIME_BAND.max) return R(409, { reason: 'bad_factory', detail: 'maxLifetime out of band' });
+        // 추적 기록 등록부(2026-12-25, 논문 정의 4): 팩토리가 이 지갑의 설정이 아는 등록부에 묶여 있어야 한다 — 그래야 그 팩토리의 계정이 기록과 함께만 생긴다.
+        // 열린 팩토리(0)나 다른 등록부에 묶인 팩토리의 서비스에는 로그인하지 않는다. 등록부를 끈 설정(config.trace 없음)에서는 열린 팩토리만 받는다.
+        // (traceRegistry() 가 없는 옛 팩토리는 위에서 null — 같은 사유로 끝난다. 설정의 주소가 빈 글자여도 "등록부 없음" 으로 읽는다.)
+        if (String(ftr).toLowerCase() !== String(config.trace?.registry || NO_TRACE_REGISTRY).toLowerCase()) return R(409, { reason: 'bad_factory', detail: 'traceRegistry' });
       } catch (e) {
         // 체인에 닿지 못한 것과 값이 틀린 것을 나눈다(2026-12-02) — 체인이 내려가 있을 때 "팩토리를 믿을 수 없습니다" 라고 했다
         const net = ['NETWORK_ERROR', 'SERVER_ERROR', 'TIMEOUT', 'UNKNOWN_ERROR'].includes(e?.code) || e?.message === 'timeout' || /fetch|network|ECONNREFUSED|missing response|could not detect network/i.test(String(e?.shortMessage ?? e?.message ?? ''));

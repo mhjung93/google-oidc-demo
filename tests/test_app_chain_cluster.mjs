@@ -72,7 +72,7 @@ async function caseAccountRace(P) {
   const fx0 = await buildValidInput({ pk_i: 1n, chainid: BigInt(CHAIN_ID), maxHeight });
   const log = await deploy('Mode3Log', [await deployer.getAddress(), rootToBytes32(BigInt(fx0.input.regRoot))]);
   const verifier = await deploy('PiTxVerifier', []);
-  const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx0.arid, fx0.ciaPub.x, fx0.ciaPub.y, fx0.pk_trace.x, fx0.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT]);
+  const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx0.arid, fx0.ciaPub.x, fx0.ciaPub.y, fx0.pk_trace.x, fx0.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT, ethers.ZeroAddress]);   // 마지막 = 추적 기록 등록부(2026-12-25) — 이 사례는 등록부 없이(열린 팩토리) 계정을 직접 배포한다
   const ppid = BigInt(fx0.input.PPID), walletAddr = await factory.computeAddress(ppid);
   await waitMined(P[0], (await deployer.sendTransaction({ to: walletAddr, value: ethers.parseEther('1') })).hash, { timeoutMs: 30_000 });
   await waitMined(P[0], (await factory.deploy(ppid)).hash, { timeoutMs: 30_000 });

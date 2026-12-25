@@ -9,7 +9,7 @@ import path from 'node:path';
 import { ethers } from 'ethers';
 import { startIsolatedMode3Stack } from './helpers/isolated_mode3_stack.mjs';
 import { getProvider } from './helpers/mode3_chain.mjs';
-import { walletInterface, decodeExecuteCalldata, parseExecuteReceipt, factoryAt, walletAt, FACTORY_ABI } from '../lib/mode3_onchain.js';
+import { walletInterface, decodeExecuteCalldata, parseExecuteReceipt, factoryAt, walletAt, FACTORY_ABI, deployFactory } from '../lib/mode3_onchain.js';
 import { userOf, loginAtService, executeCalldata } from './helpers/mode3_flow.mjs';
 
 // 분당 한도는 50 으로(2026-12-20 9부): 거절될 거래도 한 칸을 써서, 한 계정에 몰린 사례들이 한 분 안에 기본값 10 을 넘는다. 한도 자체는 아래 두 사례가 MODE3_RELAY_RATE 로 따로 본다
@@ -498,6 +498,35 @@ try {
     await stack.restartRp({ MODE3_RELAY_RATE: '', MODE3_RP_FACTORY_ADDRESS: cia.logAddress }, { waitActive: false });
     await sleep(1500);
     const r = await relay({ to: ethers.ZeroAddress, data: '0x' }); assert.equal(r.status, 503); assert.equal(r.body.reason, 'relay_inactive');
+  });
+  // 2026-12-25(논문 정의 4): 팩토리에 박힌 추적 기록 등록부는 바꿀 수 없다 — 설정과 다르면 맞출 길이 없어 기동을 거부한다(상한처럼 온체인 값을 따라가지 않는다).
+  // 이 스택의 팩토리는 등록부 없이 배포됐다(열린 팩토리). 등록부를 쓰는 설정으로 다시 띄우면 기록 없는 계정을 받게 되므로 뜨지 않아야 한다.
+  await t('음성: 이미 있는 팩토리의 추적 기록 등록부가 설정과 다르면 서비스가 뜨지 않는다(그 까닭을 기록에 남긴다) — 열린 팩토리 + 등록부 설정 · 묶인 팩토리 + 등록부 없음 · 등록부를 모르는 옛 팩토리 · 주소 모양이 아닌 설정. 마지막 케이스(서비스가 내려간 채로 끝난다)', async () => {
+    const REGX = ethers.getAddress(`0x${'5e'.repeat(20)}`);
+    const boot = async (env) => { try { await stack.restartRp(env, { waitActive: false }); return null; } catch (e) { return String(e.message); } };
+    // (1) 이 스택의 팩토리는 열려 있다 — 등록부를 쓰는 설정으로는 뜨지 않는다
+    const m1 = await boot({ MODE3_RP_FACTORY_ADDRESS: '', MODE3_TRACE_REGISTRY: REGX });
+    assert.ok(m1, '열린 팩토리를 문 채 등록부를 쓰는 설정으로 떴다');
+    assert.match(m1, /추적 기록 등록부\(0x0{40}\)가 설정\(MODE3_TRACE_REGISTRY = 0x5E5e/i, m1.slice(-600));
+    // (2) 반대 방향: 등록부에 묶인 팩토리를 등록부 없는 설정으로 — 중계가 계정을 만들지 못한다(OnlyTraceRegistry)
+    const [verifierAddress, arid, cx, cy, tx, ty, logAddress, maxRootAge, maxLifetime, rootWindow] = await Promise.all([factory.verifier(), factory.arid(), factory.pkCIAX(), factory.pkCIAY(), factory.pkTraceX(), factory.pkTraceY(), factory.log(), factory.maxRootAge(), factory.maxLifetime(), factory.rootWindow()]);
+    const bound = await deployFactory(await provider.getSigner(7), { verifierAddress, arid, pkCIA: { x: cx, y: cy }, pkTrace: { x: tx, y: ty }, logAddress, maxRootAge, maxLifetime, rootWindow, traceRegistry: REGX });
+    const m2 = await boot({ MODE3_RP_FACTORY_ADDRESS: bound, MODE3_TRACE_REGISTRY: '' });
+    assert.ok(m2, '묶인 팩토리를 문 채 등록부 없는 설정으로 떴다');
+    assert.match(m2, /추적 기록 등록부\(0x5e5e[0-9a-f]{36}\)가 설정\(MODE3_TRACE_REGISTRY = 없음\)과 다르다/i, m2.slice(-600));
+    // (3) 2026-12-25 전의 팩토리 — 상한 둘은 읽히는데 traceRegistry() 가 없다. 그 모양의 컨트랙트로 계정 컨트랙트 하나를 쓴다(같은 이름의 상한 읽기가 있고 traceRegistry() 는 없다).
+    //     끝없이 다시 읽지 않고(그동안 503 factory_constants_unavailable) 까닭을 적고 멈춘다
+    const ppid = BigInt(ethers.hexlify(ethers.randomBytes(30)));
+    await (await factory.connect(await provider.getSigner(7)).deploy(ppid)).wait();
+    const likeOld = await factory.computeAddress(ppid);
+    assert.equal(await walletAt(likeOld, provider).maxRootAge(), maxRootAge, '시험 전제: 계정 컨트랙트가 같은 이름의 상한을 말한다');
+    const m3 = await boot({ MODE3_RP_FACTORY_ADDRESS: likeOld, MODE3_TRACE_REGISTRY: '' });
+    assert.ok(m3, 'traceRegistry() 가 없는 팩토리를 문 채 떴다');
+    assert.match(m3, /traceRegistry\(\) 가 없다\(추적 기록 등록부를 모르는 옛 팩토리\)/, m3.slice(-600));
+    // (4) 값이 있는데 주소 모양이 아니다 — 조용히 "등록부 없음" 으로 뜨지 않는다
+    const m4 = await boot({ MODE3_RP_FACTORY_ADDRESS: '', MODE3_TRACE_REGISTRY: 'yes' });
+    assert.ok(m4, '주소 모양이 아닌 MODE3_TRACE_REGISTRY 로 떴다');
+    assert.match(m4, /MODE3_TRACE_REGISTRY 가 주소 모양/, m4.slice(-600));
   });
 } finally { await stack.stop(); }
 process.exit(fails ? 1 : 0);

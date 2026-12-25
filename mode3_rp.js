@@ -55,6 +55,8 @@ const WALLET_KIND = process.env.MODE3_WALLET_KIND || '';
 // 추적 기록 등록부(스펙 2026-11-26 ppid-account-trace): 주소가 있으면 로그인에 "그 PPID 의 기록이 있다" 를 요구하고, 사용자의 증명을 대신 올려 주며(중계), 개봉을 체인의 거래로 요청한다.
 // 없으면 꺼진 것이다 — 아무 경로도 바뀌지 않는다.
 const TRACE_REGISTRY = /^0x[0-9a-fA-F]{40}$/.test(process.env.MODE3_TRACE_REGISTRY || '') ? process.env.MODE3_TRACE_REGISTRY : null;
+// 값이 있는데 주소 모양이 아니면 뜨지 않는다(2026-12-25 검토): 조용히 "등록부 없음" 으로 떨어지면 열린 팩토리를 배포하고, 등록부를 쓰는 지갑이 모든 로그인을 bad_factory 로 거절한다 — 까닭이 보이지 않는다.
+if ((process.env.MODE3_TRACE_REGISTRY || '').trim() !== '' && !TRACE_REGISTRY) { console.error('[rp] MODE3_TRACE_REGISTRY 가 주소 모양(0x + 16진 40자)이 아니다 — 고치거나 비운다(비우면 추적 기록 등록부 없이 뜬다)'); process.exit(1); }
 const LOG_ADDRESS = process.env.CIA_LOG_ADDRESS || null;   // 캐노니컬 표시용(/api/mode3/rp_info) — 검증기는 이 주소를 읽지 않는다(V10). MODE3_REV_CHAIN_RPC 가 있으면 움직이는 요청의 판정 전에 이 로그의 root 를 읽는다(후속 G1, 아래 canonicalRegRoot)
 const MIRROR_ADDRESS = process.env.MODE3_MIRROR_ADDRESS || null;
 const RPC_URL = process.env.CIA_RPC_URL || 'http://127.0.0.1:8545';
@@ -279,10 +281,11 @@ async function ensureFactory() {
   const signer = await provider.getSigner(RELAYER_INDEX);
   const verifierAddress = process.env.MODE3_VERIFIER_ADDRESS || reg.verifierAddress || await deployVerifier(signer);
   // V10: 팩토리가 온체인 지갑에 물려주는 root 소스도 거울이다 — 온체인·오프체인 검증기가 같은 체인을 본다.
-  const factoryAddress = await deployFactory(signer, { verifierAddress, arid: reg.arid, pkCIA, pkTrace: { x: BigInt(reg.pk_trace.x), y: BigInt(reg.pk_trace.y) }, logAddress: MIRROR_ADDRESS, maxRootAge: MAX_ROOT_AGE, maxLifetime: MAX_LIFETIME, rootWindow: ROOT_WINDOW });
+  // 추적 기록 등록부(2026-12-25, 논문 정의 4): 등록부를 쓰는 설정이면 팩토리를 그 등록부에 묶는다 — 계정은 등록부의 register 안에서만 생기고, 기록 없는 계정이 없다.
+  const factoryAddress = await deployFactory(signer, { verifierAddress, arid: reg.arid, pkCIA, pkTrace: { x: BigInt(reg.pk_trace.x), y: BigInt(reg.pk_trace.y) }, logAddress: MIRROR_ADDRESS, maxRootAge: MAX_ROOT_AGE, maxLifetime: MAX_LIFETIME, rootWindow: ROOT_WINDOW, traceRegistry: TRACE_REGISTRY });
   reg = { ...reg, verifierAddress, factoryAddress };
   writeJsonAtomic(REG_FILE, reg, 0o600);
-  console.log(`[rp] 팩토리 배포: ${factoryAddress} (verifier ${verifierAddress}, maxRootAge ${MAX_ROOT_AGE}, maxLifetime ${MAX_LIFETIME}, rootWindow ${ROOT_WINDOW}) → ${REG_FILE}`);
+  console.log(`[rp] 팩토리 배포: ${factoryAddress} (verifier ${verifierAddress}, maxRootAge ${MAX_ROOT_AGE}, maxLifetime ${MAX_LIFETIME}, rootWindow ${ROOT_WINDOW}, 추적 기록 등록부 ${TRACE_REGISTRY ?? '없음 — 아무나 계정을 배포한다'}) → ${REG_FILE}`);
 }
 // 팩토리가 이미 있으면 그 immutable(maxRootAge·maxLifetime)이 진실이다 — env 를 나중에 바꿔도 온체인은 안 바뀌므로
 // 오프체인 검증기는 온체인 값을 채택하고 경고한다(2026-09-23 점검 D-I2). 바꾸려면 팩토리를 재배포한다(문서 "처음 한 번" 6).
@@ -290,6 +293,16 @@ let EFFECTIVE_MAX_ROOT_AGE = MAX_ROOT_AGE, EFFECTIVE_MAX_LIFETIME = MAX_LIFETIME
 async function adoptFactoryConstants() {
   const f = new ethers.Contract(reg.factoryAddress, FACTORY_ABI, provider);
   const [ra, ml] = await Promise.all([f.maxRootAge(), f.maxLifetime()]);
+  // 추적 기록 등록부(2026-12-25, 논문 정의 4): 이미 있는 팩토리에 박힌 등록부가 이 서비스가 쓰는 등록부와 같아야 한다. 다르면 맞출 길이 없다(immutable) —
+  // 다른 등록부에 묶인 팩토리는 이 서비스의 register 가 계정을 만들지 못하고(OnlyTraceRegistry), 열린 팩토리(0)는 기록 없는 계정을 받아 지갑이 bad_factory 로 거절한다.
+  // 상한처럼 온체인 값을 따라갈 수 없으므로 경고가 아니라 멈춤이다. 이 대조는 팩토리를 처음 읽을 때 한다 — 등록 파일이 이미 승인된 재기동이면 HTTP 를 열기 전이고,
+  // 승인을 기다리다 활성화되는 첫 기동(또는 첫 읽기가 RPC 오류였을 때)이면 그 시점에 내려간다.
+  // 2026-12-25 전의 빌드로 배포한 팩토리에는 traceRegistry() 가 없다(상한 둘은 읽히는데 이 읽기만 되돌려진다) — 같은 멈춤이다. 체인에 닿지 못한 실패는 그대로 던져 아래 fail-closed 재시도로 간다.
+  const stop = (what) => { console.error(`[rp] 팩토리 ${reg.factoryAddress} ${what} — 팩토리를 다시 배포한다(${REG_FILE} 의 factoryAddress 를 지우거나 MODE3_RP_FACTORY_ADDRESS 를 뺀다)`); process.exit(1); };
+  let tr;
+  try { tr = await f.traceRegistry(); }
+  catch (e) { if (e?.code === 'CALL_EXCEPTION' || e?.code === 'BAD_DATA') stop('에 traceRegistry() 가 없다(추적 기록 등록부를 모르는 옛 팩토리)'); throw e; }
+  if (String(tr).toLowerCase() !== (TRACE_REGISTRY ?? ethers.ZeroAddress).toLowerCase()) stop(`의 추적 기록 등록부(${tr})가 설정(MODE3_TRACE_REGISTRY = ${TRACE_REGISTRY ?? '없음'})과 다르다`);
   EFFECTIVE_MAX_ROOT_AGE = BigInt(ra); EFFECTIVE_MAX_LIFETIME = BigInt(ml);
   if (EFFECTIVE_MAX_ROOT_AGE !== MAX_ROOT_AGE || EFFECTIVE_MAX_LIFETIME !== MAX_LIFETIME) {
     console.warn(`[rp] 팩토리 ${reg.factoryAddress} 의 maxRootAge=${EFFECTIVE_MAX_ROOT_AGE}·maxLifetime=${EFFECTIVE_MAX_LIFETIME} 가 env(${MAX_ROOT_AGE}·${MAX_LIFETIME})와 다르다 — 온체인 값을 쓴다. 바꾸려면 팩토리를 재배포한다`);
@@ -315,7 +328,7 @@ async function syncFactoryConstantsAndVerifier() {
       catch (e) {
         factoryConstantsFailed = true;
         verifier = null;
-        console.warn(`[rp] 팩토리 ${reg.factoryAddress} 의 maxRootAge/maxLifetime 조회 실패 — 검증기를 만들지 않는다(fail-closed): ${e.message}`);
+        console.warn(`[rp] 팩토리 ${reg.factoryAddress} 의 maxRootAge/maxLifetime/traceRegistry 조회 실패 — 검증기를 만들지 않는다(fail-closed): ${e.message}`);
         startFactoryConstantsRetry();
         return;
       }

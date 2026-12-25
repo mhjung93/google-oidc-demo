@@ -1,5 +1,7 @@
 // TraceRegistry — **계정 주소마다** 한 번 남기는 추적 기록과 개봉 요청(스펙 2026-11-26 ppid-account-trace §4.3·§5, 2026-12-04 §11 계정 주소 기준). hardhat 인프로세스 체인(contract 그룹).
 // 실제 π_trace 를 만든다 — build/mode3/ 의 pi_trace zkey·wasm 이 필요하다(bash scripts/build_mode3_circuit.sh pi_trace). 계정은 실제 Mode3WalletFactory 가 배포한다.
+// 2026-12-25(논문 정의 4): 팩토리의 마지막 생성자 인자가 추적 기록 등록부다 — 0 이면 아무나 배포하고(등록부를 끈 설정), 아니면 그 등록부의 register 안에서만 계정이 생긴다.
+// 앞의 사례들은 열린 팩토리(0)로 등록부 자체를 보고, 끝의 묶음이 묶인 팩토리를 본다.
 import { expect } from 'chai';
 import hre from 'hardhat';
 import fs from 'node:fs';
@@ -32,7 +34,7 @@ describe('TraceRegistry', function () {
     const verifier = await (await ethers.getContractFactory('TraceVerifier')).deploy();
     reg = await (await ethers.getContractFactory('TraceRegistry')).deploy(await verifier.getAddress(), key.pk.x, key.pk.y, [a1.address, a2.address, a3.address]);
     // 그 서비스의 계정 팩토리(실제 컨트랙트) — 계정의 검증기·로그 주소는 이 테스트에서 쓰이지 않는다(거래를 내지 않는다)
-    factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(stranger.address, ARID, 1n, 2n, 3n, 4n, stranger.address, 100n, 1000n, 0n);
+    factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(stranger.address, ARID, 1n, 2n, 3n, 4n, stranger.address, 100n, 1000n, 0n, ethers.ZeroAddress);
     FA = await factory.getAddress();
   });
 
@@ -82,7 +84,7 @@ describe('TraceRegistry', function () {
     const liar = await (await ethers.getContractFactory('FakeTraceFactory')).deploy(a1.address);
     const viaLiar = [...m.args]; viaLiar[1] = await liar.getAddress();
     await expect(reg.register(...viaLiar)).to.be.revertedWithCustomError(reg, 'NotThatAccount').withArgs(m.account);
-    const other = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(stranger.address, ARID + 1n, 1n, 2n, 3n, 4n, stranger.address, 100n, 1000n, 0n);
+    const other = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(stranger.address, ARID + 1n, 1n, 2n, 3n, 4n, stranger.address, 100n, 1000n, 0n, ethers.ZeroAddress);
     const s_u = randomScalar(), PPID = await ppidOf({ s_u, arid: ARID, chainid });
     const wrong = await material({ s_u, account: await other.computeAddress(PPID), fac: await other.getAddress() });   // 증명은 ARID 의 PPID, 계정은 ARID+1 의 팩토리 것
     await expect(reg.register(...wrong.args)).to.be.revertedWithCustomError(reg, 'NotThatAccount');
@@ -138,5 +140,53 @@ describe('TraceRegistry', function () {
   it('감사자 주소가 비었거나 겹치면 배포되지 않는다', async () => {
     const v = await reg.verifier(), F = await ethers.getContractFactory('TraceRegistry');
     for (const list of [[a1.address, a1.address, a3.address], [a1.address, a2.address, ethers.ZeroAddress]]) await expect(F.deploy(v, key.pk.x, key.pk.y, list)).to.be.revertedWithCustomError(reg, 'BadAuditors');
+  });
+
+  // 논문 정의 4(추적 가능성): 받아들여진 거래는 늘 열 수 있어야 한다 — 이 프로토타입에서 여는 길은 계정 주소의 추적 기록이다.
+  // 팩토리가 등록부에 묶이면 계정은 register 안에서만 생기고(배포와 기록이 한 거래), 기록 없는 계정이 없다.
+  describe('등록부에 묶인 팩토리 — 계정은 추적 기록과 함께만 생긴다', function () {
+    let bound, BA;
+    const boundMaterial = async (over = {}) => {
+      const s_u = over.s_u ?? randomScalar(), PPID = await ppidOf({ s_u, arid: ARID, chainid });
+      return material({ s_u, account: await bound.computeAddress(PPID), fac: BA, ...over });
+    };
+    beforeEach(async () => {
+      bound = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(stranger.address, ARID, 1n, 2n, 3n, 4n, stranger.address, 100n, 1000n, 0n, await reg.getAddress());
+      BA = await bound.getAddress();
+    });
+    it('팩토리가 자기 등록부를 말한다 — 열린 팩토리는 0', async () => {
+      expect(await bound.traceRegistry()).to.equal(await reg.getAddress());
+      expect(await factory.traceRegistry()).to.equal(ethers.ZeroAddress);
+    });
+    it('등록부를 거치지 않고 팩토리를 직접 부르면 OnlyTraceRegistry — 계정이 생기지 않는다(누가 불러도)', async () => {
+      const m = await boundMaterial();
+      for (const who of [stranger, service, a1]) await expect(bound.connect(who).deploy(m.w.PPID)).to.be.revertedWithCustomError(bound, 'OnlyTraceRegistry');
+      expect(await code(m.account)).to.equal('0x');
+      expect(await bound.isWallet(m.account)).to.equal(false);
+    });
+    it('register 가 배포와 기록을 한 거래로 한다 — 계정이 있으면 기록이 있다', async () => {
+      const m = await boundMaterial();
+      await expect(reg.connect(stranger).register(...m.args)).to.emit(reg, 'TraceRegistered').withArgs(m.account, m.w.PPID, ARID);
+      expect(await code(m.account)).to.not.equal('0x');
+      expect(await reg.has(m.account)).to.equal(true);
+      expect(await bound.isWallet(m.account)).to.equal(true);
+      // 이미 있는 계정의 주소는 누구나 다시 물을 수 있다(되돌리지 않는다 — 새로 만들지 않으므로)
+      expect(await bound.connect(stranger).deploy.staticCall(m.w.PPID)).to.equal(m.account);
+    });
+    it('증명이 틀린 register 는 통째로 되돌려진다 — 기록 없이 계정만 남지 않는다', async () => {
+      const m = await boundMaterial();
+      const bad = [...m.args]; bad[6] = m.w.c2 + 1n;
+      await expect(reg.register(...bad)).to.be.revertedWithCustomError(reg, 'InvalidProof');
+      expect(await code(m.account)).to.equal('0x');
+      expect(await reg.has(m.account)).to.equal(false);
+    });
+    it('다른 등록부(같은 감사자 키)로는 이 팩토리의 계정을 만들지 못한다 — 기록이 이 서비스의 등록부 밖에 남는 길이 없다', async () => {
+      const other = await (await ethers.getContractFactory('TraceRegistry')).deploy(await reg.verifier(), key.pk.x, key.pk.y, [a1.address, a2.address, a3.address]);
+      const m = await boundMaterial();
+      await expect(other.register(...m.args)).to.be.revertedWithCustomError(bound, 'OnlyTraceRegistry');
+      expect(await code(m.account)).to.equal('0x');
+      expect(await other.has(m.account)).to.equal(false);
+      await expect(reg.register(...m.args)).to.emit(reg, 'TraceRegistered');   // 제 등록부로는 된다
+    });
   });
 });

@@ -81,7 +81,7 @@ const setup = execFileSync('node', ['scripts/mode3_trace_setup.mjs'], { env: { .
 const REG = /MODE3_TRACE_REGISTRY=(0x[0-9a-fA-F]{40})/.exec(setup)[1];
 const registry = traceRegistryAt(REG, provider), chainid = (await provider.getNetwork()).chainId, ARID = 9002n;
 const dummy = await (await provider.getSigner(6)).getAddress();
-const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy });
+const FACTORY = await deployFactory(await provider.getSigner(5), { verifierAddress: dummy, arid: ARID, pkCIA: { x: 1n, y: 2n }, pkTrace: { x: 3n, y: 4n }, logAddress: dummy, traceRegistry: REG });   // 2026-12-25: 등록부에 묶인 팩토리 — 계정은 register 안에서만 생긴다
 const factory = new ethers.Contract(FACTORY, FACTORY_ABI, provider);
 const relayer = await provider.getSigner(3), service = await provider.getSigner(4);
 const traced = await (async () => {

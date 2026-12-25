@@ -40,7 +40,7 @@ describe('Mode3Wallet', function () {
     const Verifier = await ethers.getContractFactory('PiTxVerifier');
     const verifier = await Verifier.deploy();
     const Factory = await ethers.getContractFactory('Mode3WalletFactory');
-    const factory = await Factory.deploy(await verifier.getAddress(), arid, st.fx.ciaPub.x, st.fx.ciaPub.y, st.fx.pk_trace.x, st.fx.pk_trace.y, await log.getAddress(), maxRootAge, maxLifetime, rootWindow);
+    const factory = await Factory.deploy(await verifier.getAddress(), arid, st.fx.ciaPub.x, st.fx.ciaPub.y, st.fx.pk_trace.x, st.fx.pk_trace.y, await log.getAddress(), maxRootAge, maxLifetime, rootWindow, ethers.ZeroAddress);
     const ppid = BigInt(st.input().PPID);
     const walletAddr = await factory.computeAddress(ppid);
     await (await deployer.sendTransaction({ to: walletAddr, value: ethers.parseEther('1') })).wait();
@@ -243,7 +243,7 @@ describe('Mode3Wallet', function () {
     const verifier = await (await ethers.getContractFactory('PiTxVerifier')).deploy();
     const factory = await (await ethers.getContractFactory('Mode3WalletFactory')).deploy(
       await verifier.getAddress(), ST.fx.arid, ST.fx.ciaPub.x, ST.fx.ciaPub.y, ST.fx.pk_trace.x, ST.fx.pk_trace.y,
-      await mirror.getAddress(), MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, 0n);
+      await mirror.getAddress(), MAX_ROOT_AGE_DEFAULT, MAX_LIFETIME_DEFAULT, 0n, ethers.ZeroAddress);
     const ppid = BigInt(ST.input().PPID);
     const walletAddr = await factory.computeAddress(ppid);
     await (await deployer.sendTransaction({ to: walletAddr, value: ethers.parseEther('1') })).wait();

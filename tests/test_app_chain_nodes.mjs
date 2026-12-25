@@ -155,7 +155,7 @@ export async function accountContractCase(P) {
   const snarkjs = await import('snarkjs');
   const fArt = on.readArtifact('Mode3WalletFactory');
   const nArgs = fArt.abi.find((x) => x.type === 'constructor')?.inputs.length;
-  if (nArgs !== 10) return { skip: `Mode3WalletFactory 생성자 인자가 ${nArgs} 개다(이 사례는 10 개를 안다)` };
+  if (nArgs !== 11) return { skip: `Mode3WalletFactory 생성자 인자가 ${nArgs} 개다(이 사례는 11 개를 안다 — 마지막이 추적 기록 등록부, 2026-12-25)` };
 
   const deployer = await P[0].getSigner(15), relayer = await P[0].getSigner(0);
   const deploy = async (name, args) => {
@@ -173,7 +173,7 @@ export async function accountContractCase(P) {
   const { rootToBytes32 } = await import('../lib/mode3_log.js');
   const log = await deploy('Mode3Log', [await relayer.getAddress(), rootToBytes32(BigInt(fx.input.regRoot))]);
   const verifier = await deploy('PiTxVerifier', []);
-  const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx.arid, fx.ciaPub.x, fx.ciaPub.y, fx.pk_trace.x, fx.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT]);
+  const factory = await deploy('Mode3WalletFactory', [await verifier.getAddress(), fx.arid, fx.ciaPub.x, fx.ciaPub.y, fx.pk_trace.x, fx.pk_trace.y, await log.getAddress(), on.MAX_ROOT_AGE_DEFAULT, on.MAX_LIFETIME_DEFAULT, on.ROOT_WINDOW_DEFAULT, ethers.ZeroAddress]);   // 등록부 없이(열린 팩토리) — 계정을 직접 배포한다
   const ppid = BigInt(fx.input.PPID);
   const walletAddr = await factory.computeAddress(ppid);
   await waitReceipt(P[0], (await deployer.sendTransaction({ to: walletAddr, value: ethers.parseEther('1') })).hash);

@@ -16,7 +16,7 @@ import { keysFromPrf2, openVault, sealVault } from '../lib/mode3_profile_vault.j
 import { createPrfVault, createVault } from '../mode3/user/core/vault.js';
 import { linkWalletFromMat, linkProofMessage, signLinkProof } from '../lib/mode3_link_key.js';
 import { envKeyFromCode, sealSalt } from '../lib/mode3_salt_envelope.js';
-import { PUB_INDEX, TX_PUB_INDEX, factoryAt, walletAt, walletInterface, signSessionEnd, decodeExecuteCalldata, executeSigOk } from '../lib/mode3_onchain.js';
+import { PUB_INDEX, TX_PUB_INDEX, factoryAt, walletAt, walletInterface, signSessionEnd, decodeExecuteCalldata, executeSigOk, deployFactory } from '../lib/mode3_onchain.js';
 import { MODE3_ROOTS_ABI } from '../lib/mode3_log.js';
 import * as snarkjs from 'snarkjs';
 import { buildPoseidon } from 'circomlibjs';
@@ -1349,6 +1349,30 @@ try {
       if (rt.status !== 503 || rt.body?.reason !== 'chain_unavailable') bad.push(`recordTx 영수증: ${j(rt).slice(0, 200)}`);
     } finally { E.chainFail = null; const cur = await E.kv.get('sessions'); if (cur[rs]) { cur[rs].account = keepAccount; await E.kv.set('sessions', cur); } }
     assert.deepEqual(bad, [], `멈춘 읽기를 끝없이 기다렸거나 다른 답: ${bad.join(' | ')}`);
+  });
+  // 2026-12-25(논문 정의 4 — 추적 가능성): 팩토리가 추적 기록 등록부에 묶여 있어야 그 계정이 기록과 함께만 생긴다. 지갑은 자기 설정이 아는 등록부와 팩토리의 것을 견준다.
+  await t('서비스 확인: 팩토리의 추적 기록 등록부가 지갑의 설정과 다르면 409 bad_factory(traceRegistry) — 등록부를 쓰는 지갑은 열린 팩토리(0)를, 등록부 없는 지갑은 묶인 팩토리를 받지 않는다', async () => {
+    const pre = (core, factoryAddress) => core.precheck({ arid: info.arid, origin: info.origin, cert_s: info.cert_s, pk_trace: info.pk_trace, factoryAddress });
+    const REGX = ethers.getAddress(`0x${'5e'.repeat(20)}`);   // 지갑의 설정이 아는 등록부 주소(이 사례는 읽기만 한다 — 그 주소에 컨트랙트가 없어도 된다)
+    const open = factoryAt(info.factoryAddress, provider);
+    assert.equal(await open.traceRegistry(), ethers.ZeroAddress, '이 시험 스택은 등록부를 끈 설정이라 서비스의 팩토리가 열려 있어야 한다');
+    // 같은 값으로, 등록부 REGX 에 묶인 팩토리를 하나 더 올린다
+    const [verifierAddress, arid, cx, cy, tx, ty, logAddress, maxRootAge, maxLifetime, rootWindow] = await Promise.all([open.verifier(), open.arid(), open.pkCIAX(), open.pkCIAY(), open.pkTraceX(), open.pkTraceY(), open.log(), open.maxRootAge(), open.maxLifetime(), open.rootWindow()]);
+    const bound = await deployFactory(await provider.getSigner(7), { verifierAddress, arid, pkCIA: { x: cx, y: cy }, pkTrace: { x: tx, y: ty }, logAddress, maxRootAge, maxLifetime, rootWindow, traceRegistry: REGX });
+    const traced = createUserCore({ kv: createMemKv(), config: { ...config, trace: { registry: REGX, pk: { x: '1', y: '2' } } }, provider, canonProvider: provider, fullProve, passkey: { derive: async () => { throw cancelled(); } } });
+    // 등록부 없는 지갑(이 스택의 기본)
+    assert.equal((await pre(E.core, info.factoryAddress)).status, 200, '열린 팩토리 + 등록부 없는 지갑은 지금처럼 통과해야 한다');
+    const a = await pre(E.core, bound); assert.equal(a.status, 409, j(a.body)); assert.equal(a.body.reason, 'bad_factory'); assert.equal(a.body.detail, 'traceRegistry');
+    // 등록부를 쓰는 지갑
+    const b = await pre(traced, info.factoryAddress); assert.equal(b.status, 409, j(b.body)); assert.equal(b.body.reason, 'bad_factory'); assert.equal(b.body.detail, 'traceRegistry', '열린 팩토리의 서비스에 로그인하면 기록 없는 계정이 생길 수 있다');
+    assert.equal((await pre(traced, bound)).status, 200, '제 등록부에 묶인 팩토리는 통과해야 한다');
+    // 설정의 주소가 빈 글자면 "등록부 없음" 이다(검토 지적 — 그전 구현은 빈 글자를 주소로 읽어 열린 팩토리까지 거절했다)
+    const blank = createUserCore({ kv: createMemKv(), config: { ...config, trace: { registry: '', pk: null } }, provider, canonProvider: provider, fullProve, passkey: { derive: async () => { throw cancelled(); } } });
+    assert.equal((await pre(blank, info.factoryAddress)).status, 200, '빈 글자 설정에서 열린 팩토리를 거절했다');
+    // 2026-12-25 전의 팩토리(traceRegistry() 가 없다)는 같은 사유로 끝난다 — 그 모양으로 계정 컨트랙트 하나를 쓴다(팩토리와 같은 이름의 읽기가 모두 있고 값도 같다, traceRegistry() 만 없다)
+    const rs = BigInt(live.ch.r_s).toString(), acct = (await E.kv.get('sessions'))[rs].account;
+    assert.ok(/^0x[0-9a-fA-F]{40}$/.test(acct ?? ''), '시험 전제: 로그인한 세션의 계정 주소');
+    for (const c of [E.core, traced]) { const o = await pre(c, acct); assert.equal(o.status, 409, j(o.body)); assert.equal(o.body.reason, 'bad_factory'); assert.equal(o.body.detail, 'traceRegistry', j(o.body)); }
   });
   await t('L9 답 없는 체인: 속성 저장의 등록부 읽기(블록 번호)가 멈춰도 상한 안에 끝난다 — 저장은 되고 "등록부에는 아직 반영하지 못했습니다"(notRetired chain_unavailable)', async () => {
     const F = browser(undefined, 'Y2lkLUw5', Date.now, { chainProxy: true }); await F.core.passkeyConnect({ credentialId: F.cid, s_u: F.salt });
