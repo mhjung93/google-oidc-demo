@@ -6,7 +6,7 @@ import "./Mode3Wallet.sol";
 /// @title Mode 3 PPID 계정 팩토리 — 설계 2026-09-18 §5.4. 서비스마다 하나(arid·pk_trace 가 박힌다).
 /// @notice 주소 = CREATE2(salt = PPID). PPID 가 chainid 를 포함하므로 같은 팩토리를 다른 체인에 배포해도 계정은 체인마다 다르다.
 contract Mode3WalletFactory {
-    address public immutable verifier;
+    address public immutable verifier;   // 거래 증명의 검증기 PiTxVerifier(2026-12-25 — 그전에는 PiCredVerifier)
     uint256 public immutable arid;
     uint256 public immutable pkCIAX;
     uint256 public immutable pkCIAY;
@@ -17,7 +17,7 @@ contract Mode3WalletFactory {
     uint64 public immutable maxLifetime;
     uint64 public immutable rootWindow;   // 2026-10-25 root 유효 창 §3 — 지갑 생성자 마지막 인자
 
-    /// @notice 이 팩토리가 배포한 지갑. 대상 컨트랙트(AttrGate)가 msg.sender 를 확인하는 데 쓴다 — 꼬리 15워드는 π 를 검증한 지갑만 붙일 수 있다.
+    /// @notice 이 팩토리가 배포한 지갑. 대상 컨트랙트가 msg.sender 가 이 팩토리의 계정인지 확인하는 데 쓸 수 있다(2026-12-25 전에는 데모 대상 AttrGate 가 썼다 — 조건 꼬리와 함께 없앴다).
     mapping(address => bool) public isWallet;
 
     constructor(

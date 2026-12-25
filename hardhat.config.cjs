@@ -52,13 +52,6 @@ module.exports = {
         version: "0.8.24",
         settings: WALLET_IR_SETTINGS,
       },
-      // AttrGate.sol 도 Mode3WalletFactory.sol → Mode3Wallet.sol 을 import 하므로 같은 override 가 필요하다.
-      // 이 파일이 진입점인 컴파일 job 은 override 가 없으면 그 폐쇄(closure) 전체를 기본(비-viaIR) 설정으로
-      // 다시 컴파일하려다 execute() 의 stack too deep 에서 실패한다(V7 꼬리 11워드 확장 후 실제로 발생, 2026-09-23).
-      "contracts/AttrGate.sol": {
-        version: "0.8.24",
-        settings: WALLET_IR_SETTINGS,
-      },
       // 2026-10-25 root 유효 창: publish() 의 calldata 배열 인자가 5개(10 스택 슬롯)라 비-IR 로는 stack too deep. 세 파일 모두
       // (베이스·캐노니컬·거울) 같은 설정으로 — 이 셋은 CREATE2 주소 계산과 무관하다.
       "contracts/Mode3RootHistory.sol": { version: "0.8.24", settings: WALLET_IR_SETTINGS },

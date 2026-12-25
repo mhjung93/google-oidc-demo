@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { ethers } from 'ethers';
 import { createConsoleHelpers } from '../lib/mode3_console.mjs';
-import { PUB_INDEX } from '../lib/mode3_onchain.js';
+import { TX_PUB_INDEX } from '../lib/mode3_onchain.js';
 
 const RPC = process.env.RPC || 'http://127.0.0.1:8547';
 const EXPLORER = process.env.EXPLORER || 'http://127.0.0.1:4000';
@@ -30,9 +30,9 @@ const helpers = createConsoleHelpers({ provider, signer: me, explorer: EXPLORER,
 const net = await provider.getNetwork();
 
 const HELP = `체인 ${RPC} (chainId ${net.chainId}) · 보내는 계정 ${await me.getAddress()} · 탐색기 ${EXPLORER}
-  x = await tx('0x…거래 해시')     execute 거래를 풀어 증명 a·b·c, 공개 입력 pub(${PUB_INDEX.COUNT}), payload, 서명을 꺼낸다
+  x = await tx('0x…거래 해시')     execute 거래를 풀어 증명 a·b·c, 공개 입력 pub(${TX_PUB_INDEX.COUNT}), payload, 서명을 꺼낸다
   x = await last()                  가장 최근에 성공한 execute 거래
-  console.log(show(x))              공개 입력을 이름과 함께 ([${PUB_INDEX.REG_ROOT}] REG_ROOT = 등록부 root)
+  console.log(show(x))              공개 입력을 이름과 함께 ([${TX_PUB_INDEX.REG_ROOT}] REG_ROOT = 등록부 root)
   await roots(x)                    지금 체인의 등록부 root·판(epoch)과 증명에 든 root
   await verify(x)                   체인의 검증 컨트랙트로 그 증명 그대로 검사 → true
   y = withRoot(x, (await roots(x)).regRootNow)   증명은 그대로, root 만 바꾼 사본 (먼저 다른 사용자가 가입하거나 속성을 저장해 root 를 바꾼다)

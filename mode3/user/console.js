@@ -6,7 +6,7 @@
 import { ethers } from 'ethers';
 import { createConsoleHelpers } from '../../lib/mode3_console.mjs';
 import { createConsoleLang, ConsoleSyntaxError, stripLine } from '../../lib/mode3_console_lang.js';
-import { PUB_INDEX } from '../../lib/mode3_onchain.js';
+import { TX_PUB_INDEX } from '../../lib/mode3_onchain.js';
 
 const D = window.Demo;
 const $ = (id) => document.getElementById(id);
@@ -47,7 +47,7 @@ const HELP_TRACE = [
 const HELP_MARK = Object.freeze({ help: true });
 
 // ---- 공개 입력의 이름: 범위로 된 칸(DISC_LO 11~16 등)은 시작 이름에 번호를 붙인다 ----
-const PUB_STARTS = Object.entries(PUB_INDEX).filter(([k]) => k !== 'COUNT').map(([k, v]) => [v, k]).sort((a, b) => a[0] - b[0]);
+const PUB_STARTS = Object.entries(TX_PUB_INDEX).filter(([k]) => k !== 'COUNT').map(([k, v]) => [v, k]).sort((a, b) => a[0] - b[0]);
 const pubName = (i) => { let hit = null; for (const [start, name] of PUB_STARTS) if (start <= i) hit = [start, name]; if (!hit) return ''; return hit[0] === i ? hit[1] : `${hit[1]}[${i - hit[0]}]`; };
 
 // ---- 값 그리기 ----
@@ -76,7 +76,7 @@ function kv(rows) {
 function pubTable(pub, changed = []) {
   const t = el('table', 'con-pub');
   pub.forEach((v, i) => {
-    const tr = el('tr', i === PUB_INDEX.REG_ROOT || changed.includes(i) ? 'hl' : String(v) === '0' ? 'zero' : '');
+    const tr = el('tr', i === TX_PUB_INDEX.REG_ROOT || changed.includes(i) ? 'hl' : String(v) === '0' ? 'zero' : '');
     const c = el('td'); c.append(val(v, { keep: String(v).length <= 22 }));
     tr.append(el('td', '', `[${i}]`), el('td', '', pubName(i)), c); t.append(tr);
   });
@@ -97,7 +97,7 @@ function txCard(x, ctx, changed = []) {
     [T('console_tx_nonce') || 'nonce', document.createTextNode(String(x.payload.nonce))],
     [T('console_tx_sig') || '세션 키 서명', val(x.sig)],
     [T('console_tx_proof') || '증명 a·b·c', [val(proof[0]), el('span', 'sub', T('console_tx_proof_note') || '숫자 8개 — Groth16 증명 하나')]],
-    [`[${PUB_INDEX.REG_ROOT}] ${T('console_tx_regroot') || '등록부 root'}`, [val(x.pub[PUB_INDEX.REG_ROOT], { copy: true }), ...(changed.includes(PUB_INDEX.REG_ROOT) ? [el('span', 'con-tag warn', T('console_tx_changed') || '바뀜')] : [])], 'key'],
+    [`[${TX_PUB_INDEX.REG_ROOT}] ${T('console_tx_regroot') || '등록부 root'}`, [val(x.pub[TX_PUB_INDEX.REG_ROOT], { copy: true }), ...(changed.includes(TX_PUB_INDEX.REG_ROOT) ? [el('span', 'con-tag warn', T('console_tx_changed') || '바뀜')] : [])], 'key'],
   ]));
   const dp = el('details'), sp = el('summary', '', T('console_tx_proof') || '증명 a·b·c'); dp.append(sp);
   const pre = el('pre', 'con-pre', [`a  ${x.a.join('\n   ')}`, `b  ${x.b.flat().join('\n   ')}`, `c  ${x.c.join('\n   ')}`].join('\n')); dp.append(pre);
@@ -170,7 +170,7 @@ function helpTable(ctx) {
 }
 function showPre(text) {
   const pre = el('pre', 'con-pre');
-  const mark = `[${String(PUB_INDEX.REG_ROOT).padStart(2)}] `;
+  const mark = `[${String(TX_PUB_INDEX.REG_ROOT).padStart(2)}] `;
   for (const line of String(text).split('\n')) { if (line.startsWith(mark)) pre.append(el('span', 'hl', line)); else pre.append(`${line}\n`); }
   return pre;
 }
