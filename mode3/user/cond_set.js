@@ -48,3 +48,29 @@ export function setMembersView(set, schema = null, max = SET_SHOW_MAX) {
   if (names.length === 0) return null;
   return { n: names.length, shown: names.slice(0, max), rest: Math.max(0, names.length - max), impossible };
 }
+
+/**
+ * 조건(범위·집합)을 사람이 읽는 줄들로 — 승인 창의 "요청한 조건" 줄과 사용자 페이지의 세션 상자가 같은 문장을 쓰게 한 곳에 둔다(2026-12-26).
+ * pred = { disclose, set }(서비스가 보낸 값 그대로 — 믿지 않는다. 세션에 남긴 loginPredicate 도 같은 모양이다), tt = 문구 채우기(키, 변수), term = 속성 이름표(attrN → "국가").
+ * 범위는 숫자로(아래 끝이 0 이면 "≤"), 집합은 setMembersView 의 원소·개수로 — 원소가 하나면 정확한 값을 묻는 문장, 가질 수 없는 값은 세지 않았다고 덧붙인다.
+ * 목록을 읽지 못하는 집합은 원소를 말하지 않는 문장(그 요청은 증명 단계가 거절한다). 조건이 없으면 빈 목록.
+ */
+export function conditionLines(pred, { schema = null, tt, term }) {
+  const out = [];
+  const d = Array.isArray(pred?.disclose) ? pred.disclose : [];
+  for (let i = 0; i < ATTR_SLOTS; i++) {
+    const s = d[i];
+    if (!s) continue;
+    const attr = term(`attr${i}`);
+    out.push(String(s.lo ?? '0') === '0' ? tt('wallet_cond_le', { attr, hi: s.hi }) : tt('wallet_cond_range', { attr, lo: s.lo, hi: s.hi }));
+  }
+  const set = pred?.set;
+  if (set && set.slot !== undefined && set.slot !== null) {
+    // 슬롯은 받은 그대로 넘긴다(글자 "1" 은 증명 단계가 받지 않는다 — 목록을 보이지 않는다)
+    const attr = term(`attr${Number(set.slot)}`), v = setMembersView({ slot: set.slot, members: set.members }, schema);
+    const values = v ? (v.rest ? tt('wallet_cond_set_rest', { values: v.shown.join(', '), k: v.rest }) : v.shown.join(', ')) : null;
+    const line = !v ? tt('wallet_cond_set', { attr }) : v.n === 1 ? tt('wallet_cond_set_one', { attr, values }) : tt('wallet_cond_set_list', { attr, values, n: v.n });
+    out.push(v?.impossible ? tt('wallet_cond_set_impossible', { text: line, k: v.impossible }) : line);
+  }
+  return out.filter(Boolean);
+}

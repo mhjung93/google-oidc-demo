@@ -10,7 +10,7 @@ import { $, textKit, createUnlocker, postPresence, errText, RELAY_MS } from './u
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, takeIdpReturn, readAttrRecord, writeAttrRecord, markAttrApplied, wrapperOidc, wrapperLoginHint, googleSignupUrl, saveSignupPending, takeGoogleReturn, googleAuthUrl, saveWrapperPending, takeWrapperReturn } from './idp_return.js';
 import { newRecoveryCode } from '../../lib/mode3_salt_envelope.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
-import { setMembersView } from './cond_set.js';
+import { conditionLines } from './cond_set.js';
 
 const TYPES = ['mode3-config', 'mode3-precheck', 'mode3-authorize', 'mode3-revalidate', 'mode3-request', 'mode3-tx', 'mode3-idp-login', 'mode3-zkl'];
 /** 동의 창에 보이는 서비스 이름 위생(2026-09-25 리뷰 D-2, wallet.html 과 같다) — 인증서가 덮는 것은 origin 뿐이고 이름은 임의 문자열이다. */
@@ -58,22 +58,9 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   /** 요청이 무엇을 공개하라는지 사람 말로. 서비스가 보낸 값이므로 전부 textContent 로만 들어간다. */
   function requestConditions(req) {
     if (req.reauth === true) return [tt('wallet_auth_reauth')];
-    const out = [];
-    const d = Array.isArray(req.disclose) ? req.disclose : [];
-    for (let i = 0; i < 6; i++) {
-      const s = d[i];
-      if (!s) continue;
-      const attr = Demo.term(`attr${i}`);
-      out.push(String(s.lo ?? '0') === '0' ? tt('wallet_cond_le', { attr, hi: s.hi }) : tt('wallet_cond_range', { attr, lo: s.lo, hi: s.hi }));
-    }
-    if (req.set && req.set.slot !== undefined && req.set.slot !== null) {
-      // 원소와 개수를 보인다(2026-12-25, G5) — 원소가 하나면 정확한 값을 묻는 요청이다. 목록을 읽지 못하면 원소를 말하지 않는 옛 문장(그 요청은 증명 단계가 거절한다).
-      // 슬롯은 받은 그대로 넘긴다(글자 "1" 은 증명 단계가 받지 않는다 — 목록을 보이지 않는다). 가질 수 없는 값(스키마에 없는 코드 등)은 개수에서 빼고 뺐다고 말한다.
-      const attr = Demo.term(`attr${Number(req.set.slot)}`), v = setMembersView({ slot: req.set.slot, members: req.set.members }, attrSchema);
-      const values = v ? (v.rest ? tt('wallet_cond_set_rest', { values: v.shown.join(', '), k: v.rest }) : v.shown.join(', ')) : null;
-      const line = !v ? tt('wallet_cond_set', { attr }) : v.n === 1 ? tt('wallet_cond_set_one', { attr, values }) : tt('wallet_cond_set_list', { attr, values, n: v.n });
-      out.push(v?.impossible ? tt('wallet_cond_set_impossible', { text: line, k: v.impossible }) : line);
-    }
+    // 범위는 숫자로, 집합은 원소와 개수로(2026-12-25, G5 — 원소가 하나면 정확한 값을 묻는 요청이다). 줄을 만드는 곳은 cond_set.js 의 conditionLines 하나다(2026-12-26) —
+    // 사용자 페이지의 세션 상자가 그 로그인의 조건을 같은 문장으로 남긴다.
+    const out = conditionLines({ disclose: req.disclose, set: req.set }, { schema: attrSchema, tt, term: (n) => Demo.term(n) });
     if (req.allowAgent === '1' || req.allowAgent === true) out.push(tt('wallet_cond_agent'));
     return out.filter(Boolean);
   }

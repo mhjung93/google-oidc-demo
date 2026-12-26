@@ -7,6 +7,7 @@ import { PUB_INDEX, TX_PUB_INDEX } from '../../lib/mode3_onchain.js';   // 2026-
 import { RECOVER_RESULT_KEY, WRAP_RESULT_KEY, idpAuthUrl, savePending, googleAuthUrl, saveWrapperPending, readAttrRecord, writeAttrRecord, wrapperOidc, wrapperLoginHint, ATTR_COPY_KEY } from './idp_return.js';
 import { prepareAndRelay, relayAnswer } from './tx_relay.js';
 import { raceLines, raceSummary } from './race_result.js';
+import { conditionLines } from './cond_set.js';   // 2026-12-26: 세션 상자의 "요청한 조건" 줄 — 승인 창과 같은 함수
 export const $ = (id) => document.getElementById(id);
 // "트랜잭션 보내기" 의 중계 요청 상한(2026-12-19 남긴 것 L10, 래퍼만) — 서비스의 중계는 계정 배포 확인·거래 제출까지만 기다린다(영수증은 기다리지 않는다). 거래 확인 상한(60초)과 같은 값.
 // 승인 창의 출금 중계(popup.js sendRelay)도 같은 값을 쓴다(L15)
@@ -153,6 +154,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let serverAttrSeen = false;   // 이 화면이 서버의 저장값(R3)을 맞춰 봤는가 — 패스키로 열거나 저장한 뒤 참(새로 고침으로 열린 화면은 거짓 — 2026-12-19 점검 B#4)
   const progress = { txOk: false, revoked: false };   // 이 페이지가 아는 완료 신호(세션 중 메모리) — 2026-12-25: 거래의 조건 공개(disclosed)는 없다
   let attrSchema = null;     // core.attrSchema() — 이름 ↔ 코드, 슬롯 타입(스펙 2)
+  let attrSchemaFromIdp = false;   // 그 스키마를 zkIdP 에서 받았는가(source 'cia') — 조건 줄의 원소 이름은 그럴 때만 붙인다(못 받아 쓴 기본 스키마의 이름은 실제와 다를 수 있다 — 승인 창과 같은 규칙)
   // 등록 전·"속성 저장" 전에 입력 중인 attrN 값을 5초 주기 refresh() 가 지우지 않게 막는 플래그(wallet.html 과 같다).
   let profileDirty = false;
   let zk = { kind: 'idle' };  // 증명 키 내려받기 상태(#zkProgress): idle | loading{name,pct} | ready | fail{detail}
@@ -193,7 +195,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   /** zkIdP 의 속성 스키마(코어가 받아 둔다). unused 행과 예비 슬롯(W5)은 숨긴다. */
   // 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx) — 공개 조건 줄(dk*)·집합 소속 슬롯·국가 선택을 채우고 숨기던 일이 없다
   async function loadAttrSchema() {
-    try { const r = await core.attrSchema(); attrSchema = r.status === 200 ? r.body.schema : null; } catch { attrSchema = null; }
+    try { const r = await core.attrSchema(); attrSchema = r.status === 200 ? r.body.schema : null; attrSchemaFromIdp = r.status === 200 && r.body.source === 'cia'; } catch { attrSchema = null; attrSchemaFromIdp = false; }
     if (!attrSchema) return;
     attrSchema.slots.forEach((slot, k) => {
       if (slot.type !== 'unused' && !isSpareSlot(slot)) return;
@@ -728,6 +730,14 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       // 2026-11-23(사용자 요청): PPID 숫자와 스마트 계정 주소를 따로 보인다 — 용어 사전의 'PPID' 이름표는 "PPID 스마트 계정 주소" 라 숫자에 붙이면 서비스 화면의 0x 주소와 달라 보였다.
       kvRow(dl, tt('wallet_session_ppid') || 'PPID', shortCode(c.PPID, 12));
       if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, termEl('PPID'), ac); }
+      // 이 로그인의 조건(2026-12-26 사용자 결정 "추천대로" — 논문 G5): 승인 창이 보인 "요청한 조건" 줄을 세션 상자에 남긴다 — 창이 닫힌 뒤에도 이 서비스에 어떤 조건으로 로그인했는지 볼 수 있게.
+      // 문장은 창과 같은 함수(conditionLines)가 세션에 남은 요청 그대로(loginPredicate)로 만든다. 원소 이름은 zkIdP 에서 받은 스키마로만(아니면 #코드) — 스키마는 이 페이지가 "내 속성" 카드를 위해
+      // 늘 받는 것이라 조건 있는 세션 때문에 새 요청이 생기지 않는다(페이지를 열 때 한 번 — 그때 못 받았으면 새로 고칠 때까지 #코드다). 이 칸이 없는 옛 세션에는 줄을 내지 않는다(모르는 것을 "없음" 이라 하지 않는다).
+      // 줄은 그 로그인의 **요청**을 말한다 — 서비스가 거절했거나 창을 닫아 멈춘 로그인의 세션도 목록에 남으므로 "로그인했다"·"증명했다" 고 하지 않는다(검토 지적).
+      if (WRAP && c.loginPredicate) {
+        const lines = conditionLines(c.loginPredicate, { schema: attrSchemaFromIdp ? attrSchema : null, tt, term: (n) => Demo.term(n) });
+        kvRow(dl, tt('wallet_auth_conditions') || '요청한 조건', lines.length ? lines.join(' · ') : (tt('user_session_cond_none') || '없음 — 이 로그인 요청에는 조건이 없었습니다.'));
+      }
       // 래퍼(2026-12-11 스펙 attr-save-retires-credential D11): 유효 블록 줄("블록 h까지 · n블록 남음")을 두지 않는다 — 세션이 끝나는 때를 미리 말하지 않는다(끝난 것은 거절된 거래로 안다)
       if (!WRAP) kvRow(dl, tt('wallet_session_expiry') || '만료', tt('wallet_session_expires', { h: c.max_height }) || String(c.max_height));
       const agent = document.createElement('span');

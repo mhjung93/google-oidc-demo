@@ -2094,6 +2094,8 @@ try {
     const { r, ch, rs } = await condLogin(C, 'g-cond', { birthYear: '1990', country: 'KR' });
     assert.notEqual(String(r.body.publicSignals[PUB_INDEX.SET_SEL]), '0', '시험 전제: 로그인 증명에 국가 집합 술어가 있다');
     assert.deepEqual((await sessionOf(C, ch)).loginPredicate, JSON.parse(JSON.stringify({ disclose: condBody(ch).disclose, set: condBody(ch).set })), '세션 레코드에 로그인의 술어가 없다');
+    // 2026-12-26(사용자 결정 — /user 의 세션 상자에 "요청한 조건" 줄): 상태 응답의 세션이 그 요청 그대로를 싣는다(화면은 이것으로 창과 같은 문장을 만든다)
+    assert.deepEqual((await C.core.status()).body.sessions[BigInt(ch.r_s).toString()]?.loginPredicate, JSON.parse(JSON.stringify({ disclose: condBody(ch).disclose, set: condBody(ch).set })), '상태(세션 상자)에 로그인의 조건이 없다');
     const O = browser(undefined, 'Y2lkLUNPTkRP'); await O.core.passkeyConnect({ credentialId: O.cid, s_u: O.salt });
     const o = await wlogin(O, 'g-cond-other'); assert.equal(o.r.status, 200, j(o.r.body)); assert.notEqual(o.r.body.regRoot, r.body.regRoot, '시험 전제: 가입이 등록부 root 를 바꿨다');
     const q0 = await condRequest(await condSigned(C, rs)); assert.equal(q0.status, 401, j(q0.body)); assert.equal(q0.body.reason, 'revalidate_required', j(q0.body));
@@ -2135,7 +2137,14 @@ try {
     assert.equal(old.status, 409, j(old.body)); assert.equal(old.body.reason, 'login_predicate_missing', j(old.body)); assert.equal(C.proves - p0, 0);
     // ③ 술어 없는 옛 래퍼 세션(조건 없는 서비스): 칸이 없어도 지금처럼 술어 없이 다시 증명한다
     const pl = await wlogin(C, 'g-cond'); assert.equal(pl.r.status, 200, j(pl.r.body)); assert.equal(pl.v.status, 200, j(pl.v.body));
+    // 조건 없는 로그인도 상태에 { disclose: null, set: null } 로 실린다("없음" 줄) — 칸이 없는 옛 세션은 싣지 않는다(화면이 모르는 것을 "없음" 이라 하지 않게)
+    assert.deepEqual((await C.core.status()).body.sessions[BigInt(pl.ch.r_s).toString()]?.loginPredicate, { disclose: null, set: null }, '상태: 조건 없는 로그인');
     { const all = await C.kv.get('sessions'); const k = BigInt(pl.ch.r_s).toString(); assert.deepEqual(all[k].loginPredicate, { disclose: null, set: null }); delete all[k].loginPredicate; await C.kv.set('sessions', all); }
+    assert.equal('loginPredicate' in ((await C.core.status()).body.sessions[BigInt(pl.ch.r_s).toString()] ?? {}), false, '상태: 칸이 없는 옛 세션에 조건이 실렸다');
+    // 세션에 남은 요청에 여분의 칸이 있어도(서비스가 보낸 값 그대로다) 상태에는 조건 줄이 쓰는 칸만 실린다
+    { const all = await C.kv.get('sessions'); const k = BigInt(pl.ch.r_s).toString(); all[k].loginPredicate = { disclose: [{ lo: '1990', hi: '2000', junk: 'x'.repeat(50) }, null, null, null], set: { slot: 1, members: ['410'], junk: ['y'] }, more: 1 }; await C.kv.set('sessions', all);
+      assert.deepEqual((await C.core.status()).body.sessions[k].loginPredicate, { disclose: [{ lo: '1990', hi: '2000' }, null, null, null], set: { slot: 1, members: ['410'] } }, '상태: 여분의 칸이 실렸다');
+      delete all[k].loginPredicate; await C.kv.set('sessions', all); }
     const plain = await revalidate(C, pl.ch); assert.equal(plain.status, 200, j(plain.body));
     assert.equal((await rp.post('/api/mode3/revalidate', { r_s: pl.ch.r_s, proof: plain.body.proof, publicSignals: plain.body.publicSignals, sig: plain.body.sig })).body.ok, true);
   });

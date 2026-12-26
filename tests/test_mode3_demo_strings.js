@@ -991,6 +991,10 @@ t('2026-12-26 셀프 피드백: 래퍼 화면의 문장이 지금 구조에서 �
     }
     // 증명 보기의 chainid 설명: 로그인 증명 π_RP 는 체인에 내지 않는다 — "이 증명이 쓰일 체인" 이 아니다
     assert.equal(/이 증명이 쓰일 체인/.test(S.text(ui.user_pub_s_chainid, 'ko')), false); assert.ok(/PPID 의 재료/.test(S.text(ui.user_pub_s_chainid, 'ko')));
+    // 세션 상자의 "요청한 조건" 줄(2026-12-26 사용자 결정): 조건이 없던 요청의 문장은 요청을 말한다 — 서비스가 거절한 로그인의 세션도 목록에 남으므로 "로그인했습니다" 라고 하지 않는다(검토 지적)
+    assert.equal(S.text(ui.user_session_cond_none, 'ko'), '없음 — 이 로그인 요청에는 조건이 없었습니다.'); assert.equal(S.text(ui.user_session_cond_none, 'en'), 'None — this sign-in request asked for no condition.');
+    for (const l of ['ko', 'en']) assert.equal(/로그인했습니다|signed in/.test(S.text(ui.user_session_cond_none, l)), false, 'user_session_cond_none 이 로그인이 됐다고 말한다');
+    assert.equal(S.text(ui.wallet_auth_conditions, 'ko'), '요청한 조건');
     // 추적 기록 단계: 계정도 그 거래 안에서 생긴다(2026-12-25 팩토리를 등록부에 묶음)
     assert.ok(/계정도 그 거래 안에서 생깁니다/.test(S.text(ui.user_flow_s_trace_m, 'ko')) && /created in that transaction/.test(S.text(ui.user_flow_s_trace_m, 'en')));
     S.page = 'admin';

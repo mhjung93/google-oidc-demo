@@ -1369,6 +1369,9 @@ window.DemoStrings = {
     wallet_auth_reauth: { ko: '이미 있는 세션의 재승인입니다 — 조건은 바뀌지 않습니다.', en: 'Re-approval of an existing session — the conditions do not change.' },
     // zkIdP 인증 창(Task 14, B5) — consentLogin 승인 뒤, 신규 로그인마다 이 창에서 1회용 코드를 받아야 발급된다.
     wallet_cond_none: { ko: '없음 — 조건을 공개하지 않고 로그인합니다.', en: 'None — logging in without revealing any condition.' },
+    // 2026-12-26(사용자 결정 — /user 의 세션 상자에 그 로그인의 "요청한 조건" 줄): 조건이 없던 로그인 요청의 줄. 요청을 말한다 — "로그인했습니다" 라고 하지 않는다(검토 지적: 서비스가 거절했거나
+    // 창을 닫아 멈춘 로그인의 세션도 목록에 남는다 — 줄의 이름 "요청한 조건" 은 그때도 참이다)
+    user_session_cond_none: { ko: '없음 — 이 로그인 요청에는 조건이 없었습니다.', en: 'None — this sign-in request asked for no condition.' },
     wallet_cond_le: { ko: '{attr} ≤ {hi}', en: '{attr} ≤ {hi}' },
     wallet_cond_range: { ko: '{attr} {lo}–{hi}', en: '{attr} {lo}–{hi}' },
     wallet_cond_set: { ko: '{attr} ∈ 허용 집합', en: '{attr} ∈ allowed set', ko_wr: '{attr}: 서비스가 정한 값 중 하나', en_wr: '{attr}: one of the values the service allows' },

@@ -2,7 +2,9 @@
 // 그전에는 창에 "국가: 서비스가 정한 값 중 하나" 한 줄뿐이라, 원소 하나짜리 집합(= 정확한 값을 묻는 요청)과 넓은 집합이 똑같이 보였다.
 // 외부 의존 없음(unit 묶음).
 import assert from 'node:assert/strict';
-import { setMembersView, SET_SHOW_MAX } from '../mode3/user/cond_set.js';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { setMembersView, conditionLines, SET_SHOW_MAX } from '../mode3/user/cond_set.js';
 import { DEFAULT_ATTR_SCHEMA } from '../lib/mode3_attr_schema.js';
 
 let fails = 0;
@@ -57,6 +59,28 @@ t('증명 단계가 거절하는 모양은 null: 슬롯이 정수 0..5 가 아�
   }
   assert.ok(setMembersView({ slot: COUNTRY, members: Array.from({ length: 256 }, (_, i) => String(i)) }, null), '256개는 받는다');
   assert.ok(setMembersView({ slot: COUNTRY, members: [((1n << 64n) - 1n).toString()] }, null), '2^64 − 1 은 받는다');
+});
+
+// 2026-12-26(사용자 결정 "추천대로" — /user 의 "연결된 서비스" 상자에 그 로그인의 조건 한 줄): 승인 창과 사용자 페이지가 같은 함수로 같은 문장을 만든다.
+// 문구는 실제 사전(래퍼 변형)으로 채운다 — 창이 보인 줄과 글자까지 같아야 한다.
+globalThis.window ??= {};
+vm.runInThisContext(fs.readFileSync(new URL('../mode3/common/strings.js', import.meta.url), 'utf8'));
+const S = globalThis.window.DemoStrings; S.wrapper = true; S.noSnap = true; S.page = 'wallet';
+const tt = (k, vars = {}) => { let x = S.text(S.ui[k], 'ko'); for (const [n, v] of Object.entries(vars)) x = x.split(`{${n}}`).join(String(v)); return x; };
+const term = (n) => S.terms?.[n]?.ko ?? n;
+const BIRTH = schema.slots.findIndex((x) => x.name === 'birthYear');
+const disc = (slot, lo, hi) => Array.from({ length: 6 }, (_, i) => (i === slot ? { lo: String(lo), hi: String(hi) } : null));
+t('conditionLines: 범위는 숫자로(아래 끝이 0 이면 "≤"), 집합은 원소와 개수로 — 승인 창의 "요청한 조건" 줄과 같은 문장', () => {
+  assert.deepEqual(conditionLines({ disclose: disc(BIRTH, 1900, 2007), set: { slot: COUNTRY, members: ['410', '392'] } }, { schema, tt, term }), ['출생연도 1900–2007', '국가: KR, JP 중 하나(2개)']);
+  assert.deepEqual(conditionLines({ disclose: disc(BIRTH, 0, 2007), set: null }, { schema, tt, term }), ['출생연도 ≤ 2007']);
+  assert.deepEqual(conditionLines({ disclose: null, set: { slot: COUNTRY, members: ['410'] } }, { schema, tt, term }), ['국가: KR 인지 증명합니다(값이 하나뿐이라, 증명이 통과하면 서비스가 정확한 값을 압니다)']);
+});
+t('conditionLines: 조건이 없으면 빈 목록 — 스키마가 없으면 원소는 #코드, 가질 수 없는 값은 세지 않았다고 말한다, 읽지 못하는 집합은 원소를 말하지 않는 문장', () => {
+  for (const pred of [null, undefined, {}, { disclose: null, set: null }, { disclose: Array(6).fill(null), set: null }]) assert.deepEqual(conditionLines(pred, { schema, tt, term }), [], JSON.stringify(pred));
+  assert.deepEqual(conditionLines({ disclose: null, set: { slot: COUNTRY, members: ['410', '392'] } }, { schema: null, tt, term }), ['국가: #410, #392 중 하나(2개)']);
+  assert.deepEqual(conditionLines({ set: { slot: COUNTRY, members: ['410', '999998'] } }, { schema, tt, term }), ['국가: KR 인지 증명합니다(값이 하나뿐이라, 증명이 통과하면 서비스가 정확한 값을 압니다) — 서비스가 보낸 값 가운데 이 속성이 가질 수 없는 값 1개는 세지 않았습니다']);
+  assert.deepEqual(conditionLines({ set: { slot: COUNTRY, members: ['410', '410'] } }, { schema, tt, term }), ['국가: 서비스가 정한 값 중 하나']);
+  assert.deepEqual(conditionLines({ disclose: 'x', set: { slot: null } }, { schema, tt, term }), [], '모양이 다른 값은 줄을 만들지 않는다');
 });
 
 console.log(fails ? `\n${fails} 실패` : '\n모두 통과');

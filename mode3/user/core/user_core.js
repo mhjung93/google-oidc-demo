@@ -1327,12 +1327,19 @@ export function createUserCore({ kv, config, provider, canonProvider = provider,
       let canonicalEpoch = null;
       if (config.logAddress) { try { canonicalEpoch = (await bounded(new ethers.Contract(config.logAddress, MODE3_ROOTS_ABI, canonProvider).epoch(), 1200)).toString(); } catch { /* 못 읽음 */ } }
       const sessions = {};
+      // 세션에는 서비스가 보낸 요청 그대로가 남아 있다(여분의 칸이 있을 수 있다) — 화면이 2초마다 읽는 상태에는 조건 줄이 쓰는 칸만 고른다(범위의 lo·hi, 집합의 slot·members)
+      const predicateView = (lp) => ({
+        disclose: Array.isArray(lp.disclose) ? lp.disclose.slice(0, 6).map((x) => (x && typeof x === 'object' ? { ...(x.lo !== undefined ? { lo: x.lo } : {}), hi: x.hi } : null)) : null,
+        set: lp.set && typeof lp.set === 'object' ? { slot: lp.set.slot, members: lp.set.members } : null,
+      });
       for (const [r_s, e] of Object.entries(await getSessions())) {
         if (!e || typeof e !== 'object' || !e.credential || typeof e.credential !== 'object') continue;   // 모양이 망가진 항목은 건너뛴다 — 하나 때문에 목록 전체가 500 이 되지 않게(B#10)
         // 세션의 PPID 계정 주소(CREATE2 라 배포 전에도 정해진다). 로그인 때 못 구했으면(RPC 실패) 여기서 다시 묻는다(캐시).
         const account = e.account ?? (e.factoryAddress ? await bounded(chain.accountAddressOf(e.factoryAddress, e.PPID), CHAIN_READ_MS).catch(() => null) : null);   // 상한(L9) — 못 읽으면 null(표기만 비운다)
         // ended(2026-12-10 스펙 §15.2): 이 지갑이 끝낸 세션 — { atNonce, txHash, at }. 끝내도 세션은 그 거래가 체인에서 거절될 때까지 남는다.
-        sessions[r_s] = { account, arid: e.arid, PPID: e.PPID, max_height: e.credential.max_height, chainid: e.credential.chainid, allowAgent: e.allowAgent, factoryAddress: e.factoryAddress, sessionAddress: e.sessionAddress ?? null, issuedAt: e.issuedAt, pk_trace: e.pk_trace, serviceName: e.serviceName ?? null, origin: e.origin ?? null, allowedCountries: e.policy?.allowedCountries ?? null, minAge: e.policy?.minAge ?? null, ...(e.ended ? { ended: e.ended } : {}), ...(e.lastEndTry ? { lastEndTry: e.lastEndTry } : {}) };
+        sessions[r_s] = { account, arid: e.arid, PPID: e.PPID, max_height: e.credential.max_height, chainid: e.credential.chainid, allowAgent: e.allowAgent, factoryAddress: e.factoryAddress, sessionAddress: e.sessionAddress ?? null, issuedAt: e.issuedAt, pk_trace: e.pk_trace, serviceName: e.serviceName ?? null, origin: e.origin ?? null, allowedCountries: e.policy?.allowedCountries ?? null, minAge: e.policy?.minAge ?? null, ...(e.ended ? { ended: e.ended } : {}), ...(e.lastEndTry ? { lastEndTry: e.lastEndTry } : {}),
+          // 이 로그인의 조건(2026-12-26 — 요청의 disclose·set, 승인 창이 보인 조건): 사용자 페이지의 세션 상자가 "요청한 조건" 줄로 보인다. 공개값뿐이다(서비스가 보낸 범위·집합). 이 칸이 없는 옛 세션은 싣지 않는다
+          ...(e.loginPredicate && typeof e.loginPredicate === 'object' ? { loginPredicate: predicateView(e.loginPredicate) } : {}) };
       }
       // userCred.revoked 는 마지막 등록부 확인(lastRegistry)으로 판정한다(여기서 다시 확인하지 않는다, V9 §8.2). 아직 확인이 없으면 null.
       const uc = reg?.userCred ?? null;

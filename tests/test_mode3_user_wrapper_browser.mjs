@@ -314,6 +314,18 @@ try {
     assert.ok(!box.rows.includes('서비스'), j(box));
     assert.ok(!box.rows.includes('유효 블록') && !box.rows.includes('만료') && !/블록 \d+까지|남음/.test(box.text), j(box));
     assert.equal(box.btn, '이 세션 끝내기', j(box));
+    // 2026-12-26(사용자 결정 — 논문 G5, 세션 상자에 "요청한 조건" 줄): 승인 창이 보인 문장 그대로 남는다 — zkTWO 는 범위와 집합(원소·개수), 조건 없는 zkONE 은 "없음".
+    // 원소 이름은 이 페이지가 열 때 받은 zkIdP 의 스키마로 붙는다(못 받았으면 #코드 — 이 시험 스택은 받는다). 줄이 그려질 때까지 기다린다
+    const condOf = (pp) => userPage.evaluate((x) => {
+      const b = [...document.querySelectorAll('#sessionActions > div')].find((e) => [...e.querySelectorAll('dd code')].some((c) => c.title === x));
+      const dt = b ? [...b.querySelectorAll('dt')].find((d) => d.textContent.trim() === '요청한 조건') : null;
+      return dt ? dt.nextElementSibling.textContent.trim() : null;
+    }, pp);
+    await userPage.waitForFunction((x) => { const b = [...document.querySelectorAll('#sessionActions > div')].find((e) => [...e.querySelectorAll('dd code')].some((c) => c.title === x)); return b && /국가: KR/.test(b.textContent); }, ppid2, { timeout: 15_000 })
+      .catch(async () => { throw new Error(`zkTWO 세션 상자의 "요청한 조건" 줄: ${j(await condOf(ppid2))}`); });
+    assert.match(await condOf(ppid2), /^출생연도 (≤ \d+|\d+–\d+) · 국가: KR, JP 중 하나\(2개\)$/, `zkTWO 세션 상자의 조건 줄: ${j(await condOf(ppid2))}`);
+    assert.equal(await condOf(ppid1), '없음 — 이 로그인 요청에는 조건이 없었습니다.', 'zkONE 세션 상자의 조건 줄');
+    await userPage.evaluate(() => document.getElementById('sessionActions').scrollIntoView()); await shot(userPage, 'user_session_cond');
   });
   await t('관리자 화면: zkWrapper 의 긴 uid 는 앞자리만 보이고(전체는 title) 표가 화면 밖으로 넘치지 않는다(2026-11-23)', async () => {
     assert.ok(UID_A.length > 40, `대역 Google 계정의 uid 가 짧다: ${UID_A.length}`);
