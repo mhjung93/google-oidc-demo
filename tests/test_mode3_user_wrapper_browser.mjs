@@ -1408,7 +1408,9 @@ try {
     for (const k of [1, 2, 5, 6]) { await open(k); assert.equal(await page.$$eval('#detailZk table.tok', (l) => l.length), 0, `${k} 단계에 토큰 표`); }
     // 사실 맞추기: zkWrapper 는 sub·이메일을 받는다, "모른다" 는 로그인 때, 카드 링크는 /user
     const know = `${await text(page, '#kIdpWho')} ${await text(page, '#kIdpSvc')} ${await text(page, '#footOpen')}`;
-    for (const s of ['sub 와 이메일', 'sub 의 해시', '로그인 때는', '온체인 거래']) assert.ok(know.includes(s), `없음: ${s} — ${know}`);
+    for (const s of ['sub 와 이메일', 'sub 의 해시', '로그인 때는', '거래의 공개 입력에도 로그인의 가명은 없다']) assert.ok(know.includes(s), `없음: ${s} — ${know}`);
+    // 2026-12-26 셀프 피드백: 거래용 회로(2026-12-25) 뒤로 거짓이 된 옛 문장이 없다 — 그전 단언은 그 옛 문장의 낱말("온체인 거래")을 찾고 있었다
+    for (const s of ['공개 입력으로 이어질 수 있다', 'auid_s 가 함께 남아']) assert.equal(know.includes(s), false, `옛 구조의 문장: ${s} — ${know}`);
     assert.equal(await page.$eval('#flowCardLink', (a) => a.getAttribute('href')), '/user#flowCard');
     // 지갑 오리진은 서비스 API 를 부르지 않고, 서비스용 칸은 비어 있다
     assert.deepEqual(asked.filter((p) => p.startsWith('/api/')), []);
@@ -3784,7 +3786,7 @@ try {
         assert.ok(zl.every((r) => r.cells[2] === 'zkLogin 방식') && zk.every((r) => r.cells[2] === 'zkIdP 로 로그인'), j(rows));
         assert.ok(zk.length >= 3, `zkIdP 로 로그인 줄이 모자란다: ${j(rows)}`);
         // 2026-12-24 사용자 결정 D1: 결과가 정해진 대조를 걷었다 — zkIdP 가 받은 것만(가려진 값뿐, r_rp 는 오지 않는다)
-        for (const r of zk) assert.equal(r.cells[3], '알 수 없음 — 발급 요청에 온 것은 가려진 값(arid_s)뿐이고, 그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않습니다', j(r));
+        for (const r of zk) assert.equal(r.cells[3], '발급 요청만으로는 알 수 없음 — RP 를 가리키는 값은 r_rp 로 가려진 채(arid_s·auid_s)로만 오고, r_rp 는 zkIdP 에 오지 않습니다', j(r));
         { const d = (await text(p, '#secAttackVisits .desc')).trim(); assert.ok(d.includes('발급 요청에서 본 것'), d); }
         assert.equal((await text(p, '#secAttackVisits h3')).trim(), '발급 기록으로 본 사용자의 RP 이용');   // 2026-12-24 고치기 F12: 관리자 화면은 "RP"
         await p.evaluate(() => document.getElementById('secAttackVisits').scrollIntoView()); await shot(p, 'attack1_visits');
@@ -3804,7 +3806,7 @@ try {
         await shot(two, 'attack2_export');
         const one = await adminOf(rp), mine = await exportOf(one);
         const verdictText = async () => (await text(one, '#attackResult')).replace(/\s+/g, ' ');
-        const press = async () => { await one.$eval('#attackResult', (e) => { e.textContent = ''; }); await one.click('#attackLinkBtn'); await one.waitForFunction(() => document.getElementById('attackResult').textContent.trim().length > 0, null, { timeout: 15_000 }); return verdictText(); };
+        const press = async () => { await one.$eval('#attackResult', (e) => { e.textContent = ''; }); await one.click('#attackLinkBtn'); await one.waitForFunction(() => document.getElementById('attackLinkBtn').dataset.busy !== '1' && document.getElementById('attackResult').textContent.trim().length > 0, null, { timeout: 15_000 });   /* 2026-12-26: 처리 중 한 줄("처리 중…")이 아니라 끝난 결과를 기다린다 */ return verdictText(); };
         await one.fill('#attackPaste', ''); assert.ok((await press()).includes('붙여 넣은 글이 없습니다'), await verdictText());
         await one.fill('#attackPaste', '{"service":'); assert.ok((await press()).includes('JSON 이 아닙니다'), await verdictText());
         await one.fill('#attackPaste', mine); assert.ok((await press()).includes('같은 arid'), await verdictText());
@@ -3822,16 +3824,35 @@ try {
         assert.ok(await one.evaluate(() => document.querySelectorAll('#auids .copy-btn').length > 0), 'auid_s ↔ PPID 표에 복사 버튼이 없다');
         await one.evaluate(() => document.getElementById('attackCard').scrollIntoView()); await shot(one, 'attack2_linked');
         assert.ok(await one.evaluate(() => { const e = document.getElementById('attackCard'); return e.scrollWidth <= e.clientWidth + 1; }), '카드 밖으로 넘친다');
+        // 2026-12-26 셀프 피드백: 이 RP 의 기록을 다시 읽는 동안 앞의 결과(이어진 쌍의 표)를 두지 않는다 — 읽기를 붙잡아 둔 동안 결과 칸은 "처리 중…" 한 줄이고, 끝나면 같은 결과가 다시 나온다
+        { let release; const held = new Promise((r) => { release = r; });
+          await one.route('**/api/mode3/admin/attack/export', async (route) => { await held; await route.continue(); });
+          try {
+            await one.click('#attackLinkBtn');
+            await one.waitForFunction(() => document.getElementById('attackLinkBtn').dataset.busy === '1', null, { timeout: 5_000 });
+            assert.ok((await verdictText()).includes('처리 중'), await verdictText());
+            assert.equal(await one.$$eval('#attackPairs', (e) => e.length), 0, '답을 기다리는 동안 앞의 표가 남았다');
+          } finally { release(); await one.waitForFunction(() => document.getElementById('attackLinkBtn').dataset.busy !== '1', null, { timeout: 15_000 }); await one.unroute('**/api/mode3/admin/attack/export'); }
+          assert.equal(await one.$$eval('#attackPairs tbody tr', (trs) => trs.length), a * b, '다시 맞춰 본 결과가 같지 않다'); }
         await two.close(); await one.close();
       });
       await t('zkLogin 방식 ⑭ 공격 ③ zkIdP 관리자 "RP 가 건넨 식별자로 사용자 찾기": 서비스가 받은 sub 로 이메일·무엇과 같았는지·그 계정의 발급 기록 — zkIdP 로 로그인의 PPID·auid_s 로는 "이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 n개의 …" 까지만', async () => {
         assert.ok(zklSeen1 && zkAuidS && zkPPID2, '앞 사례가 먼저다');
         const p = await zkidpAdmin();
-        const find = async (v) => { await p.$eval('#whoisResult', (e) => { e.textContent = ''; }); await p.fill('#whoisValue', String(v)); await p.click('#whoisBtn'); await p.waitForFunction(() => document.getElementById('whoisResult').textContent.trim().length > 0, null, { timeout: 15_000 }); return (await text(p, '#whoisResult')).replace(/\s+/g, ' '); };
+        const find = async (v) => { await p.$eval('#whoisResult', (e) => { e.textContent = ''; }); await p.fill('#whoisValue', String(v)); await p.click('#whoisBtn'); await p.waitForFunction(() => document.getElementById('whoisBtn').dataset.busy !== '1' && document.getElementById('whoisResult').textContent.trim().length > 0, null, { timeout: 15_000 });   /* 2026-12-26: 처리 중 한 줄이 아니라 끝난 결과를 기다린다 */ return (await text(p, '#whoisResult')).replace(/\s+/g, ' '); };
         const hit = await find(zklSeen1.sub);
         assert.ok(hit.includes('zkl@example.com') && hit.includes('zkLogin 방식의 sub'), hit);
         assert.ok((await p.$$eval('#whoisResult tbody tr', (trs) => trs.length)) >= 4, '그 계정의 발급 기록이 없다');
         await p.evaluate(() => document.getElementById('secAttackWhois').scrollIntoView()); await shot(p, 'attack3_found');
+        // 2026-12-26 셀프 피드백: 답이 오기 전에는 앞의 결과("찾음")를 두지 않는다 — 요청을 붙잡아 둔 동안 결과 칸은 "처리 중…" 한 줄이다(그전에는 앞 값의 이메일이 새 값의 답처럼 남아 있었다)
+        { let release; const held = new Promise((r) => { release = r; });
+          await p.route('**/cia/admin/attack/whois', async (route) => { await held; await route.continue(); });
+          try {
+            await p.fill('#whoisValue', String(zkPPID)); await p.click('#whoisBtn');
+            await p.waitForFunction(() => document.getElementById('whoisBtn').dataset.busy === '1', null, { timeout: 5_000 });
+            const mid = (await text(p, '#whoisResult')).replace(/\s+/g, ' ');
+            assert.ok(mid.includes('처리 중') && !mid.includes('zkl@example.com'), `답을 기다리는 동안의 결과 칸: ${mid}`);
+          } finally { release(); await p.waitForFunction(() => document.getElementById('whoisBtn').dataset.busy !== '1', null, { timeout: 15_000 }); await p.unroute('**/cia/admin/attack/whois'); } }
         for (const v of [zkPPID, zkPPID2]) {
           const miss = await find(v);
           assert.match(miss, /이 zkIdP 의 기록에 없습니다 — 견준 것: 계정 [0-9]+개의 /, miss); assert.equal(miss.includes('zkl@example.com'), false, miss);

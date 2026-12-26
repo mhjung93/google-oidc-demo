@@ -938,10 +938,10 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
     assert.ok(rpHtml.includes('<h3 data-i18n="rp_attack_title">다른 RP 와 기록 합치기</h3>'), 'rp_admin.html 의 기본 글자');
     for (const h of [ciaHtml, rpHtml]) assert.equal(/서비스가 건넨 식별자|다른 서비스와 기록/.test(h), false, '옛 제목이 화면에 남았다');
     // zkIdP 줄(2026-12-24 사용자 결정 D1): 결과가 정해진 대조(arid_s 를 날 arid 와 견줌)를 걷었다 — zkIdP 가 실제로 받은 것만(가려진 값뿐, r_rp 는 오지 않는다). 등록부 없는 구성의 zkIdP 는 계정에 arid_s 를 남기므로 "이 기록에는" 남기지 않는다고만 말한다
-    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, {}), '알 수 없음 — 발급 요청에 온 것은 가려진 값(arid_s)뿐이고, 그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않습니다');
+    assert.equal(Demo_t(ui.admin_attack_zkid_unknown, {}), '발급 요청만으로는 알 수 없음 — RP 를 가리키는 값은 r_rp 로 가려진 채(arid_s·auid_s)로만 오고, r_rp 는 zkIdP 에 오지 않습니다');
     assert.equal('admin_attack_zkid_matched' in ui, false, '결과가 정해진 대조의 문구가 남았다');
     { const dk = S.text(ui.admin_attack_visits_desc, 'ko'), de = S.text(ui.admin_attack_visits_desc, 'en');
-      assert.ok(dk.includes('그것을 RP 로 되돌릴 값(r_rp)은 zkIdP 에 오지 않고, 가려진 값도 이 기록에는 남기지 않습니다'), dk); assert.ok(de.includes('never reaches the zkIdP') && de.includes('not kept in this record'), de);
+      assert.ok(dk.includes('r_rp 는 zkIdP 에 오지 않고, 가려진 값도 이 기록에는 남기지 않습니다'), dk); assert.ok(de.includes('never reaches the zkIdP') && de.includes('not kept in this record'), de);
       assert.equal(/견주고|견줬으나/.test(dk), false, `정해진 대조를 말한다: ${dk}`);
       for (const k of ['admin_attack_visits_desc', 'admin_attack_zkid_unknown']) for (const l of ['ko', 'en']) assert.equal(/등록된|registered/.test(S.text(ui[k], l)), false, `${k}.${l}: ${S.text(ui[k], l)}`); }
     // 공모(D1): 짝으로 찾았을 때의 두 줄, 짝 없이 못 찾았을 때의 한 줄
@@ -965,6 +965,52 @@ t('공격 시연 문구: zkIdP 관리자(발급 기록·사용자 찾기)·서�
 });
 /** Demo.t 의 자리 채우기와 같은 식(사전의 ko 를 래퍼 변형까지 거쳐). */
 function Demo_t(entry, vars, lang = 'ko') { let s = S.text(entry, lang); for (const [n, v] of Object.entries(vars)) s = s.split(`{${n}}`).join(String(v)); return s; }
+
+// 2026-12-26 셀프 피드백(검토자 셋 — 공격 시연의 충실도·공격 카드의 상태×동작·뒤처진 문장): 거래용 회로(π_tx)·팩토리 묶기 뒤로 거짓이 된 래퍼 화면의 문장, 공격 카드의 단정·빈 기록 문장
+t('2026-12-26 셀프 피드백: 래퍼 화면의 문장이 지금 구조에서 참이다 — 거래는 로그인 때 만든 증명을 싣는다 · bad_factory 는 하지 않는 대조를 말하지 않는다 · 발급 기록이 비었을 때 "아직" 이 없다', () => {
+  const ui = S.ui, R = S.reasons, save = { w: S.wrapper, p: S.page, n: S.noSnap };
+  try {
+    S.wrapper = true; S.noSnap = true; S.page = 'wallet';
+    // 거래 대기·승인 창의 문장: 로그인 때 만들어 둔 거래 증명을 쓴다(user_core.js proveSession 의 'tx' — 캐시가 있으면 다시 만들지 않는다)
+    for (const l of ['ko', 'en']) {
+      const pv = S.text(ui.proving, l), cf = S.text(ui.user_tx_confirm_passkey, l), sd = S.text(ui.user_tx_sending, l);
+      assert.equal(/증명 생성 중|Generating zero-knowledge proof/.test(pv), false, `proving.${l}: ${pv}`);
+      assert.ok(l === 'ko' ? /로그인 때 만들어 둔 거래 증명/.test(pv) : /proof made at sign-in/.test(pv), pv);
+      assert.equal(/증명을 만드는 데 수 초|making the proof takes/.test(cf), false, `user_tx_confirm_passkey.${l}: ${cf}`);
+      assert.ok(l === 'ko' ? /로그인 때 만든 거래 증명을 씁니다/.test(cf) : /proof made at sign-in is used/.test(cf), cf);
+      assert.equal(/증명을 만들었습니다|Proof ready/.test(sd), false, `user_tx_sending.${l}: ${sd}`);
+      if (l === 'en') assert.equal(/['’]/.test(pv + cf + sd), false, '영어에 아포스트로피');
+    }
+    // bad_factory: 래퍼의 지갑은 참조 빌드를 대조하지 않는다 — 그 말과 "컴파일하세요" 가 없고, 견주는 것(추적 기록 등록부 포함)을 말한다. 사용자 화면에서는 RP 가 "서비스" 로 보인다
+    for (const l of ['ko', 'en']) {
+      const r = S.reasonText(R.bad_factory, l), all = `${r.title} ${r.cause} ${r.action}`;
+      assert.equal(/참조 빌드|컴파일|hardhat|reference build|compile|스냅|Snap/.test(all), false, `bad_factory.${l}: ${all}`);
+      assert.ok(l === 'ko' ? /추적 기록 등록부/.test(r.cause) && /서비스가 준 계정 팩토리/.test(r.cause) && /서비스 운영자/.test(r.action) : /trace-record registry/.test(r.cause) && /service operator/.test(r.action), all);
+      assert.equal(/(^|[^A-Za-z0-9_])RP(?![A-Za-z0-9_])/.test(all), false, `사용자 화면에 "RP": ${all}`);
+      if (l === 'en') assert.equal(/['’]/.test(all), false, '영어에 아포스트로피');
+    }
+    // 증명 보기의 chainid 설명: 로그인 증명 π_RP 는 체인에 내지 않는다 — "이 증명이 쓰일 체인" 이 아니다
+    assert.equal(/이 증명이 쓰일 체인/.test(S.text(ui.user_pub_s_chainid, 'ko')), false); assert.ok(/PPID 의 재료/.test(S.text(ui.user_pub_s_chainid, 'ko')));
+    // 추적 기록 단계: 계정도 그 거래 안에서 생긴다(2026-12-25 팩토리를 등록부에 묶음)
+    assert.ok(/계정도 그 거래 안에서 생깁니다/.test(S.text(ui.user_flow_s_trace_m, 'ko')) && /created in that transaction/.test(S.text(ui.user_flow_s_trace_m, 'en')));
+    S.page = 'admin';
+    // 발급 기록이 비었을 때: 재기동·밀림 뒤에도 참인 말("아직" 없음) — 공격 ① 의 빈 표와 공격 ③ 의 "이 계정의 발급 기록" 이 함께 쓴다
+    assert.equal(S.text(ui.admin_attack_visits_empty, 'ko'), '남아 있는 발급 기록이 없습니다.'); assert.equal(/yet/.test(S.text(ui.admin_attack_visits_empty, 'en')), false);
+    // 찾기의 값 형식 사유: 200자를 넘는 값도 이 사유로 온다
+    assert.ok(/200자를 넘어/.test(S.reasonText(R.whois_bad_value, 'ko').cause) && /longer than 200 characters/.test(S.reasonText(R.whois_bad_value, 'en').cause));
+    assert.ok(S.reasonText(R.whois_bad_r_rp, 'en').action.includes(`"${S.text(ui.rp_auids_title, 'en')}" table`), '영어 할 일이 가리키는 표 이름이 실제 제목과 같다');
+    // zkIdP 관리자 화면의 계정 표 열(등록부를 끈 구성에서만 보인다)도 "RP"
+    for (const k of ['admin_col_seen_oidc', 'admin_col_seen_zk', 'admin_seen_zk_note']) { assert.equal(/서비스/.test(S.text(ui[k], 'ko')), false, `${k}: ${S.text(ui[k], 'ko')}`); assert.equal(/\bservices?\b/i.test(S.text(ui[k], 'en')), false, `${k}.en`); }
+  } finally { S.wrapper = save.w; S.page = save.p; S.noSnap = save.n; }
+  // 전체 플로우 화면: 거래의 공개 입력에 로그인의 가명(auid_s)이 있다고 말하지 않는다(2026-12-25 거래용 회로)
+  const fp = fs.readFileSync(new URL('../mode3/common/flow_page.js', import.meta.url), 'utf8'), fh = fs.readFileSync(new URL('../mode3/common/flow.html', import.meta.url), 'utf8');
+  assert.equal(/공개 입력으로 이어질 수 있다|auid_s 가 함께 남아 zkIdP 가 두 기록을 이을 수/.test(fp), false, 'flow_page.js 에 옛 구조의 문장');
+  assert.ok(fh.includes('로그인 증명 π_RP 는 서비스(체인 밖), 거래 증명 π_tx 는 스마트 계정(EVM — 가스)'), 'flow.html 의 "검증하는 곳"');
+  // 두 관리자 화면: 찾기·맞춰 보기가 답을 기다리는 동안 앞의 결과를 두지 않는다("처리 중…" 한 줄)
+  const ciaHtml = fs.readFileSync(new URL('../mode3/cia_admin.html', import.meta.url), 'utf8'), rpAdminHtml = fs.readFileSync(new URL('../mode3/rp_admin.html', import.meta.url), 'utf8');
+  assert.ok(/out\.replaceChildren\(v\); setVerdict\(v, null, 'working', \{ pending: true \}\);/.test(ciaHtml), 'cia_admin.html 의 찾기');
+  assert.ok(/lastAttack = null; const v = document\.createElement\('div'\); \$\('attackResult'\)\.replaceChildren\(v\); pendingVerdict\(v, 'working'\);/.test(rpAdminHtml), 'rp_admin.html 의 맞춰 보기');
+});
 
 // 2026-12-11 셋째 차례(셀프 피드백 2 — self-feedback2-rulings.md): 실패의 갈래 한 곳(rp.html ZK_FAIL_KIND)과 그 길에서 참인 문구
 t('zkLogin 실패의 갈래(rp.html ZK_FAIL_KIND, H1·M1): 판정의 목록 그대로·모든 사유가 한 번만 갈리고, 숨긴 버튼을 할 일이 가리키지 않는다 · H2 새 사유 · M2·M6·M7·M8 · 영어(L11)·버튼 부르는 꼴(L10)', () => {

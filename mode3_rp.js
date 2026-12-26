@@ -1185,7 +1185,7 @@ app.get('/api/mode3/trace/requests', requireRpAdmin, async (req, res) => {
 
 // ---- 릴레이(설계 2026-10-15 §5.1, 계획 R6): 브라우저 사용자 페이지의 execute 를 RP 의 릴레이어 계정이 대신 보낸다 ----
 // 릴레이어는 서명만 한다 — 사용자 비밀을 보지 않는다. 검열(거부·지연) 가능성은 런북의 한계에 적는다.
-// 검사 순서: 활성 → 본문 형식(value 0 고정) → execute 셀렉터·pub 27(2026-12-07 스펙 no-rcl) → (같은 본문이 보내는 중이면 그 답을 같이 받는다)
+// 검사 순서: 활성 → 본문 형식(value 0 고정) → execute 셀렉터·pub 9(2026-12-25 거래용 회로 pi_tx — 그전 27) → (같은 본문이 보내는 중이면 그 답을 같이 받는다)
 //   → to = computeAddress(pub[0]) 또는 이 팩토리의 배포된 남의 계정(결정 ③) → 추적 기록 → 속도 제한(보낸 쪽 계정) → (코드 없으면 deploy — 남의 계정 갈래는 배포 없음) → estimateGas → (되돌려지면 아래 규칙) → 전송.
 // 2026-12-20(스펙 §15.3 9부 — 사용자 지시 "모든 동작들을 제한없이 보일 수 있게 됐어? 자체적으로 커트하지 않고 말이야"): 중계는 컨트랙트의 판정을 미리 하지 않는다.
 //   이 서비스에 로그인한 적 있는 (PPID, pk_i) 의 거래는 가스 추정이 무슨 이름으로 되돌려지든(InvalidProof·BadSignature·NonceMismatch·WrongWallet·Expired·SessionBounded·이름 없는 되돌림 …)
@@ -1352,6 +1352,8 @@ async function relayOnceRun({ to, data, expectReject, dec, race = false, meetKey
   try { lane = await laneFor(race, 'tx'); } catch (e) { giveBackRelaySlot(expected); if (e?.laneDown) return out(503, laneDownBody(e)); throw e; }
   const relayer = lane.signer;
   let deployTxHash = null;
+  // 2026-12-26 셀프 피드백(주석만): 추적 기록 등록부가 켜진 구성에서는 이 갈래에 닿지 않는다 — 위 trace_required 를 지난 계정은 등록 거래 안에서 이미 배포됐고(팩토리가 등록부에 묶여 있다),
+  // 묶인 팩토리의 deploy 를 중계가 직접 부르면 OnlyTraceRegistry 로 되돌려진다. 등록부를 끈 구성(TRACE=0 — 열린 팩토리)에서만 쓰인다
   if (!foreign && (await provider.getCode(to)) === '0x') {
     // 로그인한 적 없는 키가 미배포 계정에(위 머리말): 증명이 틀리면 거절될 거래가 분명하다 — 배포하지 않고 끝낸다(남의 한도를 깎지 않게 자리를 돌려준다)
     if (!known && !(await verifyCalldataProof({ vkey: txVkey, a: dec.a, b: dec.b, c: dec.c, pub: dec.pub }))) { giveBackRelaySlot(expected); return out(400, { ok: false, reason: 'relay_unknown_session', detail: 'InvalidProof' }); }

@@ -879,7 +879,7 @@
     let visits = null, visitsReason = null, visitsMax = null;   // GET /cia/admin/attack/visits 의 마지막 답(visits) · 읽지 못한 사유 · 남기는 줄 수(G12)
     let whoisUid = null;   // 찾기 결과가 가리키는 계정(G8 — 그 계정을 지우면 결과를 비운다)
     const option = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; return o; };
-    /** 발급 기록의 표(최근 것이 위). zkLogin 방식 줄 = RP 이름(arid 전체는 title), zkIdP 로 로그인 줄 = 그 자리에서 한 대조의 결과(가려진 값은 남기지 않는다). */
+    /** 발급 기록의 표(최근 것이 위). zkLogin 방식 줄 = RP 이름(arid 전체는 title), zkIdP 로 로그인 줄 = zkIdP 가 발급 요청에서 받은 것만 말하는 한 줄(2026-12-24 D1 — 그 자리에서 하던 대조는 걷었다. 가려진 값은 남기지 않는다). */
     function visitsTable(rows) {
       const t = table([['admin_attack_col_time'], ['admin_attack_col_account'], ['admin_attack_col_kind'], ['admin_attack_col_service']]);
       for (const v of [...rows].reverse()) {
@@ -923,6 +923,8 @@
       whoisUid = null;
       if (!hasSecret()) { say(false, 'admin_attack_whois_failed', { summary: Demo.t('admin_need_secret') }); return; }
       btn.dataset.busy = '1'; btn.setAttribute('aria-busy', 'true');
+      // 2026-12-26 셀프 피드백: 답이 오기 전에는 앞의 결과를 두지 않는다 — 느린 서버에서 앞 값의 "찾음" 이 새 값의 답처럼 남아 있었다(상한 90초)
+      { const v = document.createElement('div'); out.replaceChildren(v); setVerdict(v, null, 'working', { pending: true }); }
       try {
         const rrp = $('whoisRrp').value.trim();
         const r = await call('POST', '/cia/admin/attack/whois', { value: $('whoisValue').value, ...(rrp ? { r_rp: rrp } : {}) });

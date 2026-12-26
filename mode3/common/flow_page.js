@@ -93,16 +93,17 @@
     const hn = $('hdrNote'); if (hn) hn.textContent = SVC ? `서비스 ${SVC.name ?? ''}` : 'zkIdP';   // 머리말의 앱 이름
     document.title = 'zkIdP — 전체 플로우';   // 탭 제목은 "zkIdP — 화면 이름"(스펙 profile-vault 의 표기 규칙)
     // 사실 맞추기(2026-11-25): 래퍼는 Google 의 sub·이메일을 받고 uid 는 sub 의 해시다(윗줄의 uid 와 값이 다르다). "어느 서비스인지 모른다" 는 로그인 때의 이야기다 —
-    // 온체인 거래의 공개 입력에는 arid·PPID·auid_s 가 함께 있다(스펙 2026-11-19 trace-without-tag §3).
+    // 2026-12-25 전에는 온체인 거래의 공개 입력에 arid·PPID·auid_s 가 함께 있었다(스펙 2026-11-19 trace-without-tag §3). 이제 체인에는 거래 증명 π_tx(공개 입력 아홉 칸 — auid_s·arid_s 없음)만 실린다:
+    // zkIdP 가 발급 때 본 값 가운데 거래에 다시 보이는 것은 chainid·allowAgent·max_height 뿐이라, 남는 것은 시각으로 좁히는 길이다(2026-12-26 셀프 피드백 — 아래 두 문장이 옛 구조를 말하고 있었다).
     const B = (t) => Object.assign(document.createElement('b'), { textContent: t });
     $('kIdpWho')?.replaceChildren('누가 로그인했는지 — Google 의 ', B('sub 와 이메일'), '을 받는다 (uid', $('zkUid'), ' — sub 의 해시)');
-    $('kIdpSvc')?.replaceChildren('로그인 때는 ', B('어느 서비스'), '인지 모른다 — arid_s 는 로그인마다 다르다 (온체인 거래를 하면 공개 입력으로 이어질 수 있다)');
+    $('kIdpSvc')?.replaceChildren('로그인 때는 ', B('어느 서비스'), '인지 모른다 — arid_s 는 로그인마다 다르다 (거래의 공개 입력에도 로그인의 가명은 없다 — 발급과 거래의 시각을 맞추면 사용자가 적을 때 좁혀진다)');
     // 개봉(2026-11-29): 추적 기록 등록부가 켜져 있으면(래퍼의 기본) 발급 기록으로 찾는 길은 없다 — 체인의 요청 → 감사자 둘 → 관리자. 꺼져 있으면(TRACE=0) 예전 설명 그대로.
     const traceOn = Boolean((cfg ?? SVC)?.trace?.registry);
     // 비교 표의 "문제가 생겼을 때 신원 확인" 칸도 추적 기록 방식에 맞춘다(아래 각주만 바뀌고 표는 옛 절차였다 — 2026-11-30)
     if (traceOn) { const td = [...document.querySelectorAll('#cmpZkLogin td')].find((x) => x.textContent.includes('서비스의 요청과 승인 절차')); if (td) td.textContent = '있다(체인의 개봉 요청 + 감사자 셋 중 둘)'; }
     if (traceOn) $('footOpen')?.replaceChildren(B('문제가 생겼을 때만 (개봉):'), ' 서비스마다 첫 로그인 때 감사자 키로 잠근 추적 기록을 체인에 한 번 남깁니다. 서비스가 체인에 개봉 요청 거래를 내면(그 거래가 사용자에게 가는 알림입니다) 감사자 셋 중 둘이 응답한 뒤에만 zkIdP 관리자가 엽니다. zkIdP 는 로그인의 가명을 남기지 않습니다 — 다만 발급 때 Google 계정과 auid_s 를 함께 보므로, 남기지 않는 것은 규칙이지 암호가 아닙니다.');
-    else $('footOpen')?.append(' 다만 온체인 거래를 하면 공개 입력에 서비스 · PPID · auid_s 가 함께 남아 zkIdP 가 두 기록을 이을 수 있습니다.');
+    else $('footOpen')?.append(' 거래의 공개 입력에는 로그인의 가명(auid_s)이 없습니다 — 다만 발급과 거래의 시각을 맞추면 사용자가 적을 때 좁혀질 수 있습니다.');
     $('zkHint').textContent = SVC ? '화살표를 누르면 설명이 펴집니다' : '화살표를 누르면 그 단계의 세부와 걸린 시간이 펴집니다 — ③ Google ID 토큰 · ④ 세션 토큰은 실제 값도 보입니다';
     if (!SVC) { const a = $('flowCardLink'); if (a) { a.href = '/user#flowCard'; a.textContent = '사용자 페이지(/user)의 "로그인 전체 플로우" 카드'; } return; }   // 그 카드는 홈이 아니라 /user 에 있다(2026-11-24)
     // 서비스 오리진의 글자
