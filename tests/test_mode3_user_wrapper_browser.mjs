@@ -3486,7 +3486,9 @@ try {
     const c = (await wallet.get('/user/config')).body;
     const p = await A.ctx.newPage(); await p.goto(`${c.ciaUrl}/rp`);
     await p.waitForFunction(() => document.documentElement.dataset.wrapper === '1', null, { timeout: 15_000 });
-    await p.click('#showOpSignupBtn'); await shot(p, 'operator_signup');
+    // 화면은 이 단추를 누르면 타이머로 미뤄 아이디 칸에 초점을 준다 — 그 전에 칸을 채우면 비밀번호가 아이디 칸에 들어갈 수 있다(2026-12-26 — tests/test_mode3_robust_zkidp_browser.mjs 의 toOpSignup 과 같은 까닭)
+    const toOpSignup = async () => { await p.click('#showOpSignupBtn'); await p.waitForFunction(() => document.activeElement?.id === 'opSignupId', null, { timeout: 10_000 }); };
+    await toOpSignup(); await shot(p, 'operator_signup');
     await p.fill('#opSignupId', 'op-wr'); await p.fill('#opSignupPwd', 'operator-wr-1'); await p.fill('#opSignupPwd2', 'operator-wr-1'); await p.click('#opSignupBtn');
     await p.waitForSelector('#rpCreateCard:not([hidden])', { timeout: 15_000 });
     await waitText(p, '#rpVerdict', '가입하고 로그인했습니다', 10_000);
@@ -3506,7 +3508,7 @@ try {
     assert.equal(await p.$$eval('#rpList img, #rpVerdict img', (l) => l.length), 0, '넣은 태그가 그려졌다'); assert.equal(alerted, false);
     await shot(p, 'odd_operator_inputs');
     // 가입: 비밀번호 확인이 다르면·이미 있는 아이디면 까닭
-    await p.click('#opLogoutBtn'); await p.click('#showOpSignupBtn');
+    await p.click('#opLogoutBtn'); await toOpSignup();
     await p.fill('#opSignupId', 'op-wr'); await p.fill('#opSignupPwd', 'operator-wr-1'); await p.fill('#opSignupPwd2', 'operator-wr-2'); await p.click('#opSignupBtn');
     await waitText(p, '#opSignupVerdict', '일치하지 않습니다', 10_000);
     await p.fill('#opSignupPwd', 'operator-wr-1'); await p.fill('#opSignupPwd2', 'operator-wr-1'); await p.click('#opSignupBtn');

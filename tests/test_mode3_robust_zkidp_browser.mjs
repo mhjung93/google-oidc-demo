@@ -33,11 +33,17 @@ try {
     await p.waitForSelector('#rps table', { timeout: 20_000 });
     return p;
   }
+  /** 운영자 가입 화면으로 — 화면이 초점을 아이디 칸에 옮긴 뒤에 돌아온다(2026-12-26, 이 파일의 간헐 실패의 원인).
+   *  화면은 "운영자 계정 만들기" 를 누르면 타이머로 미뤄 아이디 칸에 초점을 준다(cia_rp.html showView — 재 보니 누른 뒤 13ms 쯤). fill 은 "칸에 초점 → 글자 넣기" 두 걸음이라
+   *  누르자마자 채우면 그 사이에 초점이 옮겨가 비밀번호가 아이디 칸에 들어가고, 가입은 "비밀번호 확인이 일치하지 않습니다" 로 끝난다(되풀이 390번에 8번 · 초점을 기다리면 350번에 0번). */
+  const toOpSignup = async (p) => { await p.click('#showOpSignupBtn'); await p.waitForFunction(() => document.activeElement?.id === 'opSignupId', null, { timeout: 10_000 }); };
   async function openOperator(ctx, id, pwd) {
     const p = await ctx.newPage(); p.on('dialog', (d) => d.accept());
     await p.goto(`${cia.base}/rp`); await p.waitForSelector('#opLoginView:not([hidden])');
-    await p.click('#showOpSignupBtn'); await p.fill('#opSignupId', id); await p.fill('#opSignupPwd', pwd); await p.fill('#opSignupPwd2', pwd); await p.click('#opSignupBtn');
-    await p.waitForSelector('#rpCreateCard:not([hidden])', { timeout: 20_000 });
+    // 가입 뒤의 자동 로그인은 화면이 래퍼 방식임을 안 뒤에만 한다(<html data-wrapper> — 새 문맥에서는 /mode3/health 응답이 와야 붙는다). 그 응답이 가입 응답보다 늦으면 화면은 로그인 화면으로 돌아간다
+    await p.waitForFunction(() => document.documentElement.dataset.wrapper === '1', null, { timeout: 15_000 });
+    await toOpSignup(p); await p.fill('#opSignupId', id); await p.fill('#opSignupPwd', pwd); await p.fill('#opSignupPwd2', pwd); await p.click('#opSignupBtn');
+    await p.waitForSelector('#rpCreateCard:not([hidden])', { timeout: 20_000 }).catch(async (e) => { throw new Error(`운영자 가입 뒤 "새 RP 만들기" 가 뜨지 않았다(${e.message.split('\n')[0]}) — 가입 화면: "${(await text(p, '#opSignupVerdict')).slice(0, 120)}" · 로그인 화면: "${(await text(p, '#opVerdict')).slice(0, 120)}"`); });
     return p;
   }
 
@@ -144,7 +150,7 @@ try {
     await f.route('**/cia/rp/**', (r) => r.abort());
     await f.fill('#opId', 'op-off'); await f.fill('#opPwd', 'operator-off-1'); await f.click('#opLoginBtn');
     await waitText(f, '#opVerdict', unreachable);
-    await f.click('#showOpSignupBtn'); await f.fill('#opSignupId', 'op-off2'); await f.fill('#opSignupPwd', 'operator-off-2'); await f.fill('#opSignupPwd2', 'operator-off-2'); await f.click('#opSignupBtn');
+    await toOpSignup(f); await f.fill('#opSignupId', 'op-off2'); await f.fill('#opSignupPwd', 'operator-off-2'); await f.fill('#opSignupPwd2', 'operator-off-2'); await f.click('#opSignupBtn');
     await waitText(f, '#opSignupVerdict', unreachable);
     await fresh.close(); await ctx.close();
   });
@@ -238,7 +244,7 @@ try {
     // 가입
     { const p = await ctx.newPage(); p.on('dialog', (d) => d.accept());
       await p.goto(`${cia.base}/rp`); await p.waitForSelector('#opLoginView:not([hidden])');
-      await p.click('#showOpSignupBtn'); await p.fill('#opSignupId', 'op-l19-hold'); await p.fill('#opSignupPwd', 'operator-l19-1'); await p.fill('#opSignupPwd2', 'operator-l19-1');
+      await toOpSignup(p); await p.fill('#opSignupId', 'op-l19-hold'); await p.fill('#opSignupPwd', 'operator-l19-1'); await p.fill('#opSignupPwd2', 'operator-l19-1');
       const h = await hold(p, '**/cia/rp/signup');
       try {
         await p.click('#opSignupBtn'); await h.came;
