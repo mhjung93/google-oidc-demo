@@ -102,7 +102,7 @@
         <p class="desc" data-i18n="rp_login_desc">"zkIdP 로 로그인" 하면 이 거래소는 회원이 누구인지 모르고, zkIdP 는 회원이 어디에 로그인하는지 모릅니다.</p>
         <!-- 2026-11-05: 처음 온 사람의 길 — zkIdP 가입·지갑 등록으로 가는 링크(주소는 rp_info.ciaUrl 로 채운다). -->
         <!-- 2026-11-11(사용자 결정): "zkIdP 계정이 없으면 … zkIdP 가입·스냅 등록" 안내 줄은 뺐다 -->
-        <p class="login-policy" id="loginPolicy">만 19세 이상, 허용 국가(KR·JP·US·DE·FR)만 이용할 수 있습니다</p>
+        <p class="login-policy" id="loginPolicy">연 나이 19세 이상, 허용 국가(KR·JP·US·DE·FR)만 이용할 수 있습니다</p>
         <label class="opt-row expert"><input type="checkbox" id="requirePred" /> <span id="requirePredLabel" data-i18n="rp_require_pred">조건 요구(국가·나이)</span></label>
         <p><button type="button" id="cardLoginBtn" class="nav-cta" data-i18n="rp_login_btn">로그인</button></p>   <!-- 2026-11-05: 카드 안에서 바로 시작 — 상단 버튼과 같은 모달 -->
         <div id="verdict"></div>
@@ -211,6 +211,8 @@
 
     </section>
 
+    <!-- 낱말 풀이(2026-12-28 사용성 점검): zkIdP 방식에서만 — Demo.glossary 가 채운다 -->
+    <details id="glossary" class="glossary" hidden></details>
   </main>
 
   <!-- 로그인 모달(2026-10-15) — 상단 #loginBtn 은 이 창을 열기만 한다. 직접 로그인(아이디/비밀번호)은 장식이고,
@@ -271,7 +273,10 @@
     for (const v of document.querySelectorAll('.balance-list .bal-amt')) v.dataset.init = v.textContent;
     // 2026-11-05(7차 피드백 7): 이용 조건 문장의 국가 이름(사용자 말). 사전에 없는 코드는 코드 그대로.
     const COUNTRY_LABELS = { KR: { ko: '한국', en: 'Korea' }, JP: { ko: '일본', en: 'Japan' }, US: { ko: '미국', en: 'USA' }, DE: { ko: '독일', en: 'Germany' }, FR: { ko: '프랑스', en: 'France' }, GB: { ko: '영국', en: 'UK' }, CN: { ko: '중국', en: 'China' } };
-    const countryLabel = (c) => COUNTRY_LABELS[c]?.[Demo.lang] ?? c;
+    // 2026-12-28(낱말·이름 통일): 나라는 이름과 코드를 함께 적는다 — 승인 창과 /user 의 조건 줄은 코드(KR·JP)라, 같은 나라가 화면마다 다른 글자로 보였다. 모르는 코드는 그대로
+    const countryLabel = (c) => (COUNTRY_LABELS[c]?.[Demo.lang] ? `${COUNTRY_LABELS[c][Demo.lang]}(${c})` : c);
+    // 나이 조건이 실제로 검사하는 것: 출생연도 ≤ 올해(UTC) − 최소 나이(startIdpLogin 이 보내는 hi 와 서버의 검사 — mode3_rp.js). "만 N세" 가 아니라 연 나이다 — 조건 문장은 이 해를 말한다
+    const birthYearMax = () => new Date().getUTCFullYear() - Number(info.predicates.minAge);
     // /common 이 뜨지 않아도(404) 페이지는 HTML 의 한국어 기본 텍스트로 계속 돌아간다(설계 §5).
     // demo.js 만 빠졌다면 사전(strings.js)은 그대로 읽는다 — 둘 다 없을 때만 키가 그대로 남는다.
     const Demo = window.Demo ?? {
@@ -365,6 +370,12 @@
       Demo.guide({ done, current, links });
     }
     // 언어·전문가 전환은 사전이 채우는 요소와 결과 카드만 바꾼다(Demo) — 스크립트가 만든 텍스트(상태·표·세션)는 여기서 다시 그린다.
+    // 방식(zkIdP)은 /mode3/health 의 답으로 정해진다 — 처음 온 브라우저에서는 그 답이 화면을 그린 뒤에 올 수 있다. 방식이 바뀌면 스크립트가 만든 글(조건 문장 등)을 그 방식의 문장으로 다시 그리고,
+    // zkIdP 방식이면 바닥의 낱말 풀이를 그린다(2026-12-28 — 그전에는 처음 방문 때 조건 문장이 다른 방식의 글로 남았다)
+    if (Demo.setWalletKind) { const orig = Demo.setWalletKind;
+      Demo.setWalletKind = (v) => { const was = document.documentElement.dataset.wrapper; orig(v); const now = document.documentElement.dataset.wrapper;
+        if (now === '1') Demo.glossary?.($('glossary'));
+        if (now !== was && info) { renderStatus(); renderModalTexts(); } }; }
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
       Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다)
@@ -387,7 +398,7 @@
       // 로그인 카드의 국가·나이 조건 문구 — 사전이 없으면(tte 가 아무것도 안 쓴다) #loginPolicy 의 HTML 기본 문구가 남는다.
       // 2026-10-21: 로그인 조건을 요구하는 RP(zkTWO)만 조건 문구 + 체크박스 숨김(강제라 고를 게 없다). 아니면(zkONE) "누구나" — 체크박스는 전문가 보기의 선택 사항으로 남는다.
       // 2026-11-05(7차): 국가는 코드(KR·JP)가 아니라 이름(한국·일본)으로 — 모르는 코드는 그대로.
-      const polVars = { minAge: info.predicates.minAge, countries: (info.predicates.allowedCountryNames ?? info.predicates.allowedCountries ?? []).map(countryLabel).join('·') };
+      const polVars = { minAge: info.predicates.minAge, maxYear: birthYearMax(), countries: (info.predicates.allowedCountryNames ?? info.predicates.allowedCountries ?? []).map(countryLabel).join('·') };
       for (const id of ['loginPolicy']) tte($(id), info.requireDisclosure ? 'rp_login_policy_enforced' : 'rp_login_open', polVars);
       $('requirePred').closest('label').style.display = info.requireDisclosure ? 'none' : '';
       $('rpInfoExpert').textContent = `arid=${info.arid ?? '-'}   origin=${info.origin}   cert_s=있음   pk_trace=있음   Mode3Log=${info.logAddress}`
@@ -434,7 +445,7 @@
       const what = discSummary(d);
       if (info?.requireDisclosure && info.predicates) {
         const countries = (info.predicates.allowedCountryNames ?? info.predicates.allowedCountries ?? []).map(countryLabel).join('·');
-        return tt('rp_login_proof_policy', { minAge: info.predicates.minAge, countries, what }) || `zkIdP 로 로그인했습니다 — 증명한 조건: ${what}. 값은 받지 않았습니다.`;
+        return tt('rp_login_proof_policy', { minAge: info.predicates.minAge, maxYear: birthYearMax(), countries, what }) || `zkIdP 로 로그인했습니다 — 증명한 조건: ${what}. 값은 받지 않았습니다.`;
       }
       return tt('rp_login_proof_cond', { what }) || `zkIdP 로 로그인했습니다 — 증명한 조건: ${what}. 값은 받지 않았습니다.`;
     }
@@ -1447,7 +1458,7 @@
         // 2026-10-21: RP 가 로그인 조건을 요구하면(rp_info.requireDisclosure, 데모의 zkTWO) 체크박스와 무관하게 술어를 싣는다 — 서버도 강제한다.
         const pred = (info.requireDisclosure || $('requirePred').checked) ? {
           // lo 는 스키마의 출생연도 min — RP 는 lo ≥ min 도 요구한다(출생연도 0 = 값 없음을 배제, 최종 리뷰 I1).
-          disclose: [{ lo: info.predicates.birthYearMin ?? '0', hi: String(new Date().getUTCFullYear() - Number(info.predicates.minAge)) }, null, null, null],
+          disclose: [{ lo: info.predicates.birthYearMin ?? '0', hi: String(birthYearMax()) }, null, null, null],
           set: { slot: 1, members: info.predicates.allowedCountries },
           require: { countrySet: true, minAge: true },
         } : null;

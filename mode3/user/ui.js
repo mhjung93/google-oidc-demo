@@ -100,6 +100,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     // π_IdP 가 없다 — "zkIdP 에 낸 π_IdP 도 보기" 를 두지 않는다
     const pk = document.getElementById('proofsKindBtn'); if (pk) pk.hidden = true;
+    Demo.glossary?.(document.getElementById('glossary'));   // 바닥의 낱말 풀이(2026-12-28) — 이 방식의 사용자 화면에만
     // 계정 자기 폐기는 비밀번호를 묻는다 — 래퍼 방식에는 비밀번호가 없다(최종 검토 I-1). 버튼 대신 안내를 둔다.
     const sr = document.getElementById('selfRevokeBtn');
     // 2026-11-24(스펙 home-and-account-recovery 2부): 그 자리에 Google 확인으로 하는 "내 계정 폐기"(패스키 없음 — Google 왕복). 등록돼 있을 때만 보인다(renderIdentity).
@@ -743,7 +744,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       } else kvRow(dl, tt('wallet_session_service') || 'RP', rpLabel(c));   // 2026-10-16: zkONE(8674…) 꼴
       // 2026-11-23(사용자 요청): PPID 숫자와 스마트 계정 주소를 따로 보인다 — 용어 사전의 'PPID' 이름표는 "PPID 스마트 계정 주소" 라 숫자에 붙이면 서비스 화면의 0x 주소와 달라 보였다.
       kvRow(dl, tt('wallet_session_ppid') || 'PPID', shortCode(c.PPID, 12));
-      if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, termEl('PPID'), ac); }
+      // 2026-12-28(낱말·이름 통일): 래퍼 방식은 이 0x 주소를 서비스 화면 "내 자산" 과 같은 이름(rp_my_account_addr — "계정 주소(PPID 계정)")으로 부른다
+      if (c.account) { const ac = shortCode(c.account); ac.textContent = Demo.short(c.account); kvRow(dl, WRAP ? (tt('rp_my_account_addr') || termEl('PPID')) : termEl('PPID'), ac); }
       // 이 로그인의 조건(2026-12-26 사용자 결정 "추천대로" — 논문 G5): 승인 창이 보인 "요청한 조건" 줄을 세션 상자에 남긴다 — 창이 닫힌 뒤에도 이 서비스에 어떤 조건으로 로그인했는지 볼 수 있게.
       // 문장은 창과 같은 함수(conditionLines)가 세션에 남은 요청 그대로(loginPredicate)로 만든다. 원소 이름은 zkIdP 에서 받은 스키마로만(아니면 #코드) — 스키마는 이 페이지가 "내 속성" 카드를 위해
       // 늘 받는 것이라 조건 있는 세션 때문에 새 요청이 생기지 않는다(페이지를 열 때 한 번 — 그때 못 받았으면 새로 고칠 때까지 #코드다). 이 칸이 없는 옛 세션에는 줄을 내지 않는다(모르는 것을 "없음" 이라 하지 않는다).
@@ -1878,7 +1880,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     for (const id of ['sessionsCard', 'storagePanel']) $(id).classList.add('span2');   // 짝이던 카드(내 신원·백업)가 빠져 반 폭이면 오른쪽이 빈다
     // 카드 순서(2026-11-29 — 래퍼의 /user 만, 다른 방식의 화면은 문서 순서 그대로): 내 것(세션·속성·로그인 계정·개봉 알림) → 하는 일(보내기 → 보낸 것) → 들여다보기(플로우·증명) → 지우는 일(보관 상태).
     // 기능을 더할 때마다 끝에 붙어, 계정에 관한 카드가 "모두 지우기" 아래에 가 있었고 "보낸 트랜잭션" 이 "트랜잭션 보내기" 위에 있었다. 문서의 순서를 옮긴다(탭 순서도 함께 간다).
-    { const main = $('mainView'); for (const id of ['sessionsCard', 'attrCard', 'loginsCard', 'traceCard', 'txCard', 'txsCard', 'flowCard', 'proofsCard', 'demoCard', 'storagePanel', 'backupCard']) { const el = $(id); if (el?.parentElement === main) main.append(el); } }
+    { const main = $('mainView'); for (const id of ['sessionsCard', 'attrCard', 'loginsCard', 'traceCard', 'txCard', 'txsCard', 'flowCard', 'proofsCard', 'demoCard', 'storagePanel', 'backupCard', 'glossary']) { const el = $(id); if (el?.parentElement === main) main.append(el); } }   // glossary(2026-12-28): 낱말 풀이는 맨 아래
     // 서비스의 "해시로 요청"(발급 기록으로 찾는 옛 개봉)은 추적 기록이 켜지면 없다 — 그 버튼을 가리키는 안내를 감춘다
     { const h = $('txHashHint'); if (h) h.hidden = true; }   // 해시가 나온 뒤에만 보인다(보내기 성공 — 추적 기록이 켜져 있으면 늘 감춘다, 2026-12-01)
     $('mirrorInfo')?.classList.add('expert');   // "거울 epoch / 캐노니컬 epoch" — 체인 내부 값이라 일반 화면에는 보이지 않게(2026-11-30)

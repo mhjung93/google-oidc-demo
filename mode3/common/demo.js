@@ -180,6 +180,15 @@
       return { lock };
     },
     confirmDanger(key, vars) { return window.confirm(D.t(key, vars)); },
+    /** 낱말 풀이(2026-12-28 사용성 점검 — 사용자 화면에 PPID·등록부·자격증명·세션 키·nonce 가 풀이 없이 나왔다): zkIdP 방식의 서비스 화면과 /user 가 바닥에 두는 접힌 목록을 el(<details>)에 그린다.
+     *  낱말·풀이·순서는 사전(glossary · ui 의 gloss_<이름>_t·_d)에서 — 요소에 data-i18n 을 달아 두므로 언어를 바꾸면 applyI18n 이 다시 쓴다. 두 번 부르면 아무것도 하지 않는다. */
+    glossary(el) {
+      if (!el || el.dataset.drawn || !(S.glossary ?? []).length) return;
+      const put = (tag, key) => { const e = document.createElement(tag); e.dataset.i18n = key; e.textContent = D.t(key); return e; };
+      const dl = document.createElement('dl');
+      for (const id of S.glossary) dl.append(put('dt', `gloss_${id}_t`), put('dd', `gloss_${id}_d`));
+      el.replaceChildren(put('summary', 'gloss_title'), dl); el.dataset.drawn = '1'; el.hidden = false;
+    },
     /** 창(모달)의 초점(2026-12-28 사용성 점검 — 창을 열어도 초점이 창 밖에 남고 Tab 이 창 뒤의 화면으로 갔다). 창을 보인 직후에 부른다: 초점을 창 안(first, 없으면 첫 칸)으로 옮기고,
      *  Tab·Shift+Tab 이 창 안에서 돌게 하고, Esc 에 onEscape 를 부른다. 돌려주는 함수는 창을 닫을 때 부른다 — 열기 전에 초점이 있던 요소가 문서에 남아 있으면 그리로 돌려준다. */
     modalFocus(backdrop, { onEscape = null, first = null } = {}) {

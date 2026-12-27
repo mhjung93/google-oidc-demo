@@ -295,13 +295,13 @@ try {
     assert.equal(shown.toLowerCase(), acct2.toLowerCase(), `zkTWO 의 내 계정 주소가 스마트 계정 주소가 아니다: ${shown.slice(0, 24)}`);
     await rpPage.close();
   });
-  await t('zk 클라이언트 세션 카드: "PPID" 줄은 PPID 숫자, "PPID 스마트 계정 주소" 줄은 서비스 화면과 같은 0x 주소(2026-11-23)', async () => {
+  await t('zk 클라이언트 세션 카드: "PPID" 줄은 PPID 숫자, "계정 주소(PPID 계정)" 줄은 서비스 화면과 같은 0x 주소(2026-11-23 · 이름은 2026-12-28 서비스 화면과 같게)', async () => {
     await openUser(userPage);
     await userPage.waitForFunction((pp) => [...document.querySelectorAll('#sessionActions dd code')].some((e) => e.title === pp), ppid2, { timeout: 15_000 });
     const cards = await userPage.$$eval('#sessionActions dl', (dls) => dls.map((dl) => Object.fromEntries([...dl.querySelectorAll('dt')].map((dt) => [dt.textContent.trim(), dt.nextElementSibling.querySelector('code')?.title ?? dt.nextElementSibling.textContent.trim()]))));
     const c2 = cards.find((o) => o.PPID === ppid2);
     assert.ok(c2, `PPID 줄이 PPID 값을 보이지 않는다: ${j(cards.map((o) => Object.keys(o)))}`);
-    assert.equal(String(c2['PPID 스마트 계정 주소'] ?? '').toLowerCase(), acct2.toLowerCase(), j(c2));
+    assert.equal(String(c2['계정 주소(PPID 계정)'] ?? '').toLowerCase(), acct2.toLowerCase(), j(c2));
     // 2026-11-24(화면 점검 3번): 세션마다 테두리 상자, 맨 위에 서비스 이름, 버튼은 "이 세션 끝내기"
     // 2026-12-11(스펙 attr-save-retires-credential D11): 유효 블록 줄("블록 N까지 · M블록 남음")이 없다 — 세션이 끝나는 때를 미리 말하지 않는다(그전 12-10 에는 그 줄이 "유효 블록" 이었다)
     const box = await userPage.evaluate((pp) => {

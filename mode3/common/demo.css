@@ -17,6 +17,9 @@ input[type=text], input:not([type]), input[type=password], input[type=number], s
 .step.done { color:var(--ok); border-color:#bfe3c9 } .step.done .n { background:#e3f4e8 } .step.current { color:var(--accent); border-color:var(--accent); font-weight:600 } .step.current .n { background:var(--accent); color:#fff } .step.elsewhere { opacity:.6 }
 .bar-next { grid-column:1; display:flex; flex-wrap:wrap; gap:10px; align-items:center; font-size:14px } .bar-next .hint { margin:0; color:var(--muted) } .bar-next .next { margin:0; font-weight:600 }
 .bar-tools { display:flex; gap:12px; align-items:center } .switch { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--muted) }
+/* 낱말 풀이(2026-12-28): zkIdP 방식의 사용자 화면 바닥에 접어 두는 목록 */
+.glossary { grid-column:1 / -1; margin:6px 0 0; color:var(--muted); font-size:13.5px } .glossary > summary { cursor:pointer; font-weight:600 }
+.glossary dl { margin:8px 0 0 } .glossary dt { color:var(--ink); font-weight:600; margin-top:8px } .glossary dd { margin:2px 0 0 }
 .verdict { margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#fafbfd } .verdict .badge { margin-right:8px }
 .verdict.ok { border-color:#bfe3c9 } .verdict.bad { border-color:#f1c2be } .verdict.pending strong::after { content:''; display:inline-block; width:12px; height:12px; margin-left:8px; border:2px solid var(--accent); border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite; vertical-align:middle }
 @keyframes spin { to { transform:rotate(360deg) } } .verdict p { margin:6px 0 0; overflow-wrap:anywhere }   /* 요약에 트랜잭션 해시 같은 긴 값이 들어온다 — 좁은 창에서 가로로 삐져나오지 않게 끊는다 */ .verdict .summary { font-weight:500 } .verdict .cause { color:var(--muted) } .verdict .action { font-weight:600 } .verdict details { margin-top:6px } .verdict pre, pre { background:#f2f4f8; padding:8px 10px; border-radius:8px; white-space:pre-wrap; font-size:12.5px; margin:6px 0 0 }

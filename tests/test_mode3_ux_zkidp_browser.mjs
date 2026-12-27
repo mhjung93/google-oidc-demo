@@ -87,6 +87,16 @@ try {
     assert.ok(ov <= 0, `쪽이 ${ov}px 옆으로 넘친다`);
   });
 
+  // ---------- 낱말·이름(2026-12-28 권고 4): 조건은 실제로 검사하는 것을 말하고 승인 창과 같은 숫자·코드를 쓴다 ----------
+  const YEAR = new Date().getUTCFullYear() - 19;   // 서비스가 보내는 출생연도의 위 끝(올해 − 최소 나이, UTC)
+  await t('조건의 이름: 조건 서비스의 로그인 카드가 "출생연도 Y년 이하(연 나이 19세 이상)" 와 나라 이름(코드)를 말한다 — "만 19세" 라고 하지 않는다', async () => {
+    const p2 = await ctx.newPage(); await p2.goto(`${rp2.base}/`); await p2.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 });
+    await p2.waitForFunction(() => /거주자/.test(document.getElementById('loginPolicy').textContent), null, { timeout: 10_000 });
+    const pol = await p2.$eval('#loginPolicy', (e) => e.textContent); await p2.close();
+    assert.ok(pol.includes(`출생연도 ${YEAR}년 이하(연 나이 19세 이상)`), pol);
+    assert.ok(pol.includes('한국(KR)·일본(JP)'), pol);
+    assert.equal(/만 ?19세/.test(pol), false, pol);
+  });
   // ---------- 승인 창: 실패한 뒤 읽는 동안 닫히지 않고, 닫기 단추가 있다 ----------
   await t('승인 창: 실패한 뒤 창 안에서 굴리거나 누르면(읽는 중) 스스로 닫히지 않고, "닫기" 단추로 닫는다', async () => {
     const p2 = await ctx.newPage(); await p2.goto(`${rp2.base}/`); await p2.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 });
@@ -95,6 +105,8 @@ try {
     const [pop] = await Promise.all([ctx.waitForEvent('page'), p2.click('#idpLoginBtn')]);
     await p2.waitForFunction(() => document.getElementById('verdict').classList.contains('bad'), null, { timeout: 120_000 });   // 속성을 저장하지 않은 계정 — 조건 증명이 실패한다
     assert.equal(pop.isClosed(), false, '실패하자마자 창이 닫혔다');
+    const asked = await pop.$eval('#authSummary', (e) => e.textContent);   // 승인 창의 "요청한 조건" — 서비스 카드와 같은 해·같은 나라 코드
+    assert.ok(asked.includes(`–${YEAR}`) && asked.includes('KR') && asked.includes('JP'), `승인 창의 조건 줄: ${asked}`);
     await pop.mouse.move(120, 160); await pop.mouse.wheel(0, 40);
     await pop.waitForSelector('#authCloseBtn:not([hidden])', { timeout: 3_000 });
     await sleep(4_000);
@@ -128,6 +140,26 @@ try {
     assert.equal(await up.evaluate(() => document.activeElement === window.__viewBtn), true, '닫은 뒤 초점이 누른 "보기" 단추로 돌아오지 않았다');
   });
   if (!(await up.$eval('#proofModal', (m) => m.hidden))) await up.click('#proofCloseBtn');   // 위가 실패해 창이 남았으면 닫는다 — 뒤의 사례를 가리지 않게
+  await t('이름 하나: 서비스 "내 자산" 과 /user 세션 상자가 그 0x 주소를 같은 이름("계정 주소(PPID 계정)")으로 부른다', async () => {
+    const svc = (await rpPage.$eval('#ppidAddrLabel', (e) => e.textContent)).trim();
+    const rows = await up.evaluate(() => [...document.querySelectorAll('#sessionActions .session-box:first-child .kv dt')].map((d) => d.textContent.trim()));
+    assert.equal(svc, '계정 주소(PPID 계정)');
+    assert.ok(rows.includes('계정 주소(PPID 계정)') && rows.includes('PPID'), rows.join(' | '));
+    assert.equal(rows.includes('PPID 스마트 계정 주소'), false, rows.join(' | '));
+  });
+  const TERMS = ['PPID', '계정 주소(PPID 계정)', '자격증명', '등록부', '세션 키', 'nonce · c', 'π_RP · π_tx', 'salt'];
+  const glossary = (page) => page.evaluate(() => { const g = document.getElementById('glossary'); if (!g || !g.checkVisibility?.()) return null; g.open = true;
+    return { title: g.querySelector('summary')?.textContent.trim(), terms: [...g.querySelectorAll('dt')].map((d) => d.textContent.trim()), empty: [...g.querySelectorAll('dd')].filter((d) => d.textContent.trim().length < 20).length, text: g.textContent }; });
+  await t('낱말 풀이: 서비스 화면과 /user 바닥에 같은 여덟 낱말의 풀이가 있고(접힌 목록), 영어 화면에서는 영어다', async () => {
+    for (const [name, page] of [['서비스', rpPage], ['/user', up]]) { const g = await glossary(page); assert.ok(g, `${name}: 낱말 풀이가 보이지 않는다`); assert.equal(g.title, '낱말 풀이', name); assert.deepEqual(g.terms, TERMS, name); assert.equal(g.empty, 0, `${name}: 빈 풀이`);
+      // 바닥에 있다 — 그 아래에 보이는 카드가 없다
+      assert.equal(await page.evaluate(() => { const g = document.getElementById('glossary').getBoundingClientRect(); return [...document.querySelectorAll('main section.card')].filter((c) => c.checkVisibility?.()).every((c) => c.getBoundingClientRect().bottom <= g.top + 1); }), true, `${name}: 낱말 풀이 아래에 카드가 있다`); }
+    await shot(up, 'ux_user_glossary');
+    const ep = await ctx.newPage();
+    try { await ep.goto(`${rp.base}/?lang=en`); await ep.waitForSelector('#glossary', { state: 'visible', timeout: 20_000 }); const g = await glossary(ep);
+      assert.equal(g.title, 'Glossary'); assert.equal(g.terms.length, TERMS.length); assert.equal(/[가-힣]/.test(g.text), false, `영어 화면의 낱말 풀이에 한글: ${g.text.slice(0, 200)}`); }
+    finally { await ep.goto(`${rp.base}/?lang=ko`).catch(() => {}); await ep.close(); }
+  });
   await t('/user: 보이는 입력 칸에 모두 이름이 있고, 결과 칸이 낭독된다(role=status)', async () => {
     assert.deepEqual(await unlabeled(up), [], '이름 없는 입력 칸');
     const bare = await up.evaluate(() => [...document.querySelectorAll('[id$="Verdict"], .verdict')].filter((e) => e.getAttribute('role') !== 'status').map((e) => e.id || e.className));

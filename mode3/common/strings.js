@@ -60,7 +60,27 @@ window.DemoStrings = {
     const base = !this.noSnap ? r[l] : (r[`${l}_pk`] ?? Object.fromEntries(Object.entries(r[l]).map(([k, v]) => [k, this.noSnapText(v, l)])));
     return this.wrapper ? Object.fromEntries(Object.entries(base).map(([k, v]) => [k, this.wrapperText(v, l)])) : base;
   },
+  // 낱말 풀이(2026-12-28 사용성 점검 — 사용자 화면에 PPID·등록부·자격증명·세션 키·nonce 가 풀이 없이 나왔다): zkIdP 방식의 서비스 화면과 /user 가 바닥에 접어 두는 목록의 순서.
+  // 낱말·풀이는 ui 의 gloss_<이름>_t·_d — 풀이는 화면의 다른 문장(전체 플로우 그림·"보관 상태"·"영지식 증명" 카드·용어 사전의 식)이 말하는 것 안에서만 적는다.
+  glossary: ['ppid', 'account', 'cred', 'registry', 'session_key', 'nonce', 'proofs', 'salt'],
   ui: {
+    gloss_title: { ko: '낱말 풀이', en: 'Glossary' },
+    gloss_ppid_t: { ko: 'PPID', en: 'PPID' },
+    gloss_ppid_d: { ko: '서비스마다 다른 내 가명입니다 — 내 비밀 값(salt)과 그 서비스의 번호·체인 번호로 계산한 값이라, 서비스가 다르면 값도 다릅니다.', en: 'Your pseudonym, different at every service — it is computed from your secret value (salt), the number of that service and the chain number, so a different service gives a different value.' },
+    gloss_account_t: { ko: '계정 주소(PPID 계정)', en: 'Account address (PPID account)' },
+    gloss_account_d: { ko: '그 PPID 로 주소가 정해지는 스마트 계정(체인 위의 컨트랙트)의 주소입니다 — 서비스마다 하나이고, 이 계정이 거래에 실린 증명과 세션 키의 서명을 확인한 뒤에 거래를 실행합니다.', en: 'The address of the smart account (a contract on the chain) whose address is fixed by that PPID — one per service; this account checks the proof carried by a transaction and the session-key signature before it executes the transaction.' },
+    gloss_cred_t: { ko: '자격증명', en: 'Credential' },
+    gloss_cred_d: { ko: 'zkIdP 가 서명해 준 증서입니다 — 내 uid·salt·속성을 묶은 값에 zkIdP 가 서명한 것이고, 증명은 이 증서를 가졌음을 내용을 드러내지 않고 보입니다.', en: 'The certificate signed by zkIdP — zkIdP signs a value that binds your uid, salt and attributes, and a proof shows that you hold this certificate without revealing what is in it.' },
+    gloss_registry_t: { ko: '등록부', en: 'Registry' },
+    gloss_registry_d: { ko: 'zkIdP 가 체인에 게시하는 공개 목록입니다 — 계정마다 한 칸(가명과 자격증명의 해시)이 있고 이름·서비스는 없습니다. 증명은 내 자격증명이 이 목록에 있음을 보이고, 목록이 바뀔 때마다 새 판(root)이 됩니다.', en: 'The public list zkIdP publishes on the chain — one slot per account (a pseudonym and the hash of the credential), with no names and no services. A proof shows that your credential is in this list, and every change to the list makes a new version (root).' },
+    gloss_session_key_t: { ko: '세션 키', en: 'Session key' },
+    gloss_session_key_d: { ko: '로그인마다 이 브라우저가 새로 만드는 서명 키입니다 — 그 로그인의 거래와 "이 세션 끝내기" 에 이 키로 서명합니다.', en: 'A signing key this browser makes anew for every login — the transactions of that login and "End this session" are signed with it.' },
+    gloss_nonce_t: { ko: 'nonce · c', en: 'nonce · c' },
+    gloss_nonce_d: { ko: 'nonce 는 한 세션 키가 보낸 거래의 차례 번호입니다. c 는 세션을 끝낼 때 계정에 적는 기준 번호이고, 계정은 nonce 가 c 이상인 그 세션 키의 거래를 받지 않습니다.', en: 'The nonce is the sequence number of the transactions one session key has sent. c is the boundary number written to the account when a session is ended; the account accepts no transaction of that session key whose nonce is c or higher.' },
+    gloss_proofs_t: { ko: 'π_RP · π_tx', en: 'π_RP · π_tx' },
+    gloss_proofs_d: { ko: 'π_RP 는 로그인할 때 서비스에 내는 영지식 증명, π_tx 는 거래에 실어 체인의 계정에 내는 영지식 증명입니다.', en: 'π_RP is the zero-knowledge proof given to the service at login; π_tx is the zero-knowledge proof carried by a transaction to the account on the chain.' },
+    gloss_salt_t: { ko: 'salt', en: 'salt' },
+    gloss_salt_d: { ko: '패스키에서 그때그때 같은 값으로 다시 만드는 비밀 값입니다(저장하지 않습니다). PPID 를 계산하는 바탕입니다.', en: 'A secret value re-derived from the passkey, the same every time (it is not stored). PPID is computed from it.' },
     // 안내 바·토글
     bar_next: { ko: '다음: {where}에서 {what}', en: 'Next: {what} on {where}' },
     bar_other_window: { ko: '다른 창에서 진행', en: 'In another window' },
@@ -203,7 +223,7 @@ window.DemoStrings = {
     rp_logins_desc_other: { ko: '그 밖의 줄은 그 로그인 수단이 건넨 식별자를 받습니다.', en: 'Other rows receive the identifier their sign-in method hands over.' },
     rp_login_same_ppid: { ko: '새 세션. 내 계정 주소는 이전과 같습니다.', en: 'New session. Your account address is unchanged.' },
     wallet_session_ppid: { ko: 'PPID', en: 'PPID' },   // 2026-11-23: zk 클라이언트 세션 카드의 PPID 숫자 줄(주소 줄은 용어 'PPID')
-    rp_my_account_addr: { ko: 'PPID 스마트 계정 주소', en: 'PPID smart account address' },   // 2026-11-09
+    rp_my_account_addr: { ko: 'PPID 스마트 계정 주소', en: 'PPID smart account address', ko_wr: '계정 주소(PPID 계정)', en_wr: 'Account address (PPID account)' },   // 2026-12-28(낱말·이름 통일): 같은 0x 주소를 서비스 화면·/user 세션 상자가 같은 이름으로(표·설명은 이미 "계정 주소") — 논문의 낱말은 괄호에   // 2026-11-09
     rp_login_new_ppid: { ko: '새 세션. 이 RP 에서만 쓰는 주소를 받았습니다.', en: 'New session. You received an address used only at this RP.', ko_wr: '새 세션. 이 서비스에서만 쓰는 계정 주소를 받았습니다.', en_wr: 'New session. You received an account address used only at this service.' },
     rp_balance_ok: { ko: '잔액 — KRW {krw} · ETH {eth}', en: 'Balance — KRW {krw} · ETH {eth}', ko_wr: '잔액 — {krw}원 · {eth} ETH', en_wr: 'Balance — KRW {krw} · {eth} ETH' },
     rp_wallet_checking: { ko: '스냅 비밀 모드 확인 중…', en: 'Checking the Snap secret mode…' },
@@ -223,7 +243,7 @@ window.DemoStrings = {
     // 2026-11-15(시연자 화면 리뷰): 로그인 뒤 내 자산에 남는 한 줄 — "로그인 성공" 카드는 로그인 카드와 함께 숨는다
     rp_login_proof_none: { ko: 'zkIdP 로 로그인했습니다 — 조건을 공개하지 않았고, 이 서비스는 이 계정 주소만 압니다.', en: 'Logged in with zkIdP — no condition was disclosed; this service knows only this account address.' },
     rp_login_proof_cond: { ko: 'zkIdP 로 로그인했습니다 — 증명한 조건: {what}. 값은 받지 않았습니다.', en: 'Logged in with zkIdP — proven conditions: {what}. No values were received.', ko_wr: 'zkIdP 로 로그인했습니다 — 사용자가 넣은 속성이 조건({what})을 만족한다는 증명을 받았습니다. 값은 받지 않았고, 속성은 사용자가 스스로 넣은 값이고 누구도 보증하지 않습니다.', en_wr: 'Signed in with zkIdP — received a proof that the user\'s attributes meet the conditions ({what}). No values were received, and attributes are self-declared by the user and nobody vouches for them.' },   // 2026-11-24(구조 점검 3번)
-    rp_login_proof_policy: { ko: 'zkIdP 로 로그인했습니다 — 증명한 조건: 만 {minAge}세 이상 · {countries} 거주({what}). 출생연도·국가 값은 받지 않았습니다.', en: 'Logged in with zkIdP — proven conditions: age {minAge}+ · living in {countries} ({what}). The birth year and country values were not received.', ko_wr: 'zkIdP 로 로그인했습니다 — 사용자가 넣은 속성이 조건(만 {minAge}세 이상 · {countries} 거주, {what})을 만족한다는 증명을 받았습니다. 출생연도·국가 값은 받지 않았고, 속성은 사용자가 스스로 넣은 값이고 누구도 보증하지 않습니다.', en_wr: 'Signed in with zkIdP — received a proof that the user\'s attributes meet the conditions (age {minAge}+ · living in {countries}, {what}). The birth year and country values were not received, and attributes are self-declared by the user and nobody vouches for them.' },   // 2026-11-24(구조 점검 3번)
+    rp_login_proof_policy: { ko: 'zkIdP 로 로그인했습니다 — 증명한 조건: 만 {minAge}세 이상 · {countries} 거주({what}). 출생연도·국가 값은 받지 않았습니다.', en: 'Logged in with zkIdP — proven conditions: age {minAge}+ · living in {countries} ({what}). The birth year and country values were not received.', ko_wr: 'zkIdP 로 로그인했습니다 — 사용자가 넣은 속성이 조건(출생연도 {maxYear}년 이하 · {countries} 거주, {what})을 만족한다는 증명을 받았습니다. 출생연도·국가 값은 받지 않았고, 속성은 사용자가 스스로 넣은 값이고 누구도 보증하지 않습니다.', en_wr: 'Signed in with zkIdP — received a proof that the user\'s attributes meet the conditions (born in {maxYear} or earlier · living in {countries}, {what}). The birth year and country values were not received, and attributes are self-declared by the user and nobody vouches for them.' },   // 2026-11-24(구조 점검 3번)
     rp_disclosed: { ko: '공개한 조건: {what}', en: 'Disclosed conditions: {what}' },
     rp_disc_none: { ko: '공개 없음', en: 'None' },
     rp_disc_range: { ko: '{attr} {lo}–{hi}', en: '{attr} {lo}–{hi}' },
@@ -744,8 +764,8 @@ window.DemoStrings = {
     user_trace_title: { ko: '개봉 알림', en: 'Opening alerts' },
     user_trace_desc: { ko: '서비스마다 첫 로그인 때, 문제가 생겼을 때만 열 수 있는 추적 기록(감사자 키로 잠근 값)을 체인에 한 번 남깁니다. 누군가 그 기록의 개봉을 요청하면 체인에 거래가 남고, 여기에 보입니다.', en: 'At your first sign-in to each service, a trace record (a value locked with the auditors\' key) is written to the chain once; it can only be opened when something goes wrong. If someone requests that it be opened, a transaction is left on the chain and shown here.', ko_wr: '서비스마다 첫 로그인 때, 문제가 생겼을 때만 열 수 있는 추적 기록(감사자 키로 잠근 값)을 체인에 한 번 남깁니다. 누군가 그 기록의 개봉을 요청하면 체인에 거래가 남고, 여기에 보입니다. zkIdP 관리자가 열면 그 결과(연결된 Google 계정들의 이메일과 uid)는 그 기록을 남긴 서비스가 물으면 그 서비스에 전달됩니다.', en_wr: 'At your first sign-in to each service, a trace record (a value locked with the auditor key) is written to the chain once; it can only be opened when something goes wrong. If someone requests that it be opened, a transaction is left on the chain and shown here. If the zkIdP administrator opens it, the result (the email and uid of each linked Google account) is delivered to the service the record belongs to when that service asks.' },   // 2026-12-17(스펙 ppid-account-trace §12): 결과 전달
     // 2026-12-21(사용자 결정 "잠긴 화면에 n건 한 줄"): /user 가 잠겨 있을 때 잠금 카드의 한 줄 — 수만 보이고 내용(서비스·요청자·번호)은 보이지 않는다(1건 이상이고 체인을 읽었을 때만)
-    user_lock_trace: { ko: '내 계정 주소에 온 개봉 요청이 {n}건 있습니다 — 패스키로 열면 내용이 보입니다.', en: 'There are {n} open requests for your account addresses — open this page with your passkey to see them.' },
-    user_trace_empty: { ko: '내 계정에 온 개봉 요청이 없습니다.', en: 'No opening requests for your accounts.', ko_wr: '내 계정 주소에 온 개봉 요청이 없습니다.', en_wr: 'No opening requests for my account addresses.' },
+    user_lock_trace: { ko: '내 계정 주소에 온 개봉 요청이 {n}건 있습니다 — 패스키로 열면 내용이 보입니다.', en: 'There are {n} opening requests for your account addresses — open this page with your passkey to see them.' },   // 2026-12-28: en "open requests"(미결 요청으로 읽힌다) → opening requests
+    user_trace_empty: { ko: '내 계정에 온 개봉 요청이 없습니다.', en: 'No opening requests for your accounts.', ko_wr: '내 계정 주소에 온 개봉 요청이 없습니다.', en_wr: 'No opening requests for your account addresses.' },
     user_trace_item: { ko: '요청 #{id} · 블록 {block} · 요청자 {who}', en: 'request #{id} · block {block} · requester {who}' },
     user_trace_unavailable: { ko: '체인을 읽지 못했습니다 — 잠시 뒤 다시 읽습니다.', en: 'Could not read the chain — will retry shortly.' },
     rp_open_desc_trace: { ko: '개봉은 체인의 요청 거래로 시작합니다 — 그 거래가 사용자에게 가는 알림입니다. 감사자 셋 중 둘이 응답해야 zkIdP 관리자가 열 수 있고, zkIdP 는 로그인의 가명을 남기지 않습니다(남기지 않는다는 규칙이지, 암호로 막은 것은 아닙니다).', en: 'Opening starts with a request transaction on the chain — that transaction is the notice to the user. The zkIdP administrator can open only after two of the three auditors respond, and zkIdP keeps no record of login pseudonyms (a rule it follows, not a cryptographic barrier).' },
@@ -885,7 +905,7 @@ window.DemoStrings = {
     // {minAge}·{countries} 는 rp_info 의 predicates(minAge, allowedCountryNames)로 채운다 — 정보를 아직 못 읽었으면
     // 페이지는 이 문구의 ko 리터럴과 같은 기본 문구를 그대로 둔다(mode3/rp.html 의 #loginPolicy 기본 텍스트).
     rp_login_policy: { ko: '만 {minAge}세 이상, {countries} 거주자만 이용할 수 있습니다', en: 'Ages {minAge}+ living in {countries} only' },
-    rp_login_policy_enforced: { ko: '만 {minAge}세 이상, {countries} 거주자만 이용할 수 있습니다. 나이와 국가는 값 대신 조건만 증명으로 확인합니다.', en: 'Ages {minAge}+ living in {countries} only. Age and country are checked as conditions by proof, never as values.', ko_wr: '만 {minAge}세 이상, {countries} 거주자만 이용할 수 있습니다. 나이와 국가는 값 대신, 사용자가 스스로 넣은 속성이 조건을 만족한다는 증명으로 확인합니다 — 속성의 참은 누구도 보증하지 않습니다.', en_wr: 'Ages {minAge}+ living in {countries} only. Age and country are checked by a proof that the user\'s self-declared attributes meet the conditions, never as values — nobody vouches for the attributes themselves.' },   // 2026-11-24(구조 점검 3번)
+    rp_login_policy_enforced: { ko: '만 {minAge}세 이상, {countries} 거주자만 이용할 수 있습니다. 나이와 국가는 값 대신 조건만 증명으로 확인합니다.', en: 'Ages {minAge}+ living in {countries} only. Age and country are checked as conditions by proof, never as values.', ko_wr: '출생연도 {maxYear}년 이하(연 나이 {minAge}세 이상), {countries} 거주자만 이용할 수 있습니다. 나이와 국가는 값 대신, 사용자가 스스로 넣은 속성이 조건을 만족한다는 증명으로 확인합니다 — 속성의 참은 누구도 보증하지 않습니다.', en_wr: 'Born in {maxYear} or earlier (age {minAge}+ counted by birth year) and living in {countries} only. Age and country are checked by a proof that the user\'s self-declared attributes meet the conditions, never as values — nobody vouches for the attributes themselves.' },   // 2026-11-24(구조 점검 3번)
     rp_login_open: { ko: '이용 조건 없음 — 누구나 이용할 수 있습니다', en: 'No conditions — open to everyone' },
     // 로그인 모달(2026-10-15) — 직접 로그인(장식)·Google·Naver(데모 미지원)·zkIdP(zk-Delegation, 실제 로그인) 선택 창.
     rp_login_modal_title: { ko: '로그인', en: 'Log in', en_wr: 'Sign in' },   // en_wr(2026-12-11 셋째 차례 L11): 래퍼 화면의 선택 창은 "Sign in with zkIdP"·"Sign in with zkLogin" — 한 창 안에서 Log in·Sign in 을 섞지 않는다
