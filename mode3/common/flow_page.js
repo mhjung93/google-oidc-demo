@@ -5,6 +5,8 @@
 //   · 줄마다 "처음부터 / 이전 / 다음 / 전체 보기" 로 화살표를 하나씩 켠다(발표용). 화살표를 누르면 그 단계의 설명과(아랫줄은) 세부 단계별 걸린 시간이 펴진다.
 (() => {
   const $ = (id) => document.getElementById(id);
+  // 다른 화면이 프레임으로 싣는 꼴(?embed=1 — zkIdP 관리자 화면의 카드): 머리띠·비교 판을 감춘다(flow.html 의 html.embed 규칙)
+  if (new URLSearchParams(location.search).has('embed')) document.documentElement.classList.add('embed');
   const head = (v) => { const s = String(v ?? ''); return s.length > 17 ? `${s.slice(0, 17)}…` : s; };
   const head6 = (v) => { const s = String(v ?? ''); return s.length > 6 ? `${s.slice(0, 6)}…` : s; };   // 아랫줄 ③ 의 두 가명 — 17자면 두 세로선 밖으로 넘친다(2026-11-25). 전체는 title
   // 걸린 시간 표기는 /user 의 "로그인 전체 플로우" 카드(ui.js fmtMs)와 같은 규칙이다 — 같은 로그인이 두 화면에서 다른 숫자로 보이지 않게(2026-11-30)

@@ -19,6 +19,10 @@
 .section-menu a:hover { color: var(--ink); } .section-menu a.current { color: var(--accent); border-bottom-color: var(--accent); }
 /* 절 메뉴의 도구 링크(체인 콘솔, 2026-12-04) — 절로 가는 링크와 갈라 오른쪽 끝에 */
 .section-menu a.menu-tool { margin-left: auto; color: var(--accent); }
+/* 관리자 화면의 전체 플로우 카드(2026-12-28): 접는 제목은 다른 카드의 제목(h3)과 같은 무게, 그림은 프레임 — 높이는 스크립트가 내용에 맞춘다 */
+#secFlow summary { cursor: pointer; font-size: 17px; font-weight: 700; }
+#secFlow details[open] > summary { margin-bottom: 8px; }
+#secFlow iframe { display: block; width: 100%; height: 640px; border: 0; }
 main.cards > section[id] { scroll-margin-top: 56px; }   /* 절 메뉴 아래에 제목이 가려지지 않게 */
 
 /* ---- 로그인·가입 화면(한 장짜리 카드) — /user·/rp 공통 ---- */

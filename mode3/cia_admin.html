@@ -47,13 +47,23 @@
       <pre id="out" class="expert">-</pre>
     </section>
 
+    <!-- 전체 플로우 그림(2026-12-28 사용자 요청 — "관리자 페이지에서 전체 플로우를 표시하는 그림도 보이게"): zkIdP 방식에서만 보인다. 그림은 한 군데(/common/flow.html)에만 두고 같은 오리진의
+         프레임으로 싣는다 — 서버가 그 한 장에만 같은 오리진의 프레임을 허락한다(cia.js). 프레임의 높이는 내용에 맞춘다(안쪽 스크롤 없음). 접어 둘 수 있고 접은 것은 이 브라우저가 기억한다. -->
+    <section class="card span2" id="secFlow" hidden style="display:none">
+      <details id="flowFold" open>
+        <summary data-i18n="admin_flow_title">전체 플로우</summary>
+        <p class="desc"><span data-i18n="admin_flow_desc">로그인 한 번에 무엇이 오가고 누가 무엇을 알게 되는지의 그림입니다.</span> <a id="flowOpenLink" href="/common/flow.html" target="_blank" rel="noopener" data-i18n="admin_flow_open">새 탭에서 전체 보기</a></p>
+        <iframe id="flowFrame"></iframe>
+      </details>
+    </section>
+
     <!-- 2026-11-11(사용자 결정): 계정 카드는 화면에서 뺐다 — 표는 아래 "uid ↔ auid 대응"·"등록부 DB" 가 같은 목록(/cia/accounts)을 보인다. 스크립트가 참조해 DOM 에는 숨겨 둔다. -->
     <section class="card span2" id="secAccounts" hidden style="display:none">
       <h3 data-i18n="admin_accounts_title">계정</h3>
       <p class="desc" data-i18n="admin_accounts_desc">등록된 계정을 폐기하거나 지웁니다.</p>
       <p>
         <button id="accountsBtn" data-i18n="admin_list_btn">목록 불러오기</button>
-        <label><span data-i18n="admin_col_uid">uid</span> <input id="uid" value="" size="8" /></label>
+        <label><span data-i18n="admin_col_uid">uid</span> <input id="uid" value="" size="28" /></label>
         <button id="revokeBtn" class="danger" data-i18n="admin_revoke_btn">계정 폐기</button>
         <button id="recoverBtn" class="btn-ghost" data-i18n="admin_recover_btn">복구(다시 쓰게)</button>
         <button id="deleteBtn" class="danger" data-i18n="admin_delete_btn">계정 삭제</button>
@@ -163,6 +173,8 @@
       // 사전이 살아 있으면 확인창에도 사람 말이 뜬다 — demo.js 가 없다고 키를 그대로 보여 주지 않는다.
       confirmDanger: (k) => window.confirm(window.DemoStrings?.ui?.[k]?.ko ?? k),
     };
+    /** 되돌릴 수 없는 동작의 확인 창 — 대상(누구·몇 번)을 첫 줄에 적는다(2026-12-28 사용성 점검: "폐기할까요?" 만 뜨고 누구를 폐기하는지 말하지 않았다). 문장은 그대로(Demo.confirmDanger 와 같은 키). */
+    const confirmOn = (key, targetKey, vars) => { const t = Demo.t?.(targetKey, vars), q = Demo.t?.(key) ?? key; return window.confirm(t && t !== targetKey ? `${t}\n${q}` : q); };
     /** 사전 텍스트를 요소에 쓴다. 사전에 없는 키(= /common 미로딩)면 아무것도 쓰지 않아 HTML 의 기본 텍스트가 남는다. */
     const tte = (el, k, vars) => { const s = Demo.t(k, vars); if (s !== k) el.textContent = s; };
     /** data-term 라벨 요소 — 전문가 토글 때 applyI18n 이 원래 기호를 붙여 다시 그린다(설계 §3.1). */
@@ -234,6 +246,22 @@
     }
     /** 처리 중인 버튼인가 — 확인 창보다 먼저 본다(처리 중 재클릭은 묻지도 보내지도 않는다). */
     const busyBtn = (b) => b?.dataset.busy === '1';
+    // 결과 칸의 자리(2026-12-28 사용성 점검 — 화면 높이 3,200px 에 결과는 맨 위 카드 한 곳에만 떠서, 아래 카드에서 누르면 아무 일도 없어 보였다): 누름에 답해 결과(또는 "처리 중")를 그릴 때
+    // 결과 칸을 누른 단추가 든 카드 안(그 단추가 든 줄 바로 아래)으로 옮기고, 가려져 있으면 보일 만큼만 민다. 누르지 않고 온 결과(뒤늦은 답·화면을 열 때의 읽기 실패)는 칸이 있던 자리에 그린다.
+    let actedRow = null;   // 방금 누른 단추가 든 줄(카드의 직계 자식) — 그 누름의 처리기가 도는 동안만
+    document.addEventListener('click', (ev) => {
+      const b = ev.target instanceof Element ? ev.target.closest('button') : null, card = b?.closest('main > section.card');
+      if (!card || card.id === 'adminGate') return;
+      let row = b; while (row.parentElement !== card) row = row.parentElement;
+      actedRow = row; setTimeout(() => { if (actedRow === row) actedRow = null; }, 0);
+    }, true);
+    { const draw = Demo.verdict;
+      Demo.verdict = (el, args) => {
+        const acted = el.id === 'adminVerdict' && actedRow?.isConnected ? actedRow : null;
+        if (acted && acted !== el && !el.contains(acted) && acted.nextElementSibling !== el) acted.after(el);
+        draw(el, args);
+        if (acted) el.scrollIntoView({ block: 'nearest' });
+      }; }
     /** 조작 한 번: 진행 중 카드 → 성공이면 onOk, 아니면 실패 카드. 끝나면 대기 배지를 다시 센다.
      *  btn(2026-12-19 점검 C#7, 판정 P12): 누른 버튼 — 끝날 때까지 data-busy 로 재클릭을 무시한다(운영자 화면 requestCert·감사자 화면과 같은 모양). 두 번째 요청의 실패 카드가 첫 성공을 덮지 않게. */
     async function run(failTitle, doIt, onOk, btn = null) {
@@ -412,7 +440,7 @@
       const uid = $('uid').value.trim();
       if (busyBtn($('revokeBtn'))) return;
       if (!uid) return setVerdict($('adminVerdict'), false, 'admin_revoke_failed', { reason: 'admin_uid_required' });
-      if (!Demo.confirmDanger('confirm_revoke')) return;
+      if (!confirmOn('confirm_revoke', 'admin_confirm_target_uid', { uid })) return;
       run('admin_revoke_failed', () => call('POST', '/cia/revoke', { uid, scope: 'account' }), ({ body }) => {
         progress.revoked = true;
         // O21: 게시함(그 거래 링크) · 게시할 것이 없음(물린 자격증명 없음) · 게시 실패(까닭·풀에 남은 거래) — 세 문장
@@ -425,7 +453,7 @@
       const uid = $('uid').value.trim();
       if (busyBtn($('deleteBtn'))) return;
       if (!uid) return setVerdict($('adminVerdict'), false, 'admin_delete_failed', { reason: 'admin_uid_required' });
-      if (!Demo.confirmDanger('confirm_delete_account')) return;
+      if (!confirmOn('confirm_delete_account', 'admin_confirm_target_uid', { uid })) return;
       run('admin_delete_failed', () => call('POST', '/cia/account/delete', { uid }), ({ body }) => {
         $('uid').value = '';
         setVerdict($('adminVerdict'), true, 'admin_delete_title', () => ({ summary: Demo.t('admin_delete_summary', { uid }), detail: safeDetail(body) }));
@@ -540,7 +568,7 @@
     setInterval(() => { if (traceWaiting && !document.hidden && hasSecret()) loadTrace(); }, 4000);
     /** 추적 기록 개봉 요청 하나를 연다(목록의 "열기" 와 번호 칸이 같이 쓴다 — 되돌릴 수 없어 확인 창). */
     function openTrace(id, b) {
-      if (busyBtn(b) || !Demo.confirmDanger('confirm_trace_open')) return;
+      if (busyBtn(b) || !confirmOn('confirm_trace_open', 'admin_confirm_target_trace', { id: String(id) })) return;
       run('admin_open_failed', () => call('POST', `/cia/admin/trace/${id}/open`), async ({ body }) => {
         await loadTrace(); refreshBadges();
         const who = body.resolved ? body.logins.map((l) => l.email ?? `uid ${String(l.uid).slice(0, 10)}…`).join(' · ') : null;
@@ -1010,11 +1038,26 @@
       loadAccounts(); loadRps(); loadOpenings(); loadState(); loadVisits(); refreshBadges();
     }
     $('reloadBtn').addEventListener('click', reloadAll);
+    /** 전체 플로우 카드(2026-12-28): 펴져 있을 때만 그림을 싣고(프레임), 높이를 내용에 맞춘다 — 단계 설명이 펴지면 따라 늘어난다. 접은 것은 이 브라우저가 기억한다. */
+    function showFlowCard() {
+      const sec = $('secFlow'), fold = $('flowFold'), f = $('flowFrame');
+      const FOLD_KEY = 'mode3.adminFlowFold';
+      const fit = () => { try { const h = f.contentDocument?.body?.getBoundingClientRect().height; if (h) f.style.height = `${Math.ceil(h)}px`; } catch { /* 프레임을 읽지 못하면 CSS 의 기본 높이 그대로 */ } };
+      const load = () => { if (fold.open && !f.getAttribute('src')) f.src = '/common/flow.html?embed=1'; };
+      f.title = Demo.t('admin_flow_title');
+      f.addEventListener('load', () => { fit(); try { new ResizeObserver(fit).observe(f.contentDocument.body); } catch { /* 처음 높이만 */ } });
+      try { if (localStorage.getItem(FOLD_KEY) === '0') fold.open = false; } catch { /* 저장소를 못 쓰면 펴 둔다 */ }
+      fold.addEventListener('toggle', () => { try { localStorage.setItem(FOLD_KEY, fold.open ? '1' : '0'); } catch { /* 기억하지 못할 뿐 */ } load(); });
+      sec.hidden = false; sec.style.display = ''; load();
+      const menu = document.querySelector('.section-menu .menu-inner');
+      if (menu && !menu.querySelector('a[href="#secFlow"]')) { const a = document.createElement('a'); a.href = '#secFlow'; a.dataset.i18n = 'admin_flow_title'; a.textContent = Demo.t('admin_flow_title'); menu.prepend(a); }
+    }
     // 2026-11-23(사용자 요청): zkWrapper 에서는 관리자가 계정을 폐기하는 자리가 이 카드다(세션 폐기는 2026-12-07 에 없어졌다 — 사용자가 /user 에서 자기 세션을 끝낸다) — 그 모드에서만 계정 카드와
     // 메뉴 항목을 다시 보인다. 다른 모드는 11-11 결정대로 숨긴 채 둔다. /mode3/health 는 시크릿 없이 읽힌다.
     fetch('/mode3/health', { signal: limit(CIA_READ_MS) }).then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;
       const sec = $('secAccounts'); sec.hidden = false; sec.style.display = '';
+      showFlowCard();
       // 공격 ①·③ 의 카드(2026-12-23) — zkLogin 방식 로그인이 있는 래퍼 방식에서만. 절 메뉴에도 링크
       for (const id of ['secAttackVisits', 'secAttackWhois']) { const s = $(id); s.hidden = false; s.style.display = ''; }
       $('auditorLinkLine').hidden = false;   // 감사자 화면은 래퍼 방식의 zkIdP 서버에만 있다(2026-12-18) — 카드(#traceBox)는 등록부가 켜져 있을 때만 보인다

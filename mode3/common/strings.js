@@ -591,7 +591,7 @@ window.DemoStrings = {
     wrap_title_user: { ko: 'zkIdP — 사용자', en: 'zkIdP — user', ko_wr: 'zkIdP — 사용자 페이지', en_wr: 'zkIdP — User page' },
     user_attr_empty_note: { ko: '속성이 비어 있습니다 — 나이·국가 조건이 있는 서비스는 속성 커밋먼트 도구에서 넣은 뒤 로그인합니다.', en: 'No attributes yet — for services with age or country conditions, add them in the attribute commitment tool before logging in.', ko_wr: '속성이 비어 있습니다 — 나이·국가 조건이 있는 서비스는 "내 속성" 에서 넣은 뒤 로그인합니다.', en_wr: 'No attributes yet — for services with age or country conditions, enter them under "My attributes" first.' },
     wallet_wrap_revoke_account_btn: { ko: '내 계정 폐기', en: 'Revoke my account' },
-    confirm_wrap_revoke_account: { ko: '내 계정을 폐기할까요? 되돌릴 수 없습니다.\n① "zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝나고, 이 계정으로는 다시 로그인할 수 없습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.\n② 폐기된 계정도 이 패스키를 쥡니다 — 이 패스키를 다른 Google 계정에 쓰려면 zkIdP 관리자가 계정을 지워야 합니다.\n③ "zkIdP 로 로그인" 한 서비스의 계정 주소(PPID 계정)에 남은 자산은 이 계정으로 다시 움직일 수 없습니다.\nGoogle 계정을 한 번 확인합니다(패스키는 묻지 않습니다).', en: 'Revoke your account? This cannot be undone.\n1) Every service login made with "Sign in with zkIdP" ends and this account cannot log in again. A session made zkLogin-style is kept by the service on its cookie alone, so revoking does not reach it — it ends when you log out, sign in to that service another way, or the service restarts.\n2) A revoked account still holds this passkey — to use it with another Google account, the zkIdP admin must delete the account.\n3) Assets left at your account addresses (PPID accounts) at services you signed in to with "Sign in with zkIdP" can no longer be moved with this account.\nYou will confirm your Google account once more (no passkey).' },
+    confirm_wrap_revoke_account: { ko: '내 계정을 폐기할까요? 되돌릴 수 없습니다.\n① "zkIdP 로 로그인" 한 서비스의 계정 주소(PPID 계정)에 남은 자산은 이 계정으로 다시 움직일 수 없습니다 — 옮길 자산이 있으면 폐기하기 전에 옮기세요.\n② "zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝나고, 이 계정으로는 다시 로그인할 수 없습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.\n③ 폐기된 계정도 이 패스키를 쥡니다 — 이 패스키를 다른 Google 계정에 쓰려면 zkIdP 관리자가 계정을 지워야 합니다.\nGoogle 계정을 한 번 확인합니다(패스키는 묻지 않습니다).', en: 'Revoke your account? This cannot be undone.\n1) Assets left at your account addresses (PPID accounts) at services you signed in to with "Sign in with zkIdP" can no longer be moved with this account — move anything you need before revoking.\n2) Every service login made with "Sign in with zkIdP" ends and this account cannot log in again. A session made zkLogin-style is kept by the service on its cookie alone, so revoking does not reach it — it ends when you log out, sign in to that service another way, or the service restarts.\n3) A revoked account still holds this passkey — to use it with another Google account, the zkIdP admin must delete the account.\nYou will confirm your Google account once more (no passkey).' },
     wallet_wrap_account_revoked: { ko: '계정을 폐기했습니다', en: 'Account revoked' },
     wallet_wrap_account_revoke_failed: { ko: '계정을 폐기하지 못했습니다', en: 'Could not revoke the account' },
     wallet_wrap_account_revoked_summary: { ko: '"zkIdP 로 로그인" 한 모든 서비스의 로그인이 끝났습니다 — 이 브라우저의 세션 {n}개를 지웠습니다. 이 계정으로는 다시 로그인할 수 없습니다(되살리려면 zkIdP 관리자에게). zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.', en: 'Every service login made with "Sign in with zkIdP" has ended — removed {n} sessions from this browser. This account cannot log in again (ask the zkIdP admin to restore it). A session made zkLogin-style is kept by the service on its cookie alone, so revoking does not reach it — it ends when you log out, sign in to that service another way, or the service restarts.' },   // 2026-12-13 셀프 피드백 M1: zkLogin 방식의 쿠키 세션은 폐기에 반응하지 않는다(mode3_rp.js zkidCookieAlive 는 zkid 수단만 본다)
@@ -659,7 +659,7 @@ window.DemoStrings = {
     user_trip_working: { ko: 'Google 확인을 마쳤습니다 — 처리하는 중입니다…', en: 'Google confirmation done — working…' },
     wrap_title_popup: { ko: 'zkIdP — 승인 창', en: 'zkIdP — Approval window' },
     user_lock_lost_title: { ko: '패스키로 열 수 없나요?', en: 'Cannot open with your passkey?' },
-    user_lock_lost_reg: { ko: '패스키를 잃었으면 이 화면은 열 수 없고, 세션 하나만 끝낼 수도 없습니다. 계정을 끊는 일은 Google 확인만으로 됩니다 — "내 계정 폐기" 는 "zkIdP 로 로그인" 한 모든 서비스의 로그인을 끝내고, 되돌릴 수 없습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.', en: 'If the passkey is lost, this page cannot be opened and a single session cannot be ended. Cutting the account off needs only your Google confirmation — "Revoke my account" ends every service sign-in made with "Sign in with zkIdP" and cannot be undone. A session made zkLogin-style is kept by the service on its cookie alone, so revoking does not reach it — it ends when you log out, sign in to that service another way, or the service restarts.' },
+    user_lock_lost_reg: { ko: '패스키를 잃었으면 이 화면은 열 수 없고, 세션 하나만 끝낼 수도 없습니다. 계정을 끊는 일은 Google 확인만으로 됩니다 — "내 계정 폐기" 는 "zkIdP 로 로그인" 한 모든 서비스의 로그인을 끝내고, 되돌릴 수 없습니다. 그 서비스들의 계정 주소에 남은 자산은 폐기한 뒤에는 패스키를 되찾아도 이 계정으로 움직일 수 없습니다. zkLogin 방식으로 만든 세션은 서비스가 쿠키만으로 이어 가는 세션이라 폐기가 닿지 않습니다 — 로그아웃하거나, 그 서비스에 다른 방식으로 로그인하거나, 서비스가 다시 시작할 때 끝납니다.', en: 'If the passkey is lost, this page cannot be opened and a single session cannot be ended. Cutting the account off needs only your Google confirmation — "Revoke my account" ends every service sign-in made with "Sign in with zkIdP" and cannot be undone. Assets left at your account addresses at those services cannot be moved with this account after revoking, even if you get the passkey back. A session made zkLogin-style is kept by the service on its cookie alone, so revoking does not reach it — it ends when you log out, sign in to that service another way, or the service restarts.' },
     user_lock_lost_noreg: { ko: '이 브라우저에 연결된 패스키가 맞지 않거나 사라졌으면, 연결을 끊은 뒤 Google 로 계정을 확인해 그 계정의 패스키를 다시 연결할 수 있습니다(그 Google 계정의 zkIdP 계정이 없으면 새로 만듭니다). 이 브라우저에는 아직 등록이 없어 잃는 것이 없습니다.', en: 'If the passkey connected to this browser is the wrong one or is gone, disconnect it, then confirm your account with Google to link the passkey of that account again (if that Google account has no zkIdP account, you create a new passkey). This browser has no registration yet, so nothing is lost.' },
     user_lock_disconnected: { ko: '패스키 연결을 끊었습니다 — 위의 "Google 로 확인하고 패스키 연결" 을 누르면 Google 로 계정을 확인한 뒤, 그 계정의 zkIdP 계정이 있으면 그 패스키를 고르고 없으면 새로 만듭니다.', en: 'The passkey was disconnected — press "Confirm with Google and link a passkey" above: after Google confirms your account, you pick the passkey of its zkIdP account, or create a new one if it has none.' },
     user_pk_disconnected_title: { ko: '패스키 연결을 끊었습니다', en: 'The passkey was disconnected' },
@@ -796,6 +796,8 @@ window.DemoStrings = {
     auditor_col_account: { ko: '계정 주소', en: 'Account address' },
     auditor_col_requester: { ko: '요청자', en: 'Requester' },
     auditor_col_block: { ko: '블록', en: 'Block' },
+    auditor_col_at: { ko: '요청 시각', en: 'Requested at' },   // 2026-12-28(사용성 점검): 요청이 실린 블록의 시각
+    auditor_poll_paused: { ko: '스스로 다시 읽기를 멈췄습니다(마지막으로 직접 읽은 뒤 10분이 지났습니다) — 새 요청과 응답을 보려면 "새로고침" 을 누르세요.', en: 'Automatic re-reading has stopped (10 minutes have passed since the last manual read) — press "Refresh" to see new requests and responses.' },
     auditor_col_auditors: { ko: '감사자', en: 'Auditors' },
     auditor_col_state: { ko: '상태', en: 'State' },
     auditor_btn: { ko: '감사자 {i}', en: 'Auditor {i}' },
@@ -1245,6 +1247,7 @@ window.DemoStrings = {
     // 2026-12-18(사용자 지시 — 로그아웃 버튼 전에는 로그인 유지): 거절은 더 이상 세션을 지우지 않는다 — 로그아웃·다시 로그인만
     wallet_session_end_stays: { ko: '이 세션은 목록에 남아 있다가, 거래가 거절되거나 같은 서비스에 새로 로그인하면 사라집니다.', en: 'This session stays in the list until one of its transactions is rejected or you sign in to the same service again.', ko_wr: '이 세션은 목록에 남아 있다가, 그 서비스에서 로그아웃하거나 다시 로그인하면 사라집니다.', en_wr: 'This session stays in the list until you sign out of that service or sign in to it again.' },
     wallet_session_ended_state: { ko: '끝냄 — 체인에 기록됨(c = {n})', en: 'Ended — recorded on the chain (c = {n})' },   // 2026-12-24: {n} 은 계정에 적힌 c
+    wallet_session_ended_badge: { ko: '끝남', en: 'Ended' },   // 2026-12-28(사용성 점검): 끝낸 세션 상자의 머리 표시 — 살아 있는 세션과 한눈에 갈리게
     // 2026-12-20(9부 M6): 서비스가 끝내기를 미리 자르지 않는다 — 체인(계정 컨트랙트)이 끝내기 거래를 거절했을 때 세션 카드 결과 칸의 제목·덧말(까닭은 tx_rejected_chain + tx_revert_<이름>)
     wallet_session_end_rejected_svc: { ko: '{svc} 세션 끝내기가 체인에서 거절됐습니다', en: 'The session end for {svc} was rejected on the chain' },
     wallet_session_end_rejected_unchanged: { ko: '이 거래는 아무것도 바꾸지 않았습니다 — 계정의 이 세션 키 기록은 그대로입니다.', en: 'This transaction changed nothing — the record of this session key in the account is unchanged.' },
@@ -1497,6 +1500,9 @@ window.DemoStrings = {
     user_change_pw_done: { ko: '금고 비밀번호를 바꿨습니다', en: 'The vault password was changed' },
     user_change_pw_failed: { ko: '비밀번호 변경 실패', en: 'Changing the password failed' },
     user_wipe_btn: { ko: '모두 지우기', en: 'Erase everything' },
+    // 2026-12-28(사용성 점검): 되돌릴 수 없는 두 단추가 같은 모양으로 붙어 있었다 — 떼어 놓고 저마다 무엇을 하는지 한 줄(zkIdP 방식의 /user 에서만 보인다). 문장은 두 확인 창(confirm_wipe · confirm_wrap_revoke_account)이 말하는 것 안에서
+    user_wipe_note: { ko: '이 브라우저에 보관된 것만 지웁니다 — 계정은 그대로이고, 같은 패스키로 다시 열면 계정 주소와 저장해 둔 속성이 돌아옵니다.', en: 'Erases only what this browser keeps — your account stays, and opening again with the same passkey brings back your account addresses and saved attributes.' },
+    user_revoke_account_note: { ko: 'zkIdP 계정을 끊습니다 — 되돌릴 수 없고, 서비스의 계정 주소에 남은 자산을 이 계정으로 다시 움직일 수 없습니다.', en: 'Cuts your zkIdP account off — this cannot be undone, and assets left at your account addresses at services can no longer be moved with this account.' },
     user_recovery_code_btn: { ko: '복구 코드 보기', en: 'Show recovery code' },
     user_recover_btn: { ko: '복구 코드로 복구', en: 'Recover with code' },
     user_recovery_code_title: { ko: '복구 코드', en: 'Recovery code' },
@@ -2202,6 +2208,12 @@ window.DemoStrings = {
     console_title: { ko: '체인 콘솔', en: 'Chain console' },
     console_lead: { ko: '체인에 남은 거래에서 증명을 직접 꺼내 보고, 검사하고, 다시 보냅니다. 사용자 키는 쓰지 않습니다.', en: 'Pull the proof out of a transaction on the chain, check it, and send it again. No user key is used.' },
     console_admin_link: { ko: '체인 콘솔 (새 탭)', en: 'Chain console (new tab)' },
+    // 2026-12-28: 관리자 화면 — 확인 창 첫 줄의 대상(누구·몇 번), "전체 플로우" 카드(사용자 요청 — 그림은 /common/flow.html 을 같은 오리진의 프레임으로 싣는다)
+    admin_confirm_target_uid: { ko: '대상: uid {uid}', en: 'Target: uid {uid}' },
+    admin_confirm_target_trace: { ko: '대상: 개봉 요청 #{id}', en: 'Target: opening request #{id}' },
+    admin_flow_title: { ko: '전체 플로우', en: 'The whole flow' },
+    admin_flow_desc: { ko: '로그인 한 번에 무엇이 오가고 누가 무엇을 알게 되는지의 그림입니다 — 사용자 화면의 "전체 플로우" 와 같은 그림이라 RP 를 "서비스" 라고 부릅니다. 화살표를 누르면 그 단계의 설명이 펴집니다.', en: 'A picture of what travels in one login and who learns what — it is the same picture as "The whole flow" on the user pages, so it calls an RP a "service". Click an arrow to open that step.' },
+    admin_flow_open: { ko: '새 탭에서 전체 보기(zkLogin 과의 비교 포함)', en: 'Open the full page in a new tab (with the zkLogin comparison)' },
     console_guide_title: { ko: '옛 증명 보이기', en: 'Showing an old proof' },
     console_guide_desc: { ko: '위에서부터 한 줄씩 입력 칸에 넣고 Enter 로 실행합니다.', en: 'Put each line into the input from the top and press Enter to run it.' },
     console_prep_title: { ko: '먼저 해 둘 것', en: 'Before you start' },

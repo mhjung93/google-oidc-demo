@@ -442,7 +442,8 @@ try {
     assert.deepEqual(Object.keys(l.body).sort(), ['active', 'auto', 'enabled', 'explorer', 'requests', 'total']);   // explorer·total: 셀프 피드백 4차 O20·O23(공개값 — 탐색기 주소·체인의 요청 수)
     assert.equal(l.body.explorer, EXP); assert.equal(l.body.total, Number(await registry.requestCount())); assert.deepEqual([l.body.enabled, l.body.auto, l.body.active], [true, false, [1, 2]]);
     const q = l.body.requests.find((x) => x.id === id); assert.ok(q, j(l.body));
-    assert.deepEqual(Object.keys(q).sort(), ['account', 'block', 'id', 'rejected', 'requester', 'responded', 'shares'], j(q));   // rejected: 2026-12-21(T7)
+    assert.deepEqual(Object.keys(q).sort(), ['account', 'at', 'block', 'id', 'rejected', 'requester', 'responded', 'shares'], j(q));   // rejected: 2026-12-21(T7) · at: 2026-12-28(요청이 실린 블록의 시각 — 감사자 표의 "요청 시각")
+    assert.equal(q.at, Number((await registry.runner.provider.getBlock(q.block)).timestamp), `요청 시각이 그 블록의 시각이 아니다: ${j(q)}`);
     assert.deepEqual([q.account, q.responded, q.shares, q.rejected], [acctA, [], [], []]); assert.ok(Number.isInteger(q.block) && q.block > 0, j(q));
     const all = j(l.body), uid = uidOf(google.provider, 'google-user-T');
     for (const secret of ['tee@example.com', uid, ppidA, AUD_TOKEN, 'zkONE']) assert.equal(all.includes(secret), false, `목록에 ${secret.slice(0, 12)}…`);

@@ -952,7 +952,7 @@
       note.textContent = tt(key) || fallback;
       note.hidden = false; delete note.dataset.zkBusy;   // 다른 안내로 바뀌면 zkLogin 증명이 끝날 때 내리지 않는다(renderZkChoice)
     }
-    function onLoginModalKeydown(ev) { if (ev.key === 'Escape') closeLoginModal(); }
+    let releaseLoginModal = null;   // 로그인 창의 초점(Demo.modalFocus — 2026-12-28): 열면 창 안으로, Tab 은 창 안에서, Esc 는 닫기, 닫으면 연 단추로
     /** Google 버튼이 실제 로그인을 여는가(스펙 2026-10-16 §3.2·§8) — zkIdP 가 Google 을 켰고(rp_info.oidc) 사용자가 브라우저 모드일 때만.
      *  Snap·에이전트 모드에는 Google 등록이 없다. */
     function openLoginModal() {
@@ -961,12 +961,12 @@
       renderZkChoice();   // 2026-12-10: zkLogin 갈래(꺼짐·증명 중이면 잠금과 그 안내)
       // data-oidc: Google 버튼의 활성 표시(테스트가 본다). 켜져 있으면 버튼 설명을 붙인다.
       // 2026-11-11(사용자 결정): "Google 계정으로 로그인" 은 zkIdP 래퍼다 — Google 버튼(GIS)은 스냅 팝업이 그린다(오전의 "창을 열면 바로 GIS" 는 되돌렸다).
-      document.addEventListener('keydown', onLoginModalKeydown);
+      if (!releaseLoginModal) releaseLoginModal = Demo.modalFocus($('loginModal'), { onEscape: closeLoginModal, first: $('idpLoginBtn') });
       Demo.tour?.refresh();      // 체험 모드가 켜져 있으면 말풍선을 바로 #idpLoginBtn 으로 옮긴다(아래 anchorOverride).
     }
     function closeLoginModal() {
       $('loginModal').hidden = true;
-      document.removeEventListener('keydown', onLoginModalKeydown);
+      releaseLoginModal?.(); releaseLoginModal = null;
       Demo.tour?.refresh();      // 닫히면 말풍선은 다시 #loginBtn 을 가리킨다.
     }
     $('loginModalClose').addEventListener('click', closeLoginModal);

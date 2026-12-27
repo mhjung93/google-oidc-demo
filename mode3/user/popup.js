@@ -147,6 +147,21 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
   const fail = (r, fallback) => ({ ok: false, reason: r.body?.reason ?? fallback, detail: r.body?.detail ?? r.body?.error ?? null, status: r.status, ...(r.body?.demo ? { demo: r.body.demo } : {}), ...(r.body?.race ? { race: r.body.race } : {}) });
   // 등록 실패(코어 registerWith): zkIdP 가 거절하면 reason 은 register_failed 이고 zkIdP 의 사유는 cia 에 있다 — 그쪽을 먼저 본다(zk 스냅 화면 codeRegister 와 같다).
   const regFail = (r) => ({ ok: false, reason: r.body?.cia?.reason ?? r.body?.reason ?? 'register_failed', detail: r.body?.detail ?? r.body?.cia?.detail ?? r.body?.error ?? null, status: r.status });
+  /** 실패로 끝난 창을 닫는 길(2026-12-28 사용성 점검 — 실패 3초 뒤 스스로 닫혀 긴 사유를 읽기 어려웠고 닫을 단추가 없었다): "닫기" 단추를 보이고 ms 뒤에 스스로 닫되,
+   *  창 안에서 누르거나 굴리거나 글자를 치면(읽는 중이다) 그 시계를 멈춘다 — 그 뒤에는 "닫기" 로 닫는다. 서비스에는 이미 결과를 보냈다(닫는 때는 결과와 상관없다). */
+  function closeAfterReading(ms) {
+    showCloseBtn();
+    const evs = ['pointerdown', 'keydown', 'wheel'];
+    const stay = () => { clearTimeout(timer); for (const e of evs) window.removeEventListener(e, stay, true); };
+    const timer = setTimeout(() => { for (const e of evs) window.removeEventListener(e, stay, true); window.close(); }, ms);
+    for (const e of evs) window.addEventListener(e, stay, true);
+  }
+  /** "닫기" 단추 — 여는 창이 있는 창에서만(스크립트가 연 창만 스스로 닫을 수 있다. 주소로 직접 연 탭에는 사용자 페이지 링크가 있다). */
+  function showCloseBtn() {
+    const b = $('authCloseBtn'); if (!b || !window.opener) return;
+    if (!b.dataset.wired) { b.dataset.wired = '1'; b.addEventListener('click', () => window.close()); }
+    b.hidden = false;
+  }
   /** 승인 창의 안내 한 줄 + 링크(같은 오리진의 사용자 페이지·속성 도구). */
   function showHint(key, fallback, href) {
     const hint = $('authHint');
@@ -315,7 +330,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const done = (result, fallbackKey, fallbackText) => {
       if (canReply) {
         try { window.opener.postMessage({ type: 'mode3-idp-login-result', r_s: null, result }, idpOrigin); } catch (e) { log(`결과 전송 실패: ${e.message}`); }
-        setTimeout(() => window.close(), result.ok ? 200 : 3000);
+        if (result.ok) setTimeout(() => window.close(), 200); else closeAfterReading(3000);
       } else showHint(fallbackKey, fallbackText, null);
     };
     if (!pend) { step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_signup_resume_failed', 'Google 확인 결과를 이어받지 못했습니다 — zkIdP 페이지에서 "패스키로 로그인" 을 다시 누르세요.', null); }
@@ -674,7 +689,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // 저장분이 없다(10분이 지났거나 돌아온 주소를 새로 고쳤다): 서비스 로그인이었는지 /user 의 동작이었는지 알 수 없다 — 둘 다 말하고 /user 로 가는 길을 준다
     // 이어받지 못한 화면의 제목은 그 사실을 말한다 — 여는 창이 없을 때의 기본 제목("이 창은 서비스 페이지가 열어야 합니다")은 /user 에서 뒤로 온 탭에 맞지 않는다(2026-12-02)
     // 2026-12-19(점검 B#7): 요청 종류·r_s 를 몰라 서비스에 답은 못 보낸다 — 서비스 창이 열어 둔 창이면 안내를 읽을 시간(15초) 뒤 닫아, 서비스가 자기 상한까지 기다리지 않고 "창이 닫혔다" 로 끝내게 한다
-    if (!pend && window.opener && !window.opener.closed) setTimeout(() => window.close(), 15_000);
+    if (!pend && window.opener && !window.opener.closed) { showCloseBtn(); setTimeout(() => window.close(), 15_000); }
     if (!pend) { fixedTitle = ['user_wrap_resume_lost_title', '이어서 할 수 없습니다']; renderAuthTitle(); step('Google 확인 결과를 이어받지 못했다.'); return showHint('user_wrap_resume_lost', 'Google 확인 결과를 이어받지 못했습니다(10분이 지났거나 이 화면을 새로 고쳤습니다) — 처음 누른 화면에서 다시 해 보세요. 서비스 로그인이면 서비스 페이지에서, 사용자 페이지의 동작이면:', `${location.origin}/user`); }
     const req = pend.req, t0 = pend.at;
     lastReq = req; renderAuthTitle(); renderAuthSummary(req);
@@ -687,10 +702,11 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
         statusEl().hidden = true;
         if (result.ok) showHint('user_wrap_service_gone_done', '로그인은 끝났지만 서비스 창이 닫혀 결과를 넘기지 못했습니다 — 이 창을 닫고 서비스에서 다시 로그인하세요.', null);
         else showHint(null, `${tt('user_wrap_service_gone_failed') || '서비스 창이 닫혀 이 결과를 서비스에 전하지 못했습니다:'} ${whyOf({ body: result, status: result.status ?? null })}`, null);
+        showCloseBtn();   // 이 안내는 스스로 닫히지 않는다 — 닫을 단추를 둔다
         return;
       }
       try { window.opener.postMessage({ type: `${req.type}-result`, r_s: req.r_s ?? null, result }, pend.origin); } catch (e) { log(`결과 전송 실패: ${e.message}`); }
-      setTimeout(() => window.close(), closeMs ?? (result.ok ? 200 : 3000));
+      if (result.ok) setTimeout(() => window.close(), closeMs ?? 200); else closeAfterReading(closeMs ?? 3000);
     };
     if (serviceGone()) return stopGone();
     // 서비스 탭이 다른 주소로 옮겨 갔다(2026-12-19 L6 — 점검 B#1 나머지): 창(opener)은 살아 있어 위 검사로는 가릴 수 없다. 요청을 건넨 서비스 화면이 "살아 있음 확인을 할 줄 안다"(req.liveCheck)고
@@ -895,7 +911,7 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     const reply = (result, { closeMs } = {}) => {
       try { window.opener.postMessage({ type: `${req.type}-result`, r_s: req.r_s ?? null, result }, target); }
       catch (e) { log(`결과 전송 실패: ${e.message}`); }
-      setTimeout(() => window.close(), closeMs ?? (result.ok ? 200 : 3000));
+      if (result.ok) setTimeout(() => window.close(), closeMs ?? 200); else closeAfterReading(closeMs ?? 3000);
     };
     lastReq = req;
     renderAuthTitle();

@@ -56,8 +56,12 @@
     /** wei(10진 문자열) → ETH 글자(뒤의 0 은 뗀다). 숫자가 아니면 그대로. */
     weiToEth(v) { const s = String(v ?? ''); if (!/^[0-9]+$/.test(s)) return s; const w = BigInt(s), i = w / 10n ** 18n, f = (w % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, ''); return f ? `${i}.${f}` : `${i}`; },
     /** tour:false 면 체험 모드를 아예 켜지 않는다(승인 팝업 — 설계 2026-09-25 §3.1). */
+    /** 결과 칸은 내용이 바뀔 때 화면 낭독기가 읽게 한다(2026-12-28 사용성 점검 — 눌러도 결과가 들리지 않았다). role=status 는 "바뀌면 차례를 기다려 읽는다" 는 표시다. */
+    live(el) { if (el && !el.hasAttribute('role')) el.setAttribute('role', 'status'); },
     init({ page, tour = true }) {
       S.page = page ?? null;   // 2026-11-24: zkWrapper 용어(strings.js wrapperText)의 "사용자 화면" 판단에 쓴다
+      // 낭독 영역은 글이 들어오기 전부터 표시돼 있어야 첫 결과도 읽힌다 — 화면이 뜰 때 결과 칸(#…Verdict · #verdict · 비밀번호 화면의 결과)에 달아 둔다
+      document.querySelectorAll('[id$="Verdict"], #verdict, .gate-verdict').forEach(D.live);
       D.page = page;
       // 지갑 모드(2026-11-18): 지난번에 본 값으로 먼저 그리고, 이 서버의 상태 응답으로 고친다 — 지갑 서버는 자기 secrets, zkIdP·서비스는 기동 때 받은
       // MODE3_WALLET_KIND(walletKind). 로드 시점이 아니라 여기서 한다(이 파일은 로드할 때 document·네트워크를 만지지 않는다 — tests/test_mode3_stack_judge.js).
@@ -121,6 +125,7 @@
     renderVerdict(el, { ok, title, summary, reason, detail, pending, brief, link, note }) {
       // 페이지가 붙여 둔 다른 클래스(레이아웃·browser 테스트가 잡는 것)를 지우지 않는다 — 판정 클래스만 갈아 끼운다.
       el.innerHTML = ''; el.classList.add('verdict'); el.classList.remove('ok', 'bad', 'pending'); el.classList.add(pending ? 'pending' : ok ? 'ok' : 'bad');
+      D.live(el);   // 스크립트가 만든 결과 칸(화면이 뜰 때 없던 것)
       const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = pending ? '…' : ok ? '✓' : '✕'; el.appendChild(badge);
       const h = document.createElement('strong'); h.textContent = S.verdicts[title] ? D.verdictText(title) : (title ?? ''); el.appendChild(h);
       const r = reason ? D.reason(reason) : null;
@@ -175,6 +180,22 @@
       return { lock };
     },
     confirmDanger(key, vars) { return window.confirm(D.t(key, vars)); },
+    /** 창(모달)의 초점(2026-12-28 사용성 점검 — 창을 열어도 초점이 창 밖에 남고 Tab 이 창 뒤의 화면으로 갔다). 창을 보인 직후에 부른다: 초점을 창 안(first, 없으면 첫 칸)으로 옮기고,
+     *  Tab·Shift+Tab 이 창 안에서 돌게 하고, Esc 에 onEscape 를 부른다. 돌려주는 함수는 창을 닫을 때 부른다 — 열기 전에 초점이 있던 요소가 문서에 남아 있으면 그리로 돌려준다. */
+    modalFocus(backdrop, { onEscape = null, first = null } = {}) {
+      const opener = document.activeElement;
+      const stops = () => [...backdrop.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && e.checkVisibility?.() !== false);
+      const onKey = (ev) => {
+        if (ev.key === 'Escape' && onEscape) { ev.preventDefault(); onEscape(); return; }
+        if (ev.key !== 'Tab') return;
+        const list = stops(), i = list.indexOf(document.activeElement);
+        if (!list.length) { ev.preventDefault(); return; }
+        if (ev.shiftKey ? i <= 0 : i < 0 || i === list.length - 1) { ev.preventDefault(); list[ev.shiftKey ? list.length - 1 : 0].focus(); }
+      };
+      document.addEventListener('keydown', onKey, true);
+      (first && first.checkVisibility?.() !== false && !first.disabled ? first : stops()[0])?.focus();
+      return () => { document.removeEventListener('keydown', onKey, true); if (opener && opener !== document.body && opener.isConnected) opener.focus(); };
+    },
     /**
      * 상태 패널(설계 2026-09-25 §2). cfg = { self:'aa'|'rp'|'wallet', urls:{ aa, rp, wallet } }.
      * 주소를 나중에 알게 되면(rp_info·health 응답) 같은 인자 모양으로 다시 부른다 — 주소만 합쳐지고 폴링은 한 번만 건다.

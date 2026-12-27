@@ -689,6 +689,8 @@ if (USER_APP) {
   const explorer = (process.env.MODE3_EXPLORER_URL || '').replace(/\/+$/, '');
   mountUserApp(app, {
     csp: () => userAppCsp([...rpcOrigins, ...approvedOrigins()]),
+    // 2026-12-28(사용자 요청 — 관리자 화면에 전체 플로우 그림): 전체 플로우 한 장만은 같은 오리진의 화면(관리자 화면의 카드)이 프레임에 싣는다 — 읽기만 하는 그림이다. 남의 오리진의 프레임은 그 한 장도 여전히 막힌다
+    sameOriginFrames: ['/common/flow.html'],
     config: () => ({
       secrets: 'passkey-web', wrapper: true, popupConsent: process.env.MODE3_POPUP_CONSENT === '1', explorerUrl: /^https?:\/\/[^\s/]+/.test(explorer) ? explorer : null,
       walletOrigin: PUBLIC_URL, ciaUrl: PUBLIC_URL, rpcUrl: APP_RPC_BROWSER, revRpcUrl: REV_RPC_BROWSER, chainRpcUrl: APP_RPC_BROWSER,
@@ -2129,6 +2131,14 @@ const AUDITOR_REASONS = ['trace_bad_request', 'trace_bad_auditor', 'trace_audito
 const txHashOr = (v) => (typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v) ? v : null);
 const nameOr = (v) => (typeof v === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(v) ? v : null);
 const auditorNums = (a) => (Array.isArray(a) ? [...new Set(a.map(Number).filter((i) => [1, 2, 3].includes(i)))].sort() : []);
+// 요청 시각(2026-12-28 사용성 점검 — 감사자 표에 그 요청이 언제 왔는지가 없었다): 요청이 실린 블록의 시각(초). 블록의 시각은 바뀌지 않으므로 번호별로 기억해 둔다 — 못 읽은 블록은 null 로 두고 다음 조회 때 다시 읽는다
+const traceBlockAt = new Map();
+async function readTraceBlockTimes(blocks) {
+  const need = [...new Set(blocks)].filter((n) => Number.isInteger(n) && n >= 0 && !traceBlockAt.has(n));
+  if (!need.length) return;
+  const provider = providerFor(TRACE_CHAIN);
+  await Promise.all(need.map(async (n) => { try { const b = await provider.getBlock(n); const at = Number(b?.timestamp); if (Number.isInteger(at) && at > 0) traceBlockAt.set(n, at); } catch { /* 다음 조회 때 다시 */ } }));
+}
 if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, res) => {
   if (!TRACE_REGISTRY) return res.status(404).json({ error: 'trace registry not configured', reason: 'trace_disabled' });
   let health, list;
@@ -2140,8 +2150,9 @@ if (WRAPPER) app.get('/cia/auditor/requests', requireAuditorPage, async (req, re
   } catch { return res.status(502).json({ error: 'auditors unavailable', reason: 'trace_auditors_unavailable' }); }
   let total = null;   // O23: 체인의 요청 수(못 읽으면 null — 목록은 그대로)
   try { total = Number(await traceRegistryAt(TRACE_REGISTRY, providerFor(TRACE_CHAIN)).requestCount()); } catch { total = null; }
+  await readTraceBlockTimes(list.map((q) => Number(q.requestedAt))).catch(() => {});
   res.set('Cache-Control', 'no-store').json({ enabled: true, auto: health.auto === true, active: auditorNums(health.active), total, explorer: EXPLORERS.app,   // explorer(O20): 승인 표시 거래(응용 체인)의 링크
-    requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, shares: auditorNums(q.shares), responded: auditorNums(q.ready), rejected: auditorNums(q.rejected) })) });
+    requests: list.map((q) => ({ id: q.id, account: q.account, requester: q.requester, block: q.requestedAt, at: traceBlockAt.get(Number(q.requestedAt)) ?? null, shares: auditorNums(q.shares), responded: auditorNums(q.ready), rejected: auditorNums(q.rejected) })) });
 });
 // 감사자 한 명의 승인(respond)·거절(reject — 2026-12-21 T7)을 감사자 프로세스로 이어 준다 — 같은 검사·같은 답 모양
 const auditorDecision = (act) => async (req, res) => {

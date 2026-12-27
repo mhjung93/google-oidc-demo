@@ -212,6 +212,8 @@ BROWSER=(
   tests/test_mode3_robust_wallet_browser.mjs
   # zkIdP 관리자·운영자 화면의 이상행동(2026-12-19 점검 C) — 연타·zkIdP 에 닿지 못함·목록 조회 실패·응답이 모자란 "열기"·키를 잃은 RP 슬롯에서 사유 문장으로 끝나는지. 격리 zkIdP(래퍼) 하나
   tests/test_mode3_robust_zkidp_browser.mjs
+  # zkIdP 방식 화면의 사용성(2026-12-28) — 키보드 초점(다시 그리기·창)·좁은 화면·낭독 속성·대상이 든 확인 창·끝낸 세션 표시·승인 창 닫기·관리자 화면의 전체 플로우 그림
+  tests/test_mode3_ux_zkidp_browser.mjs
 )
 
 # 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).

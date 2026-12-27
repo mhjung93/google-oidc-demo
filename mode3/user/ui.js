@@ -218,6 +218,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (slot.type === 'enum') { el = document.createElement('select'); el.append(new Option('—', '')); for (const name of Object.keys(slot.values)) el.append(new Option(name, name)); }
       else { el = document.createElement('input'); el.size = slot.type === 'int' ? 6 : 10; if (slot.type === 'int') el.inputMode = 'numeric'; }
       el.id = `wa_${slot.name}`; el.addEventListener(slot.type === 'enum' ? 'change' : 'input', () => { attrCardDirty = true; });
+      dt.id = `wa_${slot.name}_label`; el.setAttribute('aria-labelledby', dt.id);   // 칸의 이름 = 왼쪽 이름표(화면 낭독기 — 2026-12-28)
       dd.append(el); dl.append(dt, dd);
     }
   }
@@ -356,6 +357,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       $('attrEmptyNote').hidden = !(s?.registered && Array.isArray(lastAttrs) && lastAttrs.every((a) => String(a) === '0'));
       // 2026-12-20(판정 S7): "내 계정 폐기" 는 늘 보인다 — 등록이 없거나 이미 폐기된 계정이면 누를 때 까닭을 말한다(그전에는 숨었다)
       const rb = $('wrapRevokeAccountBtn'); if (rb) rb.hidden = false;
+      for (const id of ['wipeNote', 'revokeAccountNote']) { const n = $(id); if (n) n.hidden = false; }   // 되돌릴 수 없는 두 단추가 저마다 무엇을 하는지(2026-12-28)
       // 폐기된 계정: 맨 위에서 그렇게 말한다. 해도 거절될 동작(속성 저장·Google 계정 더하기)은 2026-12-18 부터 잠그지 않고 누를 때 까닭을 말한다(그전에는 disabled)
       $('accountRevokedCard').hidden = !s?.accountRevoked;
       // 할 수 없는 일의 안내도 바꾼다 — 버튼 옆에 까닭을 말한다(2026-12-01). 보내기 카드는 폐기된 계정에서도 감추지 않는다(2026-12-20 판정 S2 — 남은 세션의 거래는 사유 문장이나 체인의 거절로 끝난다)
@@ -599,7 +601,10 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     const rec = lastProofs.find((x) => x.id === id); if (!rec) { renderProofs(); return; }   // 그 사이 지워졌다(모두 지우기·상한)
     proofOpen = { rec, all: false, edit: false, values: rec.publicSignals.map(String) };
     clearVerdict($('proofVerdict')); renderProofModal(); $('proofModal').hidden = false;
+    // 창의 초점(2026-12-28 사용성 점검 — 열어도 초점이 "보기" 단추에 남고 Esc 로 닫히지 않았다): 창 안으로 옮기고, Tab 은 창 안에서, Esc 는 "닫기", 닫으면 누른 단추로
+    if (!proofRelease) proofRelease = Demo.modalFocus($('proofModal'), { onEscape: () => $('proofCloseBtn').click(), first: $('proofCloseBtn') });
   }
+  let proofRelease = null;
   /** 창이 열린 동안 그 기록에 거래 해시가 붙으면 창도 따라간다(공개 입력·고친 값은 그대로 둔다). */
   function syncOpenProof() {
     if (!proofOpen) return;
@@ -660,7 +665,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   $('proofMoreBtn').addEventListener('click', () => { if (!proofOpen) return; proofOpen.all = !proofOpen.all; renderProofModal(); });
   $('proofEditBtn').addEventListener('click', () => { if (!proofOpen) return; proofOpen.edit = true; renderProofModal(); });
   $('proofResetBtn').addEventListener('click', () => { if (!proofOpen) return; proofOpen.edit = false; proofOpen.values = proofOpen.rec.publicSignals.map(String); clearVerdict($('proofVerdict')); renderProofModal(); });
-  $('proofCloseBtn').addEventListener('click', () => { $('proofModal').hidden = true; proofOpen = null; clearVerdict($('proofVerdict')); });
+  $('proofCloseBtn').addEventListener('click', () => { $('proofModal').hidden = true; proofOpen = null; clearVerdict($('proofVerdict')); proofRelease?.(); proofRelease = null; });
   $('proofCopyBtn').addEventListener('click', () => copyText($('proofBody').textContent, $('proofCopyBtn')));
   // 검증: 증명 워커가 그 종류의 검증키(/zk/*_vkey.json)로 Groth16 검증을 다시 돌린다 — 값을 고쳤으면 고친 공개 입력으로.
   $('proofVerifyBtn').addEventListener('click', async () => {
@@ -672,6 +677,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       setVerdict(el, ok, ok ? 'user_proof_valid' : 'user_proof_invalid', () => ({ summary: tt(ok ? 'user_proof_valid_note' : changed ? 'user_proof_invalid_note_edited' : 'user_proof_invalid_note', { ms: WRAP && ok ? fmtMs(Number(ms)) : ms, n: changed }) }));   // 래퍼 문구는 단위까지 받는다(걸린 시간 표기는 fmtMs 하나)
     } catch (e) { setVerdict(el, false, 'user_proof_verify_failed', { reason: e?.reason ?? 'internal', detail: e?.message }); }
   });
+  let lastSessionsKey = null;
   function renderSessions() {
     const s = lastStatus;
     const entries = s ? Object.entries(s.sessions ?? {}) : [];
@@ -680,6 +686,12 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     else if (statusError) $('status').textContent = tt('wallet_status_failed', { err: statusError }) || `상태 조회 실패: ${statusError}`;
     $('mirrorInfo').textContent = s ? tt('wallet_mirror_line', { mirror: s.mirror?.epoch ?? '-', canonical: s.canonical?.epoch ?? '-' }) : '';
     $('chainInfo').textContent = s ? tt('wallet_chain_info', { head: s.head ?? '-', log: s.logAddress ?? '-', regRoot: s.lastRegRoot ?? '-' }) : '';
+
+    // 2초마다 같은 상자를 다시 만들면 그 안의 단추가 새 요소로 바뀐다 — 초점이 body 로 떨어지고(2026-12-27 사용성 점검: "이 세션 끝내기" 에 둔 초점이 2.5초에 사라졌다), 누르는 사이에 바뀌면 그 누름도 사라진다.
+    // 보낸 트랜잭션·증명 목록처럼 바뀐 것이 있을 때만 다시 그린다 — 세션 값·서비스 이름·언어·조건 줄의 스키마·끝내는 중인 세션·상태를 못 읽은 사유
+    const key = JSON.stringify([s?.sessions ?? null, entries.map(([, c]) => rpLabel(c)), Demo.lang, Demo.expert, statusError, Boolean(s?.accountRevoked), attrSchemaFromIdp ? attrSchema : null, [...endingSessions]]);
+    if (key === lastSessionsKey) return;
+    lastSessionsKey = key;
 
     const sel = $('txSession');
     const prev = sel.value;
@@ -704,6 +716,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     // (2026-12-24 셀프 피드백 고치기 G6, 브라우저에서 재현). 다시 그린 뒤 그 칸에 있던 포커스와 선택 범위를 되돌린다
     const had = document.activeElement && acts.contains(document.activeElement) && document.activeElement.closest('.race-panel') ? document.activeElement : null;
     const sel0 = had && typeof had.selectionStart === 'number' ? [had.selectionStart, had.selectionEnd, had.selectionDirection ?? 'none'] : null;
+    // 상자의 단추(끝내기·함께 보내기 펴기)에 있던 초점은 다시 그린 뒤 같은 세션의 같은 단추로 돌려준다
+    const spot = !had && acts.contains(document.activeElement) ? { rs: document.activeElement.closest('[data-rs]')?.dataset.rs ?? null, act: document.activeElement.dataset.act ?? null } : null;
     acts.textContent = '';
     if (!entries.length) {
       const p = document.createElement('p');
@@ -718,7 +732,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       return;
     }
     for (const [r_s, c] of entries) {
-      const box = document.createElement('div');
+      const box = document.createElement('div'); box.dataset.rs = r_s;
       const dl = document.createElement('dl');
       dl.className = 'kv';
       // 2026-11-24(화면 점검 3번): 래퍼 방식은 세션마다 테두리 상자에 서비스 이름을 제목으로 둔다 — "서비스" 줄은 제목과 겹쳐 뺀다.
@@ -766,12 +780,16 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
           continue;
         }
         endedLine = p;
+        // 끝낸 세션의 상자는 끝난 것으로 보이게 한다(2026-12-28 사용성 점검 — 살아 있는 세션과 같은 모양이고 차이는 회색 줄 하나였다): 머리에 "끝남" 표시, 값은 흐리게. 단추는 그대로 둔다(미리 막지 않는다)
+        box.classList.add('ended');
+        const eb = document.createElement('span'); eb.className = 'badge muted'; eb.textContent = tt('wallet_session_ended_badge') || '끝남';
+        box.querySelector('.session-head').append(' ', eb);
       }
       const btn = document.createElement('button');
       btn.type = 'button';
       // 빨간 버튼은 되돌릴 수 없는 동작(확인 창이 뜬다)이다. 이미 끝낸 세션의 끝내기도 빨강이다(2026-12-24 셀프 피드백 — 지시문 3 H4 부터 확인 창이 뜬다: 더 낮은 c 로 열린 자리를 닫을 수 있다.
       // 그전 9부 검토 판정 N9 의 보조(테두리) 모양은 "아무것도 바꾸지 않는 동작" 이던 때의 것이다)
-      btn.className = 'danger';
+      btn.className = 'danger'; btn.dataset.act = 'end';
       btn.textContent = tt('wallet_end_session') || '이 세션 끝내기';
       // 2026-12-07(스펙 no-rcl §8): 세션 끝내기는 그 세션 키의 서명으로 PPID 계정에 기록한다(서비스가 중계) — Google 에 가지 않는다. 래퍼는 세션 키를 꺼내려고 패스키를 한 번 묻는다.
       btn.addEventListener('click', () => endSession(r_s, c, btn));
@@ -791,7 +809,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
       if (race) {
         race.c = c; race.box.hidden = !race.open; renderRaceTexts(race);
         if (race.last && race.drawnLang !== Demo.lang) renderRaceResult(race);
-        const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'btn-ghost race-open';
+        const rb = document.createElement('button'); rb.type = 'button'; rb.className = 'btn-ghost race-open'; rb.dataset.act = 'race';
         rb.textContent = tt('wallet_race_open') || '거래와 끝내기를 함께 보내기';
         rb.addEventListener('click', () => { race.open = !race.open; race.box.hidden = !race.open; });
         box.append(dl, ...[endedLine, tryLine].filter(Boolean), btn, ' ', rb, race.box);
@@ -800,6 +818,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
     }
     dropRacePanels();
     if (had && had.isConnected && document.activeElement !== had) { had.focus({ preventScroll: true }); if (sel0) { try { had.setSelectionRange(...sel0); } catch { /* 선택 범위가 없는 입력(radio) */ } } }
+    if (spot?.rs && spot.act) [...acts.querySelectorAll('[data-rs]')].find((b) => b.dataset.rs === spot.rs)?.querySelector(`button[data-act="${spot.act}"]`)?.focus({ preventScroll: true });
   }
   /** 함께 보내기의 판 기록(2026-12-24 사용자 결정 D2): "연결된 서비스" 카드 수준의 표 — 코어 status().raceLog(가장 최근 20판, 저장소). 위에 고른 c 마다 요약 한 줄, 기록이 없으면 그리지 않는다.
    *  이미 끝나 있던 세션에서 낸 판(기록의 prior)은 요약의 판 수·통과·거절에 넣지 않고 따로 세며, 표의 c 칸이 그때 적혀 있던 c 를 말한다(셀프 피드백 — 그 판의 거래 결과는 그 c 에 먼저 달려 있다: race_result.js raceRecordOf). */

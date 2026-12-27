@@ -35,6 +35,10 @@
     /* 연결된 서비스(2026-11-24, 래퍼 방식): 세션마다 테두리 상자, 맨 위에 서비스 이름 */
     .session-box { border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-top:10px }
     .session-box .session-head { font-weight:600; margin-bottom:6px; overflow-wrap:anywhere }
+    .session-box.ended { background:#f6f7fa }   /* 끝낸 세션(2026-12-28): 머리의 "끝남" 표시 + 값은 흐리게 — 단추는 그대로 */
+    .session-box.ended .session-head, .session-box.ended > .kv { color:var(--muted) }
+    .danger-row { display:flex; gap:10px 14px; align-items:baseline; flex-wrap:wrap; margin:16px 0 }   /* 되돌릴 수 없는 동작 한 줄씩(단추 + 설명) */
+    .danger-row > span { flex:1 1 240px; font-size:13.5px }
     .session-box .kv { font-size:13.5px }
     .session-box .race-panel { margin-top:8px; padding-top:8px; border-top:1px dashed var(--line) }   /* 2026-12-23 거래와 끝내기를 함께 보내기 */
     .session-box .race-panel input.race-to { max-width:100%; box-sizing:border-box }
@@ -88,7 +92,7 @@
       <!-- Google 본인 확인(RP 의 "Google 로 로그인", 2026-10-16): 승인 뒤 이 로그인에 묶인 nonce 로 GIS 버튼을 그린다. -->
       <p id="authGoogle" hidden><span data-i18n="user_auth_google_hint">Google 로 본인 확인:</span> <span id="authGoogleSlot" class="gsi-slot"></span></p>
       <!-- 승인·거절은 요청 요약과 RP 인증서 검사 뒤에만 보인다(로그인·세션 요청). 재검증은 동의 화면이 없다. -->
-      <p class="auth-actions"><button id="authApproveBtn" type="button" data-i18n="user_auth_approve" hidden>승인</button> <button id="authDenyBtn" type="button" class="btn-ghost" data-i18n="user_auth_deny" hidden>거절</button></p>
+      <p class="auth-actions"><button id="authApproveBtn" type="button" data-i18n="user_auth_approve" hidden>승인</button> <button id="authDenyBtn" type="button" class="btn-ghost" data-i18n="user_auth_deny" hidden>거절</button> <button id="authCloseBtn" type="button" class="btn-ghost" data-i18n="user_close" hidden>닫기</button></p>
       <p id="authStep" class="muted expert"></p>
       <pre id="authLog" class="expert"></pre>
     </section>
@@ -118,7 +122,8 @@
       </div>
       <p><a id="homeFlowLink" href="/common/flow.html" target="_blank" rel="noopener" data-i18n="home_flow_link">전체 플로우 한 장</a></p>
       <!-- 2026-11-24(사용자 요청): 홈에는 쓰는 법만 — 신원·세션·증명은 /user 에서 패스키로 열어 본다 -->
-      <p><a id="homeUserLink" href="/user" title="/user" data-i18n="home_user_link">사용자 페이지</a> <span class="muted" data-i18n="home_user_page">— 패스키로 엽니다</span></p>
+      <!-- 2026-12-28(사용성 점검): 사용자의 주 동작이 맨 아래 작은 링크였다 — 채워진 단추로. "관리자 화면" 은 2026-11-26 요청대로 카드 오른쪽 위의 테두리 단추 그대로 -->
+      <p><a id="homeUserLink" class="btn" href="/user" title="/user" data-i18n="home_user_link">사용자 페이지</a> <span class="muted" data-i18n="home_user_page">— 패스키로 엽니다</span></p>
     </section>
     <!-- /user 잠금(2026-11-24, 래퍼 방식): 처음에는 이 카드만 보인다 — 패스키로 열면 아래 카드들이 보이고, 이 탭에서 10분 동안 아무 동작이 없으면 다시 잠긴다.
          2026-12-18(사용자 동의): 시간으로는 잠기지 않는다 — "잠그기" 를 누르거나 탭을 닫을 때까지 열려 있다.
@@ -265,10 +270,10 @@
       <p class="desc" data-i18n="wallet_tx_desc">이 RP 전용 주소에서 보냅니다.</p>
       <p id="txNote" class="muted"></p>
       <dl class="kv">
-        <dt data-i18n="wallet_tx_session">보낼 세션</dt><dd><select id="txSession"></select></dd>
-        <dt data-i18n="wallet_tx_to">받는 주소</dt><dd><input id="txTo" value="0x000000000000000000000000000000000000dEaD" size="44" /></dd>
-        <dt data-i18n="wallet_tx_value">보낼 금액(ETH)</dt><dd><input id="txValue" value="0" size="10" inputmode="decimal" /></dd>
-        <dt data-i18n="wallet_tx_data">데이터</dt><dd><input id="txData" value="0x" size="20" /></dd>
+        <dt id="txSessionLabel" data-i18n="wallet_tx_session">보낼 세션</dt><dd><select id="txSession" aria-labelledby="txSessionLabel"></select></dd>
+        <dt id="txToLabel" data-i18n="wallet_tx_to">받는 주소</dt><dd><input id="txTo" aria-labelledby="txToLabel" value="0x000000000000000000000000000000000000dEaD" size="44" /></dd>
+        <dt id="txValueLabel" data-i18n="wallet_tx_value">보낼 금액(ETH)</dt><dd><input id="txValue" aria-labelledby="txValueLabel" value="0" size="10" inputmode="decimal" /></dd>
+        <dt id="txDataLabel" data-i18n="wallet_tx_data">데이터</dt><dd><input id="txData" aria-labelledby="txDataLabel" value="0x" size="20" /></dd>
       </dl>
       <!-- 2026-12-25: 체인 위 속성 공개를 뺐다(거래용 회로 pi_tx — 공개 입력에 속성 칸이 없다). "공개할 속성 조건" 상자와 "Selective disclosure proof 보내기" 를 지웠다.
            속성 조건은 서비스 로그인 때 증명한다. -->
@@ -304,9 +309,10 @@
         <!-- 복구 코드(2026-10-21): 시드 백업·복구. 코드는 화면에 보여 줄 뿐 어디에도 보내지 않는다. -->
         <button id="recoveryCodeBtn" type="button" class="btn-ghost" data-i18n="user_recovery_code_btn">복구 코드 보기</button>
         <button id="recoverBtn" type="button" class="btn-ghost" data-i18n="user_recover_btn">복구 코드로 복구</button>
-        <button id="selfRevokeBtn" type="button" class="danger" data-i18n="wallet_self_revoke_btn">계정 자기 폐기</button>
-        <button id="wipeBtn" type="button" class="danger" data-i18n="user_wipe_btn">모두 지우기</button>
       </p>
+      <!-- 2026-12-28(사용성 점검): 되돌릴 수 없는 두 동작을 떼어 놓고 저마다 무엇을 하는지 한 줄 — 같은 모양으로 붙어 있어 잘못 누르기 쉬웠다. 설명은 zkIdP 방식의 문장이라 그 방식에서만 보인다(ui.js) -->
+      <p class="danger-row"><button id="wipeBtn" type="button" class="danger" data-i18n="user_wipe_btn">모두 지우기</button> <span id="wipeNote" class="muted" data-i18n="user_wipe_note" hidden></span></p>
+      <p class="danger-row"><button id="selfRevokeBtn" type="button" class="danger" data-i18n="wallet_self_revoke_btn">계정 자기 폐기</button> <span id="revokeAccountNote" class="muted" data-i18n="user_revoke_account_note" hidden></span></p>
       <!-- passkey-web: 연결된 패스키(credential ID 앞부분·어디에 있는 패스키인가), salt 보기, 연결 끊기(등록이 없을 때만). -->
       <div id="pkPanel" hidden>
         <p><span id="pkInfo" class="muted"></span></p>

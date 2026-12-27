@@ -100,6 +100,7 @@ td.price.flash-down { animation: flashDown .7s ease; }
 
 /* ---- 로그인 카드 / 내 자산 ---- */
 .login-card .desc { color: var(--muted); font-size: 13.5px; margin: 0 0 12px; }
+.login-card .verdict { margin-bottom: 16px; }   /* 2026-12-28: 결과 상자가 아래 제목("내 자산")에 붙어 있었다 */
 .login-policy { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: var(--ink); margin: 0 0 12px; }
 /* display:flex 는 .expert 와 따로 준다 — 같은 명시도의 .expert{display:none}(demo.css)를 이 파일이 뒤에 실려
    이겨 버리면, 전문가 보기가 꺼져 있어도 조건 요구·skipSync 체크박스가 그대로 보인다(실측 버그, 2026-10-14). */
@@ -135,7 +136,7 @@ html[data-expert] .opt-row.expert { display: flex; }
 /* ---- 좁은 화면 ---- */
 @media (max-width: 640px) {
   .nav-inner { flex-wrap: wrap; min-height: auto; padding: 10px 16px; gap: 8px 16px; }
-  .nav-menu { order: 3; width: 100%; gap: 16px; }
+  .nav-menu { order: 3; flex: 0 0 100%; gap: 16px; }   /* 2026-12-28: width:100% 는 위의 flex:1(바탕 폭 0)에 져서 메뉴가 로그인 칸 옆에 세로로 쌓였다 — 바탕 폭을 한 줄로 */
   .nav-actions { order: 2; margin-left: auto; }   /* 2026-11-05: 첫 줄은 브랜드 … 로그인(오른쪽), 둘째 줄 메뉴 */
   .nav-link { padding: 4px 0; }
   .exchange-main { padding: 16px 16px 40px; }
