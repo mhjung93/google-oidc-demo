@@ -293,6 +293,8 @@
       },
       // 사전이 살아 있으면 확인창에도 사람 말이 뜬다 — demo.js 가 없다고 키를 그대로 보여 주지 않는다.
       confirmDanger: (k) => window.confirm(window.DemoStrings?.ui?.[k]?.ko ?? k),
+      // 창의 초점 가두기는 demo.js 의 일이다 — 대역에서는 Esc 로 닫기만 한다(2026-12-28 검토: 이 함수가 없어 로그인 창을 열 때 던졌다)
+      modalFocus(el, { onEscape = null } = {}) { const onKey = (ev) => { if (ev.key === 'Escape' && onEscape) { ev.preventDefault(); onEscape(); } }; document.addEventListener('keydown', onKey, true); return () => document.removeEventListener('keydown', onKey, true); },
     };
     let info = null;
     let currentSession = null;

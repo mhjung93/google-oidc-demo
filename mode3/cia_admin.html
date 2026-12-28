@@ -1057,7 +1057,6 @@
     fetch('/mode3/health', { signal: limit(CIA_READ_MS) }).then((r) => r.json()).then((h) => {
       if (h?.wrapper !== true) return;
       const sec = $('secAccounts'); sec.hidden = false; sec.style.display = '';
-      showFlowCard();
       // 공격 ①·③ 의 카드(2026-12-23) — zkLogin 방식 로그인이 있는 래퍼 방식에서만. 절 메뉴에도 링크
       for (const id of ['secAttackVisits', 'secAttackWhois']) { const s = $(id); s.hidden = false; s.style.display = ''; }
       $('auditorLinkLine').hidden = false;   // 감사자 화면은 래퍼 방식의 zkIdP 서버에만 있다(2026-12-18) — 카드(#traceBox)는 등록부가 켜져 있을 때만 보인다
@@ -1065,6 +1064,7 @@
       for (const id of ['accountsBtn', 'rpsBtn', 'openingsBtn', 'stateBtn']) $(id)?.classList.add('btn-ghost');
       const menu = document.querySelector('.section-menu .menu-inner');
       if (menu && !menu.querySelector('a[href="#secAccounts"]')) { const a = document.createElement('a'); a.href = '#secAccounts'; a.dataset.i18n = 'admin_accounts_title'; a.textContent = Demo.t('admin_accounts_title') || '계정'; menu.prepend(a); }
+      showFlowCard();   // 계정 링크 뒤에 부른다 — 절 메뉴의 순서가 카드의 순서(전체 플로우 → 계정)와 같게
       for (const [href, key, fb] of [['#secAttackVisits', 'admin_attack_visits_title', '발급 기록으로 본 사용자의 RP 이용'], ['#secAttackWhois', 'admin_attack_whois_title', 'RP 가 건넨 식별자로 사용자 찾기']]) {
         if (menu && !menu.querySelector(`a[href="${href}"]`)) { const a = document.createElement('a'); a.href = href; a.dataset.i18n = key; a.textContent = Demo.t(key) || fb; menu.querySelector('a.menu-tool') ? menu.insertBefore(a, menu.querySelector('a.menu-tool')) : menu.append(a); }
       }

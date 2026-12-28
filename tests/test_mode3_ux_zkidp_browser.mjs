@@ -91,11 +91,23 @@ try {
   const YEAR = new Date().getUTCFullYear() - 19;   // 서비스가 보내는 출생연도의 위 끝(올해 − 최소 나이, UTC)
   await t('조건의 이름: 조건 서비스의 로그인 카드가 "출생연도 Y년 이하(연 나이 19세 이상)" 와 나라 이름(코드)를 말한다 — "만 19세" 라고 하지 않는다', async () => {
     const p2 = await ctx.newPage(); await p2.goto(`${rp2.base}/`); await p2.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 });
-    await p2.waitForFunction(() => /거주자/.test(document.getElementById('loginPolicy').textContent), null, { timeout: 10_000 });
+    await p2.waitForFunction(() => /출생연도/.test(document.getElementById('loginPolicy').textContent), null, { timeout: 10_000 });   // 방식(zkIdP)이 정해진 뒤의 글 — 다른 방식의 문장에도 "거주자" 는 있다
     const pol = await p2.$eval('#loginPolicy', (e) => e.textContent); await p2.close();
     assert.ok(pol.includes(`출생연도 ${YEAR}년 이하(연 나이 19세 이상)`), pol);
     assert.ok(pol.includes('한국(KR)·일본(JP)'), pol);
     assert.equal(/만 ?19세/.test(pol), false, pol);
+  });
+  await t('서비스: /common/demo.js 가 뜨지 않아도(대역 Demo) 로그인 창이 오류 없이 열리고 Esc 로 닫힌다', async () => {
+    const p2 = await ctx.newPage(); const errs = []; p2.on('pageerror', (e) => errs.push(e.message));
+    await p2.route('**/common/demo.js', (r) => r.abort());
+    try {
+      await p2.goto(`${rp2.base}/`); await p2.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 });
+      assert.equal(await p2.evaluate(() => typeof window.Demo), 'undefined', '전제: demo.js 가 실렸다');
+      await p2.click('#loginBtn'); await p2.waitForSelector('#loginModal:not([hidden])', { timeout: 15_000 });
+      await p2.keyboard.press('Escape');
+      const closed = await p2.waitForFunction(() => document.getElementById('loginModal').hidden, null, { timeout: 3_000 }).then(() => true, () => false);
+      assert.deepEqual({ closed, errs }, { closed: true, errs: [] });
+    } finally { await p2.close(); }
   });
   // ---------- 승인 창: 실패한 뒤 읽는 동안 닫히지 않고, 닫기 단추가 있다 ----------
   await t('승인 창: 실패한 뒤 창 안에서 굴리거나 누르면(읽는 중) 스스로 닫히지 않고, "닫기" 단추로 닫는다', async () => {
@@ -152,12 +164,13 @@ try {
     return { title: g.querySelector('summary')?.textContent.trim(), terms: [...g.querySelectorAll('dt')].map((d) => d.textContent.trim()), empty: [...g.querySelectorAll('dd')].filter((d) => d.textContent.trim().length < 20).length, text: g.textContent }; });
   await t('낱말 풀이: 서비스 화면과 /user 바닥에 같은 여덟 낱말의 풀이가 있고(접힌 목록), 영어 화면에서는 영어다', async () => {
     for (const [name, page] of [['서비스', rpPage], ['/user', up]]) { const g = await glossary(page); assert.ok(g, `${name}: 낱말 풀이가 보이지 않는다`); assert.equal(g.title, '낱말 풀이', name); assert.deepEqual(g.terms, TERMS, name); assert.equal(g.empty, 0, `${name}: 빈 풀이`);
+      assert.ok(g.text.includes('세션 키가 여럿이어도') && !g.text.includes('한 세션 키가 보낸'), `${name}: nonce 는 세션 키별이 아니라 계정 하나의 번호다 — ${g.text.slice(g.text.indexOf('nonce'), g.text.indexOf('nonce') + 160)}`);
       // 바닥에 있다 — 그 아래에 보이는 카드가 없다
       assert.equal(await page.evaluate(() => { const g = document.getElementById('glossary').getBoundingClientRect(); return [...document.querySelectorAll('main section.card')].filter((c) => c.checkVisibility?.()).every((c) => c.getBoundingClientRect().bottom <= g.top + 1); }), true, `${name}: 낱말 풀이 아래에 카드가 있다`); }
     await shot(up, 'ux_user_glossary');
     const ep = await ctx.newPage();
     try { await ep.goto(`${rp.base}/?lang=en`); await ep.waitForSelector('#glossary', { state: 'visible', timeout: 20_000 }); const g = await glossary(ep);
-      assert.equal(g.title, 'Glossary'); assert.equal(g.terms.length, TERMS.length); assert.equal(/[가-힣]/.test(g.text), false, `영어 화면의 낱말 풀이에 한글: ${g.text.slice(0, 200)}`); }
+      assert.equal(g.title, 'Glossary'); assert.equal(g.terms.length, TERMS.length); assert.equal(/[가-힣]/.test(g.text), false, `영어 화면의 낱말 풀이에 한글: ${g.text.slice(0, 200)}`); assert.equal(/one session key has sent/.test(g.text), false, 'nonce 풀이(영어)'); }
     finally { await ep.goto(`${rp.base}/?lang=ko`).catch(() => {}); await ep.close(); }
   });
   await t('/user: 보이는 입력 칸에 모두 이름이 있고, 결과 칸이 낭독된다(role=status)', async () => {
@@ -174,7 +187,7 @@ try {
     assert.equal(r.sameRow, false, '두 빨간 단추가 한 줄에 나란히 있다');
     assert.ok(r.apart >= 40, `두 단추 사이가 ${r.apart}px 뿐이다`);
     assert.ok(r.wipeNote.includes('이 브라우저'), `"모두 지우기" 의 설명: "${r.wipeNote}"`);
-    assert.ok(r.revokeNote.includes('자산') && r.revokeNote.includes('되돌릴 수 없'), `"내 계정 폐기" 의 설명: "${r.revokeNote}"`);
+    assert.ok(r.revokeNote.includes('자산') && r.revokeNote.includes('되돌릴 수 없') && r.revokeNote.includes('관리자가 계정을 되살리지 않는 한'), `"내 계정 폐기" 의 설명: "${r.revokeNote}"`);
   });
   await t('/user: "내 계정 폐기" 확인 창은 자산을 다시 움직일 수 없다는 말을 맨 앞 항목에 둔다', async () => {
     box.dismissNext = 1; const n0 = dialogs.length;
@@ -182,17 +195,18 @@ try {
     assert.equal(dialogs.length, n0 + 1, '확인 창이 뜨지 않았다');
     const msg = dialogs.at(-1), first = msg.indexOf('①'), second = msg.indexOf('②'), asset = msg.indexOf('자산');
     assert.ok(first >= 0 && second > first && asset > first && asset < second, `자산 문장이 ① 에 있지 않다: ${msg}`);
+    assert.ok(msg.slice(first, second).includes('관리자가 계정을 되살리지 않는 한'), `① 이 관리자의 되살리기를 말하지 않는다: ${msg.slice(first, second)}`);
   });
-  await t('/user: 끝낸 세션의 상자는 끝난 것으로 보인다(머리의 "끝남" 표시 · 흐린 상자) — 단추는 그대로 있다', async () => {
+  await t('/user: 끝낸 세션의 상자는 끝난 것으로 보인다(머리의 "끝냄" 표시 · 흐린 상자 — 아래 줄 "끝냄 — 체인에 기록됨" 과 같은 낱말) — 단추는 그대로 있다', async () => {
     assert.equal(await up.evaluate(() => document.querySelectorAll('#sessionActions .session-box.ended').length), 0, '끝내기 전인데 끝난 상자가 있다');
     await up.click('#sessionActions .session-box button.danger');
     await up.waitForSelector('#sessionActions .session-box.ended', { timeout: 120_000 });
     const r = await up.evaluate(() => { const b = document.querySelector('#sessionActions .session-box.ended'), badge = b.querySelector('.session-head .badge');
       return { badge: badge?.textContent.trim() ?? null, endBtn: Boolean(b.querySelector('button.danger') && !b.querySelector('button.danger').disabled), live: document.querySelectorAll('#sessionActions .session-box:not(.ended) .session-head .badge').length }; });
     await shot(up, 'ux_user_session_ended');
-    assert.ok(r.badge && r.badge.includes('끝남'), `머리의 표시: ${r.badge}`);
+    assert.equal(r.badge, '끝냄', `머리의 표시: ${r.badge}`);
     assert.equal(r.endBtn, true, '끝낸 세션의 단추가 없어졌거나 꺼졌다(단추는 늘 활성)');
-    assert.equal(r.live, 0, '끝나지 않은 세션에도 "끝남" 표시가 붙었다');
+    assert.equal(r.live, 0, '끝나지 않은 세션에도 "끝냄" 표시가 붙었다');
   });
   await t('/user: 잠긴 화면의 "패스키로 열 수 없나요?" 안내가 남은 자산을 말한다', async () => {
     await up.click('#userLockBtn'); await up.waitForFunction(() => document.body.dataset.wrapView === 'locked', null, { timeout: 15_000 });
@@ -200,16 +214,18 @@ try {
     await up.evaluate(() => { document.getElementById('userLockLost').open = true; });
     const note = await up.$eval('#userLockLostNote', (e) => e.textContent);
     await shot(up, 'ux_user_locked');
-    assert.ok(note.includes('자산'), `안내: ${note}`);
+    assert.ok(note.includes('자산') && note.includes('관리자가 계정을 되살리지 않는 한'), `안내: ${note}`);
+    assert.equal(await up.evaluate(() => document.getElementById('glossary')?.checkVisibility?.() ?? false), false, '잠긴 화면에 낱말 풀이가 보인다(잠김 = 잠금 카드만)');
   });
   await t('홈: "사용자 페이지" 가 채워진 단추로 보이고 "관리자 화면" 은 테두리 단추로 남는다', async () => {
     const hp = await ctx.newPage(); await hp.goto(`${wallet.base}/`); await hp.waitForSelector('#homeGuide:not([hidden])', { timeout: 20_000 });
-    const r = await hp.evaluate(() => { const bg = (id) => getComputedStyle(document.getElementById(id)).backgroundColor; return { user: bg('homeUserLink'), admin: bg('homeAdminLink') }; });
+    const r = await hp.evaluate(() => { const bg = (id) => getComputedStyle(document.getElementById(id)).backgroundColor; return { user: bg('homeUserLink'), admin: bg('homeAdminLink'), gloss: document.getElementById('glossary')?.checkVisibility?.() ?? false }; });
     await shot(hp, 'ux_home');
     await hp.close();
     const clear = (c) => c === 'transparent' || /rgba\(.*,\s*0\)$/.test(c);
     assert.equal(clear(r.user), false, `"사용자 페이지" 의 바탕: ${r.user}`);
     assert.equal(clear(r.admin), true, `"관리자 화면" 의 바탕: ${r.admin}`);
+    assert.equal(r.gloss, false, '홈에 낱말 풀이가 보인다(홈은 쓰는 법만)');
   });
 
   // ---------- 전체 플로우 화면 ----------
@@ -251,18 +267,55 @@ try {
     const frame = await (await ap.waitForSelector('#flowFrame', { timeout: 10_000 })).contentFrame();
     await frame.waitForSelector('#seqZk', { state: 'visible', timeout: 20_000 }); await sleep(1_000);
     const inner = await frame.evaluate(() => ({ svgW: Math.round(document.getElementById('seqZk').getBoundingClientRect().width), header: document.querySelector('header')?.checkVisibility?.() ?? false, docH: document.documentElement.scrollHeight, title: document.querySelector('#seqZk')?.getAttribute('aria-label') }));
-    const outer = await ap.evaluate(() => { const f = document.getElementById('flowFrame'), l = document.getElementById('flowOpenLink'); return { h: f.clientHeight, link: l?.getAttribute('href'), target: l?.target, menu: Boolean(document.querySelector('.section-menu a[href="#secFlow"]')) }; });
+    const outer = await ap.evaluate(() => { const f = document.getElementById('flowFrame'), l = document.getElementById('flowOpenLink'); return { h: f.clientHeight, link: l?.getAttribute('href'), target: l?.target, menu: Boolean(document.querySelector('.section-menu a[href="#secFlow"]')),
+      desc: document.querySelector('#secFlow .desc').textContent, recent: null,
+      menuOrder: [...document.querySelectorAll('.section-menu a[href^="#sec"]')].map((a) => a.getAttribute('href').slice(1)).filter((id) => ['secFlow', 'secAccounts'].includes(id)), cardOrder: [...document.querySelectorAll('main > section.card')].map((c) => c.id).filter((id) => ['secFlow', 'secAccounts'].includes(id)) }; });
+    outer.recent = await frame.$eval('#recent', (e) => e.textContent);
     await shot(ap, 'ux_admin_flow', false);
     assert.ok(inner.svgW >= 600, `그림 폭 ${inner.svgW}px`);
     assert.equal(inner.header, false, '프레임 안에 전체 플로우 화면의 머리띠가 보인다');
     assert.ok(outer.h >= inner.docH - 2, `프레임 높이 ${outer.h}px 가 내용 ${inner.docH}px 보다 낮다(안쪽 스크롤)`);
     assert.deepEqual({ link: outer.link, target: outer.target, menu: outer.menu }, { link: '/common/flow.html', target: '_blank', menu: true });
+    // 그림은 이 브라우저의 로그인 기록(서비스 이름·PPID)을 보인다 — zkIdP 화면에서 "zkIdP 가 서비스를 안다" 로 읽히지 않게, 카드가 값의 출처를 말한다
+    assert.ok(outer.recent.includes('가장 최근 로그인'), `전제: 그림에 이 브라우저의 로그인 기록이 채워졌다 — ${outer.recent}`);
+    assert.ok(outer.desc.includes('이 화면을 연 브라우저') && outer.desc.includes('zkIdP 서버가 보낸 값이 아닙니다'), `카드 설명이 값의 출처를 말하지 않는다: ${outer.desc}`);
+    assert.deepEqual(outer.menuOrder, outer.cardOrder, '절 메뉴의 순서가 카드의 순서와 다르다');
+    // 단계 설명을 펴면(내용이 길어지면) 프레임도 따라 늘어난다 — 안쪽 스크롤이 생기지 않는다
+    await frame.$eval('#seqZk .st[data-step="4"]', (e) => e.dispatchEvent(new MouseEvent('click', { bubbles: true }))); await frame.waitForFunction((h0) => document.documentElement.scrollHeight > h0 + 20, inner.docH, { timeout: 5_000 }); await sleep(600);
+    const grown = { docH: await frame.evaluate(() => document.documentElement.scrollHeight), h: await ap.evaluate(() => document.getElementById('flowFrame').clientHeight) };
+    assert.ok(grown.h >= grown.docH - 2, `단계를 편 뒤 프레임 높이 ${grown.h}px 가 내용 ${grown.docH}px 보다 낮다(안쪽 스크롤)`);
   });
   await t('프레임 허용은 전체 플로우 한 장뿐이고 같은 오리진까지만이다(다른 화면은 여전히 프레임 금지)', async () => {
     const fa = async (path) => { const r = await fetch(`${cia.base}${path}`); await r.arrayBuffer(); assert.equal(r.status, 200, path); return /frame-ancestors ([^;]+)/.exec(r.headers.get('content-security-policy') ?? '')?.[1] ?? null; };
     assert.equal(await fa('/common/flow.html'), "'self'");
     assert.equal(await fa('/common/flow.html?embed=1'), "'self'");
     for (const p of ['/admin', '/rp', '/user', '/', '/auditor', '/common/console.html', '/common/flow_page.js']) assert.equal(await fa(p), "'none'", p);
+  });
+  await t('폐기한 계정을 관리자가 되살리면 같은 계정 주소로 다시 로그인된다 — 그래서 확인 창이 "되살리지 않는 한" 이라고 말한다', async () => {
+    const fullAddr = () => rpPage.$eval('#accountPPID', (e) => (e.title || '').trim());   // 칸의 글은 줄인 꼴 — 전체 주소는 title 에 있다
+    const addr0 = await fullAddr();
+    assert.match(addr0, /^0x[0-9a-fA-F]{40}$/, `전제: 서비스 화면의 계정 주소 — ${addr0}`);
+    if (await up.evaluate(() => document.body.dataset.wrapView) === 'locked') { await up.click('#userUnlockBtn'); await up.waitForFunction(() => document.body.dataset.wrapView === 'open', null, { timeout: 30_000 }); }
+    asUserA();
+    await up.click('#wrapRevokeAccountBtn');
+    await up.waitForURL((u) => u.origin === new URL(wallet.base).origin && u.pathname === '/user' && !u.search.includes('authorize'), { timeout: 60_000 });
+    await up.waitForFunction(() => /ok|bad/.test(document.getElementById('storageVerdict')?.className ?? ''), null, { timeout: 60_000 });
+    assert.ok((await up.$eval('#storageVerdict', (e) => e.className)).includes('ok'), `폐기: ${await up.$eval('#storageVerdict', (e) => e.textContent)}`);
+    const off = (await ap.evaluate(async () => (await call('GET', '/cia/accounts')).body.accounts.filter((a) => a.disabled).map((a) => a.uid)));
+    assert.equal(off.length, 1, `폐기된 계정이 하나가 아니다: ${off.length}`);
+    await ap.fill('#uid', off[0]); await ap.evaluate(() => document.getElementById('recoverBtn').scrollIntoView({ block: 'center' })); await ap.click('#recoverBtn');
+    await ap.waitForFunction(() => /복구/.test(document.getElementById('adminVerdict').textContent) && /ok|bad/.test(document.getElementById('adminVerdict').className), null, { timeout: 15_000 });
+    assert.ok((await ap.$eval('#adminVerdict', (e) => e.className)).includes('ok'), `복구: ${await ap.$eval('#adminVerdict', (e) => e.textContent)}`);
+    await ap.fill('#uid', '');
+    await rpPage.click('#logoutBtn'); await rpPage.waitForSelector('#loginBtn:not([hidden])', { timeout: 20_000 });
+    asUserA();
+    await rpPage.click('#loginBtn'); await rpPage.waitForSelector('#loginModal:not([hidden])');
+    await Promise.all([ctx.waitForEvent('page'), rpPage.click('#idpLoginBtn')]);
+    await rpPage.waitForFunction(() => /ok|bad/.test(document.getElementById('verdict').className) && !document.getElementById('verdict').classList.contains('pending'), null, { timeout: 120_000 });
+    const v = await rpPage.$eval('#verdict', (e) => e.textContent);
+    assert.ok(v.includes('로그인 성공'), `되살린 뒤의 로그인: ${v}`);
+    await rpPage.waitForFunction(() => /^0x[0-9a-fA-F]{40}$/.test((document.getElementById('accountPPID').title || '').trim()), null, { timeout: 20_000 });
+    assert.equal((await fullAddr()).toLowerCase(), addr0.toLowerCase(), '되살린 뒤의 계정 주소가 달라졌다');
   });
   await ap.close();
 

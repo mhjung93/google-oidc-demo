@@ -784,7 +784,7 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
         endedLine = p;
         // 끝낸 세션의 상자는 끝난 것으로 보이게 한다(2026-12-28 사용성 점검 — 살아 있는 세션과 같은 모양이고 차이는 회색 줄 하나였다): 머리에 "끝남" 표시, 값은 흐리게. 단추는 그대로 둔다(미리 막지 않는다)
         box.classList.add('ended');
-        const eb = document.createElement('span'); eb.className = 'badge muted'; eb.textContent = tt('wallet_session_ended_badge') || '끝남';
+        const eb = document.createElement('span'); eb.className = 'badge muted'; eb.textContent = tt('wallet_session_ended_badge') || '끝냄';
         box.querySelector('.session-head').append(' ', eb);
       }
       const btn = document.createElement('button');

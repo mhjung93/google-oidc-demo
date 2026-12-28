@@ -721,7 +721,7 @@ if (WRAPPER) app.use((req, res, next) => {
 });
 // JSON 본문만 받는 경로용(2026-11-19: 증명 로그인·일반 OIDC 결정) — 다른 사이트의 폼 POST 는 여기서 끝난다(이 서버는 그 경로들에 CORS 를 열지 않는다).
 const jsonBodyOnly = (req, res, next) => (req.is('application/json') ? next() : res.status(415).json({ error: 'json only', reason: 'json_only' }));
-// 리뷰(2026-11-03 E-M7): 이 페이지들을 남의 프레임에 넣지 못하게(클릭재킹) — 팝업·새 창으로만 쓰이고 프레임 임베드는 없다.
+// 리뷰(2026-11-03 E-M7): 이 페이지들을 남의 프레임에 넣지 못하게(클릭재킹) — 팝업·새 창으로만 쓰이고 프레임 임베드는 없다. (2026-12-28: 래퍼 방식의 /common/flow.html 한 장만 관리자 화면이 같은 오리진의 프레임에 싣는다 — 그 응답은 이 미들웨어보다 앞에 붙는 mountUserApp 이 내고, 거기서 frame-ancestors 'self' 를 붙인다)
 app.use((req, res, next) => { res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Content-Security-Policy', "frame-ancestors 'none'"); next(); });
 // 셀프 피드백 4차 O26(2026-12-21): 래퍼 경로(Google 토큰 → 세션 토큰·금고·연결·계정 폐기)의 거절은 그 순간의 결과 칸에만 있었다 — 서버 기록에 한 줄(경로와 사유 이름만, 값·토큰·이메일 없이)
 const WRAPPER_LOG_PATH = /^\/cia\/(?:wrapper\/[a-z_]+|issue|account\/self_revoke)$/;
