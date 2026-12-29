@@ -482,7 +482,8 @@ export function mountUi({ core, prover, config, Demo, meta, demoReset = false, p
   let lastProofs = [], proofsShowIdp = false, lastProofsKey = null;
   let proofOpen = null;   // 보기 창의 상태 { rec, all(전체 보기), edit(값 바꿔 보기), values(검증에 넣을 공개 입력 — 고친 값 포함) }
   const proofKindLabel = (kind) => tt(`user_proof_kind_${kind}`) || kind;
-  const proofPurposeLabel = (x) => tt(`user_proof_purpose_${x.purpose}`) || x.purpose || '-';
+  // 2026-12-29: 쓰임은 그 서비스의 말로 — zkTWO(특수 암 검진 센터)의 거래 증명은 "결제(거래)", zkONE 은 "출금(거래)"
+  const proofPurposeLabel = (x) => { const k = `user_proof_purpose_${x.purpose}`, s = Demo.tFor ? Demo.tFor(x.serviceName || (x.origin ? null : knownServiceName(x.arid)), k) : Demo.t(k); return (s !== k ? s : '') || x.purpose || '-'; };
   const proofTarget = (x) => (x.kind === 'pi_idp' ? [tt('user_proof_target_idp') || 'zkIdP', x.arid ? rpLabel(x) : null].filter(Boolean).join(' · ')
     : x.kind === 'pi_tx' ? [tt('user_proof_target_chain') || '체인(계정 컨트랙트)', rpLabel(x)].join(' · ') : rpLabel(x));   // 2026-12-25: π_tx 는 체인의 계정 컨트랙트가 받는다
   /** 그 증명이 실린 거래들(2026-12-07 — 한 증명이 등록부 root 가 같은 동안 여러 거래에 실린다). 옛 기록은 txHash 하나다. */

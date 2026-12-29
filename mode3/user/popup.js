@@ -124,6 +124,8 @@ export function runPopup({ core, config, Demo, meta, oidc = { enabled: false }, 
     // zkIdP 로그인(2026-11-19): 제목은 zkIdP 오리진 대조를 통과한 뒤에만 그린다(리뷰 M5 — 남의 사이트가 이 창을 zkIdP 로그인 화면처럼 보이게 하지 못한다)
     if (lastReq.type === 'mode3-idp-login') { if (idpLoginOk) $('authTitle').textContent = signupMode ? (tt('user_auth_signup_title') || 'zkIdP 계정 만들기') : (tt('user_auth_idp_login_title') || 'zkIdP 로그인'); else tte($('authTitle'), 'wallet_auth_waiting'); return; }
     const service = cleanServiceName(lastReq.serviceName) || lastReq.origin;
+    // 2026-12-29(사용자 지시 — zkTWO 는 특수 암 검진 센터): 이 창은 한 서비스의 요청 하나를 다룬다 — 그 서비스의 말로 적는다(zkTWO 의 거래는 "결제", zkONE 은 "출금"). 이름은 서비스가 보낸 것이라 글만 고른다
+    Demo.setServiceTheme?.(cleanServiceName(lastReq.serviceName), WRAP);   // zkIdP 방식에서만
     const key = lastReq.type === 'mode3-request' ? null : lastReq.type === 'mode3-tx' ? 'user_auth_tx_title' : lastReq.type === 'mode3-revalidate' ? 'user_auth_revalidate_title' : 'wallet_auth_approving';
     $('authTitle').textContent = key ? (tt(key, { service }) || service) : [service, tt('user_auth_request_title')].filter(Boolean).join(' — ');
   }

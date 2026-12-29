@@ -43,7 +43,8 @@
 
   <nav class="exchange-nav">
     <div class="nav-inner">
-      <a class="brand" href="#market">zkONE</a>
+      <!-- 2026-12-29: 이름표 옆의 업종(zkIdP 방식의 zkTWO = "특수 암 검진 센터") — 업종이 없으면 숨는다(renderBrand) -->
+      <div class="brand-wrap"><a class="brand" href="#market">zkONE</a><span id="brandKind" class="brand-kind" hidden></span></div>
       <div class="nav-menu">
         <a href="#market" class="nav-link" data-i18n="nav_market">거래소</a>
         <a href="#assets" class="nav-link" data-i18n="nav_assets">내 자산</a>
@@ -377,10 +378,10 @@
     if (Demo.setWalletKind) { const orig = Demo.setWalletKind;
       Demo.setWalletKind = (v) => { const was = document.documentElement.dataset.wrapper; orig(v); const now = document.documentElement.dataset.wrapper;
         if (now === '1') Demo.glossary?.($('glossary'));
-        if (now !== was && info) { renderStatus(); renderModalTexts(); } }; }
+        if (now !== was && info) { renderBrandKind(); renderStatus(); renderModalTexts(); } }; }   // 탭 제목(옷을 입은 서비스는 사전의 말 — "내 검진 계정")도 방식을 안 뒤의 글로
     for (const k of ['setLang', 'setExpert']) {
       const orig = Demo[k];
-      Demo[k] = (v) => { orig(v); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다)
+      Demo[k] = (v) => { orig(v); renderBrandKind(); redrawMarket(); renderStatus(); renderModalTexts(); renderRaceRoots(lastRace); renderZkChoice(); if ($('zkloginCard').dataset.state === 'done' && zkCtx?.verify) renderZkResult(); };   // zkLogin: 선택 창의 이유 줄과 결과 카드 본문(2026-12-11 셋째 차례 M4 — 잰 값 그대로, 다시 돌리지 않는다)
     }
 
     // ---- 서비스 상태 카드 ----
@@ -439,7 +440,11 @@
     let lastTxHash = null;   // 마지막 온체인 출금의 txHash — 결과 아래 ⧉ 가 복사한다
     $('copyTxHashBtn').addEventListener('click', () => copyText(lastTxHash, $('copyTxHashBtn')));
     // 2026-11-06(8차): 탭 제목은 로그인 전 "zkONE — 로그인", 로그인 뒤 "zkONE — 내 자산"(renderBrand·renderAccountView 둘이 부른다).
-    function renderTitle() { document.title = `${SERVICE_NAME} — ${isLoggedIn() ? '내 자산' : '로그인'}`; }
+    // 2026-12-29: 업종이 붙은 서비스(zkTWO)는 이름 뒤에 업종을, 로그인 뒤에는 그 서비스의 말("내 검진 계정")을 쓴다 — zkONE 의 제목은 그대로다
+    function renderTitle() {
+      const kind = $('brandKind').hidden ? '' : ` ${$('brandKind').textContent}`;
+      document.title = `${SERVICE_NAME}${kind} — ${isLoggedIn() ? (kind ? (tt('assets_title') || '내 자산') : '내 자산') : '로그인'}`;
+    }
     /** 내 자산의 한 줄: zkIdP 로그인이 증명한 조건. 조건을 요구하는 서비스(zkTWO)는 정책의 말(만 N세 이상·국가 이름)로 먼저 쓰고 증명에 실린 술어를 괄호에 둔다. */
     function loginProofText() {
       const d = lastDisclosure;
@@ -731,6 +736,17 @@
       document.querySelector('.brand').textContent = brand;
       document.body.dataset.brand = brand;
       SERVICE_NAME = brand;
+      // 서비스의 옷(2026-12-29 사용자 지시): zkIdP 방식의 zkTWO 는 특수 암 검진 센터다 — 글과 왼쪽 표가 달라진다(단추·걸음·동작은 zkONE 과 같다). 옷은 등록 이름과 이 서비스의 방식(rp_info)으로 정한다.
+      // 옷이 바뀌면 Demo 가 사전이 채우는 글·결과 칸을 다시 그린다 — 스크립트가 만든 표는 여기서
+      if (Demo.setServiceTheme?.(info?.name, info?.walletKind === 'zkwrapper')) redrawMarket();
+      renderBrandKind();
+    }
+    // 왼쪽 표(renderMarket)는 쪽 끝의 다른 <script> 가 정의한다 — 서비스 정보가 그 스크립트보다 먼저 오면 아직 없다(그때는 그 스크립트가 처음 그리며 옷을 본다)
+    function redrawMarket() { if (typeof renderMarket === 'function') renderMarket(); }
+    /** 이름표 옆의 업종과 탭 제목 — 옷을 입은 서비스만 업종을 보인다(언어를 바꾸면 다시 그린다). */
+    function renderBrandKind() {
+      const kind = document.documentElement.dataset.serviceTheme ? (Demo.serviceKind?.(info?.name) ?? null) : null;
+      const el = $('brandKind'); el.hidden = !kind; el.textContent = kind ?? '';
       renderTitle();
     }
     async function loadInfo() {
@@ -2080,9 +2096,36 @@
       { name: '체인링크', sym: 'LINK', price: 21_300, chg: 0.21, vol: '87억' },
     ];
     const fmtKRW = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
+    // ---- 검진 프로그램 표(2026-12-29 사용자 지시 — zkIdP 방식의 zkTWO 는 특수 암 검진 센터) — 시세표와 같은 자리·같은 틀이다. 데모용 가상 항목이다(실제 의료 기관·검사 안내가 아니다 — 표 위의 한 줄이 그렇게 말한다).
+    // 이곳을 이용했다는 사실만으로 건강 상태를 짐작할 수 있는 항목들이다 — 누가 이 서비스에 로그인했는지가 곧 민감한 정보가 된다(공격 화면의 기록이 이 서비스를 이름과 업종으로 적는다).
+    const CLINIC_PROGRAMS = [
+      { name: { ko: '유전성 암 유전자 검사', en: 'Hereditary cancer gene test' }, how: { ko: 'BRCA1·BRCA2·린치 증후군 유전자', en: 'BRCA1, BRCA2 and Lynch syndrome genes' }, fee: 890_000, who: { ko: '가족 중에 암 환자가 있는 분', en: 'People with cancer in the family' }, time: { ko: '채혈 30분', en: 'Blood draw, 30 min' } },
+      { name: { ko: '암 재발·전이 추적 검진', en: 'Cancer recurrence and spread follow-up' }, how: { ko: 'PET-CT·종양 표지자 혈액 검사', en: 'PET-CT and tumor marker blood tests' }, fee: 1_650_000, who: { ko: '암 치료를 마친 분', en: 'People who finished cancer treatment' }, time: { ko: '반나절', en: 'Half a day' } },
+      { name: { ko: '췌장·담도암 정밀 검진', en: 'Pancreatic and bile duct cancer screening' }, how: { ko: 'MRI·내시경 초음파', en: 'MRI and endoscopic ultrasound' }, fee: 1_280_000, who: { ko: '당뇨·만성 췌장염이 있는 분', en: 'People with diabetes or chronic pancreatitis' }, time: { ko: '반나절', en: 'Half a day' } },
+      { name: { ko: '폐암 저선량 CT', en: 'Low-dose CT for lung cancer' }, how: { ko: '저선량 흉부 CT', en: 'Low-dose chest CT' }, fee: 180_000, who: { ko: '오래 흡연한 분', en: 'Long-term smokers' }, time: { ko: '30분', en: '30 min' } },
+      { name: { ko: '유방암 정밀 검진', en: 'Breast cancer screening' }, how: { ko: '유방 MRI·초음파', en: 'Breast MRI and ultrasound' }, fee: 520_000, who: { ko: '치밀 유방이거나 가족력이 있는 분', en: 'People with dense breasts or a family history' }, time: { ko: '2시간', en: '2 hours' } },
+      { name: { ko: '다중암 조기 선별 혈액 검사', en: 'Multi-cancer early detection blood test' }, how: { ko: '혈액 속 암 유래 DNA', en: 'Tumor DNA in the blood' }, fee: 990_000, who: { ko: '증상은 없지만 걱정되는 분', en: 'People with no symptoms who are worried' }, time: { ko: '채혈 30분', en: 'Blood draw, 30 min' } },
+    ];
+    const clinicTheme = () => document.documentElement.dataset.serviceTheme === 'clinic';
+    function renderPrograms(tbody) {
+      const en = Demo.lang === 'en', say = (o) => (en ? o.en : o.ko);
+      for (const p of CLINIC_PROGRAMS) {
+        const tr = document.createElement('tr');
+        const nameTd = document.createElement('td');
+        const nm = document.createElement('span'); nm.className = 'coin-name'; nm.textContent = say(p.name);
+        const how = document.createElement('span'); how.className = 'coin-sym'; how.textContent = say(p.how);
+        nameTd.append(nm, how);
+        const feeTd = document.createElement('td'); feeTd.className = 'price'; feeTd.textContent = en ? `KRW ${p.fee.toLocaleString('en-US')}` : fmtKRW(p.fee);
+        const whoTd = document.createElement('td'); whoTd.className = 'prog-who'; whoTd.textContent = say(p.who);
+        const timeTd = document.createElement('td'); timeTd.className = 'vol'; timeTd.textContent = say(p.time);
+        tr.append(nameTd, feeTd, whoTd, timeTd);
+        tbody.appendChild(tr);
+      }
+    }
     function renderMarket(flashes = []) {
       const tbody = document.getElementById('marketRows');
       tbody.textContent = '';
+      if (clinicTheme()) { renderPrograms(tbody); return; }
       MARKET_COINS.forEach((c, i) => {
         const tr = document.createElement('tr');
         const nameTd = document.createElement('td');
@@ -2099,6 +2142,7 @@
     renderMarket();
     let marketTick = 0;
     setInterval(() => {
+      if (clinicTheme()) return;   // 검진 프로그램 표는 흔들지 않는다
       marketTick++;
       const flashes = MARKET_COINS.map((c, i) => {
         // 래퍼(2026-12-01): 이더리움은 바로 옆 "ETH 구매" 의 시세(시연용 고정값)와 같아야 한다 — 표만 움직이면 한 화면에 시세가 둘이 된다

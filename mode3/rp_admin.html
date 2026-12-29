@@ -297,7 +297,7 @@
         return;
       }
       const { r, theirs } = lastAttack, s = r.summary;
-      const with_ = document.createElement('p'); with_.className = 'muted'; with_.textContent = tt('rp_attack_with', { name: typeof theirs.service?.name === 'string' ? theirs.service.name : '-', arid: Demo.short(String(theirs.service?.arid ?? '-')) }); with_.title = String(theirs.service?.arid ?? '');
+      const with_ = document.createElement('p'); with_.className = 'muted'; with_.textContent = tt('rp_attack_with', { name: typeof theirs.service?.name === 'string' ? (info?.walletKind === 'zkwrapper' ? (Demo.serviceLabel?.(theirs.service.name) ?? theirs.service.name) : theirs.service.name) : '-', arid: Demo.short(String(theirs.service?.arid ?? '-')) }); with_.title = String(theirs.service?.arid ?? '');
       const sum = (key, vars, which) => { const p = document.createElement('p'); p.className = 'attack-sum'; p.dataset.sum = which; p.textContent = tt(key, vars); return p; };
       host.append(with_, sum('rp_attack_sum_zkl', { a: s.zkl.mine, b: s.zkl.theirs, k: s.zkl.linked }, 'zkl'), sum('rp_attack_sum_zkid', { c: s.zkid.mine, d: s.zkid.theirs, k: s.zkid.linked, names: s.zkid.compared.join('·') || '-' }, 'zkid'));
       if (!r.pairs.length) { const p = document.createElement('p'); p.className = 'muted'; tte(p, 'rp_attack_pairs_none'); host.append(p); return; }
@@ -586,8 +586,11 @@
     setInterval(() => { if (!document.hidden && adminSecret && traceReqsWaiting && Date.now() < traceReqsPollUntil) refreshTraceReqs().catch(() => {}); }, 3000);
     $('refreshTraceReqs').addEventListener('click', () => refreshTraceReqs({ force: true }).catch(() => {}));
     async function renderBrand() {
+      let themed = false;
       try {
         info = await (await fetch('/api/mode3/rp_info', { signal: limit(RP_ADMIN_READ_MS) })).json();
+        // 서비스의 옷(2026-12-29 사용자 지시 — zkIdP 방식의 zkTWO 는 특수 암 검진 센터): 고객 화면과 같은 말을 쓴다. 옷이 바뀌면 Demo 가 사전이 채우는 글을 다시 그린다 — 스크립트가 만든 목록은 아래(try 밖)에서
+        themed = Boolean(Demo.setServiceTheme?.(info?.name, info?.walletKind === 'zkwrapper'));
         if (lastTxs) renderTxs();   // 거래 목록의 탐색기 링크(O9)는 탐색기 주소를 안 뒤에 — 목록이 먼저 그려졌으면 다시 그린다
         renderLogins();   // 로그인 기록의 설명(G10 — 래퍼 방식이면 줄의 종류대로)은 방식을 안 뒤에
         if (info?.walletKind === 'zkwrapper') document.documentElement.dataset.rpWrapper = '1';   // 래퍼 화면의 공용 CSS(로그인 카드 가운데 등)를 받는다 — 서비스 화면(rp.html)과 같은 표시
@@ -604,16 +607,24 @@
           const d = document.querySelector('#openCompliance .desc'); d.dataset.i18n = 'rp_open_desc_trace'; d.textContent = tt('rp_open_desc_trace') || d.textContent;
           const n = document.querySelector('#openCompliance [data-i18n="rp_open_tag_note"]'); if (n) n.closest('p').hidden = true;
         }
-        const name = typeof info.name === 'string' && /^zk/i.test(info.name) ? info.name : 'zkONE';
-        $('brandName').textContent = name; document.title = `${name} — ${tt('rp_admin_title') || '관리자'}`;
+        renderBrandName();
         // 상태 패널(설계 2026-09-25 §2) — 고객 페이지와 같은 상대(지갑·zkIdP)를 본다. 체험 모드의 단계 판정도 이 health 를 쓴다.
         Demo.stack?.({ self: 'rp', urls: { wallet: info.walletAgentOrigin, aa: info.ciaUrl } });
       } catch { /* 이름을 못 읽어도 기본값으로 둔다 */ }
+      // 옷이 바뀌었으면 스크립트가 만든 목록을 그 말로 다시 그린다 — 이미 읽은 목록만(읽기 전의 목록에 "기록하지 않습니다"·"읽지 못했습니다" 를 지어 넣지 않는다. 거래 목록은 위에서 이미 다시 그렸다)
+      if (themed) { if (lastLogins.length) renderAuids(); if (lastRefusals) renderRefusals(); if (traceReqs) renderTraceReqs(); if (lastAttack) renderAttack(); }
       renderGuide();
+    }
+    /** 머리의 이름과 탭 제목 — 옷을 입은 서비스(zkTWO)는 이름 뒤에 업종("zkTWO 특수 암 검진 센터"). 언어를 바꾸면 다시 그린다. */
+    function renderBrandName() {
+      if (!info) return;
+      const name = typeof info.name === 'string' && /^zk/i.test(info.name) ? info.name : 'zkONE';
+      const kind = document.documentElement.dataset.serviceTheme ? (Demo.serviceKind?.(info.name) ?? null) : null, shown = kind ? `${name} ${kind}` : name;
+      $('brandName').textContent = shown; document.title = `${shown} — ${tt('rp_admin_title') || '관리자'}`;
     }
     // ?ppid= 로 열렸으면(고객 페이지 로그인 기록 → 개봉) 칸을 채운다. 요청은 운영자가 버튼으로 낸다.
     const pre = new URLSearchParams(location.search).get('ppid'); if (pre && /^[0-9]+$/.test(pre)) $('openPpid').value = pre;
-    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderLogins(); renderAuids(); renderTxs(); renderRefusals(); renderTraceReqs(); renderAttack(); }; }
+    for (const k of ['setLang', 'setExpert']) { const orig = Demo[k]; Demo[k] = (v) => { orig?.(v); renderBrandName(); renderLogins(); renderAuids(); renderTxs(); renderRefusals(); renderTraceReqs(); renderAttack(); }; }
     Demo.init({ page: 'rp_admin' });   // 체험 모드 스위치·?tour=1 도 고객 페이지와 같게 동작한다(2026-10-16)
     Demo.tour?.onToggle(renderGuide);
     renderBrand();

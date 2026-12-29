@@ -203,6 +203,13 @@ body[data-brand="zkTWO"] .brand::after {
   border-radius: 50%; background: #0f766e; color: #fff;
   font-size: 11px; font-weight: 800; vertical-align: middle;
 }
+/* ---- 서비스의 업종(이름표 옆)과 검진 센터의 옷(2026-12-29 — zkIdP 방식의 zkTWO 는 특수 암 검진 센터) ---- */
+/* 이름표와 업종을 한 덩이로 묶는다 — 업종이 없는 서비스(zkONE)는 이름표만 있어 전과 같다. 업종이 붙으면 "2" 배지는 뗀다. */
+.brand-wrap { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.brand-kind { color: rgba(255,255,255,.8); font-size: 13.5px; font-weight: 600; }
+html[data-service-theme="clinic"] body[data-brand="zkTWO"] .brand::after { content: none; }
+/* 검진 프로그램 표 — 시세표와 같은 틀. 대상 칸은 줄을 바꾼다 */
+.market-table .prog-who { color: var(--ink); min-width: 9em; }
 /* 내 주소 복사 버튼(2026-10-16) — 계정 pill(흰 글자 위)과 카드 안(검은 글자) 양쪽에서 쓴다. */
 .account-pill .pill-copy { color: #fff; }
 /* 내 계정 패널(2026-11-10 RP 소셜 로그인) — 수단 줄의 상태·버튼·GIS 자리 */

@@ -3796,7 +3796,9 @@ try {
         const rows = await p.$$eval('#visits tbody tr', (trs) => trs.map((tr) => ({ kind: tr.dataset.kind, cells: [...tr.cells].map((c) => c.textContent.replace(/\s+/g, ' ').trim()) })));
         assert.ok(rows.every((r) => r.cells[1].includes('zkl@example.com')), `고른 계정 밖의 줄: ${j(rows)}`);
         const zl = rows.filter((r) => r.kind === 'zkl'), zk = rows.filter((r) => r.kind === 'zkid');
-        for (const name of [info1.name, info2.name]) assert.ok(zl.some((r) => r.cells[3] === name), `zkLogin 방식 줄에 ${name} 가 없다: ${j(zl)}`);
+        // 2026-12-29(사용자 지시 — zkTWO 는 특수 암 검진 센터): 업종을 아는 이름은 "이름(업종)" 으로 찍힌다 — 모르는 이름(이 스택의 첫 서비스)은 이름 그대로
+        const labelOf = (n) => (n === 'zkTWO' ? 'zkTWO(특수 암 검진 센터)' : n === 'zkONE' ? 'zkONE(가상자산 거래소)' : n);
+        for (const name of [info1.name, info2.name]) assert.ok(zl.some((r) => r.cells[3] === labelOf(name)), `zkLogin 방식 줄에 ${labelOf(name)} 가 없다: ${j(zl)}`);
         assert.ok(zl.every((r) => r.cells[2] === 'zkLogin 방식') && zk.every((r) => r.cells[2] === 'zkIdP 로 로그인'), j(rows));
         assert.ok(zk.length >= 3, `zkIdP 로 로그인 줄이 모자란다: ${j(rows)}`);
         // 2026-12-24 사용자 결정 D1: 결과가 정해진 대조를 걷었다 — zkIdP 가 받은 것만(가려진 값뿐, r_rp 는 오지 않는다)
@@ -3885,7 +3887,8 @@ try {
           const fresh = 12345678901234567890n, val = (await auidSOf({ auid: BigInt(auidZ), arid: BigInt(info2.arid), r_rp: fresh })).toString();
           await p.fill('#whoisRrp', fresh.toString());
           const hit = await find(val);
-          assert.ok(hit.includes(`zkl@example.com — RP ${info2.name} 에 로그인한 사용자입니다.`) && hit.includes('건넨 r_rp 로 다시 계산한 auid_s'), `공모로 찾기: ${hit}`);
+          assert.equal(info2.name, 'zkTWO');   // 찾은 서비스도 이름 옆에 업종(2026-12-29)
+          assert.ok(hit.includes('zkl@example.com — RP zkTWO(특수 암 검진 센터) 에 로그인한 사용자입니다.') && hit.includes('건넨 r_rp 로 다시 계산한 auid_s'), `공모로 찾기: ${hit}`);
           assert.ok(hit.includes('RP 가 r_rp 를 건넸기 때문에 다시 계산할 수 있었습니다(zkIdP 와 RP 의 공모)'), hit);
           await shot(p, 'attack3_collusion');
           await p.fill('#whoisRrp', (fresh + 1n).toString());

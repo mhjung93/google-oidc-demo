@@ -107,4 +107,30 @@ t('judge 는 입력을 바꾸지 않는다', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(l)), copy);
 });
 
+// ---- 서비스의 옷(2026-12-29 — zkIdP 방식의 zkTWO 는 특수 암 검진 센터): Demo.setServiceTheme·tFor 는 <html data-service-theme> 와 사전의 스위치만 만진다 ----
+t('서비스의 옷: zkIdP 방식의 zkTWO 만 입는다 — 다른 방식·다른 서비스·모르는 이름은 입지 않고, 다른 서비스로 바뀌면 벗는다; tFor 는 한 문장만 그 서비스의 말로 내고 스위치를 되돌린다', () => {
+  const D = globalThis.window.Demo, keep = { wrapper: S.wrapper, noSnap: S.noSnap, clinic: S.clinic };
+  const had = Object.prototype.hasOwnProperty.call(globalThis, 'document'), was = globalThis.document;
+  const html = { dataset: {} }; let redraws = 0;
+  globalThis.document = { documentElement: html, querySelectorAll: () => { redraws++; return []; } };
+  try {
+    Object.assign(S, { wrapper: true, noSnap: true, clinic: false });
+    // 다른 방식의 zkTWO · zkIdP 방식의 다른 서비스 · 모르는 이름: 입지 않는다(다시 그리지도 않는다)
+    for (const [name, wrapper] of [['zkTWO', false], ['zkONE', true], ['shop', true], ['__proto__', true], [undefined, true], [null, true]]) {
+      assert.equal(D.setServiceTheme(name, wrapper), false, String(name)); assert.equal(S.clinic, false, String(name)); assert.equal('serviceTheme' in html.dataset, false, String(name));
+    }
+    assert.equal(redraws, 0);
+    assert.equal(D.setServiceTheme('zkTWO', true), true); assert.equal(S.clinic, true); assert.equal(html.dataset.serviceTheme, 'clinic'); assert.ok(redraws > 0, '옷이 바뀌었는데 글을 다시 그리지 않았다');
+    assert.equal(D.t('rp_tx_title'), '검진비 결제'); assert.equal(D.serviceLabel('zkTWO'), 'zkTWO(특수 암 검진 센터)'); assert.equal(D.serviceKind('zkONE'), '가상자산 거래소');
+    redraws = 0; assert.equal(D.setServiceTheme('zkTWO', true), false); assert.equal(redraws, 0, '같은 옷인데 다시 그렸다');
+    assert.equal(D.setServiceTheme('zkONE', true), true); assert.equal(S.clinic, false); assert.equal('serviceTheme' in html.dataset, false); assert.equal(D.t('rp_tx_title'), 'ETH 출금');
+    // tFor: 옷을 입지 않은 화면(/user·승인 창)이 한 문장만 그 서비스의 말로
+    assert.equal(D.tFor('zkTWO', 'user_proof_purpose_tx'), '결제(거래)'); assert.equal(S.clinic, false);
+    assert.equal(D.tFor('zkONE', 'user_proof_purpose_tx'), D.t('user_proof_purpose_tx')); assert.equal(D.tFor(undefined, 'user_proof_purpose_tx'), D.t('user_proof_purpose_tx'));
+    S.clinic = true; assert.equal(D.tFor('zkONE', 'rp_tx_title'), 'ETH 출금'); assert.equal(S.clinic, true, 'tFor 가 스위치를 되돌리지 않았다'); S.clinic = false;
+    // 다른 방식에서는 이름이 zkTWO 여도 그대로다
+    S.wrapper = false; const plain = D.t('user_proof_purpose_tx'); assert.equal(D.tFor('zkTWO', 'user_proof_purpose_tx'), plain); assert.equal(/결제/.test(plain), false, plain);
+  } finally { Object.assign(S, keep); if (had) globalThis.document = was; else delete globalThis.document; }
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');

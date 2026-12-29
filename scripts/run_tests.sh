@@ -214,6 +214,8 @@ BROWSER=(
   tests/test_mode3_robust_zkidp_browser.mjs
   # zkIdP 방식 화면의 사용성(2026-12-28) — 키보드 초점(다시 그리기·창)·좁은 화면·낭독 속성·대상이 든 확인 창·끝낸 세션 표시·승인 창 닫기·관리자 화면의 전체 플로우 그림
   tests/test_mode3_ux_zkidp_browser.mjs
+  # zkTWO 는 특수 암 검진 센터(2026-12-29) — zkIdP 방식에서 zkTWO 화면의 옷과 말(검진 프로그램 표·충전·결제), zkONE 은 그대로, 단추·칸은 같음, 공격 화면의 기록에 서비스 이름과 업종
+  tests/test_mode3_clinic_zkidp_browser.mjs
 )
 
 # 이 브랜치(feat/mode3-no-rcl)에서 돌리지 않는 테스트(2026-12-07, 스펙 2026-12-07-mode3-no-rcl-session-counter §11).

@@ -915,7 +915,9 @@
         cell(row, fmtAt(v.at)).title = v.at;
         cell(row, v.email ?? '-').title = `uid ${v.uid}`;
         cell(row, Demo.t(v.kind === 'zkl' ? 'admin_attack_kind_zkl' : 'admin_attack_kind_zkid'));
-        if (v.kind === 'zkl') { const c = document.createElement('code'); c.textContent = v.name ?? `arid ${Demo.short(String(v.arid))}`; c.title = `arid ${v.arid}`; cell(row, c); }
+        if (v.kind === 'zkl') { const c = document.createElement('code'); c.textContent = v.name ?? `arid ${Demo.short(String(v.arid))}`; c.title = `arid ${v.arid}`; const td = cell(row, c);
+          // 2026-12-29(사용자 지시): 이름 옆에 업종 — "zkTWO(특수 암 검진 센터)". 어느 서비스를 이용했는지가 그대로 드러난다(이름은 고정폭, 업종은 본문 글꼴)
+          const kind = v.name ? Demo.serviceKind(v.name) : null; if (kind) td.append(`(${kind})`); }
         else cell(row, Demo.t('admin_attack_zkid_unknown'));   // 2026-12-24 D1: 정해진 대조를 걷었다 — zkIdP 가 받은 것만(가려진 값뿐, r_rp 는 오지 않는다)
       }
       return t;
@@ -959,7 +961,7 @@
         if (r.status === 200 && r.body?.found === true) {
           // 공모(D1): 건넨 r_rp 로 다시 계산해 찾았으면 그 RP 이름과, 기록이 아니라 다시 계산으로 찾았다는 한 줄
           const re = r.body.matched === 'auid_s_recomputed';
-          const p = document.createElement('p'); p.textContent = re ? Demo.t('admin_attack_whois_found_recomputed', { email: r.body.email ?? '-', name: r.body.service?.name ?? `arid ${Demo.short(String(r.body.service?.arid ?? '-'))}`, uid: Demo.short(String(r.body.uid)) }) : Demo.t('admin_attack_whois_found', { email: r.body.email ?? '-', what: matchLabel(r.body.matched), uid: Demo.short(String(r.body.uid)) }); p.title = `uid ${r.body.uid}`;
+          const p = document.createElement('p'); p.textContent = re ? Demo.t('admin_attack_whois_found_recomputed', { email: r.body.email ?? '-', name: r.body.service?.name ? Demo.serviceLabel(r.body.service.name) : `arid ${Demo.short(String(r.body.service?.arid ?? '-'))}`, uid: Demo.short(String(r.body.uid)) }) : Demo.t('admin_attack_whois_found', { email: r.body.email ?? '-', what: matchLabel(r.body.matched), uid: Demo.short(String(r.body.uid)) }); p.title = `uid ${r.body.uid}`;
           const note = re ? (() => { const e = document.createElement('p'); e.className = 'muted whois-collusion'; e.textContent = Demo.t('admin_attack_whois_collusion'); return e; })() : null;
           const h = document.createElement('h4'); h.textContent = Demo.t('admin_attack_whois_visits');
           const list = Array.isArray(r.body.visits) && r.body.visits.length ? visitsTable(r.body.visits) : (() => { const e = document.createElement('p'); e.className = 'muted'; tte(e, 'admin_attack_visits_empty'); return e; })();

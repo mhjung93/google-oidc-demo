@@ -29,6 +29,19 @@
       const on = k === 'passkey-web'; if (S.noSnap === on && Boolean(S.wrapper) === wrap) return;
       S.noSnap = on; S.wrapper = wrap; D.applyI18n(); D.rerenderVerdicts();
     },
+    /** 서비스의 옷(2026-12-29 사용자 지시 — zkTWO 는 특수 암 검진 센터): 서비스 화면(/ · /admin)이 자기 등록 이름과 방식을 알았을 때 부른다. zkIdP 방식일 때만 옷을 입는다(strings.js services) —
+     *  표시는 <html data-service-theme>. 옷이 바뀌었으면 사전이 채우는 글과 결과 칸을 다시 그리고 true 를 돌려준다(스크립트가 만든 글은 부른 쪽이 다시 그린다). */
+    setServiceTheme(name, wrapper) {
+      const theme = wrapper ? S.themeOf(name) : null, on = theme === 'clinic';
+      if (theme) document.documentElement.dataset.serviceTheme = theme; else delete document.documentElement.dataset.serviceTheme;
+      if (Boolean(S.clinic) === on) return false;
+      S.clinic = on; D.applyI18n(); D.rerenderVerdicts(); return true;
+    },
+    /** 서비스의 업종(이름표 옆 — "특수 암 검진 센터")과 기록에 적는 이름("zkTWO(특수 암 검진 센터)"). 업종을 모르는 이름은 null · 이름 그대로. */
+    serviceKind(name) { return S.kindOf(name, D.lang); },
+    serviceLabel(name) { return S.serviceLabel(name, D.lang); },
+    /** 다른 오리진의 화면(승인 창·/user)이 어느 서비스의 일인지 알 때 그 서비스의 말로 한 문장을 낸다 — zkTWO 의 거래는 "결제", zkONE 의 거래는 "출금". */
+    tFor(service, key, vars = {}) { const was = S.clinic; S.clinic = Boolean(S.wrapper) && S.themeOf(service) === 'clinic'; try { return D.t(key, vars); } finally { S.clinic = was; } },
     setLang(l) { if (!S.langs.includes(l)) return; D.lang = l; store.set('mode3.lang', l); document.documentElement.lang = l; D.applyI18n(); D.rerenderVerdicts(); D.tour.syncSwitch(); if (D.tour.enabled && D.tour.lastEval) D.tour.evaluate(D.tour.lastEval); else if (D.lastGuide) D.guide(D.lastGuide); if (D.stack.state) D.stack.renderDots(); },
     // 토글을 페이지가 직접 부를 수도 있으므로(안내 바의 체크박스만이 아니다) 체크 상태를 여기서 맞춘다.
     // applyI18n 을 함께 부른다 — data-term 라벨은 term() 이 전문가 여부로 원래 기호를 덧붙이므로(설계 §3.1),

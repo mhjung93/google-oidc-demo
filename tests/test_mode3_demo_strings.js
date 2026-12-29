@@ -1709,4 +1709,106 @@ t('승인 창의 집합 조건 줄: 원소·개수(wallet_cond_set_list)·원소
   } finally { Object.assign(S, keep); }
 });
 
+// ---- 서비스의 업종과 검진 센터의 말(2026-12-29 사용자 지시 — "zkTWO 를 특수 암 검진 관련 의료 서비스로 … 접근한 기록 자체가 그 사람의 약점이 될 수 있도록") ----
+t('서비스의 업종: zkONE = 가상자산 거래소 · zkTWO = 특수 암 검진 센터(옷 clinic) — 기록에 적는 이름은 "이름(업종)", 모르는 이름은 그대로', () => {
+  assert.equal(S.serviceLabel('zkTWO', 'ko'), 'zkTWO(특수 암 검진 센터)');
+  assert.equal(S.serviceLabel('zkTWO', 'en'), 'zkTWO(specialized cancer screening clinic)');
+  assert.equal(S.serviceLabel('zkONE', 'ko'), 'zkONE(가상자산 거래소)');
+  assert.equal(S.serviceLabel('zkONE', 'en'), 'zkONE(crypto exchange)');
+  assert.equal(S.themeOf('zkTWO'), 'clinic'); assert.equal(S.themeOf('zkONE'), null);
+  // 모르는 이름·객체가 원래 가진 이름(constructor 등)·글자가 아닌 값은 업종이 없다 — 이름 그대로
+  for (const n of ['shop', 'zktwo', 'constructor', '__proto__', 'toString', '', 'arid 123…456']) { assert.equal(S.serviceLabel(n, 'ko'), n, n); assert.equal(S.themeOf(n), null, n); assert.equal(S.kindOf(n), null, n); }
+  for (const n of [undefined, null, 7]) { assert.equal(S.serviceLabel(n, 'ko'), n); assert.equal(S.themeOf(n), null); }
+});
+
+t('검진 센터의 말: 꺼져 있으면 문장이 그대로이고, 켜면 서비스 화면(/ · /admin)이 쓰는 문장에 거래소 낱말이 남지 않는다(ko·en) — 조사도 맞고, 받는 주소 줄은 그대로다', () => {
+  const html = ['rp.html', 'rp_admin.html'].map((f) => fs.readFileSync(new URL(`../mode3/${f}`, import.meta.url), 'utf8')).join('\n');
+  // 서비스 화면이 쓰는 ui 키: 두 화면의 소스에 글자로 나오는 것 + 키를 이어 붙여 만드는 것(거절 목록의 동작 이름) + zkIdP 화면이 서비스 이름으로 골라 쓰는 셋(승인 창 제목·증명의 쓰임)
+  const used = Object.keys(S.ui).filter((k) => new RegExp(`['"\`]${k}['"\`]`).test(html) || /^rp_refusal_action_/.test(k) || ['user_auth_tx_title', 'user_proof_purpose_tx'].includes(k));
+  assert.ok(used.length > 150, `서비스 화면의 키를 ${used.length}개만 찾았다`);
+  const KO = /거래소|출금|구매|내 자산|마켓|코인|샀습니다|사면/, EN = /\b(?:withdraw\w*|purchas\w*|buy|bought)\b|\b(?:this|the|real) exchange\b|exchange (?:funded|operator)|My assets|\bCoin\b|KRW market/i;
+  // 낱말을 바꾸면 받침이 달라진다(출금 → 결제, 구매 → 충전, 회원 → 이용자) — 조사와 "이다" 꼴(이나·이었·이라 …)이 옛 낱말의 것으로 남으면 잡는다
+  const JOSA = /(?:결제|이용자|검진 센터)(?:이|을|은|과|으로)(?![가-힣])|(?:결제|이용자|검진 센터)이(?:나|었|라|며|고|든|면|지만)|충전(?:가|를|는|와|나|로|며|든|면|고|지만)(?![가-힣])|충전(?:였|라[고는서도면])/;
+  for (const wrong of ['결제이 됩니다', '결제이나 충전', '결제이었다면', '결제이라면', '충전를 누르면', '충전나 결제', '충전였다면', '충전로 갑니다', '이용자이 누구', '검진 센터이 대신']) assert.equal(JOSA.test(wrong), true, `조사 검사가 놓친다: ${wrong}`);
+  for (const right of ['결제가 됩니다', '결제나 충전', '결제였다면', '결제이력', '충전을 누르면', '충전이나 결제', '충전했습니다', '충전한 ETH', '충전으로 갑니다', '이용자가 누구', '검진 센터가 대신']) assert.equal(JOSA.test(right), false, `조사 검사가 맞는 글을 잡는다: ${right}`);
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page, clinic: S.clinic };
+  try {
+    for (const page of ['rp', 'rp_admin']) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper: true, noSnap: true, page });
+      const at = `(${page} ${l})`, bad = l === 'ko' ? KO : EN;
+      // 꺼짐: 변형이 새지 않는다 — zkONE 의 문장 그대로
+      S.clinic = false;
+      const plain = { ui: Object.fromEntries(used.map((k) => [k, S.text(S.ui[k], l)])), verdicts: Object.fromEntries(Object.entries(S.verdicts).map(([k, e]) => [k, S.text(e, l)])), reasons: Object.fromEntries(Object.entries(S.reasons).map(([k, r]) => [k, S.reasonText(r, l)])) };
+      if (l === 'ko') { assert.equal(plain.ui.rp_tx_title, 'ETH 출금'); assert.equal(plain.ui.rp_tx_btn, '출금하기'); assert.equal(plain.ui.nav_market, '거래소'); assert.equal(plain.ui.assets_title, '내 자산'); assert.equal(plain.ui.market_title, 'KRW 마켓'); assert.equal(plain.verdicts.buy_ok, '구매 완료'); }
+      for (const [k, v] of Object.entries(plain.ui)) assert.equal(/검진|결제|충전|clinic|screening|top.up/i.test(v), false, `꺼졌는데 검진 센터의 말: ui.${k} ${at} — ${v}`);
+      // 켜짐
+      S.clinic = true;
+      for (const k of used) { const v = S.text(S.ui[k], l); assert.equal(bad.test(v), false, `ui.${k} ${at} — ${v}`); assert.equal(JOSA.test(v), false, `조사: ui.${k} ${at} — ${v}`); assert.equal(/_cl\b|undefined/.test(v), false, `ui.${k} ${at} — ${v}`); }
+      for (const [k, e] of Object.entries(S.verdicts)) { const v = S.text(e, l); assert.equal(bad.test(v), false, `verdicts.${k} ${at} — ${v}`); assert.equal(JOSA.test(v), false, `조사: verdicts.${k} ${at} — ${v}`); }
+      for (const [k, r] of Object.entries(S.reasons)) { const o = S.reasonText(r, l);
+        assert.deepEqual(Object.keys(o), Object.keys(plain.reasons[k]), `reasons.${k} ${at} 의 칸`);
+        for (const [f, v] of Object.entries(o)) { assert.equal(bad.test(v), false, `reasons.${k}.${f} ${at} — ${v}`); assert.equal(JOSA.test(v), false, `조사: reasons.${k}.${f} ${at} — ${v}`); } }
+      // 받는 주소 줄·입금 단추·시세 줄은 두 서비스가 같다(받는 주소 기본값은 그대로 — 2026-12-28 사용자 결정)
+      for (const k of ['rp_tx_to_label', 'rp_tx_value_label', 'rp_deposit_btn', 'rp_buy_price', 'rp_balance_btn', 'rp_login_policy_enforced', 'rp_idp_btn', 'rp_zkl_btn']) assert.equal(S.text(S.ui[k], l), plain.ui[k], `${k} ${at}`);
+      if (l === 'ko') {
+        const ui = (k) => S.text(S.ui[k], 'ko');
+        assert.equal(ui('nav_market'), '검진 안내'); assert.equal(ui('nav_assets'), '내 검진 계정'); assert.equal(ui('assets_title'), '내 검진 계정');
+        assert.equal(ui('market_title'), '검진 프로그램'); assert.deepEqual(['coin', 'price', 'change', 'volume'].map((c) => ui(`market_col_${c}`)), ['검진 프로그램', '검진비', '대상', '소요 시간']);
+        assert.match(ui('market_demo_note'), /실제 의료 기관·검사 안내가 아닙니다/);
+        assert.equal(ui('rp_balance_title'), '검진비 충전(시연)'); assert.equal(ui('rp_buy_btn'), 'ETH 충전'); assert.equal(ui('rp_buy_amount_label'), '충전 수량(ETH)');
+        assert.equal(ui('rp_tx_title'), '검진비 결제'); assert.equal(ui('rp_tx_btn'), '결제하기'); assert.match(ui('rp_tx_desc'), /검진 센터가 대신 보냅니다\(수수료는 검진 센터 부담\)/);
+        assert.match(ui('rp_login_desc'), /이 검진 센터는 이용자가 누구인지 모르고, zkIdP 는 이용자가 어디에 로그인하는지 모릅니다/);
+        assert.equal(ui('user_auth_tx_title'), '{service} — 결제(받는 주소·금액)'); assert.equal(ui('user_proof_purpose_tx'), '결제(거래)');
+        assert.equal(S.text(S.verdicts.buy_ok, 'ko'), '충전 완료');
+        assert.match(S.reasonText(S.reasons.rp_unreachable_request, 'ko').action, /입금·충전·결제였다면/);
+        assert.match(S.reasonText(S.reasons.rp_logged_out, 'ko').cause, /입금·충전·잔액 새로고침·결제는 이 서비스에 로그인한 계정으로만/);
+        assert.match(ui('rp_admin_desc_trace'), /^검진 센터 운영자용 화면입니다/);
+        // 결제 칸의 설명은 사실만 말한다 — 받는 주소의 기본값은 그대로 테스트용 소각 주소다(2026-12-28 사용자 결정). "검진비를 냅니다" 라고 단정하지 않는다
+        assert.match(ui('rp_tx_desc'), /^검진비 결제를 본뜬 거래입니다/); assert.match(ui('rp_tx_desc'), /기본 받는 주소는 테스트용 소각 주소/); assert.equal(/검진비를 냅니다/.test(ui('rp_tx_desc')), false);
+        // 이 화면에서 "결제" 는 ETH 로 내는 검진비뿐이다 — 충전에 쓴 KRW 를 "결제한 KRW" 라 부르지 않는다
+        assert.match(S.reasonText(S.reasons.buy_transfer_failed, 'ko').cause, /충전에 쓴 KRW 는 돌려놓았습니다/);
+        for (const [k, r] of Object.entries(S.reasons)) for (const [f, v] of Object.entries(S.reasonText(r, 'ko'))) assert.equal(/결제한 KRW/.test(v), false, `reasons.${k}.${f} — ${v}`);
+      } else {
+        const ui = (k) => S.text(S.ui[k], 'en');
+        assert.equal(ui('rp_tx_title'), 'Screening fee payment'); assert.equal(ui('rp_tx_btn'), 'Pay'); assert.equal(ui('rp_buy_btn'), 'Top up ETH'); assert.equal(ui('assets_title'), 'My screening account');
+        assert.equal(ui('market_title'), 'Screening programs'); assert.equal(S.text(S.verdicts.buy_ok, 'en'), 'Topped up');
+        assert.equal(/['’]/.test(['rp_tx_desc', 'rp_balance_desc', 'market_demo_note', 'rp_login_desc'].map(ui).join(' ')), false, 'en 에 아포스트로피');
+        assert.match(ui('rp_tx_desc'), /stands in for paying the screening fee/); assert.match(ui('rp_tx_desc'), /default recipient is a test burn address/);
+        assert.match(S.reasonText(S.reasons.buy_transfer_failed, 'en').cause, /KRW you spent on the top-up was put back/);
+        // 영어의 fee 는 이 화면에서 두 가지다(검진비 · 거래 수수료) — 어느 쪽인지 붙여 적는다(표의 머리 "Fee" 만 예외)
+        const bare = (v) => /\bfees?\b/i.test(v.replace(/\b(?:screening|network|gas) fees?\b|\bfees? \(gas\)/gi, ''));
+        for (const k of used) if (k !== 'market_col_price') assert.equal(bare(ui(k)), false, `ui.${k} — ${ui(k)}`);
+        for (const [k, r] of Object.entries(S.reasons)) for (const [f, v] of Object.entries(S.reasonText(r, 'en'))) { assert.equal(bare(v), false, `reasons.${k}.${f} — ${v}`); assert.equal(/KRW you paid/.test(v), false, `reasons.${k}.${f} — ${v}`); }
+      }
+    }
+    // 손으로 적은 변형은 두 언어 모두에 있거나(글) 영어에만 있다(한국어는 낱말 바꾸기가 맡는다) — 한국어만 있고 영어가 없는 항목은 없다
+    for (const [sect, table] of [['ui', S.ui], ['verdicts', S.verdicts], ['reasons', S.reasons]]) for (const [k, e] of Object.entries(table)) if (e.ko_cl !== undefined) assert.ok(e.en_cl !== undefined, `${sect}.${k} 에 en_cl 이 없다`);
+  } finally { Object.assign(S, keep); }
+});
+
+t('검진 센터의 말은 zkIdP 방식에서만 나온다 — 옷이 켜져 있어도 방식 표시(wrapper)가 없으면 문장이 그대로다; 다른 방식의 화면만 쓰는 문장에는 변형을 두지 않는다', () => {
+  const keep = { wrapper: S.wrapper, noSnap: S.noSnap, page: S.page, clinic: S.clinic };
+  try {
+    for (const noSnap of [false, true]) for (const l of ['ko', 'en']) {
+      Object.assign(S, { wrapper: false, noSnap, page: 'rp', clinic: false });
+      const ui = Object.fromEntries(Object.entries(S.ui).map(([k, e]) => [k, S.text(e, l)])), verdicts = Object.fromEntries(Object.entries(S.verdicts).map(([k, e]) => [k, S.text(e, l)])), reasons = Object.fromEntries(Object.entries(S.reasons).map(([k, r]) => [k, S.reasonText(r, l)]));
+      S.clinic = true;
+      for (const [k, e] of Object.entries(S.ui)) assert.equal(S.text(e, l), ui[k], `ui.${k} (${l}, noSnap ${noSnap})`);
+      for (const [k, e] of Object.entries(S.verdicts)) assert.equal(S.text(e, l), verdicts[k], `verdicts.${k} (${l}, noSnap ${noSnap})`);
+      for (const [k, r] of Object.entries(S.reasons)) assert.deepEqual(S.reasonText(r, l), reasons[k], `reasons.${k} (${l}, noSnap ${noSnap})`);
+    }
+    // 스냅 방식의 지갑 화면(wallet.html)만 쓰는 제목 — 그 화면은 옷을 입지 않는다
+    assert.equal(S.ui.wallet_auth_heading_tx.ko_cl, undefined); assert.equal(S.ui.wallet_auth_heading_tx.en_cl, undefined);
+  } finally { Object.assign(S, keep); }
+});
+
+t('검진 센터의 말: 조사를 낱말과 함께 바꾼다(출금이 → 결제가, 구매를 → 충전을), 영어는 낱말 바꾸기를 하지 않는다', () => {
+  const c = (s) => S.clinicText(s, 'ko');
+  assert.equal(c('출금이 거절됐다'), '결제가 거절됐다'); assert.equal(c('출금을 한다'), '결제를 한다'); assert.equal(c('출금은 0 도 받는다'), '결제는 0 도 받는다'); assert.equal(c('출금과 구매'), '결제와 충전'); assert.equal(c('출금으로 보낸다'), '결제로 보낸다');
+  assert.equal(c('구매가 끝났다'), '충전이 끝났다'); assert.equal(c('구매를 보냈다'), '충전을 보냈다'); assert.equal(c('구매는 0 보다 커야'), '충전은 0 보다 커야'); assert.equal(c('구매와 출금'), '충전과 결제');
+  assert.equal(c('출금하기'), '결제하기'); assert.equal(c('구매하세요'), '충전하세요'); assert.equal(c('입금·구매·출금의 거절'), '입금·충전·결제의 거절'); assert.equal(c('거래소가 대신 보냅니다'), '검진 센터가 대신 보냅니다');
+  assert.equal(c('내 자산의 ETH 잔액'), '내 검진 계정의 ETH 잔액'); assert.equal(c('남은 자산은 움직일 수 없습니다'), '남은 자산은 움직일 수 없습니다');
+  assert.equal(S.clinicText('the exchange sends a withdrawal', 'en'), 'the exchange sends a withdrawal'); assert.equal(S.clinicText(null, 'ko'), null);
+});
+
 if (fails) { console.log(`\n${fails} FAIL`); process.exit(1); } else console.log('\nall ok');
